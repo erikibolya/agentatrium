@@ -7,6 +7,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Tests.Supervisor;
 using AgentAtrium.Web.Components.Dashboard;
 using AgentAtrium.Web.Services;
@@ -317,6 +318,30 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Equal(LoopStatus.Running, row.Status);
         Assert.Null(row.StopReason);
         Assert.Equal(Now.AddHours(8), row.DeadlineAt);
+    }
+
+    [Fact]
+    public async Task StartAction_RecordsTheSignedInAccountAsTheLoopActor()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.StoppedByHuman,
+            "Stopped by human.");
+        var account = await SeedAccountAsync();
+        var current = new MutableCurrentAccount(account.Id);
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: new ManualTimeProvider(Now),
+            currentAccount: current);
+
+        await host.InvokeAsync(host.Panel.Component.StartLoopAsync);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Equal(account.Id.ToString("N"), row.UpdatedBy);
+        Assert.Contains(account.Id.ToString("N"), host.Html);
     }
 
     [Fact]
@@ -971,6 +996,25 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             maintenanceGate);
     }
 
+    private async Task<Account> SeedAccountAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N");
+        var account = new Account
+        {
+            DisplayName = "Loop operator",
+            Email = $"{suffix}@example.test",
+            NormalizedEmail = $"{suffix}@example.test",
+            PasswordHash = "not-used-by-this-test",
+            SecurityStamp = suffix,
+            Role = AccountRole.Admin,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.Accounts.Add(account);
+        await db.SaveChangesAsync();
+        return account;
+    }
+
     private async Task<TaskGraph> SeedLoopAsync(
         LoopStatus status,
         LoopStopReason? reason = null,
@@ -1097,7 +1141,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             Guid? projectId,
             SupervisorState? supervisorState = null,
             TimeProvider? time = null,
-            PlatformMaintenanceCoordinator? maintenance = null)
+            PlatformMaintenanceCoordinator? maintenance = null,
+            ICurrentAccount? currentAccount = null)
         {
             time ??= TimeProvider.System;
             var factory = database.CreateFactory();
@@ -1115,6 +1160,13 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             if (maintenance is not null)
             {
                 services.AddSingleton(maintenance);
+            }
+
+            if (currentAccount is not null)
+            {
+                services.AddSingleton(currentAccount);
+                services.AddScoped<IProjectAccess>(
+                    _ => new ProjectAccessService(factory, currentAccount));
             }
 
             services.AddSingleton<LoopControlService>();

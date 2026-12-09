@@ -6,6 +6,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Builder;
@@ -173,6 +174,47 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
         Assert.Equal(1, status.Worker.Capacity);
     }
 
+    [Fact]
+    public async Task TwoAdmins_StartAndStop_RecordTheirAccountIdsAsTheLoopActor()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Stopped);
+        var first = await SeedAccountAsync(AccountRole.Admin, "Ada Admin");
+        var second = await SeedAccountAsync(AccountRole.Admin, "Grace Admin");
+        var current = new MutableCurrentAccount(first.Id);
+        await using var host = await LoopApiHost.StartAsync(Database, current);
+
+        var started = await PostAsync(host.Client, graph.Project.Id, "start");
+        Assert.Equal(first.Id.ToString("N"), started.UpdatedBy);
+
+        current.AccountId = second.Id;
+        var stopped = await PostAsync(host.Client, graph.Project.Id, "stop");
+        Assert.Equal(second.Id.ToString("N"), stopped.UpdatedBy);
+        Assert.Equal($"Stopped by {second.Id:N} from the board.", stopped.StopDetail);
+        Assert.NotEqual(started.UpdatedBy, stopped.UpdatedBy);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(second.Id.ToString("N"), row.UpdatedBy);
+    }
+
+    [Fact]
+    public async Task NonAdmin_Start_ReturnsForbiddenAndKeepsTheLoopRow()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Stopped);
+        var member = await SeedAccountAsync(AccountRole.User, "Member");
+        await AddMembershipAsync(graph.Project.Id, member.Id);
+        var current = new MutableCurrentAccount(member.Id);
+        await using var host = await LoopApiHost.StartAsync(Database, current);
+
+        var response = await host.Client.PostAsync($"/api/loop/{graph.Project.Id}/start", null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
+    }
+
     private static async Task<LoopStatusResponse> PostAsync(
         HttpClient client,
         Guid projectId,
@@ -219,6 +261,37 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
         return graph;
     }
 
+    private async Task<Account> SeedAccountAsync(AccountRole role, string displayName)
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N");
+        var account = new Account
+        {
+            DisplayName = displayName,
+            Email = $"{suffix}@example.test",
+            NormalizedEmail = $"{suffix}@example.test",
+            PasswordHash = "not-used-by-this-test",
+            SecurityStamp = suffix,
+            Role = role,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.Accounts.Add(account);
+        await db.SaveChangesAsync();
+        return account;
+    }
+
+    private async Task AddMembershipAsync(Guid projectId, Guid accountId)
+    {
+        await using var db = Database.CreateDbContext();
+        db.ProjectMemberships.Add(new ProjectMembership
+        {
+            ProjectId = projectId,
+            AccountId = accountId,
+            CanReview = false
+        });
+        await db.SaveChangesAsync();
+    }
+
     private sealed class LoopApiHost : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -232,7 +305,9 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
 
         public HttpClient Client => _client;
 
-        public static async Task<LoopApiHost> StartAsync(DatabaseHarness database)
+        public static async Task<LoopApiHost> StartAsync(
+            DatabaseHarness database,
+            ICurrentAccount? currentAccount = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -251,6 +326,13 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
             builder.Services.AddSingleton(new SupervisorState(time));
             builder.Services.AddSingleton(new SupervisorSignal(time));
             builder.Services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            if (currentAccount is not null)
+            {
+                builder.Services.AddSingleton(currentAccount);
+                builder.Services.AddScoped<IProjectAccess>(
+                    _ => new ProjectAccessService(factory, currentAccount));
+            }
+
             builder.Services.AddScoped<LoopControlService>();
 
             var app = builder.Build();

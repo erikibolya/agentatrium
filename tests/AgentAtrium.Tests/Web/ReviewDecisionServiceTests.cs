@@ -413,6 +413,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         Assert.Equal(ApprovalStatus.Approved, decision.Status);
         var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
         Assert.Equal(ReviewActors.Supervisor, payload.Actor);
+        Assert.Null(payload.AccountId);
         Assert.True(payload.Merged);
         Assert.True(payload.IntegrationRecovered);
         Assert.Equal(1, payload.IntegrationAttempts);

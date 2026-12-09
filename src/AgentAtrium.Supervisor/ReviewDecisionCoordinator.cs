@@ -2346,6 +2346,7 @@ public sealed class ReviewDecisionCoordinator(
             RunId = context.Run.Id,
             Decision = decision,
             Actor = actor,
+            AccountId = ReviewActors.ParseAccountId(actor),
             Feedback = feedback,
             ReviewerVerdict = reviewerPayload?.Verdict,
             ReviewerSummary = reviewerPayload?.Summary,
