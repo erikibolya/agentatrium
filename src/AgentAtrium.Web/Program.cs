@@ -354,6 +354,7 @@ app.MapProjectSyncApi();
 // call; the project page only renders the same controls after the same check.
 app.MapProjectMembershipApi();
 
+app.MapTaskApi();
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
 app.MapAutonomyReportApi();

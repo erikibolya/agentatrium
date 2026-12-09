@@ -1105,6 +1105,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("CreatedByAccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("DependsOnTaskIds")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -1176,6 +1179,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("AutonomySessionId");
 
                     b.HasIndex("ClaimedAgentId");
+
+                    b.HasIndex("CreatedByAccountId");
 
                     b.HasIndex("OwnerAccountId");
 
@@ -1712,6 +1717,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasForeignKey("AutonomySessionId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "CreatedByAccount")
+                        .WithMany()
+                        .HasForeignKey("CreatedByAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("AgentAtrium.Core.Domain.Account", "OwnerAccount")
                         .WithMany()
                         .HasForeignKey("OwnerAccountId")
@@ -1736,6 +1746,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("AutonomyProposal");
 
                     b.Navigation("AutonomySession");
+
+                    b.Navigation("CreatedByAccount");
 
                     b.Navigation("OwnerAccount");
 

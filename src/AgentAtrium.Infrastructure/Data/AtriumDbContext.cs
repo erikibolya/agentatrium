@@ -238,6 +238,14 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .HasForeignKey(x => x.OwnerAccountId)
                 .OnDelete(DeleteBehavior.SetNull);
 
+            // The creator is audit evidence for a human-submitted task. It is deliberately
+            // separate from ownership so a later reassignment cannot rewrite who submitted it.
+            entity.HasIndex(x => x.CreatedByAccountId);
+            entity.HasOne(x => x.CreatedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.CreatedByAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
+
             entity.HasIndex(x => x.AutonomySessionId);
             entity.HasIndex(x => x.AutonomyProposalId);
 

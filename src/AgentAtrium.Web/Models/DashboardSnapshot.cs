@@ -25,7 +25,8 @@ public sealed record DashboardSnapshot(
     IReadOnlyList<TemporaryBoostSummary>? TemporaryBoosts = null,
     bool CanManage = true,
     bool CanReview = true,
-    ProjectSyncReport? ProjectSync = null);
+    ProjectSyncReport? ProjectSync = null,
+    bool CanSubmitTask = true);
 
 /// <summary>Active temporary capacity shown beside the permanent roster.</summary>
 public sealed record TemporaryBoostSummary(
