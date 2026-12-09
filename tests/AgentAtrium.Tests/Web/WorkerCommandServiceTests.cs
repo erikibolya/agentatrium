@@ -33,7 +33,7 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         Assert.Equal("test.echo", command!.Kind);
         Assert.Contains("\"value\": 42", command.PayloadJson, StringComparison.Ordinal);
 
-        Assert.True(await commands.CompleteAsync(
+        Assert.NotNull(await commands.CompleteAsync(
             workerId,
             command.Id,
             new WorkerCommandResultRequest(true, """{"value":42}""", null)));
@@ -420,7 +420,7 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         await gate.Entered.WaitAsync(TimeSpan.FromSeconds(5));
 
         // The worker finishes after the sweep read the expired lease but before its terminal write.
-        Assert.True(await commands.CompleteAsync(
+        Assert.NotNull(await commands.CompleteAsync(
             workerId,
             commandId,
             new WorkerCommandResultRequest(true, """{"value":42}""", null)));
@@ -434,6 +434,149 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         Assert.Equal(WorkerCommandStatus.Completed, row.Status);
         Assert.Equal("""{"value": 42}""", row.ResultJson);
         Assert.Null(row.FailureReason);
+    }
+
+    [Fact]
+    public async Task DuplicateCompletion_WithTheSameResult_IsAcknowledgedWithoutChangingTheRow()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertPendingCommandAsync(workerId, start);
+        Assert.NotNull(await commands.NextAsync(workerId));
+
+        var first = await commands.CompleteAsync(
+            workerId,
+            commandId,
+            new WorkerCommandResultRequest(true, """{"value":42}""", null));
+
+        Assert.NotNull(first);
+        Assert.Equal(WorkerCommandCompletionOutcome.Applied, first!.Outcome);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var duplicate = await commands.CompleteAsync(
+            workerId,
+            commandId,
+            new WorkerCommandResultRequest(true, """{"value":42}""", null));
+
+        Assert.NotNull(duplicate);
+        Assert.Equal(WorkerCommandCompletionOutcome.AlreadyCompleted, duplicate!.Outcome);
+        Assert.Equal(WorkerCommandStatus.Completed, duplicate.Status);
+        Assert.Null(duplicate.Error);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync();
+        Assert.Equal(WorkerCommandStatus.Completed, row.Status);
+        Assert.Equal("""{"value": 42}""", row.ResultJson);
+        // The duplicate is an ack, not a second completion: the original timestamp is preserved.
+        Assert.Equal(start, row.CompletedAt);
+        Assert.Null(row.LeaseUntil);
+    }
+
+    [Fact]
+    public async Task DuplicateCompletion_WithADifferentResult_DoesNotOverwriteTheCompletedResult()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertPendingCommandAsync(workerId, start);
+        Assert.NotNull(await commands.NextAsync(workerId));
+
+        Assert.NotNull(await commands.CompleteAsync(
+            workerId,
+            commandId,
+            new WorkerCommandResultRequest(true, """{"value":42}""", null)));
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var conflicting = await commands.CompleteAsync(
+            workerId,
+            commandId,
+            new WorkerCommandResultRequest(true, """{"value":99}""", null));
+
+        Assert.NotNull(conflicting);
+        Assert.Equal(WorkerCommandCompletionOutcome.CompletedMismatch, conflicting!.Outcome);
+        Assert.Equal(WorkerCommandStatus.Completed, conflicting.Status);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync();
+        Assert.Equal(WorkerCommandStatus.Completed, row.Status);
+        Assert.Equal("""{"value": 42}""", row.ResultJson);
+        Assert.Equal(start, row.CompletedAt);
+    }
+
+    [Fact]
+    public async Task FailureCompletionAfterACompletedRow_DoesNotOverwriteTheCompletedResult()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertPendingCommandAsync(workerId, start);
+        Assert.NotNull(await commands.NextAsync(workerId));
+
+        Assert.NotNull(await commands.CompleteAsync(
+            workerId,
+            commandId,
+            new WorkerCommandResultRequest(true, """{"value":42}""", null)));
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var conflicting = await commands.CompleteAsync(
+            workerId,
+            commandId,
+            new WorkerCommandResultRequest(false, null, "the command failed on a duplicate path"));
+
+        Assert.NotNull(conflicting);
+        Assert.Equal(WorkerCommandCompletionOutcome.CompletedMismatch, conflicting!.Outcome);
+        Assert.Equal(WorkerCommandStatus.Completed, conflicting.Status);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync();
+        Assert.Equal(WorkerCommandStatus.Completed, row.Status);
+        Assert.Equal("""{"value": 42}""", row.ResultJson);
+        Assert.Null(row.Error);
+        Assert.Equal(start, row.CompletedAt);
+    }
+
+    [Fact]
+    public async Task CompletionAfterTheRowFailed_IsReportedTerminallyWithoutOverwritingTheFailure()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertPendingCommandAsync(workerId, start);
+        Assert.NotNull(await commands.NextAsync(workerId));
+
+        // A new worker instance abandons the previous claim, which writes a terminal failure.
+        var abandoned = await commands.ExtendLeasesAsync(workerId, Guid.CreateVersion7(), []);
+        Assert.Equal(1, abandoned.Failed);
+
+        var completion = await commands.CompleteAsync(
+            workerId,
+            commandId,
+            new WorkerCommandResultRequest(true, """{"value":42}""", null));
+
+        Assert.NotNull(completion);
+        Assert.Equal(WorkerCommandCompletionOutcome.AlreadyFailed, completion!.Outcome);
+        Assert.Equal(WorkerCommandStatus.Failed, completion.Status);
+        Assert.Contains("active", completion.Error, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync();
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerInstanceAbandoned, row.FailureReason);
+        Assert.Null(row.ResultJson);
+        Assert.Contains("active", row.Error, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<Guid> InsertPendingCommandAsync(

@@ -121,8 +121,35 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
                 null))
         };
         complete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.SendAsync(complete)).StatusCode);
+        var completed = await host.Client.SendAsync(complete);
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        var completion = await completed.Content.ReadFromJsonAsync<WorkerCommandCompletionResult>();
+        Assert.NotNull(completion);
+        Assert.Equal(WorkerCommandCompletionOutcome.Applied, completion!.Outcome);
+        Assert.Equal(WorkerCommandStatus.Completed, completion.Status);
         Assert.Equal("""{"files": []}""", await wait);
+
+        // A lost response means the worker retries the same result. The server must answer with a
+        // success ack, not the bare 404 that looked like a rejection before this fix.
+        var duplicate = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/worker/commands/{command.Id}/complete")
+        {
+            Content = JsonContent.Create(new WorkerCommandResultRequest(
+                true,
+                """{"files":[]}""",
+                null))
+        };
+        duplicate.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        var duplicateResponse = await host.Client.SendAsync(duplicate);
+        Assert.Equal(HttpStatusCode.OK, duplicateResponse.StatusCode);
+        var duplicateCompletion =
+            await duplicateResponse.Content.ReadFromJsonAsync<WorkerCommandCompletionResult>();
+        Assert.NotNull(duplicateCompletion);
+        Assert.Equal(
+            WorkerCommandCompletionOutcome.AlreadyCompleted,
+            duplicateCompletion!.Outcome);
+        Assert.Equal(WorkerCommandStatus.Completed, duplicateCompletion.Status);
     }
 
     [Fact]

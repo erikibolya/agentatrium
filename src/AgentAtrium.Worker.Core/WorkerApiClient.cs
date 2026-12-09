@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 
 namespace AgentAtrium.Worker.Core;
@@ -15,7 +16,7 @@ public interface IWorkerApiClient : IDisposable
 
     Task<WorkerCommandView?> NextCommandAsync(CancellationToken cancellationToken = default);
 
-    Task CompleteCommandAsync(
+    Task<WorkerCommandCompletionResult> CompleteCommandAsync(
         Guid commandId,
         WorkerCommandResultRequest result,
         CancellationToken cancellationToken = default);
@@ -24,6 +25,14 @@ public interface IWorkerApiClient : IDisposable
 /// <summary>HTTP implementation. The bearer token is attached per client and never logged.</summary>
 public sealed class WorkerApiClient : IWorkerApiClient
 {
+    // Heartbeat and claim calls stay short; a stuck poll must not hold the worker's heartbeat.
+    private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(20);
+
+    // A completion can carry the full evidence snapshot (25 MB raw, ~33 MB as base64 JSON). The
+    // old 20-second client budget could abort a successful post while the server was still reading
+    // it, so completion gets its own, much longer budget. This does not change the evidence cap.
+    private static readonly TimeSpan CompletionRequestTimeout = TimeSpan.FromMinutes(5);
+
     private readonly HttpClient _http;
     private readonly bool _ownsClient;
 
@@ -51,7 +60,8 @@ public sealed class WorkerApiClient : IWorkerApiClient
         var client = new HttpClient
         {
             BaseAddress = baseUri,
-            Timeout = TimeSpan.FromSeconds(20)
+            // Each call applies its own timeout (short for heartbeat/claim, long for completion).
+            Timeout = Timeout.InfiniteTimeSpan
         };
         client.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", config.Token);
@@ -63,47 +73,89 @@ public sealed class WorkerApiClient : IWorkerApiClient
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        using var timeout = CreateTimeout(cancellationToken, DefaultRequestTimeout);
         using var response = await _http.PostAsJsonAsync(
             "api/worker/heartbeat",
             request,
-            cancellationToken);
-        return await ReadAsync<WorkerHeartbeatResponse>(response, cancellationToken);
+            timeout.Token);
+        return await ReadAsync<WorkerHeartbeatResponse>(response, timeout.Token);
     }
 
     public async Task<WorkerView> GetMeAsync(CancellationToken cancellationToken = default)
     {
-        using var response = await _http.GetAsync("api/worker/me", cancellationToken);
-        return await ReadAsync<WorkerView>(response, cancellationToken);
+        using var timeout = CreateTimeout(cancellationToken, DefaultRequestTimeout);
+        using var response = await _http.GetAsync("api/worker/me", timeout.Token);
+        return await ReadAsync<WorkerView>(response, timeout.Token);
     }
 
     public async Task<WorkerCommandView?> NextCommandAsync(CancellationToken cancellationToken = default)
     {
-        using var response = await _http.PostAsync("api/worker/commands/next", null, cancellationToken);
+        using var timeout = CreateTimeout(cancellationToken, DefaultRequestTimeout);
+        using var response = await _http.PostAsync("api/worker/commands/next", null, timeout.Token);
         if (response.StatusCode == HttpStatusCode.NoContent)
         {
             return null;
         }
 
-        return await ReadAsync<WorkerCommandView>(response, cancellationToken);
+        return await ReadAsync<WorkerCommandView>(response, timeout.Token);
     }
 
-    public async Task CompleteCommandAsync(
+    public async Task<WorkerCommandCompletionResult> CompleteCommandAsync(
         Guid commandId,
         WorkerCommandResultRequest result,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(result);
+        using var timeout = CreateTimeout(cancellationToken, CompletionRequestTimeout);
         using var response = await _http.PostAsJsonAsync(
             $"api/worker/commands/{commandId}/complete",
             result,
-            cancellationToken);
+            timeout.Token);
+
+        // A missing row is terminal, not a transient failure: the worker reports it instead of
+        // retrying forever. The typed outcome keeps the caller from treating it as success.
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+        {
+            return new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.NotFound,
+                null,
+                "The server no longer has a live command row for this result.");
+        }
+
+        // An older server answers an applied completion with 204 and no body; keep the rolling
+        // deploy compatible.
+        if (response.StatusCode == HttpStatusCode.NoContent)
+        {
+            return new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.Applied,
+                result.Success ? WorkerCommandStatus.Completed : WorkerCommandStatus.Failed,
+                null);
+        }
+
         if (!response.IsSuccessStatusCode)
         {
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(timeout.Token);
             throw new WorkerApiException(
                 response.StatusCode,
                 $"The command result was rejected: {Cap(body)}");
         }
+
+        var completion = await response.Content.ReadFromJsonAsync<WorkerCommandCompletionResult>(
+            timeout.Token);
+        return completion ?? throw new WorkerApiException(
+            response.StatusCode,
+            "The worker server returned an empty completion response.");
+    }
+
+    private static CancellationTokenSource CreateTimeout(
+        CancellationToken cancellationToken,
+        TimeSpan timeout)
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        source.CancelAfter(timeout);
+        return source;
     }
 
     private static async Task<T> ReadAsync<T>(

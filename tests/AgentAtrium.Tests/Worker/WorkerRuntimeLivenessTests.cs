@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Threading.Channels;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Worker.Core;
@@ -39,6 +40,120 @@ public sealed class WorkerRuntimeLivenessTests
         Assert.Equal(WorkerBuildInfo.BuildCommit, api.LastHeartbeatRequest.BuildCommit);
         Assert.Equal(WorkerBuildInfo.AppVersion, api.LastHeartbeatRequest.AppVersion);
         Assert.Equal(60, api.LastHeartbeatRequest.HeartbeatSeconds);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_RetriesATransientResultPostAndCompletesTheCommand()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { RemainingCompletionFailures = 1 };
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            CompletionAttempts = 3,
+            CompletionRetryBaseDelay = TimeSpan.FromMilliseconds(10),
+            CompletionRetryMaxDelay = TimeSpan.FromMilliseconds(20)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(WorkerCommandKinds.GitResolveHandle, "{}");
+        var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(result.Success);
+        Assert.Equal(2, api.CompletionAttempts);
+        Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
+        await WaitForStatusMessageAsync(runtime, "Command completed.");
+        Assert.Null(runtime.Status.LastError);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_DoesNotRetryARealCompletionRejection()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient
+        {
+            RemainingCompletionFailures = 1,
+            CompletionFailure = new WorkerApiException(HttpStatusCode.BadRequest, "the result was rejected")
+        };
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            CompletionAttempts = 4,
+            CompletionRetryBaseDelay = TimeSpan.FromMilliseconds(10),
+            CompletionRetryMaxDelay = TimeSpan.FromMilliseconds(20)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(WorkerCommandKinds.GitResolveHandle, "{}");
+        await WaitForStatusMessageAsync(runtime, "after 1 attempt(s).");
+
+        Assert.Equal(1, api.CompletionAttempts);
+        Assert.Contains("the result was rejected", runtime.Status.LastError, StringComparison.Ordinal);
+        Assert.False(api.IsCompleted(command.Id));
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_ReportsACompletionThatLostItsRowWithoutRetryingOrClaimingSuccess()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { CompletionReturnsNotFound = true };
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            CompletionAttempts = 4,
+            CompletionRetryBaseDelay = TimeSpan.FromMilliseconds(10)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(WorkerCommandKinds.GitResolveHandle, "{}");
+        await WaitForStatusMessageAsync(runtime, "no longer has a live command row.");
+
+        Assert.Equal(1, api.CompletionAttempts);
+        Assert.Contains("locally", runtime.Status.Message, StringComparison.Ordinal);
+        Assert.Contains("no longer has a live command row", runtime.Status.LastError, StringComparison.Ordinal);
+        Assert.False(api.IsCompleted(command.Id));
 
         await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
@@ -188,6 +303,22 @@ public sealed class WorkerRuntimeLivenessTests
         Assert.NotEqual(first, api.LastHeartbeatRequest.WorkerInstanceId);
 
         await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async Task WaitForStatusMessageAsync(WorkerRuntime runtime, string fragment)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (runtime.Status.Message.Contains(fragment, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Fail($"The runtime status never contained '{fragment}'. Last status: {runtime.Status.Message}");
     }
 
     private static async Task WaitForNoActiveCommandsAsync(
@@ -778,17 +909,53 @@ public sealed class WorkerRuntimeLivenessTests
             }
         }
 
-        public Task CompleteCommandAsync(
+        /// <summary>How many completion calls fail transiently before one succeeds.</summary>
+        public int RemainingCompletionFailures { get; set; }
+
+        /// <summary>The exception a failing completion throws.</summary>
+        public Exception CompletionFailure { get; set; } =
+            new HttpRequestException("The connection was reset while posting the result.");
+
+        /// <summary>Answer as a server that no longer has the command row (404/410).</summary>
+        public bool CompletionReturnsNotFound { get; set; }
+
+        /// <summary>How many completion calls the runtime actually made.</summary>
+        public int CompletionAttempts { get; private set; }
+
+        public async Task<WorkerCommandCompletionResult> CompleteCommandAsync(
             Guid commandId,
             WorkerCommandResultRequest result,
             CancellationToken cancellationToken = default)
         {
+            CompletionAttempts++;
+            if (RemainingCompletionFailures > 0)
+            {
+                RemainingCompletionFailures--;
+                await Task.Yield();
+                throw CompletionFailure;
+            }
+
+            if (CompletionReturnsNotFound)
+            {
+                return new WorkerCommandCompletionResult(
+                    commandId,
+                    WorkerCommandCompletionOutcome.NotFound,
+                    null,
+                    "The server no longer has a live command row for this result.");
+            }
+
             var completion = _results.GetOrAdd(
                 commandId,
                 _ => new TaskCompletionSource<WorkerCommandResultRequest>(
                     TaskCreationOptions.RunContinuationsAsynchronously));
             completion.TrySetResult(result);
-            return Task.CompletedTask;
+            return new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.Applied,
+                result.Success
+                    ? AgentAtrium.Core.Domain.WorkerCommandStatus.Completed
+                    : AgentAtrium.Core.Domain.WorkerCommandStatus.Failed,
+                result.Success ? null : result.Error);
         }
 
         public void Dispose() => _commands.Writer.TryComplete();

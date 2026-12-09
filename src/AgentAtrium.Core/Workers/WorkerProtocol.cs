@@ -131,6 +131,47 @@ public sealed record WorkerCommandResultRequest(
     string? ResultJson,
     string? Error);
 
+/// <summary>
+/// How the server settled a posted command result. The server answers every terminal state with a
+/// result instead of a bare 404, so a worker that lost the first response can tell "already
+/// recorded" from "the row is gone".
+/// </summary>
+public enum WorkerCommandCompletionOutcome
+{
+    /// <summary>The command was live and the result was recorded.</summary>
+    Applied,
+
+    /// <summary>The command was already Completed with the same result; this is a success ack.</summary>
+    AlreadyCompleted,
+
+    /// <summary>
+    /// The command was already Completed with a different result. The stored result was kept, so a
+    /// duplicate that raced or followed the first completion cannot rewrite history.
+    /// </summary>
+    CompletedMismatch,
+
+    /// <summary>
+    /// The command was already Failed, expired or abandoned. The stored terminal failure was kept.
+    /// </summary>
+    AlreadyFailed,
+
+    /// <summary>The command is still Pending, so no live execution owns the result.</summary>
+    NotRunning,
+
+    /// <summary>The server no longer has a row for this command (404/410).</summary>
+    NotFound
+}
+
+/// <summary>
+/// The server's answer to a completion post. <see cref="Status"/> is null only for a client-side
+/// <see cref="WorkerCommandCompletionOutcome.NotFound"/> mapping; the API itself returns 404.
+/// </summary>
+public sealed record WorkerCommandCompletionResult(
+    Guid CommandId,
+    WorkerCommandCompletionOutcome Outcome,
+    AgentAtrium.Core.Domain.WorkerCommandStatus? Status,
+    string? Error);
+
 /// <summary>Stable command kinds exchanged with a worker.</summary>
 public static class WorkerCommandKinds
 {

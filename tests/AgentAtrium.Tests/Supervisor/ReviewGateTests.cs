@@ -1572,11 +1572,13 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             CancellationToken cancellationToken = default) =>
             commands.NextAsync(workerId, cancellationToken);
 
-        public async Task CompleteCommandAsync(
+        public async Task<WorkerCommandCompletionResult> CompleteCommandAsync(
             Guid commandId,
             WorkerCommandResultRequest result,
             CancellationToken cancellationToken = default) =>
-            await commands.CompleteAsync(workerId, commandId, result, cancellationToken);
+            await commands.CompleteAsync(workerId, commandId, result, cancellationToken)
+                ?? throw new InvalidOperationException(
+                    "The test worker command disappeared before its result was posted.");
 
         public void Dispose()
         {
