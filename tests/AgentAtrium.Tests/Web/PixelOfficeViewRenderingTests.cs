@@ -490,6 +490,195 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.Contains("Temporary externalist", html);
     }
 
+    [Fact]
+    public async Task OfficeTemporaryExternalist_DisappearsWhenTheBoostEnds()
+    {
+        var permanent = OfficeTestSupport.CreateAgents();
+        var temporary = new AgentCard(
+            Guid.NewGuid(),
+            "Externist 11",
+            "Programmer",
+            "EX11",
+            "#fbbf24",
+            AgentState.Working,
+            "Burst task",
+            DeskIndex: 9,
+            StateChangedAt: OfficeTestSupport.Now,
+            CostToday: 0m,
+            IsTemporary: true,
+            TemporaryBoostId: Guid.NewGuid());
+        var active = OfficeTestSupport.CreateSnapshot(agents: [.. permanent, temporary]) with
+        {
+            TemporaryBoosts =
+            [
+                new TemporaryBoostSummary(
+                    Guid.NewGuid(),
+                    TemporaryBoostMode.Duration,
+                    GrantedAgents: 1,
+                    ExpiresAt: OfficeTestSupport.Now.AddMinutes(20),
+                    RemainingTaskSetTasks: null,
+                    Warning: null)
+            ]
+        };
+
+        await using var host = await PixelOfficeHost.StartAsync(active, OfficeTestSupport.Now, "live", null);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+        Assert.Contains("data-desk-temporary", host.Html);
+        Assert.Contains("office-active-boost-badge", host.Html);
+
+        // The reaper removes the temporary agent and the boost from the persisted snapshot. The
+        // office must follow that snapshot exactly and show none of the temporary capacity.
+        await host.SetParametersAsync(
+            OfficeTestSupport.CreateSnapshot(agents: permanent),
+            OfficeTestSupport.Now.AddMinutes(21),
+            "live",
+            null);
+
+        await BoundedWait.UntilAsync(
+            () => !host.Html.Contains("data-desk-temporary", StringComparison.Ordinal),
+            "the temporary desk to leave the office");
+        Assert.DoesNotContain("Temporary externalist", host.Html);
+        Assert.DoesNotContain("office-active-boost-badge", host.Html);
+        Assert.Equal(
+            permanent.Count,
+            CountOccurrences(host.Html, "data-testid=\"office-desk\""));
+    }
+
+    [Fact]
+    public async Task OfficeActiveBoostOverlay_ShowsTheSameActiveStateAndRequiresStopConfirmation()
+    {
+        var temporary = new AgentCard(
+            Guid.NewGuid(),
+            "Externist 9",
+            "Programmer",
+            "EX9",
+            "#fbbf24",
+            AgentState.Working,
+            "Burst task",
+            DeskIndex: 8,
+            StateChangedAt: OfficeTestSupport.Now,
+            CostToday: 0m,
+            IsTemporary: true,
+            TemporaryBoostId: Guid.NewGuid());
+        var boostId = Guid.NewGuid();
+        var snapshot = OfficeTestSupport.CreateSnapshot(
+            agents: [.. OfficeTestSupport.CreateAgents(), temporary]) with
+        {
+            TemporaryBoosts =
+            [
+                new TemporaryBoostSummary(
+                    boostId,
+                    TemporaryBoostMode.TaskSet,
+                    GrantedAgents: 1,
+                    ExpiresAt: null,
+                    RemainingTaskSetTasks: 2,
+                    Warning: null,
+                    TaskSetSize: 5)
+            ],
+            CanManage = true
+        };
+
+        var services = new ServiceCollection();
+        OfficeTestSupport.AddLoopServices(services);
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var boostOpened = 0;
+        var stopped = 0;
+        var view = await renderer.RenderAsync<PixelOfficeView>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Snapshot"] = snapshot,
+                ["SnapshotAt"] = OfficeTestSupport.Now,
+                ["LiveState"] = "live",
+                ["CanManage"] = true,
+                ["OnBoost"] = EventCallback.Factory.Create(this, () => boostOpened++),
+                ["OnStopBoost"] = EventCallback.Factory.Create(this, () => stopped++)
+            }));
+
+        var html = renderer.GetHtml(view.ComponentId);
+        Assert.Contains("data-testid=\"office-active-boost-badge\"", html);
+        Assert.Contains("data-active-boost-agents=\"1\"", html);
+        Assert.Contains("Task set", html);
+        Assert.Contains("3 of 5 task(s) done · 2 left", html);
+        Assert.Contains("aria-valuenow=\"3\"", html);
+        Assert.Contains("data-office-action=\"boost\"", html);
+        Assert.Contains("Temporary externalist", html);
+        Assert.Contains("data-temporary=\"true\"", html);
+        // Responsive contract: the office card floats inside the viewport and the toolbar scrolls
+        // horizontally instead of pushing the canvas or wrapping into a second row.
+        Assert.Contains("w-[min(360px,calc(100%-2rem))]", html);
+        Assert.Contains("overflow-x-auto", html);
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            view.ComponentId,
+            "data-testid",
+            "office-active-boost-stop",
+            "onclick",
+            new MouseEventArgs()));
+        Assert.Contains("data-testid=\"office-active-boost-stop-prompt\"", renderer.GetHtml(view.ComponentId));
+        Assert.Equal(0, stopped);
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            view.ComponentId,
+            "data-testid",
+            "office-active-boost-confirm-stop",
+            "onclick",
+            new MouseEventArgs()));
+        Assert.Equal(1, stopped);
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            view.ComponentId,
+            "data-office-action",
+            "boost",
+            "onclick",
+            new MouseEventArgs()));
+        Assert.Equal(1, boostOpened);
+    }
+
+    [Fact]
+    public async Task OfficeNonManager_SeesNoTemporaryCapacityOrHireControls()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot() with
+        {
+            TemporaryBoosts =
+            [
+                new TemporaryBoostSummary(
+                    Guid.NewGuid(),
+                    TemporaryBoostMode.Duration,
+                    GrantedAgents: 2,
+                    ExpiresAt: OfficeTestSupport.Now.AddMinutes(20),
+                    RemainingTaskSetTasks: null,
+                    Warning: null)
+            ],
+            CanManage = false
+        };
+
+        var services = new ServiceCollection();
+        OfficeTestSupport.AddLoopServices(services);
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var view = await renderer.RenderAsync<PixelOfficeView>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Snapshot"] = snapshot,
+                ["SnapshotAt"] = OfficeTestSupport.Now,
+                ["LiveState"] = "live",
+                ["CanManage"] = false,
+                ["OnHire"] = EventCallback.Empty,
+                ["OnBoost"] = EventCallback.Factory.Create(this, () => { }),
+                ["OnStopBoost"] = EventCallback.Factory.Create(this, () => { })
+            }));
+
+        var html = renderer.GetHtml(view.ComponentId);
+        Assert.DoesNotContain("office-active-boost-badge", html);
+        Assert.DoesNotContain("data-office-action=\"boost\"", html);
+        Assert.DoesNotContain("data-office-action=\"hire\"", html);
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         var count = 0;

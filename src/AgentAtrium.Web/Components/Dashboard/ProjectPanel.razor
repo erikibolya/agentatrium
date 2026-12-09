@@ -73,8 +73,10 @@
                     {
                         <button type="button"
                                 data-testid="boost-button-sidebar"
+                                aria-label="Temporary boost"
+                                title="Add temporary externalists that expire automatically"
                                 class="rounded-lg border border-amber-300/30 bg-amber-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/60"
-                                @onclick="BoostAsync">Boost</button>
+                                @onclick="BoostAsync">Temporary boost</button>
                     }
                     @if (CanManage && OnHire.HasDelegate)
                     {
@@ -248,6 +250,7 @@
     private RenderFragment AgentRow(AgentCard teamAgent, bool showRole) => @<button type="button"
             data-testid="project-panel-agent"
             data-agent-id="@teamAgent.Id"
+            data-temporary="@(teamAgent.IsTemporary ? "true" : "false")"
             data-selected="@(SelectedAgentId == teamAgent.Id ? "true" : "false")"
             class="@AgentRowClass(teamAgent)"
             @onclick="() => SelectAgentAsync(teamAgent.Id)">
@@ -259,6 +262,12 @@
                 <span class="block truncate text-[11px] text-[#94a3b8]">@UiText.Roles.Display(teamAgent.Role)</span>
             }
         </span>
+        @if (teamAgent.IsTemporary)
+        {
+            <span data-agent-temporary
+                  title="Temporary externalist; expires with the boost"
+                  class="shrink-0 rounded border border-amber-300/35 bg-amber-300/10 px-1 py-0.5 font-mono text-[8px] font-semibold uppercase tracking-[0.08em] text-amber-200">TEMP</span>
+        }
         <span class="h-2 w-2 shrink-0 rounded-full @StateDot(teamAgent.State)"></span>
     </button>;
 

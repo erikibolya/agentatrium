@@ -729,6 +729,7 @@ public sealed class CzechOfficeText : OfficeText
     public override string SelectApprovalDesk => "Vybrat schvalovací stůl";
     public override string OpenBoardReview => "Otevřít revizi na nástěnce";
     public override string HireAgent => "+ Přijmout agenta";
+    public override string TemporaryBoost => "+ Dočasné posílení";
     public override string Fit => "Přizpůsobit";
     public override string AgentLookAria => "Vzhled {0}";
     public override string ZoomOut => "Oddálit";

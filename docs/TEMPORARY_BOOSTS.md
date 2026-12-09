@@ -151,17 +151,27 @@ saves, so parked desks are handed out by an in-memory cursor per project rather 
 stored maximum; two retained boosts can never collide on the unique desk index. Restart recovery is
 the same evaluation over the same rows, not process memory.
 
-The board keeps one aggregate temporary-capacity card. Its single Stop action stops every active
-boost in the project (`StopAsync(projectId, null, ...)`), because the card sums the agents of all
-active boosts; stopping only the first would hide the control while the other kept claiming work.
-With more than one active boost the card says so and the button reads "Stop all".
+The board keeps one aggregate temporary-capacity card above the task tabs and the office floats the
+same card over the canvas; both read the same dashboard snapshot, so neither can invent a boost the
+board does not have. The card shows the aggregate count, the duration countdown, auto mode or the
+task-set progress bar (`done / total`, remaining) and the human-readable cap warning. Its single
+Stop action asks for confirmation and, like the dialog, stops every active boost in the project
+(`StopAsync(projectId, null, ...)`), because the card sums the agents of all active boosts; stopping
+only the first would hide the control while the other kept claiming work. With more than one active
+boost the card says so and the button reads "Stop all". The office overlay is absolutely positioned
+so starting, expiring or stopping a boost never resizes the floor. A reader without `HireAgent`
+sees neither the card nor the Boost action.
 
 The dialog's active block shows the live counts by role and the worker capacity actually in use:
 physical lanes, the reviewer/live reserve, the used work lanes and the free remainder. Auto mode
-therefore reads the same numbers the planner uses instead of a second estimate. The office marks
-every externalist with `data-temporary` and a visible `TEMP` plaque on the canvas; an expired or
-stopped externalist disappears from both because the dashboard and office read only agents whose
-boost is active and whose `TemporaryUntil` has not passed.
+therefore reads the same numbers the planner uses instead of a second estimate. Escape and a
+backdrop click close the dialog, Escape first cancels the destructive stop confirmation, the dialog
+takes focus when it opens, and every control carries an accessible name. The office marks every
+externalist with `data-temporary`, a visible `TEMP` plaque on the canvas and a TEMP chip in the
+shared team panel; an expired or stopped externalist disappears from both because the dashboard and
+office read only agents whose boost is active and whose `TemporaryUntil` has not passed. The
+permanent Hire action keeps its lime control and the temporary Boost action keeps its amber one, so
+a hire that changes the roster cannot be mistaken for capacity that expires.
 
 ## Audit and API
 
@@ -193,13 +203,14 @@ an unauthenticated caller through the API.
 
 ## Verification
 
-Verified on 2026-12-09 after merging the current `dev` (auth model, worker hardware capacity)
-into the boost branch:
+Verified on 2026-12-09 after adding the active badge, stop confirmation and office overlay:
 
 - `dotnet build AgentAtrium.slnx` — exit 0, 0 errors.
-- `dotnet test AgentAtrium.slnx` — 2079 passed, 0 failed, 0 skipped (5 m 28 s). This includes
+- `dotnet test AgentAtrium.slnx` — 2143 passed, 0 failed, 0 skipped (6 m 5 s). This includes
   the duration, task-set, worker-cap, fair-share, reviewer-lane, restart-recovery, stop-now,
-  cleanup, multi-boost accounting and audit tests listed in `docs/TESTING.md`.
+  cleanup, multi-boost accounting and audit tests listed in `docs/TESTING.md`, plus the board
+  badge, task-set progress, stop confirmation, dialog accessibility, office overlay and
+  non-manager denial tests added with this change.
 - Auto mode was verified with the focused suite
   `TemporaryBoostAutoTests` / `TemporaryBoostPlannerTests` / `TemporaryBoostFlowTests` /
   `TemporaryBoostApiTests` / `TemporaryBoostServiceTests` / `SupervisorWorkerTests` /

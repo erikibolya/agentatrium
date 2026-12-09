@@ -1,0 +1,207 @@
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Models
+
+@* The compact, read-only view of every active temporary boost. The board renders it above the
+   task tabs and the office renders it over the canvas; both read the same DashboardSnapshot rows,
+   so neither can invent capacity the board does not have. The stop action is deliberate: the first
+   click asks for confirmation, the second ends every active boost. *@
+<div data-testid="@($"{Prefix}active-boost-badge")"
+     data-active-boost-count="@Boosts.Count"
+     data-active-boost-agents="@TotalAgents"
+     role="region"
+     aria-label="@AriaLabel"
+     class="@RootClass">
+    <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+            <p class="flex flex-wrap items-center gap-2 font-mono text-[9px] uppercase tracking-[0.16em] text-amber-200">
+                <span class="rounded-full border border-amber-300/40 bg-amber-300/10 px-1.5 py-0.5">Temporary</span>
+                <span>@TotalAgents externalist(s) active</span>
+            </p>
+            <p class="mt-1 truncate text-[12px] font-semibold text-white">
+                Temporary boost@(Boosts.Count > 1 ? $"s · {Boosts.Count} running" : string.Empty)
+            </p>
+        </div>
+        @if (CanManage && OnManage.HasDelegate)
+        {
+            <button type="button"
+                    data-testid="@($"{Prefix}active-boost-manage")"
+                    aria-label="Manage the temporary boost"
+                    title="Open the temporary boost dialog"
+                    class="shrink-0 rounded-lg border border-amber-300/40 bg-amber-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-amber-100 transition hover:border-amber-300/70"
+                    @onclick="ManageAsync">Manage</button>
+        }
+    </div>
+
+    <ul class="mt-2 space-y-1.5">
+        @foreach (var boost in Boosts)
+        {
+            <li data-testid="@($"{Prefix}active-boost-row")"
+                data-boost-id="@boost.Id"
+                data-boost-mode="@boost.Mode"
+                data-granted-agents="@boost.GrantedAgents"
+                data-expires-at="@(boost.ExpiresAt?.ToUniversalTime().ToString("O"))"
+                data-remaining-minutes="@RemainingMinutes(boost)"
+                data-task-set-size="@boost.TaskSetSize"
+                data-task-set-remaining="@boost.RemainingTaskSetTasks"
+                class="rounded-lg border border-amber-300/20 bg-amber-300/[0.04] px-2 py-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                    <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-amber-100">@ModeLabel(boost)</span>
+                    <span data-testid="@($"{Prefix}active-boost-countdown")"
+                          class="font-mono text-[10px] text-amber-100/90">@CountdownLabel(boost)</span>
+                </div>
+                <div class="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                    <span data-testid="@($"{Prefix}active-boost-roles")" class="truncate text-[11px] text-slate-300">@RoleLabel(boost)</span>
+                    <span data-testid="@($"{Prefix}active-boost-progress-label")" class="font-mono text-[10px] text-slate-400">@ProgressLabel(boost)</span>
+                </div>
+                @if (boost.Mode == TemporaryBoostMode.TaskSet && boost.TaskSetSize > 0)
+                {
+                    <div data-testid="@($"{Prefix}active-boost-progress")"
+                         role="progressbar"
+                         aria-label="Task-set progress"
+                         aria-valuemin="0"
+                         aria-valuemax="@boost.TaskSetSize"
+                         aria-valuenow="@CompletedTaskSetTasks(boost)"
+                         class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#0b1120]">
+                        <span class="block h-full rounded-full bg-amber-300 transition-[width] duration-300"
+                              style="@($"width: {ProgressPercent(boost).ToString("0.#", CultureInfo.InvariantCulture)}%")"></span>
+                    </div>
+                }
+                @if (!string.IsNullOrWhiteSpace(boost.Warning))
+                {
+                    <p class="mt-1 text-[10px] leading-4 text-amber-200">@boost.Warning</p>
+                }
+            </li>
+        }
+    </ul>
+
+    @if (CanManage)
+    {
+        <div class="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+            @if (_confirmingStop)
+            {
+                <span data-testid="@($"{Prefix}active-boost-stop-prompt")" class="mr-auto text-[10px] leading-4 text-amber-100">
+                    Stop the temporary boost? The permanent roster stays unchanged.
+                </span>
+                <button type="button"
+                        data-testid="@($"{Prefix}active-boost-keep-running")"
+                        class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[9px] uppercase tracking-[0.08em] text-slate-300 hover:border-slate-400"
+                        @onclick="CancelStop">Keep running</button>
+                <button type="button"
+                        data-testid="@($"{Prefix}active-boost-confirm-stop")"
+                        disabled="@Busy"
+                        class="rounded-lg border border-red-300/40 bg-red-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] text-red-200 transition hover:border-red-300/70 disabled:opacity-50"
+                        @onclick="ConfirmStopAsync">Confirm stop</button>
+            }
+            else
+            {
+                <button type="button"
+                        data-testid="@($"{Prefix}active-boost-stop")"
+                        disabled="@Busy"
+                        aria-label="Stop the temporary boost"
+                        class="rounded-lg border border-red-300/35 bg-red-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] text-red-200 transition hover:border-red-300/70 disabled:opacity-50"
+                        @onclick="RequestStop">@(Boosts.Count > 1 ? "Stop all" : "Stop now")</button>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public IReadOnlyList<TemporaryBoostSummary> Boosts { get; set; } = [];
+    [Parameter] public bool CanManage { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool Compact { get; set; }
+    [Parameter] public string Prefix { get; set; } = "board-";
+    [Parameter] public DateTimeOffset? Now { get; set; }
+    [Parameter] public EventCallback OnManage { get; set; }
+    [Parameter] public EventCallback OnStop { get; set; }
+
+    private bool _confirmingStop;
+
+    private DateTimeOffset EffectiveNow => Now ?? DateTimeOffset.UtcNow;
+
+    private int TotalAgents => Boosts.Sum(boost => boost.GrantedAgents);
+
+    private string AriaLabel =>
+        $"Temporary boost: {TotalAgents} externalist(s) active in {Boosts.Count} boost(s)";
+
+    private string RootClass => Compact
+        ? "rounded-xl border border-amber-300/35 bg-[#111827]/95 px-3 py-2 text-left shadow-lg"
+        : "rounded-xl border border-amber-300/30 bg-amber-300/[0.05] px-3 py-2.5 text-left";
+
+    protected override void OnParametersSet()
+    {
+        if (Boosts.Count == 0)
+        {
+            _confirmingStop = false;
+        }
+    }
+
+    private static string ModeLabel(TemporaryBoostSummary boost) => boost.Mode switch
+    {
+        TemporaryBoostMode.TaskSet => "Task set",
+        TemporaryBoostMode.Auto => "Auto",
+        _ => "Duration"
+    };
+
+    private static int CompletedTaskSetTasks(TemporaryBoostSummary boost) =>
+        boost.TaskSetSize > 0
+            ? Math.Clamp(
+                boost.TaskSetSize - (boost.RemainingTaskSetTasks ?? boost.TaskSetSize),
+                0,
+                boost.TaskSetSize)
+            : 0;
+
+    private int ProgressPercent(TemporaryBoostSummary boost) =>
+        boost.TaskSetSize > 0
+            ? (int)Math.Round(CompletedTaskSetTasks(boost) * 100d / boost.TaskSetSize)
+            : 0;
+
+    private int? RemainingMinutes(TemporaryBoostSummary boost) =>
+        boost.ExpiresAt is { } expires
+            ? Math.Max(0, (int)Math.Ceiling((expires - EffectiveNow).TotalMinutes))
+            : null;
+
+    private string CountdownLabel(TemporaryBoostSummary boost)
+    {
+        if (boost.Mode == TemporaryBoostMode.TaskSet)
+        {
+            return "Ends when the task set is terminal";
+        }
+
+        if (boost.ExpiresAt is not { } expires)
+        {
+            return "Ends automatically";
+        }
+
+        var remaining = RemainingMinutes(boost) ?? 0;
+        return expires <= EffectiveNow
+            ? "Expired"
+            : $"Ends in {remaining} min · {expires.ToLocalTime():HH:mm}";
+    }
+
+    private static string RoleLabel(TemporaryBoostSummary boost) => boost.Mode == TemporaryBoostMode.Auto
+        ? "Auto-staffed by waiting work"
+        : boost.GrantedAgents == 0
+            ? "No externalist staffed yet"
+            : $"{boost.GrantedAgents} externalist(s)";
+
+    private static string ProgressLabel(TemporaryBoostSummary boost) =>
+        boost.Mode == TemporaryBoostMode.TaskSet && boost.TaskSetSize > 0
+            ? $"{CompletedTaskSetTasks(boost)} of {boost.TaskSetSize} task(s) done · {boost.RemainingTaskSetTasks ?? 0} left"
+            : boost.Mode == TemporaryBoostMode.Auto
+                ? "Temporary capacity follows the queue"
+                : "Temporary capacity expires automatically";
+
+    private Task ManageAsync() => OnManage.InvokeAsync();
+
+    private void RequestStop() => _confirmingStop = true;
+
+    private void CancelStop() => _confirmingStop = false;
+
+    private async Task ConfirmStopAsync()
+    {
+        _confirmingStop = false;
+        await OnStop.InvokeAsync();
+    }
+}

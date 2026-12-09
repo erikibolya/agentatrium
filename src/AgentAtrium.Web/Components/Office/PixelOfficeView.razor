@@ -27,6 +27,22 @@
                 </span>
             </div>
 
+            @if (CanManage && (Snapshot.TemporaryBoosts?.Count ?? 0) > 0)
+            {
+                @* The office read the same snapshot the board did, so its temporary-capacity card can
+                   never show a boost the board does not have. It floats over the canvas so starting,
+                   expiring or stopping a boost never resizes the floor. *@
+                <div class="pointer-events-auto absolute right-4 top-4 z-10 w-[min(360px,calc(100%-2rem))]">
+                    <ActiveBoostBadge Boosts="Snapshot.TemporaryBoosts!"
+                                      CanManage="CanManage"
+                                      Busy="BoostBusy"
+                                      Compact="true"
+                                      Prefix="office-"
+                                      OnManage="BoostAsync"
+                                      OnStop="StopBoostAsync" />
+                </div>
+            }
+
             @* The canvas is visual only. This roster carries the same one-desk-per-agent floor
                as accessible text, including the full name and role that the canvas may truncate. *@
             <ul data-testid="office-floor-roster"
@@ -137,7 +153,16 @@
         </div>
 
         <div class="flex min-h-[58px] shrink-0 items-center gap-2 overflow-x-auto border-t border-[#334155] bg-[#111827] px-4 py-2">
-            @if (OnHire.HasDelegate)
+            @if (CanManage && OnBoost.HasDelegate)
+            {
+                <button type="button"
+                        data-office-action="boost"
+                        aria-label="Temporary boost"
+                        title="Add temporary externalists that expire automatically"
+                        class="shrink-0 border border-amber-300/35 bg-amber-300/10 px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/60 hover:bg-amber-300/20"
+                        @onclick="BoostAsync">@UiText.Office.TemporaryBoost</button>
+            }
+            @if (CanManage && OnHire.HasDelegate)
             {
                 <button type="button"
                         data-office-action="hire"
@@ -239,6 +264,19 @@
     /// </summary>
     [Parameter] public EventCallback OnBackToBoard { get; set; }
     [Parameter] public EventCallback OnHire { get; set; }
+
+    /// <summary>
+    /// True when the caller may change the roster or start temporary capacity. Home passes the
+    /// board snapshot decision; a host that omits it keeps the legacy render for component tests.
+    /// </summary>
+    [Parameter] public bool CanManage { get; set; } = true;
+
+    /// <summary>Opens the temporary-boost dialog from the office toolbar or its overlay badge.</summary>
+    [Parameter] public EventCallback OnBoost { get; set; }
+
+    /// <summary>Stops the active temporary boosts; the badge asks for confirmation first.</summary>
+    [Parameter] public EventCallback OnStopBoost { get; set; }
+    [Parameter] public bool BoostBusy { get; set; }
 
     /// <summary>
     /// Switches the page to the board's Active surface where Review tasks sort first. The approval
@@ -504,6 +542,11 @@
     }
 
     public Task HireAsync() => OnHire.InvokeAsync();
+
+    public Task BoostAsync() => OnBoost.InvokeAsync();
+
+    public Task StopBoostAsync() => OnStopBoost.InvokeAsync();
+
     private bool NeedsUpdate() =>
         !ReferenceEquals(_drawnSnapshot, Snapshot) ||
         _drawnLiveState != EffectiveLiveState ||

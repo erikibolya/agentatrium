@@ -622,6 +622,7 @@ public class OfficeText
     public virtual string SelectApprovalDesk => "Select approval desk";
     public virtual string OpenBoardReview => "Open board review";
     public virtual string HireAgent => "+ Hire agent";
+    public virtual string TemporaryBoost => "+ Temporary boost";
     public virtual string Fit => "Fit";
     public virtual string AgentLookAria => "{0} look";
     public virtual string ZoomOut => "Zoom out";

@@ -56,8 +56,10 @@ else
                 {
                     <button type="button"
                             data-testid="boost-button-header"
+                            aria-label="Temporary boost"
+                            title="Add temporary externalists that expire and never change the permanent roster"
                             class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
-                            @onclick="OpenBoostAsync">Boost</button>
+                            @onclick="OpenBoostAsync">Temporary boost</button>
                     <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
                 }
             </Actions>
@@ -135,6 +137,18 @@ else
                             </div>
                         </div>
                     </section>
+
+                    @if (CanManage && ActiveBoosts.Count > 0)
+                    {
+                        <div class="mt-4">
+                            <ActiveBoostBadge Boosts="ActiveBoosts"
+                                              CanManage="CanManage"
+                                              Busy="_boostBusy"
+                                              Prefix="board-"
+                                              OnManage="OpenBoostAsync"
+                                              OnStop="StopBoostAsync" />
+                        </div>
+                    }
 
                     <section class="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
                         @foreach (var stat in Stats)
@@ -284,8 +298,12 @@ else
                                      SnapshotAt="_lastGoodAt"
                                      LiveState="@LiveState"
                                      SelectedAgentId="_selectedAgentId"
+                                     CanManage="CanManage"
+                                     BoostBusy="_boostBusy"
                                      OnSelectAgent="SelectAgentFromOffice"
                                      OnHire="OpenHireAsync"
+                                     OnBoost="OpenBoostAsync"
+                                     OnStopBoost="StopBoostAsync"
                                      OnBackToBoard="ShowBoardAsync"
                                      OnOpenBoardReview="OpenBoardReviewAsync" />
                 </main>
@@ -771,6 +789,12 @@ else
 
     /// <summary>Only an administrator may hire, boost or change the loop from the board.</summary>
     private bool CanManage => _snapshot?.CanManage == true;
+
+    /// <summary>
+    /// The active temporary capacity from the same dashboard snapshot as the tasks and roster.
+    /// Only a manager renders it; the boost service still enforces the capability server-side.
+    /// </summary>
+    private IReadOnlyList<TemporaryBoostSummary> ActiveBoosts => _snapshot?.TemporaryBoosts ?? [];
 
     /// <summary>A member may submit a task to a project it can read; the server re-checks it.</summary>
     private bool CanSubmitTask => _snapshot?.CanSubmitTask == true;
@@ -1607,6 +1631,13 @@ else
     /// </summary>
     public async Task OpenBoostAsync()
     {
+        // The service enforces HireAgent; the page must not even open the dialog for a reader who
+        // cannot manage the instance, so temporary capacity never appears as an invitation.
+        if (!CanManage)
+        {
+            return;
+        }
+
         _boostError = null;
         _boostMessage = null;
         _boostSettings = null;
@@ -1713,7 +1744,7 @@ else
 
     public async Task StartBoostAsync(TemporaryBoostInput input)
     {
-        if (_boostBusy || Snapshot.ProjectId is not { } projectId)
+        if (_boostBusy || !CanManage || Snapshot.ProjectId is not { } projectId)
         {
             return;
         }
@@ -1765,7 +1796,7 @@ else
     /// </summary>
     public async Task StopBoostAsync()
     {
-        if (_boostBusy || Snapshot.ProjectId is not { } projectId)
+        if (_boostBusy || !CanManage || Snapshot.ProjectId is not { } projectId)
         {
             return;
         }
