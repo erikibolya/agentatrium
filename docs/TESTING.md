@@ -115,6 +115,12 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Recovery leaves an agent that still has another active run untouched | `TaskQueueTests.RecoverExpired_DoesNotResetAnAgentWithAnotherActiveRun` | ✅ |
 | Demo Running rows without a lease are untouched by recovery | `TaskQueueTests.RecoverExpired_LeavesDemoRunningTasksWithoutALeaseUntouched` | ✅ |
 | Lease recovery is scoped to the project | `TaskQueueTests.RecoverExpired_IsScopedToTheRequestedProject` | ✅ |
+| Recovery interrupts the recorded live session on the run's own worker and leaves the checkout reusable | `TaskQueueTests.RecoverExpired_InterruptsTheRecordedLiveSessionOnItsWorker` | ✅ |
+| An unreachable session is recorded and marks the checkout `worktree.unsafe` for the next attempt | `TaskQueueTests.RecoverExpired_WhenTheInterruptFails_MarksTheWorktreeUnsafeForTheNextAttempt` | ✅ |
+| Recovery never interrupts a run that was already terminal | `TaskQueueTests.RecoverExpired_DoesNotInterruptAnAlreadyTerminalRun` | ✅ |
+| An orphan run with no recorded session is not interrupted and still marks its checkout unsafe | `TaskQueueTests.RecoverExpired_DoesNotInterruptWhenNoSessionWasRecorded_AndMarksTheRecordedWorktreeUnsafe` | ✅ |
+| The worker router sends a recovered-run interrupt to the run's recorded worker | `WorkerOpenCodeRouterTests.InterruptRecoveredRun_SendsTheInterruptToTheRunsWorker` | ✅ |
+| A retry after lease recovery removes the unsafe checkout and recreates it from the kept branch | `RunExecutorTests.Execute_Retry_AfterRecoveryMarkedTheWorktreeUnsafe_RemovesAndRecreatesIt` | ✅ |
 | Startup lease recovery reclaims an expired lease before the first claim and the next tick runs the new attempt | `SupervisorRecoveryTests.ExecuteAsync_OnStartup_RecoversBeforeTheFirstClaimAndTheNextTickClaimsIt` | ✅ |
 | Periodic lease recovery runs at the interval, not before, and does not spin | `SupervisorRecoveryTests.ExecuteAsync_RecoversOnTheIntervalAndNotBefore` | ✅ |
 | A Stopped loop still recovers on the interval and never claims the recovered task | `SupervisorRecoveryTests.ExecuteAsync_WhenTheLoopIsStopped_StillRecoversOnTheIntervalButNeverClaims` | ✅ |

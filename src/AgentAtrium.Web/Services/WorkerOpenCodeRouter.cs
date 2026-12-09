@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Infrastructure.Data;
@@ -17,9 +18,16 @@ namespace AgentAtrium.Web.Services;
 /// run has no worker. The worker executes the same OpenCode HTTP calls against its local server;
 /// the server keeps all run, review and git authority.
 /// </summary>
-public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
+public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi, IRecoveredRunSessionInterrupter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// Lease recovery must not hold the task locks longer than this while it tries to stop an
+    /// orphaned session on a worker that may be offline or whose lane may be full.
+    /// </summary>
+    private static readonly TimeSpan RecoveryInterruptTimeout = TimeSpan.FromSeconds(5);
+
     private readonly IDbContextFactory<AtriumDbContext> _factory;
     private readonly WorkerCommandService _commands;
     private readonly IOpenCodeRunApi _local;
@@ -226,6 +234,55 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
             new { sessionId, timeoutMilliseconds = CommandTimeoutMilliseconds },
             _serverTimeout,
             cancellationToken);
+
+    /// <summary>
+    /// Stops the session of a run whose lease expired. The run's persisted worker is used directly
+    /// instead of the owner lookup: recovery already holds the run row and must name the machine it
+    /// is invalidating. A null worker is the server-local OpenCode. The call is bounded and returns
+    /// a result instead of throwing, so the recovery transaction can record the outcome.
+    /// </summary>
+    public async Task<RecoveredRunInterruptResult> InterruptAsync(
+        RecoveredRunSession session,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(RecoveryInterruptTimeout);
+
+        try
+        {
+            if (session.WorkerId is { } workerId)
+            {
+                await SendRawAsync(
+                    workerId,
+                    WorkerCommandKinds.OpenCodeInterrupt,
+                    new
+                    {
+                        sessionId = session.SessionId,
+                        timeoutMilliseconds = CommandTimeoutMilliseconds
+                    },
+                    _serverTimeout,
+                    timeout.Token);
+            }
+            else
+            {
+                await _local.InterruptAsync(session.SessionId, timeout.Token);
+            }
+
+            return RecoveredRunInterruptResult.Success;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // An offline worker, a full lane, a timeout or an already-gone session is a recoverable
+            // failure: the caller records it and marks the checkout unsafe.
+            return RecoveredRunInterruptResult.Failed($"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
 
     private async Task SendVoidAsync(
         string sessionId,

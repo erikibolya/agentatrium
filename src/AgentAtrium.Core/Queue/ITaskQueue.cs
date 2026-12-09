@@ -223,7 +223,12 @@ public interface ITaskQueue
     /// exactly once per run: a run that already carries the marker is not charged again. A Succeeded
     /// run without a commit is an orchestrator delegation crash (run success and goal/children/cost
     /// are separate transactions): the goal is requeued on the infrastructure budget so the plan is
-    /// replayed, never sent to code review.
+    /// replayed, never sent to code review. Before a non-terminal orphan run is failed, recovery
+    /// interrupts its recorded <c>OpenCodeSessionId</c> on the run's <c>WorkerId</c> through
+    /// <see cref="IRecoveredRunSessionInterrupter"/> while the task row is still locked, so no new
+    /// attempt can start first. When the session cannot be interrupted, the run gets a
+    /// <c>worktree.unsafe</c> event: the next attempt must remove/recreate the checkout instead of
+    /// adopting one an orphan may still be editing. A terminal run is never interrupted.
     /// </summary>
     /// <returns>The number of expired leases recovered.</returns>
     Task<int> RecoverExpiredAsync(

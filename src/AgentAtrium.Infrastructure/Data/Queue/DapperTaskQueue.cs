@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Worktrees;
 using Dapper;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,7 +22,8 @@ namespace AgentAtrium.Infrastructure.Data.Queue;
 public sealed class DapperTaskQueue(
     IDbContextFactory<AtriumDbContext> factory,
     TimeProvider? time = null,
-    int maxInfrastructureFailures = 5) : ITaskQueue
+    int maxInfrastructureFailures = 5,
+    IRecoveredRunSessionInterrupter? recoveryInterrupter = null) : ITaskQueue
 {
     /// <summary>
     /// Infrastructure failures (including an expired lease) allowed before recovery blocks a task.
@@ -34,6 +36,13 @@ public sealed class DapperTaskQueue(
     /// retry deterministic; the run itself carries the failure evidence.
     /// </summary>
     public static readonly TimeSpan RecoveryBackoff = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Upper bound for interrupting an orphaned session during recovery. The interrupt runs inside
+    /// the recovery transaction, before the task is requeued, so a new attempt can never overlap the
+    /// old session; the bound keeps an unreachable worker from holding the row locks indefinitely.
+    /// </summary>
+    private static readonly TimeSpan RecoveryInterruptTimeout = TimeSpan.FromSeconds(5);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly int _maxInfrastructureFailures = Math.Max(1, maxInfrastructureFailures);
@@ -617,7 +626,18 @@ public sealed class DapperTaskQueue(
             END
         WHERE r."TaskId" = @taskId
           AND r."Status" IN ('Starting', 'Running', 'WaitingForApproval')
-        RETURNING r."Id", r."AgentInstanceId";
+        RETURNING r."Id", r."AgentInstanceId", r."OpenCodeSessionId", r."WorkerId",
+                  r."WorktreePath", r."BranchName";
+        """;
+
+    /// <summary>
+    /// Marks the orphan run's checkout as unsafe to reuse. Recovery writes it only when it cannot
+    /// prove the run's OpenCode session stopped; the executor reads it before the next attempt and
+    /// removes/recreates the checkout instead of adopting it.
+    /// </summary>
+    private static readonly string RecordWorktreeUnsafeSql = $"""
+        INSERT INTO "RunEvents" ("Id", "RunId", "Type", "PayloadJson", "CreatedAt")
+        VALUES (@id, @runId, '{WorktreeEventTypes.Unsafe}', CAST(@payload AS jsonb), @createdAt);
         """;
 
     private const string ResetRecoveredAgentSql = """
@@ -1157,7 +1177,8 @@ public sealed class DapperTaskQueue(
                     {
                         for (var index = 0; index < failedRuns.Count; index++)
                         {
-                            var runId = failedRuns[index].Id;
+                            var orphan = failedRuns[index];
+                            var runId = orphan.Id;
 
                             await connection.ExecuteAsync(
                                 new CommandDefinition(
@@ -1166,10 +1187,25 @@ public sealed class DapperTaskQueue(
                                     transaction,
                                     cancellationToken: cancellationToken));
 
+                            // Stop the orphaned session before the task is requeued. The task row is
+                            // still locked/Running and no new attempt can be claimed, so this can
+                            // never interrupt a newer attempt's session. The interrupt is bounded;
+                            // an unreachable worker becomes durable evidence instead of blocking
+                            // recovery forever.
+                            var interrupt = await TryInterruptRecoveredRunAsync(
+                                orphan,
+                                cancellationToken);
+
+                            var worktreeUnsafe = recoveryInterrupter is not null &&
+                                                 !interrupt.Succeeded &&
+                                                 !string.IsNullOrWhiteSpace(orphan.WorktreePath);
+
                             // The recovery transaction writes the run evidence too: the failed row
                             // is the durable fact and the timeline explains who ended it. The
                             // timestamp is nudged by one microsecond per run so several orphan
                             // runs recovered together keep a stable order.
+                            var eventAt = now.AddTicks(10 * (index + 1));
+
                             await connection.ExecuteAsync(
                                 new CommandDefinition(
                                     RecordRunFailedEventSql,
@@ -1184,13 +1220,49 @@ public sealed class DapperTaskQueue(
                                                 taskId = task.Id,
                                                 attempt = task.Attempts,
                                                 recovered = true,
-                                                source = "lease-recovery"
+                                                source = "lease-recovery",
+                                                sessionId = orphan.OpenCodeSessionId,
+                                                workerId = orphan.WorkerId,
+                                                interruptAttempted = interrupt.Attempted,
+                                                interruptSucceeded = interrupt.Succeeded,
+                                                interruptError = interrupt.Error,
+                                                worktreeUnsafe
                                             },
                                             EventJsonOptions),
-                                        createdAt = now.AddTicks(10 * (index + 1))
+                                        createdAt = eventAt
                                     },
                                     transaction,
                                     cancellationToken: cancellationToken));
+
+                            if (worktreeUnsafe)
+                            {
+                                await connection.ExecuteAsync(
+                                    new CommandDefinition(
+                                        RecordWorktreeUnsafeSql,
+                                        new
+                                        {
+                                            id = Guid.CreateVersion7(),
+                                            runId,
+                                            payload = JsonSerializer.Serialize(
+                                                new
+                                                {
+                                                    runId,
+                                                    taskId = task.Id,
+                                                    attempt = task.Attempts,
+                                                    sessionId = orphan.OpenCodeSessionId,
+                                                    workerId = orphan.WorkerId,
+                                                    worktreePath = orphan.WorktreePath,
+                                                    branch = orphan.BranchName,
+                                                    reason = "The orphaned OpenCode session could not be interrupted; the next attempt must recreate this checkout instead of reusing it.",
+                                                    error = interrupt.Error,
+                                                    recovered = true
+                                                },
+                                                EventJsonOptions),
+                                            createdAt = eventAt.AddTicks(1)
+                                        },
+                                        transaction,
+                                        cancellationToken: cancellationToken));
+                            }
                         }
                     }
 
@@ -1290,6 +1362,55 @@ public sealed class DapperTaskQueue(
                     new { key = workerId.ToString("D") },
                     transaction,
                     cancellationToken: cancellationToken));
+        }
+    }
+
+    /// <summary>
+    /// Interrupts one orphaned session while recovery still owns the task row. The result is
+    /// evidence, never a recovery failure: an unreachable worker or a missing session id makes the
+    /// checkout unsafe instead of rolling back the lease recovery.
+    /// </summary>
+    private async Task<RecoveryInterrupt> TryInterruptRecoveredRunAsync(
+        OrphanRunRow run,
+        CancellationToken cancellationToken)
+    {
+        if (recoveryInterrupter is null)
+        {
+            // A host without the worker/OpenCode bridge (for example a database-only test host)
+            // has no session to interrupt and no way to prove one is gone. Keep the pre-existing
+            // recovery shape rather than writing a marker no one can act on.
+            return new RecoveryInterrupt(false, false, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(run.OpenCodeSessionId))
+        {
+            return new RecoveryInterrupt(
+                false,
+                false,
+                "No OpenCode session id was recorded for the orphaned run.");
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(RecoveryInterruptTimeout);
+
+        try
+        {
+            var result = await recoveryInterrupter.InterruptAsync(
+                new RecoveredRunSession(run.Id, run.OpenCodeSessionId, run.WorkerId),
+                timeout.Token);
+
+            return result.Succeeded
+                ? new RecoveryInterrupt(true, true, null)
+                : new RecoveryInterrupt(true, false, result.Error);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Shutdown cancels the whole recovery transaction; it rolls back and retries later.
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new RecoveryInterrupt(true, false, $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -1452,7 +1573,17 @@ public sealed class DapperTaskQueue(
     {
         public Guid Id { get; set; }
         public Guid AgentInstanceId { get; set; }
+        public string? OpenCodeSessionId { get; set; }
+        public Guid? WorkerId { get; set; }
+        public string? WorktreePath { get; set; }
+        public string? BranchName { get; set; }
     }
+
+    /// <summary>The bounded interrupt result recorded on the recovered run.</summary>
+    private readonly record struct RecoveryInterrupt(
+        bool Attempted,
+        bool Succeeded,
+        string? Error);
 
     private sealed class LatestRunRow
     {

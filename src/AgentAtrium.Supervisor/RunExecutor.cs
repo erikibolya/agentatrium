@@ -168,6 +168,11 @@ public sealed class RunExecutor(
         var previous = await LoadPreviousRunAsync(claim, cancellationToken);
         var previousReview = await LoadPreviousReviewFeedbackAsync(claim, cancellationToken);
 
+        // Lease recovery marks the checkout unsafe when it cannot prove the orphaned OpenCode
+        // session stopped. Any next attempt must remove/recreate it instead of adopting a checkout
+        // an orphan may still be editing, including the orchestrator's plan session.
+        var unsafeWorktree = await LoadUnsafeWorktreeAsync(claim, cancellationToken);
+
         // The Orchestrator does not edit code. It reads the goal and returns a JSON plan; the
         // lifecycle creates the child tasks and completes the goal without a worktree or verify.
         if (IsOrchestrator(role))
@@ -180,10 +185,17 @@ public sealed class RunExecutor(
                 model,
                 run,
                 execution,
+                unsafeWorktree,
                 cancellationToken);
         }
 
-        var worktree = await EnsureWorktreeAsync(run, project, claim.Task, execution, cancellationToken);
+        var worktree = await EnsureWorktreeAsync(
+            run,
+            project,
+            claim.Task,
+            execution,
+            unsafeWorktree,
+            cancellationToken);
         if (worktree.Outcome is not null)
         {
             return worktree.Outcome;
@@ -617,7 +629,7 @@ public sealed class RunExecutor(
         // after review/merge. Record that decision explicitly on every successful run.
         await EmitSafeAsync(
             execution.RunId,
-            "worktree.retained",
+            WorktreeEventTypes.Retained,
             new
             {
                 path = handle.Path,
@@ -650,6 +662,7 @@ public sealed class RunExecutor(
         OpenCodeModelRef? model,
         Run run,
         ExecutionState execution,
+        UnsafeWorktree? unsafeWorktree,
         CancellationToken cancellationToken)
     {
         var settings = options.Value;
@@ -677,7 +690,13 @@ public sealed class RunExecutor(
             claim.TaskId,
             cancellationToken);
 
-        var worktree = await EnsureWorktreeAsync(run, project, claim.Task, execution, cancellationToken);
+        var worktree = await EnsureWorktreeAsync(
+            run,
+            project,
+            claim.Task,
+            execution,
+            unsafeWorktree,
+            cancellationToken);
         if (worktree.Outcome is not null)
         {
             return worktree.Outcome;
@@ -1747,6 +1766,50 @@ public sealed class RunExecutor(
             .SingleAsync(row => row.Id == runId, cancellationToken);
     }
 
+    /// <summary>
+    /// The latest durable worktree state for this task when it says the previous checkout is unsafe
+    /// to reuse. Lease recovery writes <see cref="WorktreeEventTypes.Unsafe"/> when it could not
+    /// interrupt the orphaned OpenCode session; a later created/reused/recreated/retained event
+    /// clears it. Only earlier attempts are considered, so the current run can never match itself.
+    /// </summary>
+    private async Task<UnsafeWorktree?> LoadUnsafeWorktreeAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var latest = await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.Run.TaskId == claim.TaskId &&
+                          row.Run.Attempt < claim.Attempt &&
+                          WorktreeEventTypes.All.Contains(row.Type))
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .Select(row => new { row.Type, row.PayloadJson })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (latest is null ||
+            !string.Equals(latest.Type, WorktreeEventTypes.Unsafe, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        UnsafeWorktreePayload? payload = null;
+        try
+        {
+            payload = JsonSerializer.Deserialize<UnsafeWorktreePayload>(latest.PayloadJson, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            // A corrupt marker still means "unsafe"; fall back to the resolved checkout.
+        }
+
+        return new UnsafeWorktree(
+            payload?.WorktreePath,
+            payload?.Branch,
+            payload?.WorkerId);
+    }
+
     private async Task<Run?> LoadPreviousRunAsync(TaskClaim claim, CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -1858,6 +1921,7 @@ public sealed class RunExecutor(
         Project project,
         TaskItem task,
         ExecutionState execution,
+        UnsafeWorktree? unsafeWorktree,
         CancellationToken cancellationToken)
     {
         WorktreeHandle handle;
@@ -1891,6 +1955,52 @@ public sealed class RunExecutor(
             },
             CancellationToken.None);
 
+        if (unsafeWorktree is not null)
+        {
+            // The branch is kept: only the checkout that an orphaned session may still hold is
+            // discarded. The marker names the exact checkout, which may be registered under an
+            // older worktree root. Removing it first means Ensure recreates the deterministic path
+            // from the kept branch instead of adopting the unsafe tree.
+            var targets = new List<WorktreeHandle>();
+            if (!string.IsNullOrWhiteSpace(unsafeWorktree.Path))
+            {
+                targets.Add(new WorktreeHandle(
+                    unsafeWorktree.Path,
+                    unsafeWorktree.Branch ?? handle.Branch,
+                    handle.BaseRef,
+                    unsafeWorktree.WorkerId ?? handle.WorkerId));
+            }
+
+            if (!targets.Any(target =>
+                    WorktreePathComparer.AreEquivalent(target.Path, handle.Path)))
+            {
+                targets.Add(handle);
+            }
+
+            foreach (var target in targets)
+            {
+                try
+                {
+                    await worktrees.RemoveAsync(target, force: true, cancellationToken);
+                }
+                catch (WorktreeException ex) when (
+                    ex.Reason is WorktreeFailureReason.InvalidRepository or WorktreeFailureReason.WorktreeNotFound)
+                {
+                    // This checkout is already gone; Ensure recreates it from the kept branch.
+                }
+                catch (WorktreeException ex)
+                {
+                    return new WorktreeResult(
+                        null,
+                        await FailAsync(
+                            execution,
+                            ClassifyWorktreeFailure(ex),
+                            "The previous attempt's checkout is unsafe because its OpenCode session could not be interrupted, and the checkout could not be removed: " +
+                            DescribeWorktreeFailure(ex)));
+                }
+            }
+        }
+
         WorktreeEnsureResult ensured;
         try
         {
@@ -1912,6 +2022,18 @@ public sealed class RunExecutor(
 
         handle = ensured.Handle;
 
+        if (unsafeWorktree is not null && ensured.Kind == WorktreeEnsureKind.Adopted)
+        {
+            // The unsafe checkouts were removed, but another registration on the same branch
+            // survived. Never adopt it after recovery declared the worktree unsafe.
+            return new WorktreeResult(
+                null,
+                await FailAsync(
+                    execution,
+                    RunFailureReason.WorktreeFailed,
+                    $"The recovered checkout '{handle.Path}' is still registered after the unsafe reset; refusing to reuse it."));
+        }
+
         await UpdateRunAsync(
             run.Id,
             row =>
@@ -1923,9 +2045,9 @@ public sealed class RunExecutor(
 
         var eventType = ensured.Kind switch
         {
-            WorktreeEnsureKind.Created => "worktree.created",
-            WorktreeEnsureKind.Adopted => "worktree.reused",
-            WorktreeEnsureKind.Recreated => "worktree.recreated",
+            WorktreeEnsureKind.Created => WorktreeEventTypes.Created,
+            WorktreeEnsureKind.Adopted => WorktreeEventTypes.Reused,
+            WorktreeEnsureKind.Recreated => WorktreeEventTypes.Recreated,
             _ => throw new ArgumentOutOfRangeException(nameof(ensured))
         };
 
@@ -3281,6 +3403,14 @@ public sealed class RunExecutor(
     }
 
     private sealed record WorktreeResult(WorktreeHandle? Handle, RunOutcome? Outcome);
+
+    /// <summary>
+    /// The checkout named by a previous attempt's <c>worktree.unsafe</c> marker. A null path means
+    /// the marker predates the payload fields; the executor then removes its resolved checkout.
+    /// </summary>
+    private sealed record UnsafeWorktree(string? Path, string? Branch, Guid? WorkerId);
+
+    private sealed record UnsafeWorktreePayload(string? WorktreePath, string? Branch, Guid? WorkerId);
 
     private sealed record TerminalUpdate(bool Changed, Run Run);
 
