@@ -2,6 +2,7 @@ using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Runs;
@@ -11,6 +12,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Knowledge;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Infrastructure.Security;
@@ -77,6 +79,10 @@ public static class DependencyInjection
         services.TryAddSingleton<IWorkerEvidenceFiles, NullWorkerEvidenceFiles>();
         services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();
         services.AddScoped<IAutonomyReportService, AutonomyReportService>();
+
+        // Knowledge curation is scoped: every operation reads the project scope from the caller
+        // and never caches another project's rows.
+        services.AddScoped<IKnowledgeCurationService, KnowledgeCurationService>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>
