@@ -148,9 +148,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
             migrationBuilder.CreateIndex(
                 name: "ux_knowledge_entries_active_title",
                 table: "KnowledgeEntries",
-                columns: new[] { "ProjectId", "Scope", "NormalizedTitle" },
+                columns: new[] { "ProjectId", "NormalizedTitle" },
                 unique: true,
-                filter: "\"Status\" = 'Active'");
+                filter: "\"Scope\" = 'Project' AND \"Status\" = 'Active'");
 
             migrationBuilder.CreateIndex(
                 name: "ux_knowledge_entries_project_role_active",

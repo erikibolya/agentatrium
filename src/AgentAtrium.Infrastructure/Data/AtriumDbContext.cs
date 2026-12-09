@@ -648,8 +648,6 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .HasDatabaseName("ix_knowledge_entries_project_scope_status");
             entity.HasIndex(x => new { x.ProjectId, x.Status, x.UpdatedAt })
                 .HasDatabaseName("ix_knowledge_entries_project_status_updated");
-            entity.HasIndex(x => new { x.ProjectId, x.RoleId })
-                .HasDatabaseName("ix_knowledge_entries_project_role");
 
             // One active entry per role. Historical (superseded/archived) rows are exempt so the
             // replacement can become active without deleting the old row.
@@ -658,11 +656,13 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .HasFilter("\"Scope\" = 'Role' AND \"Status\" = 'Active'")
                 .HasDatabaseName("ux_knowledge_entries_project_role_active");
 
-            // Exact duplicate active titles are refused by the database as the last fence; near
-            // duplicates are turned into revision proposals by the service.
-            entity.HasIndex(x => new { x.ProjectId, x.Scope, x.NormalizedTitle })
+            // Exact duplicate active project-scope titles are refused by the database as the last
+            // fence; near duplicates are turned into revision proposals by the service. Role
+            // entries are deduped by project and role instead, so the same title may be active for
+            // two different roles in one project.
+            entity.HasIndex(x => new { x.ProjectId, x.NormalizedTitle })
                 .IsUnique()
-                .HasFilter("\"Status\" = 'Active'")
+                .HasFilter("\"Scope\" = 'Project' AND \"Status\" = 'Active'")
                 .HasDatabaseName("ux_knowledge_entries_active_title");
 
             entity.HasOne(x => x.Project)

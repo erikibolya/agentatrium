@@ -92,6 +92,7 @@ public sealed class KnowledgeSchemaTests(PostgresFixture fixture) : DatabaseTest
         var entries = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "KnowledgeEntries");
         Assert.Contains("ix_knowledge_entries_project_scope_status", entries.Keys);
         Assert.Contains("ix_knowledge_entries_project_status_updated", entries.Keys);
+        Assert.DoesNotContain("ix_knowledge_entries_project_role", entries.Keys);
         Assert.Contains("IX_KnowledgeEntries_RoleId", entries.Keys);
         Assert.Contains("ux_knowledge_entries_project_role_active", entries.Keys);
         Assert.Contains("ux_knowledge_entries_active_title", entries.Keys);
@@ -102,6 +103,18 @@ public sealed class KnowledgeSchemaTests(PostgresFixture fixture) : DatabaseTest
         Assert.Contains(
             "Active",
             entries["ux_knowledge_entries_project_role_active"],
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "NormalizedTitle",
+            entries["ux_knowledge_entries_active_title"],
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "'Project'",
+            entries["ux_knowledge_entries_active_title"],
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "'Active'",
+            entries["ux_knowledge_entries_active_title"],
             StringComparison.Ordinal);
         Assert.Contains("ix_knowledge_entries_search_vector", entries.Keys);
         Assert.Contains("USING gin", entries["ix_knowledge_entries_search_vector"], StringComparison.OrdinalIgnoreCase);

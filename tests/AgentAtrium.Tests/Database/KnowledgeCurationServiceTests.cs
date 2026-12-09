@@ -500,6 +500,287 @@ public sealed class KnowledgeCurationServiceTests(PostgresFixture fixture) : Dat
         Assert.DoesNotContain("javascript:", stored.Body, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task SameTitleRoleEntries_ForDifferentRoles_BothBecomeActive()
+    {
+        var admin = await NewAccountAsync(AccountRole.Admin, "role-title-admin");
+        var project = await NewProjectAsync();
+        var firstRole = await NewRoleAsync();
+        var secondRole = await NewRoleAsync();
+        var service = NewService();
+
+        var first = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Role,
+            RoleId = firstRole.Id,
+            Title = "Shared role handbook",
+            Body = "Read the shared handbook before starting work.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        var second = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Role,
+            RoleId = secondRole.Id,
+            Title = "Shared role handbook",
+            Body = "Read the shared handbook before starting work.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+
+        // Dedupe is per project and role, so the second role's entry is not a revision.
+        Assert.False(first.IsRevisionProposal);
+        Assert.False(second.IsRevisionProposal);
+
+        await service.ApproveAsync(project.Id, first.Entry.Id, ActorFor(admin));
+        var approvedSecond = await service.ApproveAsync(project.Id, second.Entry.Id, ActorFor(admin));
+        Assert.Equal(KnowledgeStatus.Active, approvedSecond.Status);
+
+        var activeRoleEntries = await service.ListActiveAsync(
+            project.Id,
+            KnowledgeScope.Role);
+        Assert.Equal(2, activeRoleEntries.Count);
+        Assert.Contains(activeRoleEntries, entry => entry.Id == first.Entry.Id && entry.RoleId == firstRole.Id);
+        Assert.Contains(activeRoleEntries, entry => entry.Id == second.Entry.Id && entry.RoleId == secondRole.Id);
+        Assert.Equal("shared role handbook", activeRoleEntries[0].NormalizedTitle);
+        Assert.Equal("shared role handbook", activeRoleEntries[1].NormalizedTitle);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            2,
+            await db.KnowledgeEntries.CountAsync(entry =>
+                entry.Status == KnowledgeStatus.Active &&
+                entry.Scope == KnowledgeScope.Role &&
+                entry.NormalizedTitle == "shared role handbook"));
+    }
+
+    [Fact]
+    public async Task Search_ReturnsOnlyMatchingActiveEntries_AndAppliesScopeAndRoleFilters()
+    {
+        var admin = await NewAccountAsync(AccountRole.Admin, "search-admin");
+        var project = await NewProjectAsync();
+        var firstRole = await NewRoleAsync();
+        var secondRole = await NewRoleAsync();
+        var service = NewService();
+
+        var projectEntry = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Deployment runbook",
+            Body = "Blue-green deployment steps for the production service.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        await service.ApproveAsync(project.Id, projectEntry.Entry.Id, ActorFor(admin));
+
+        var roleEntry = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Role,
+            RoleId = firstRole.Id,
+            Title = "Reviewer checklist",
+            Body = "Check acceptance criteria and the diff before approving.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        await service.ApproveAsync(project.Id, roleEntry.Entry.Id, ActorFor(admin));
+
+        var archivedEntry = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Obsolete retention notice",
+            Body = "An archived deployment note that must not be searchable.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        await service.ApproveAsync(project.Id, archivedEntry.Entry.Id, ActorFor(admin));
+        await service.ArchiveAsync(project.Id, archivedEntry.Entry.Id, ActorFor(admin));
+
+        var supersededEntry = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Former release memo",
+            Body = "A legacy deployment guide that has been replaced.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        await service.ApproveAsync(project.Id, supersededEntry.Entry.Id, ActorFor(admin));
+        var replacement = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Current runbook supplement",
+            Body = "The current deployment guide supplement is the replacement.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        await service.ApproveAsync(project.Id, replacement.Entry.Id, ActorFor(admin));
+        await service.SupersedeAsync(
+            project.Id,
+            supersededEntry.Entry.Id,
+            replacement.Entry.Id,
+            ActorFor(admin));
+
+        var proposedEntry = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Pending policy draft",
+            Body = "A planned deployment policy that is not active yet.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        Assert.Equal(KnowledgeStatus.Proposed, proposedEntry.Entry.Status);
+
+        var deploymentResults = await service.SearchAsync(new KnowledgeSearchRequest
+        {
+            ProjectId = project.Id,
+            Query = "deployment"
+        });
+        var expectedIds = new[] { projectEntry.Entry.Id, replacement.Entry.Id }
+            .OrderBy(id => id)
+            .ToArray();
+        Assert.Equal(
+            expectedIds,
+            deploymentResults.Select(entry => entry.Id).OrderBy(id => id).ToArray());
+        Assert.DoesNotContain(deploymentResults, entry => entry.Id == archivedEntry.Entry.Id);
+        Assert.DoesNotContain(deploymentResults, entry => entry.Id == supersededEntry.Entry.Id);
+        Assert.DoesNotContain(deploymentResults, entry => entry.Id == proposedEntry.Entry.Id);
+
+        var firstRoleResults = await service.SearchAsync(new KnowledgeSearchRequest
+        {
+            ProjectId = project.Id,
+            Query = "checklist",
+            Scope = KnowledgeScope.Role,
+            RoleId = firstRole.Id
+        });
+        Assert.Single(firstRoleResults);
+        Assert.Equal(roleEntry.Entry.Id, firstRoleResults[0].Id);
+
+        var secondRoleResults = await service.SearchAsync(new KnowledgeSearchRequest
+        {
+            ProjectId = project.Id,
+            Query = "checklist",
+            Scope = KnowledgeScope.Role,
+            RoleId = secondRole.Id
+        });
+        Assert.Empty(secondRoleResults);
+
+        var projectScopeResults = await service.SearchAsync(new KnowledgeSearchRequest
+        {
+            ProjectId = project.Id,
+            Query = "checklist",
+            Scope = KnowledgeScope.Project
+        });
+        Assert.Empty(projectScopeResults);
+
+        var archivedResults = await service.SearchAsync(new KnowledgeSearchRequest
+        {
+            ProjectId = project.Id,
+            Query = "archived"
+        });
+        Assert.Empty(archivedResults);
+
+        var supersededResults = await service.SearchAsync(new KnowledgeSearchRequest
+        {
+            ProjectId = project.Id,
+            Query = "legacy"
+        });
+        Assert.Empty(supersededResults);
+    }
+
+    [Fact]
+    public async Task Supersede_RequiresAnActiveReplacement()
+    {
+        var admin = await NewAccountAsync(AccountRole.Admin, "supersede-admin");
+        var project = await NewProjectAsync();
+        var service = NewService();
+
+        var current = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Current release process",
+            Body = "Publish from the current release branch.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        await service.ApproveAsync(project.Id, current.Entry.Id, ActorFor(admin));
+
+        var proposedReplacement = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Planned release process",
+            Body = "This plan is not approved yet.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+
+        await Assert.ThrowsAsync<KnowledgeConflictException>(() => service.SupersedeAsync(
+            project.Id,
+            current.Entry.Id,
+            proposedReplacement.Entry.Id,
+            ActorFor(admin)));
+
+        var history = await service.GetHistoryAsync(project.Id, current.Entry.Id);
+        Assert.Equal(KnowledgeStatus.Active, history.Entry.Status);
+        Assert.Null(history.Entry.SupersededById);
+        Assert.DoesNotContain(history.Versions, version => version.Kind == KnowledgeVersionKind.Superseded);
+        Assert.Single(await service.ListActiveAsync(project.Id));
+    }
+
+    [Fact]
+    public async Task IdenticalProposal_IsIdempotent_ButChangedContentCreatesRevisionProposal()
+    {
+        var project = await NewProjectAsync();
+        var service = NewService();
+
+        var first = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Cache invalidation rule",
+            Body = "Evict cached entries after five minutes.",
+            Tags = ["cache"],
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+
+        var repeated = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Cache invalidation rule",
+            Body = "Evict cached entries after five minutes.",
+            Tags = ["cache"],
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+
+        Assert.True(repeated.IsRevisionProposal);
+        Assert.Equal(first.Entry.Id, repeated.Entry.Id);
+        Assert.Equal(first.Entry.Id, repeated.RevisionOfEntryId);
+
+        var changed = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Cache invalidation rule",
+            Body = "Evict cached entries after ten minutes.",
+            Tags = ["cache", "ttl"],
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+
+        Assert.True(changed.IsRevisionProposal);
+        Assert.NotEqual(first.Entry.Id, changed.Entry.Id);
+        Assert.Equal(first.Entry.Id, changed.RevisionOfEntryId);
+        Assert.Equal(KnowledgeStatus.Proposed, changed.Entry.Status);
+        Assert.Contains("ten minutes", changed.Entry.Body);
+        Assert.Equal(["cache", "ttl"], changed.Entry.Tags);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(2, await db.KnowledgeEntries.CountAsync());
+        var storedRevision = await db.KnowledgeEntries
+            .AsNoTracking()
+            .SingleAsync(entry => entry.Id == changed.Entry.Id);
+        Assert.Equal(first.Entry.Id, storedRevision.RevisionOfEntryId);
+        Assert.NotEqual(first.Entry.ContentHash, storedRevision.ContentHash);
+    }
+
     private static KnowledgeActor ActorFor(Account account) =>
         new(account.DisplayName, account.Id);
 

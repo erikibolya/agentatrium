@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentAtrium.Infrastructure.Data.Migrations
 {
     [DbContext(typeof(AtriumDbContext))]
-    [Migration("20261209010939_AddKnowledge")]
+    [Migration("20261209015951_AddKnowledge")]
     partial class AddKnowledge
     {
         /// <inheritdoc />
@@ -617,15 +617,15 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("SupersededById");
 
+                    b.HasIndex("ProjectId", "NormalizedTitle")
+                        .IsUnique()
+                        .HasDatabaseName("ux_knowledge_entries_active_title")
+                        .HasFilter("\"Scope\" = 'Project' AND \"Status\" = 'Active'");
+
                     b.HasIndex("ProjectId", "RoleId")
                         .IsUnique()
                         .HasDatabaseName("ux_knowledge_entries_project_role_active")
                         .HasFilter("\"Scope\" = 'Role' AND \"Status\" = 'Active'");
-
-                    b.HasIndex("ProjectId", "Scope", "NormalizedTitle")
-                        .IsUnique()
-                        .HasDatabaseName("ux_knowledge_entries_active_title")
-                        .HasFilter("\"Status\" = 'Active'");
 
                     b.HasIndex("ProjectId", "Scope", "Status")
                         .HasDatabaseName("ix_knowledge_entries_project_scope_status");

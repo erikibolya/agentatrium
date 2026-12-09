@@ -28,6 +28,7 @@ public sealed class KnowledgeCurationService(
         var body = KnowledgeContent.SanitizeMarkdown(request.Body);
         var tags = KnowledgeContent.NormalizeTags(request.Tags);
         EnsureBodyAndSafety(title, body, tags);
+        var contentHash = KnowledgeContent.ComputeHash(normalizedTitle, body, tags);
 
         var actor = request.Actor ?? throw new KnowledgeValidationException("An actor is required.");
         var now = timeProvider.GetUtcNow();
@@ -48,9 +49,12 @@ public sealed class KnowledgeCurationService(
 
         if (duplicate is not null &&
             duplicate.Status == KnowledgeStatus.Proposed &&
-            string.Equals(duplicate.NormalizedTitle, normalizedTitle, StringComparison.Ordinal))
+            string.Equals(duplicate.NormalizedTitle, normalizedTitle, StringComparison.Ordinal) &&
+            string.Equals(duplicate.ContentHash, contentHash, StringComparison.Ordinal))
         {
             // A retried or repeated identical proposal is idempotent; no second proposed row.
+            // When the title matches but the content changed, a new revision proposal is created
+            // below so the new body and tags are not silently discarded.
             return new KnowledgeProposeResult(
                 await LoadHistoryTreeAsync(db, duplicate.Id, cancellationToken),
                 IsRevisionProposal: true,
@@ -77,7 +81,7 @@ public sealed class KnowledgeCurationService(
             UpdatedAt = now,
             ReviewAfter = request.ReviewAfter,
             RevisionOfEntryId = duplicate?.Id,
-            ContentHash = KnowledgeContent.ComputeHash(normalizedTitle, body, tags),
+            ContentHash = contentHash,
             Version = 1
         };
 
@@ -327,6 +331,12 @@ public sealed class KnowledgeCurationService(
         }
 
         var replacement = await LoadEntryAsync(db, projectId, replacementEntryId, cancellationToken);
+        if (replacement.Status != KnowledgeStatus.Active)
+        {
+            throw new KnowledgeConflictException(
+                $"A knowledge entry can only be superseded by an active entry; the replacement is {replacement.Status}.");
+        }
+
         if (entry.Status == KnowledgeStatus.Superseded && entry.SupersededById == replacement.Id)
         {
             return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
