@@ -499,7 +499,143 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         Assert.Equal(1, status.ActiveRunCount);
         Assert.Equal(0, status.ReviewerSessionCount);
         Assert.False(status.ClaimsBlocked);
+        Assert.True(status.IsIdle);
+        Assert.False(status.IsBlocked);
         Assert.NotEmpty(status.RemainingWork);
+    }
+
+    [Fact]
+    public async Task AClosedGateWithoutADrainRowReportsBlockedInsteadOfIdle()
+    {
+        // A9: the gate can be closed before the drain row exists, or be left behind by an earlier
+        // process. No claim can succeed in that window, so reporting Idle while claimsBlocked=true
+        // is a lie; the status must expose a distinct blocked state.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var runId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+        var coordinator = CreateCoordinator(gate, "maintenance-test-instance", out var returnedGate);
+        Assert.Same(gate, returnedGate);
+
+        var status = await coordinator.GetStatusAsync();
+
+        Assert.Equal(nameof(MaintenanceStatusState.Blocked), status.State);
+        Assert.True(status.ClaimsBlocked);
+        Assert.True(status.IsBlocked);
+        Assert.False(status.IsIdle);
+        Assert.Null(status.DrainId);
+        // The counts stay the honest app-wide read, not zeroed by the projection.
+        Assert.Equal(1, status.ActiveRunCount);
+        Assert.Equal(runId, Assert.Single(status.ActiveRuns).RunId);
+        Assert.NotEmpty(status.RemainingWork);
+        Assert.Contains("no deployment drain row", status.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Reading the status is a projection: it must not silently reopen the gate or change claims.
+        Assert.True(gate.ClaimsBlocked);
+
+        // The documented recovery path works for a stranded gate: resume reopens claims, and with
+        // no drain row the honest report is the normal open Idle state.
+        var resumed = await coordinator.ResumeAsync("operator");
+
+        Assert.Equal(nameof(MaintenanceStatusState.Idle), resumed.State);
+        Assert.True(resumed.IsIdle);
+        Assert.False(resumed.IsBlocked);
+        Assert.False(resumed.ClaimsBlocked);
+        Assert.False(gate.ClaimsBlocked);
+
+        var after = await coordinator.GetStatusAsync();
+        Assert.Equal(nameof(MaintenanceStatusState.Idle), after.State);
+        Assert.False(after.ClaimsBlocked);
+    }
+
+    [Fact]
+    public async Task EveryDrainLifecycleStateKeepsClaimsBlockedConsistent()
+    {
+        // Draining/Ready/TimedOut keep claims closed and must never read as Idle; Resumed/Aborted
+        // reopen the gate and must not read as Blocked. Idle is reserved for the open no-drain state.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var runId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var draining = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), draining.State);
+        Assert.True(draining.ClaimsBlocked);
+        Assert.False(draining.IsIdle);
+        Assert.False(draining.IsBlocked);
+
+        var aborted = await coordinator.AbortAsync("ci-deploy");
+        Assert.Equal(nameof(MaintenanceDrainState.Aborted), aborted.State);
+        Assert.False(aborted.ClaimsBlocked);
+        Assert.False(aborted.IsIdle);
+        Assert.False(aborted.IsBlocked);
+        Assert.False(gate.ClaimsBlocked);
+
+        // With the run finished, a second, independent drain reaches Ready and keeps claims closed.
+        await SetRunStatusAsync(runId, RunStatus.Succeeded);
+        var second = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), second.State);
+        Assert.NotEqual(aborted.DrainId, second.DrainId);
+        Assert.True(second.ClaimsBlocked);
+
+        var ready = await coordinator.WaitForDrainAsync(second.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.True(ready.ClaimsBlocked);
+        Assert.False(ready.IsIdle);
+        Assert.False(ready.IsBlocked);
+
+        var resumed = await coordinator.ResumeAsync("ci-deploy");
+        Assert.Equal(nameof(MaintenanceDrainState.Resumed), resumed.State);
+        Assert.False(resumed.ClaimsBlocked);
+        Assert.False(resumed.IsIdle);
+        Assert.False(resumed.IsBlocked);
+        Assert.False(gate.ClaimsBlocked);
+    }
+
+    [Fact]
+    public async Task AFinishedDrainWithAClosedGateReportsBlockedAndKeepsTheDrainMetadata()
+    {
+        // A drain resumed or aborted by another process marks the durable row finished, but this
+        // process's gate can stay closed. The row must not turn a blocked app into an apparently
+        // open one; the report is Blocked while the drain metadata stays available.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        var ready = await coordinator.WaitForDrainAsync(started.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+
+        var resumed = await coordinator.ResumeAsync("ci-deploy");
+        Assert.Equal(nameof(MaintenanceDrainState.Resumed), resumed.State);
+        Assert.False(gate.ClaimsBlocked);
+
+        // Simulate a stranded gate: the row says the deploy ended, the gate still blocks claims.
+        gate.BlockClaims();
+
+        var status = await coordinator.GetStatusAsync();
+
+        Assert.Equal(nameof(MaintenanceStatusState.Blocked), status.State);
+        Assert.True(status.ClaimsBlocked);
+        Assert.True(status.IsBlocked);
+        Assert.False(status.IsIdle);
+        Assert.False(status.IsResumed);
+        Assert.Equal(resumed.DrainId, status.DrainId);
+        Assert.Equal("ci-deploy", status.Actor);
+        Assert.Contains("claim gate is still closed", status.Message, StringComparison.OrdinalIgnoreCase);
+
+        // The release path still reopens the stranded gate; the finished row keeps its state.
+        var released = await coordinator.ResumeAsync("operator");
+        Assert.Equal(nameof(MaintenanceDrainState.Resumed), released.State);
+        Assert.False(released.ClaimsBlocked);
+        Assert.False(released.IsBlocked);
+        Assert.False(gate.ClaimsBlocked);
     }
 
     [Fact]

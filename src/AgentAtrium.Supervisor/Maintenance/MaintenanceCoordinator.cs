@@ -71,6 +71,19 @@ public sealed class MaintenanceCoordinator(
     private const int MaxPersistedMessageLength = 2000;
 
     /// <summary>
+    /// A closed gate with no durable drain row is not an idle app. The status keeps the honest
+    /// blocked projection and names the recovery path instead of pretending work can be claimed.
+    /// </summary>
+    private const string StrandedGateMessage =
+        "The claim gate is closed but no deployment drain row exists; no new work can be claimed. " +
+        "The gate was closed before a drain was recorded or was left behind by an earlier deploy. " +
+        "Run resume/abort or restart the app to reopen claims.";
+
+    private const string FinishedDrainGateMessage =
+        "The recorded deploy drain has finished, but the in-process claim gate is still closed; " +
+        "no new work can be claimed until a resume/abort or a restart reopens it.";
+
+    /// <summary>
     /// Normalizes the deploy actor to the same limit the durable loop row accepts. The CI deployer
     /// and a human rolling a drain back may send any label; truncating here keeps
     /// <see cref="ProjectLoopStore.ValidateActor"/> from throwing after a drain row already exists.
@@ -85,7 +98,8 @@ public sealed class MaintenanceCoordinator(
 
     /// <summary>
     /// Reports the newest drain together with the live active-run and reviewer-session counts.
-    /// With no drain row the state is <c>Idle</c>; the counts are still app-wide and honest.
+    /// With no drain row and an open claim gate the state is <c>Idle</c>; a closed gate without an
+    /// active row is <c>Blocked</c>, never Idle. The counts are still app-wide and honest.
     /// </summary>
     /// <remarks>
     /// A status read also finishes a <see cref="MaintenanceDrainState.Draining"/> row that no waiter
@@ -689,19 +703,32 @@ public sealed class MaintenanceCoordinator(
         CancellationToken cancellationToken)
     {
         var counts = await LoadActiveWorkAsync(cancellationToken);
+        var claimsBlocked = gate.ClaimsBlocked;
 
         if (row is null)
         {
-            return MaintenanceStatusView.Idle(
-                gate.ClaimsBlocked,
-                counts.ActiveRuns.Count,
-                counts.ReviewerSessions.Count,
-                counts.DecisionClaims.Count,
-                counts.WorkerCommands.Count,
-                counts.ActiveRuns,
-                counts.ReviewerSessions,
-                counts.DecisionClaims,
-                counts.WorkerCommands);
+            // Idle means work can be claimed. A closed gate with no row is a stranded gate, so the
+            // state must say Blocked; only the separate boolean used to tell the truth.
+            return claimsBlocked
+                ? MaintenanceStatusView.Blocked(
+                    StrandedGateMessage,
+                    counts.ActiveRuns.Count,
+                    counts.ReviewerSessions.Count,
+                    counts.DecisionClaims.Count,
+                    counts.WorkerCommands.Count,
+                    counts.ActiveRuns,
+                    counts.ReviewerSessions,
+                    counts.DecisionClaims,
+                    counts.WorkerCommands)
+                : MaintenanceStatusView.Idle(
+                    counts.ActiveRuns.Count,
+                    counts.ReviewerSessions.Count,
+                    counts.DecisionClaims.Count,
+                    counts.WorkerCommands.Count,
+                    counts.ActiveRuns,
+                    counts.ReviewerSessions,
+                    counts.DecisionClaims,
+                    counts.WorkerCommands);
         }
 
         // The row records the projects this drain paused when it started. That snapshot stops being
@@ -709,8 +736,23 @@ public sealed class MaintenanceCoordinator(
         // keeps the durable snapshot separately as history.
         var livePausedProjectIds = await loops.FindDeployPausedAsync(cancellationToken);
 
+        // Resumed/Aborted says the deploy ended and claims are open. If this process's gate is
+        // still closed (another process finished the row, or a failed reopen left it behind), the
+        // recorded outcome and the live gate contradict each other; report the gate, keep the
+        // drain metadata, and let a resume/abort/restart reopen claims.
+        var state = row.State.ToString();
+        var message = row.Message;
+        if (claimsBlocked
+            && row.State is (MaintenanceDrainState.Resumed or MaintenanceDrainState.Aborted))
+        {
+            state = nameof(MaintenanceStatusState.Blocked);
+            message = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{FinishedDrainGateMessage} Recorded outcome: {row.Message}");
+        }
+
         return new MaintenanceStatusView(
-            row.State.ToString(),
+            state,
             row.Id,
             row.Actor,
             row.InstanceId,
@@ -720,8 +762,8 @@ public sealed class MaintenanceCoordinator(
             row.CompletedAt,
             row.ResumedAt,
             row.ResumedBy,
-            row.Message,
-            gate.ClaimsBlocked,
+            message,
+            claimsBlocked,
             counts.ActiveRuns.Count,
             counts.ReviewerSessions.Count,
             counts.DecisionClaims.Count,

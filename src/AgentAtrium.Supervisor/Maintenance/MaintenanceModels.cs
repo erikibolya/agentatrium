@@ -74,6 +74,12 @@ public sealed record MaintenanceWorkerCommand(
 /// project after a resume/abort resumed it. <see cref="InitialPausedProjectIds"/> keeps what the
 /// drain row recorded when it paused the loops, for the deploy history.
 /// </summary>
+/// <remarks>
+/// <see cref="State"/> and <see cref="ClaimsBlocked"/> are derived from the same read: a closed
+/// claim gate without an active drain row is reported as
+/// <see cref="MaintenanceStatusState.Blocked"/>, never as Idle or as a finished drain state. Only
+/// an open gate reports Idle.
+/// </remarks>
 public sealed record MaintenanceStatusView(
     string State,
     Guid? DrainId,
@@ -101,7 +107,14 @@ public sealed record MaintenanceStatusView(
     IReadOnlyList<string> RemainingWork,
     IReadOnlyList<Guid> InitialPausedProjectIds)
 {
-    public bool IsIdle => State == "Idle";
+    /// <summary>No active drain and the claim gate is open; work can be claimed.</summary>
+    public bool IsIdle => State == nameof(MaintenanceStatusState.Idle);
+
+    /// <summary>
+    /// The claim gate is closed without an active drain row: no work can be claimed. This is a
+    /// stranded gate, not an idle app.
+    /// </summary>
+    public bool IsBlocked => State == nameof(MaintenanceStatusState.Blocked);
 
     public bool IsReady => State == nameof(MaintenanceDrainState.Ready);
 
@@ -119,7 +132,64 @@ public sealed record MaintenanceStatusView(
         DecisionClaimCount == 0 &&
         WorkerCommandCount == 0;
 
+    /// <summary>
+    /// The no-drain report while the claim gate is open. Idle is only ever built with
+    /// <see cref="ClaimsBlocked"/> false; a closed gate with no active drain row is
+    /// <see cref="Blocked"/>.
+    /// </summary>
     public static MaintenanceStatusView Idle(
+        int activeRunCount,
+        int reviewerSessionCount,
+        int decisionClaimCount,
+        int workerCommandCount,
+        IReadOnlyList<MaintenanceActiveRun> activeRuns,
+        IReadOnlyList<MaintenanceReviewSession> reviewerSessions,
+        IReadOnlyList<MaintenanceDecisionClaim> decisionClaims,
+        IReadOnlyList<MaintenanceWorkerCommand> workerCommands) =>
+        WithoutDrain(
+            nameof(MaintenanceStatusState.Idle),
+            message: null,
+            claimsBlocked: false,
+            activeRunCount,
+            reviewerSessionCount,
+            decisionClaimCount,
+            workerCommandCount,
+            activeRuns,
+            reviewerSessions,
+            decisionClaims,
+            workerCommands);
+
+    /// <summary>
+    /// The no-drain report while the in-process claim gate is closed but no active drain row
+    /// exists. The gate was closed before a drain was recorded or was left closed after the
+    /// drain ended elsewhere; either way no work can be claimed, so Idle would be a lie.
+    /// </summary>
+    public static MaintenanceStatusView Blocked(
+        string message,
+        int activeRunCount,
+        int reviewerSessionCount,
+        int decisionClaimCount,
+        int workerCommandCount,
+        IReadOnlyList<MaintenanceActiveRun> activeRuns,
+        IReadOnlyList<MaintenanceReviewSession> reviewerSessions,
+        IReadOnlyList<MaintenanceDecisionClaim> decisionClaims,
+        IReadOnlyList<MaintenanceWorkerCommand> workerCommands) =>
+        WithoutDrain(
+            nameof(MaintenanceStatusState.Blocked),
+            message,
+            claimsBlocked: true,
+            activeRunCount,
+            reviewerSessionCount,
+            decisionClaimCount,
+            workerCommandCount,
+            activeRuns,
+            reviewerSessions,
+            decisionClaims,
+            workerCommands);
+
+    private static MaintenanceStatusView WithoutDrain(
+        string state,
+        string? message,
         bool claimsBlocked,
         int activeRunCount,
         int reviewerSessionCount,
@@ -130,7 +200,7 @@ public sealed record MaintenanceStatusView(
         IReadOnlyList<MaintenanceDecisionClaim> decisionClaims,
         IReadOnlyList<MaintenanceWorkerCommand> workerCommands) =>
         new(
-            nameof(MaintenanceStatusState.Idle),
+            state,
             null,
             null,
             null,
@@ -140,7 +210,7 @@ public sealed record MaintenanceStatusView(
             null,
             null,
             null,
-            null,
+            message,
             claimsBlocked,
             activeRunCount,
             reviewerSessionCount,
@@ -215,5 +285,13 @@ public sealed record MaintenanceStatusView(
 /// <summary>The API-facing state names. The durable row uses <see cref="MaintenanceDrainState"/>.</summary>
 public static class MaintenanceStatusState
 {
+    /// <summary>No active drain and the claim gate is open.</summary>
     public const string Idle = "Idle";
+
+    /// <summary>
+    /// The in-process claim gate is closed but no active drain row exists. This is a stranded
+    /// gate: no work can be claimed, so the report must not say Idle or a finished drain state.
+    /// A resume/abort or the next app process reopens the gate.
+    /// </summary>
+    public const string Blocked = "Blocked";
 }
