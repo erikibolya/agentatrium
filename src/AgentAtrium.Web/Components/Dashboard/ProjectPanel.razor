@@ -85,19 +85,38 @@
                     }
                 </div>
             </div>
+            @if (Snapshot.TemporaryBoosts is { Count: > 0 } boosts)
+            {
+                <div data-testid="project-panel-boost"
+                     class="mt-3 rounded-xl border border-amber-300/30 bg-amber-300/[0.06] px-3 py-2 text-[11px] leading-4 text-amber-100">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="font-mono text-[9px] uppercase tracking-[0.14em] text-amber-200">Temporary capacity</span>
+                        <span data-testid="project-panel-boost-slots" class="font-mono text-[10px] font-semibold text-amber-100">
+                            +@boosts.Sum(boost => boost.GrantedAgents) slot(s)
+                        </span>
+                    </div>
+                    @foreach (var boost in boosts)
+                    {
+                        <p data-testid="project-panel-boost-row" class="mt-0.5 truncate text-[10px] text-amber-100/80">
+                            @boost.Mode · @boost.GrantedAgents externalist(s)@BoostExpiryLabel(boost)
+                        </p>
+                    }
+                </div>
+            }
             <div class="mt-3 space-y-1.5">
                 @foreach (var teamAgent in Snapshot.Agents)
                 {
                     <button type="button"
                             data-testid="project-panel-agent"
                             data-agent-id="@teamAgent.Id"
+                            data-temporary="@(teamAgent.IsTemporary ? "true" : "false")"
                             data-selected="@(SelectedAgentId == teamAgent.Id ? "true" : "false")"
                             class="@AgentRowClass(teamAgent)"
                             @onclick="() => SelectAgentAsync(teamAgent.Id)">
                         <AgentLook Avatar="@teamAgent.Avatar" Size="22" />
                         <span class="min-w-0 flex-1 text-left">
                             <span class="block truncate text-[13px] font-medium text-white">@teamAgent.Name</span>
-                            <span class="block truncate text-[11px] text-[#94a3b8]">@UiText.Roles.Display(teamAgent.Role)</span>
+                            <span class="block truncate text-[11px] text-[#94a3b8]">@UiText.Roles.Display(teamAgent.Role)@(teamAgent.IsTemporary ? " · temporary" : string.Empty)</span>
                         </span>
                         <span class="h-2 w-2 shrink-0 rounded-full @StateDot(teamAgent.State)"></span>
                     </button>
@@ -284,6 +303,13 @@
 
     private static string FormatTime(DateTimeOffset value) =>
         value.ToLocalTime().ToString("HH:mm:ss");
+
+    private static string BoostExpiryLabel(TemporaryBoostSummary boost) =>
+        boost.Mode == TemporaryBoostMode.TaskSet
+            ? $" · {boost.RemainingTaskSetTasks ?? 0} task(s) left"
+            : boost.ExpiresAt is { } expires
+                ? $" · until {expires.ToLocalTime():HH:mm}"
+                : string.Empty;
 
     public Task SelectAgentAsync(Guid id) => OnSelectAgent.InvokeAsync(id);
 }

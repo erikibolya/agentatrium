@@ -15,6 +15,10 @@ public sealed record WorkerPathMapping(
     string LocalPrefix);
 
 /// <summary>One heartbeat from a worker. The token identifies the worker; the body is state only.</summary>
+/// <param name="OpenCodeLaneCapacity">
+/// The worker's physical OpenCode capacity as run + review + live sessions. Zero from an older
+/// worker means "not reported"; the server then keeps the last value or uses a conservative default.
+/// </param>
 /// <param name="Hardware">
 /// The worker's latest hardware probe. A null value means an older worker that does not probe yet;
 /// the server keeps any profile it already knows instead of inventing one.
@@ -25,7 +29,8 @@ public sealed record WorkerHeartbeatRequest(
     string? AppVersion,
     IReadOnlyList<WorkerRepositoryInfo> Repositories,
     IReadOnlyList<WorkerPathMapping>? PathMappings = null,
-    WorkerHardwareProfile? Hardware = null);
+    WorkerHardwareProfile? Hardware = null,
+    int OpenCodeLaneCapacity = 0);
 
 /// <summary>The authoritative worker identity returned after a heartbeat.</summary>
 /// <param name="AgentCapacity">
