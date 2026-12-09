@@ -246,7 +246,15 @@ public sealed record SupervisorRead(
     int? LastRecoveredCount,
     string? LastRecoveryError);
 
-/// <summary>The durable per-project loop row together with the supervisor's active-task evidence.</summary>
+/// <summary>
+/// The durable per-project loop row together with the supervisor's active-task evidence.
+/// <see cref="ProjectCapacity"/> is this project's own roster capacity, the same number the loop
+/// API returns as <c>projectCapacity</c> and the panel renders on the project's card.
+/// <see cref="PoolCapacity"/> is the process-wide supervisor pool, which may span several
+/// projects. <see cref="MaxConcurrentRuns"/> is the legacy name for the pool: its value is unchanged
+/// for existing MCP clients, but a caller asking how many runs one project can start must read
+/// <see cref="ProjectCapacity"/>.
+/// </summary>
 public sealed record LoopRead(
     Guid ProjectId,
     string ProjectName,
@@ -263,6 +271,8 @@ public sealed record LoopRead(
     int ActiveRunCount,
     LoopActiveTaskRead? ActiveTask,
     int MaxConcurrentRuns,
+    int ProjectCapacity,
+    int PoolCapacity,
     SupervisorRead Worker);
 
 public sealed record LoopActiveTaskRead(

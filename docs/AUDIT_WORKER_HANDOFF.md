@@ -113,7 +113,7 @@ deploy, or leave the platform unable to recover.
 | A4 | Med-Low | confirmed | Platform maintenance has no `MaintenanceGate`; it can restart loops to Running during a drain, and `PausedProjectIds` is never reconciled after resume/abort. | `PlatformMaintenanceCoordinator.cs:48-152`, `:24-32`; `MaintenanceDrainStore.cs:69-86`; `MaintenanceCoordinator.cs:544` |
 | A5 | Med-Low | confirmed | Loop/review actions persist the constant `"human"`, not the account; multi-admin audit trails cannot say who acted. | `LoopApi.cs:53-132`; `ReviewApi.cs:186-191`; `Entities.cs:101-103`, `424-434`; `LoopPanel.razor:573,616` |
 | A6 | Low-Med | confirmed | A machine principal gets `IsAdmin=true` on a project read while `IsAdminAsync` explicitly says machines are never admins. No current exploit; latent write-bypass trap. | `ProjectAccessService.cs:177-180`, `278-283`; `DashboardService.cs:438-444` |
-| A7 | Low | confirmed | MCP `atrium_get_loop.maxConcurrentRuns` reports the process-wide pool, not the project roster capacity; it contradicts the loop API. | `LoopQueryService.cs:57-58`, `82`; `LoopControlService.cs:94-104` |
+| A7 | Low | fixed | MCP `atrium_get_loop.maxConcurrentRuns` reports the process-wide pool, not the project roster capacity; it contradicts the loop API. The read now adds `projectCapacity` from the same `ProjectRoleCapacity` read as the API, adds `poolCapacity`, and keeps `maxConcurrentRuns` as the legacy pool value. | `LoopQueryService.cs:57-58`, `82`; `LoopControlService.cs:94-104` |
 | A8 | Low | suspicion | POST `/api` endpoints have no antiforgery metadata; SameSite=Lax blocks common cross-site cases but a same-site origin/XSS can still POST. | `Program.cs:56-63`, `356`; `LoopApi.cs`, `TaskApi.cs`, `ReviewApi.cs` |
 | A9 | Low | confirmed | `/status` can report `Idle` while `claimsBlocked=true`. | `MaintenanceCoordinator.cs:515-523`; `MaintenanceModels.cs:78-104` |
 | A10 | Low | confirmed | The review-mode toggle computes the next mode from stale local state; a concurrent admin change can write the wrong intent. | `LoopPanel.razor:567-571` |
@@ -348,6 +348,10 @@ medium items not detailed:
   a typed `TooLarge` outcome, completed capture rows are compacted to a short summary, terminal
   non-live receipts age out after seven days, and project deletion removes terminal evidence
   receipts for the project's runs.
+- **A7 MCP loop capacity**: `atrium_get_loop` now reports the rendered project's roster
+  capacity as `projectCapacity`, derived from the same `ProjectRoleCapacity` read as the loop
+  panel and `/api/loop`. `poolCapacity` names the process-wide supervisor pool, and the legacy
+  `maxConcurrentRuns` field keeps its old pool value for existing clients.
 - **Image pin/revert**: not fixed; the running app is on the new digest, but the
   stack `.env` is unpinned. This is the top operational risk.
 - **Gate idle wrapper/double cron**: not fixed; reported in G1/G2.
@@ -378,7 +382,7 @@ The audits identified high-value regression tests that do not exist today:
   (R4); orchestrator crash window (R5); verify side effects (R6); autonomy
   terminal session (R8); ClaimedAgentId after fallback (R9); shutdown cancel
   (R10); corrupt review payload/order (R11).
-- Machine read decision (A6); MCP capacity (A7); CSRF metadata (A8); Idle while
+- Machine read decision (A6); CSRF metadata (A8); Idle while
   blocked (A9); stale review toggle (A10); boost actor (A11).
 
 ## 7. Recommended fix order
