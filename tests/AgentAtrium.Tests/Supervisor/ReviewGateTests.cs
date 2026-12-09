@@ -901,7 +901,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
 
         // A real worker with one roster agent: one run lane and the reserved reviewer lane.
         var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
-        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
         var created = await registry.CreateAsync("review-starvation-" + Guid.NewGuid().ToString("N")[..8]);
         Assert.True(created.Succeeded);
         Assert.NotNull(await registry.HeartbeatAsync(

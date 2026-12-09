@@ -40,24 +40,27 @@ public sealed record ProjectWorkerHealthView(
 
 /// <summary>
 /// Platform maintenance's read-only view of one project loop: whether the loop is running, waiting
-/// or needs a human, the typed attention reason, and the health of every worker assigned to it.
+/// or needs a human, the typed reason, and the health of every worker assigned to it.
 /// </summary>
 public sealed record ProjectPlatformHealthView(
     string State,
-    string? AttentionReason,
+    string? Reason,
     string? Detail,
     IReadOnlyList<ProjectWorkerHealthView> Workers)
 {
     /// <summary>
     /// Only <see cref="LoopMaintenanceDisposition.NeedsAttention"/> is an attention state. A
-    /// deliberate pause and an idle queue-empty wait carry a typed reason too, but they are normal
-    /// states and must not raise the amber attention banner.
+    /// deliberate pause, a human stop and an idle queue-empty wait carry a typed reason too, but
+    /// they are normal states and must not raise the amber attention banner.
     /// </summary>
     public bool NeedsAttention =>
         State == nameof(LoopMaintenanceDisposition.NeedsAttention);
 
     /// <summary>The typed reason only when this really is an attention state.</summary>
-    public string? EffectiveAttentionReason => NeedsAttention ? AttentionReason : null;
+    public string? AttentionReason => NeedsAttention ? Reason : null;
+
+    /// <summary>The value the board and API surface; never a reason for a normal state.</summary>
+    public string? EffectiveAttentionReason => AttentionReason;
 
     public bool HasWorkers => Workers.Count > 0;
 

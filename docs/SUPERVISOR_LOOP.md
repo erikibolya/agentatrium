@@ -197,7 +197,8 @@ The policy is the pure `LoopMaintenancePolicy` in the supervisor assembly.
 | `Paused`, `PausedByHuman`, `PausedForDeploy` | never resumed; a human/deploy owns the pause |
 | `Stopped` with `QueueEmpty` (or no reason) and claimable Ready/Review work | restart with the supervisor actor |
 | `Stopped` with `OpenCodeUnavailable`, `UnexpectedError`, `MaxAttempts` or another infrastructure-shaped reason, and the project's last terminal runs (up to `MaxConsecutiveFailures`) are all `Failed`/`TimedOut` with `LeaseExpired`/`Infrastructure` | restart with the supervisor actor |
-| `Stopped` with `RepeatedFailure`, `NoProgress`, `BudgetExhausted`, `Deadline` or `StoppedByHuman` | stays stopped; reported as Needs Attention with the typed reason |
+| `Stopped` with `RepeatedFailure`, `NoProgress`, `BudgetExhausted` or `Deadline` | stays stopped; reported as Needs Attention with the typed reason |
+| `Stopped` with `StoppedByHuman` | stays stopped; reported as the neutral `Stopped by human` state with the typed reason, no attention banner and no audit row |
 | `Stopped` with a blocked `ReviewMergeFailed` task and no other claimable work | stays stopped; reported as `ReviewMergeFailed` |
 | `Stopped` with any other reason, or an infrastructure-shaped reason whose last terminal runs include a success or a non-infrastructure failure | stays stopped; reported with the typed reason |
 
@@ -221,10 +222,12 @@ key and the durable loop/command status make a repeated or overlapping tick a no
 coordinator exposes the read-only `GetProjectHealthAsync`: the loop disposition, the typed reason
 and each assigned worker's build commit, heartbeat age and
 `Online`/`Stale`/`Offline`/`NeverSeen`/`Revoked` state. Only
-`LoopMaintenanceDisposition.NeedsAttention` is an attention state: a human/deploy pause and an idle
-`QueueEmpty` wait keep their typed reason internally but are not surfaced as attention and carry no
-API attention reason. The health read uses `ProjectLoopStore.GetAsync` and treats a missing loop row
-as `Stopped`, so a board render never inserts loop state. The loop API
+`LoopMaintenanceDisposition.NeedsAttention` is an attention state: a human/deploy pause, a
+deliberate human stop and an idle `QueueEmpty` wait keep their typed reason internally but are not
+surfaced as attention and carry no API attention reason. Both the health read and the board status
+read (`LoopControlService.GetStatusAsync`) use `ProjectLoopStore.GetAsync` and treat a missing loop
+row as `Stopped`, so rendering the board never inserts loop state; only the supervisor or a human
+action creates it. The loop API
 (`GET /api/loop/{projectId}`) and the loop panel render that view, so an offline or stale worker is
 visible instead of being restarted by a hidden script. No local watchdog is a prerequisite for
 these three duties.

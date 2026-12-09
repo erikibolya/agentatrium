@@ -37,7 +37,8 @@ public interface IWorkerCommandBridge
 /// </summary>
 public sealed class WorkerCommandService(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider time) : IWorkerCommandBridge
+    TimeProvider time,
+    PlatformMaintenanceAuditStore audits) : IWorkerCommandBridge
 {
     private static readonly TimeSpan CommandLease = WorkerCommandTimeouts.CommandLease;
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(200);
@@ -52,9 +53,9 @@ public sealed class WorkerCommandService(
 
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _lastLivePrune = new();
 
-    // The audit sink catches a concurrent duplicate idempotency key, so a second app instance
-    // recording the same stale command is a no-op instead of aborting the maintenance tick.
-    private readonly PlatformMaintenanceAuditStore _audits = new(factory);
+    // The audit sink is the singleton registered in DependencyInjection. It catches a concurrent
+    // duplicate idempotency key, so a second app instance recording the same stale command is a
+    // no-op instead of aborting the maintenance tick.
 
     public async Task<string> EnqueueAndWaitAsync(
         Guid workerId,
@@ -260,7 +261,7 @@ public sealed class WorkerCommandService(
             // of a unique violation that would abort the whole tick. If the process dies between
             // the audit and the command save, the next tick re-reads the still-pending command,
             // the audit key is already present and the command state is applied.
-            await _audits.RecordAsync(
+            await audits.RecordAsync(
                 new PlatformMaintenanceAction
                 {
                     Kind = PlatformMaintenanceActionKinds.StaleWorkerCommandFailed,

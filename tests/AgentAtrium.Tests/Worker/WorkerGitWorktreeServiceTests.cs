@@ -2,6 +2,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.Processes;
@@ -32,7 +33,7 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
             new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
         var workerId = created.Worker!.Id;
 
-        var commands = new WorkerCommandService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
         var remote = new WorkerGitWorktreeService(
             new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
             commands);
@@ -119,7 +120,7 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
             new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
         var workerId = created.Worker!.Id;
 
-        var commands = new WorkerCommandService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
         var remote = new WorkerGitWorktreeService(
             new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
             commands);
@@ -207,7 +208,7 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
             new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
         var workerId = created.Worker!.Id;
 
-        var commands = new WorkerCommandService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
         using var stop = new CancellationTokenSource();
         var worker = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
         var loop = Task.Run(() => PumpAsync(commands, workerId, worker, stop.Token));

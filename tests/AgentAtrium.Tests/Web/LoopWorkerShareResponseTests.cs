@@ -72,7 +72,8 @@ public sealed class LoopWorkerShareResponseTests
     [InlineData(nameof(LoopMaintenanceDisposition.AwaitingWork), nameof(LoopStopReason.QueueEmpty))]
     [InlineData(nameof(LoopMaintenanceDisposition.Paused), nameof(LoopStopReason.PausedByHuman))]
     [InlineData(nameof(LoopMaintenanceDisposition.Paused), nameof(LoopStopReason.PausedForDeploy))]
-    public void From_DoesNotProjectAnAttentionReasonForIdleOrPausedLoops(
+    [InlineData(nameof(LoopMaintenanceDisposition.StoppedByHuman), nameof(LoopStopReason.StoppedByHuman))]
+    public void From_DoesNotProjectAnAttentionReasonForIdlePausedOrHumanStoppedLoops(
         string state,
         string internalReason)
     {

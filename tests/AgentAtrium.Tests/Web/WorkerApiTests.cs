@@ -163,6 +163,7 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             builder.Services.AddSingleton<IDbContextFactory<AtriumDbContext>>(database.CreateFactory());
             builder.Services.AddSingleton(TimeProvider.System);
             builder.Services.AddScoped<WorkerRegistryService>();
+            builder.Services.AddSingleton<PlatformMaintenanceAuditStore>();
             builder.Services.AddSingleton<WorkerCommandService>();
 
             var app = builder.Build();

@@ -102,6 +102,84 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task Page_RendersAStaleWorkerWithTheAmberBadgeAndHeartbeatAge()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var created = await registry.CreateAsync("stale-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "STALE-PC",
+                "Windows 11",
+                "0.1.0",
+                [],
+                BuildCommit: "abc1234",
+                HeartbeatSeconds: 30)));
+
+        // 100 s is inside the 180 s online window but past the 90 s warning window.
+        clock.UtcNow = clock.UtcNow.AddSeconds(100);
+
+        var html = await RenderWorkersAsync(factory, registry, clock);
+
+        Assert.Contains("data-health=\"Stale\"", html);
+        Assert.Contains("data-stale=\"true\"", html);
+        Assert.Contains("Stale · online", html);
+        Assert.Contains("border-amber-300/30", html);
+        Assert.Contains("data-heartbeat-age=\"100\"", html);
+    }
+
+    [Fact]
+    public async Task Page_RendersAnOfflineWorkerWithTheRedBadge()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var created = await registry.CreateAsync("offline-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "OFFLINE-PC",
+                "Windows 11",
+                "0.1.0",
+                [],
+                BuildCommit: "abc1234",
+                HeartbeatSeconds: 30)));
+
+        // Past the 180 s online window: the worker is offline, not merely stale.
+        clock.UtcNow = clock.UtcNow.AddSeconds(200);
+
+        var html = await RenderWorkersAsync(factory, registry, clock);
+
+        Assert.Contains("data-health=\"Offline\"", html);
+        Assert.Contains("data-stale=\"false\"", html);
+        Assert.Contains(">Offline<", html);
+        Assert.Contains("border-red-300/25", html);
+        Assert.Contains("data-heartbeat-age=\"200\"", html);
+    }
+
+    private static async Task<string> RenderWorkersAsync(
+        IDbContextFactory<AtriumDbContext> factory,
+        WorkerRegistryService registry,
+        TimeProvider clock)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(factory);
+        services.AddSingleton(clock);
+        services.AddSingleton(registry);
+        services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(new StubNavigationManager());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await renderer.RenderAsync<Workers>(ParameterView.Empty);
+        return renderer.GetHtml(component.ComponentId);
+    }
+
+    [Fact]
     public async Task Page_ShowsTheEnforcedDefaultForAWorkerWithoutAHardwareProfile()
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));

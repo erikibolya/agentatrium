@@ -176,6 +176,23 @@ public sealed class LoopControlServiceTests(PostgresFixture fixture) : DatabaseT
         Assert.Null(result.Status);
     }
 
+    [Fact]
+    public async Task GetStatus_ForAProjectWithoutALoopRow_ReadsStoppedWithoutInsertingOne()
+    {
+        var graph = await SeedGraphAsync();
+        var time = new ManualTimeProvider(Now);
+        var (service, _, _) = CreateService(time);
+
+        var result = await service.GetStatusAsync(graph.Project.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(LoopStatus.Stopped, result.Status!.Status);
+        Assert.Equal(Now, result.Status.UpdatedAt);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.ProjectLoops.AnyAsync(loop => loop.ProjectId == graph.Project.Id));
+    }
+
     private (LoopControlService Service, SupervisorSignal Signal, SupervisorState State) CreateService(
         TimeProvider time)
     {

@@ -657,11 +657,12 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         }
 
         var factory = Database.CreateFactory();
+        var audits = new PlatformMaintenanceAuditStore(factory);
         var coordinator = new PlatformMaintenanceCoordinator(
             factory,
             new ProjectLoopStore(factory, clock),
-            new WorkerCommandService(factory, clock),
-            new PlatformMaintenanceAuditStore(factory),
+            new WorkerCommandService(factory, clock, audits),
+            audits,
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock,
             Options.Create(new SupervisorOptions()),
@@ -731,6 +732,29 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task HumanStoppedLoop_RendersTheNeutralStateWithoutAnAttentionBanner()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.StoppedByHuman,
+            "Stopped by human from the board.");
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-platform-state=\"StoppedByHuman\"", host.Html);
+        Assert.Contains(">Stopped by human<", host.Html);
+        Assert.Contains("data-attention-reason=\"\"", host.Html);
+        Assert.DoesNotContain("loop-platform-attention", host.Html);
+        Assert.DoesNotContain("Needs attention", host.Html);
+    }
+
+    [Fact]
     public async Task RepeatedFailureLoop_RendersTheAttentionBannerWithHumanLabels()
     {
         var graph = await SeedLoopAsync(
@@ -766,11 +790,12 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     private PlatformMaintenanceCoordinator CreateCoordinator(TimeProvider clock)
     {
         var factory = Database.CreateFactory();
+        var audits = new PlatformMaintenanceAuditStore(factory);
         return new PlatformMaintenanceCoordinator(
             factory,
             new ProjectLoopStore(factory, clock),
-            new WorkerCommandService(factory, clock),
-            new PlatformMaintenanceAuditStore(factory),
+            new WorkerCommandService(factory, clock, audits),
+            audits,
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock,
             Options.Create(new SupervisorOptions()),

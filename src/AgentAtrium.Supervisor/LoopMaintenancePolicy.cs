@@ -17,6 +17,12 @@ public enum LoopMaintenanceDisposition
     /// <summary>The loop is stopped on a safety gate; a human must act.</summary>
     NeedsAttention,
 
+    /// <summary>
+    /// A human deliberately stopped the loop. It stays stopped with the typed reason, but the stop is
+    /// not a fault, so it is not an attention state.
+    /// </summary>
+    StoppedByHuman,
+
     /// <summary>The loop stopped queue-empty and claimable work appeared.</summary>
     RestartQueueEmpty,
 
@@ -41,8 +47,9 @@ public sealed record LoopMaintenanceDecision(
 /// The deterministic recovery policy for stopped project loops. It restarts only the two shapes a
 /// dead worker or an empty queue left behind: a queue-empty stop with claimable work, or a typed
 /// infrastructure stop whose last terminal runs are <c>LeaseExpired</c>/<c>Infrastructure</c>.
-/// Repeated failure, no-progress, budget, deadline, human and review-merge gates stay stopped and
-/// are reported with their typed reason instead.
+/// Repeated failure, no-progress, budget, deadline and review-merge gates stay stopped and are
+/// reported as Needs Attention with their typed reason; a deliberate human stop stays stopped with
+/// its typed reason but is a normal state, not a fault.
 /// </summary>
 public static class LoopMaintenancePolicy
 {
@@ -90,8 +97,9 @@ public static class LoopMaintenancePolicy
                     LoopStopReason.Deadline,
                     "The loop reached its deadline; a human must Start it again.");
             case LoopStopReason.StoppedByHuman:
-                return Attention(
-                    LoopStopReason.StoppedByHuman,
+                return new LoopMaintenanceDecision(
+                    LoopMaintenanceDisposition.StoppedByHuman,
+                    LoopStopReason.StoppedByHuman.ToString(),
                     "The loop was stopped by a human; platform maintenance never overrides that stop.");
             case LoopStopReason.PausedByHuman:
             case LoopStopReason.PausedForDeploy:

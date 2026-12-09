@@ -128,7 +128,6 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
     [Theory]
     [InlineData(LoopStopReason.BudgetExhausted)]
     [InlineData(LoopStopReason.Deadline)]
-    [InlineData(LoopStopReason.StoppedByHuman)]
     public async Task OtherSafetyGates_StayStoppedWithTheirTypedReason(LoopStopReason reason)
     {
         var graph = await SeedProjectAsync(
@@ -144,6 +143,39 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         var action = Assert.Single(await AuditRowsAsync());
         Assert.Equal(PlatformMaintenanceActionKinds.LoopNeedsAttention, action.Kind);
         Assert.Equal(reason.ToString(), action.Reason);
+    }
+
+    [Fact]
+    public async Task HumanStop_StaysStoppedAsANormalStateWithoutAttentionOrAudit()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.StoppedByHuman,
+            WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator();
+
+        var first = await coordinator.RunTickAsync();
+
+        Assert.Equal(0, first.LoopsRecovered);
+        Assert.Equal(0, first.LoopsNeedingAttention);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+
+        // A deliberate human stop is not a fault: the typed reason stays on the view, but it is a
+        // neutral state and must never raise the amber attention banner.
+        var health = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+        Assert.Equal(nameof(LoopMaintenanceDisposition.StoppedByHuman), health.State);
+        Assert.False(health.NeedsAttention);
+        Assert.Equal(LoopStopReason.StoppedByHuman.ToString(), health.Reason);
+        Assert.Null(health.AttentionReason);
+        Assert.Null(health.EffectiveAttentionReason);
+
+        var second = await coordinator.RunTickAsync();
+
+        Assert.Equal(0, second.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
     }
 
     [Fact]
@@ -216,6 +248,7 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
 
         Assert.Equal(nameof(LoopMaintenanceDisposition.AwaitingWork), health.State);
         Assert.False(health.NeedsAttention);
+        Assert.Equal(LoopStopReason.QueueEmpty.ToString(), health.Reason);
         Assert.Null(health.AttentionReason);
         Assert.Null(health.EffectiveAttentionReason);
         Assert.Contains("restart when work appears", health.Detail);
@@ -237,6 +270,7 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
 
         Assert.Equal(nameof(LoopMaintenanceDisposition.Paused), health.State);
         Assert.False(health.NeedsAttention);
+        Assert.Equal(reason.ToString(), health.Reason);
         Assert.Null(health.AttentionReason);
         Assert.Null(health.EffectiveAttentionReason);
     }
@@ -405,11 +439,12 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
     {
         var factory = Database.CreateFactory();
         var clock = new ManualTimeProvider(Now);
+        var audits = new PlatformMaintenanceAuditStore(factory);
         return new PlatformMaintenanceCoordinator(
             factory,
             new ProjectLoopStore(factory, clock),
-            new WorkerCommandService(factory, clock),
-            new PlatformMaintenanceAuditStore(factory),
+            new WorkerCommandService(factory, clock, audits),
+            audits,
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock,
             Options.Create(new SupervisorOptions { MaxConsecutiveFailures = 3 }),

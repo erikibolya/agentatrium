@@ -116,6 +116,11 @@ public sealed class PlatformMaintenanceCoordinator(
                             }
 
                             break;
+
+                        case LoopMaintenanceDisposition.StoppedByHuman:
+                            // A deliberate human stop is not a fault and maintenance never
+                            // overrides it; there is no action to audit.
+                            break;
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -165,9 +170,9 @@ public sealed class PlatformMaintenanceCoordinator(
         var workers = await LoadProjectWorkersAsync(projectId, cancellationToken);
         return new ProjectPlatformHealthView(
             decision.Disposition.ToString(),
-            // A pause or an idle wait keeps a typed reason for logging, but it is not an attention
-            // reason. Only the safety gates are surfaced as needing a human.
-            decision.NeedsAttention ? decision.TypedReason : null,
+            // Every disposition keeps its typed reason. The view derives the attention reason only
+            // for the safety gates, so a pause, a human stop or an idle wait stays a normal state.
+            decision.TypedReason,
             decision.Detail,
             workers);
     }
