@@ -1,5 +1,6 @@
 using System.Globalization;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Reviews;
 
 namespace AgentAtrium.Web.Models;
@@ -91,7 +92,8 @@ public sealed record RunDetail(
     Guid AgentId = default,
     Guid ProjectId = default,
     Guid? AutonomySessionId = null,
-    bool CanReview = true)
+    bool CanReview = true,
+    IReadOnlyList<KnowledgeCitationView>? KnowledgeCitations = null)
 {
     /// <summary>
     /// A human may decide only while the task is still in Review, the run is Succeeded, the

@@ -132,6 +132,29 @@
                 }
             </section>
 
+            @if (_detail.KnowledgeCitations is { Count: > 0 })
+            {
+                <section data-testid="run-knowledge-citations" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.KnowledgeCitations</h2>
+                        <span class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.KnowledgeCitationCount, _detail.KnowledgeCitations.Count)</span>
+                    </div>
+                    <p class="mt-2 text-[12px] leading-5 text-[#64748b]">@UiText.Runs.KnowledgeCitationsHint</p>
+                    <ul class="mt-4 space-y-3">
+                        @foreach (var citation in _detail.KnowledgeCitations)
+                        {
+                            <li data-testid="run-knowledge-citation" data-scope="@citation.Scope" class="rounded-2xl border border-[#334155] bg-black/20 p-4">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#7dd3fc]">@(citation.Scope == AgentAtrium.Core.Knowledge.KnowledgeScope.Role ? UiText.Runs.KnowledgeScopeRole : UiText.Runs.KnowledgeScopeProject)</span>
+                                    <span class="text-[13px] font-semibold text-[#e2e8f0]">@citation.Title</span>
+                                </div>
+                                <p class="mt-2 whitespace-pre-wrap text-[12px] leading-5 text-[#94a3b8]">@citation.Excerpt</p>
+                            </li>
+                        }
+                    </ul>
+                </section>
+            }
+
             <div class="mt-4 grid gap-4 lg:grid-cols-2">
                 <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5">
                     <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.DiffStat</h2>

@@ -42,6 +42,12 @@ public sealed record TaskPromptInput
     public string? AutonomyRules { get; init; }
 
     /// <summary>
+    /// The already-bounded, already-ordered knowledge block for this project and role. Null or
+    /// empty leaves the prompt unchanged.
+    /// </summary>
+    public string? KnowledgeContext { get; init; }
+
+    /// <summary>
     /// The language the model must write task text and the run summary in. Null keeps the prompt
     /// unchanged; the supervisor passes the persisted setting so a normal run is explicit.
     /// </summary>
