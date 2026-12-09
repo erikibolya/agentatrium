@@ -349,6 +349,14 @@ app.Use(async (context, next) =>
     context.Response.Redirect(target);
 });
 
+// SameSite=Lax already blocks the ordinary cross-site top-level POST. This second fence refuses
+// an unsafe /api request whose Origin/Sec-Fetch-Site provenance names another origin, so a
+// same-site page cannot submit a cookie-authenticated write. It runs after the cookie gate (an
+// anonymous /api request keeps its 401) and skips the two machine surfaces, which validate their
+// own deployment key or worker token. Requests with neither header are non-browser first-party
+// callers and still reach endpoint authorization without a browser CSRF token.
+app.UseAtriumApiCsrfGuard();
+
 // Explicit UseAuthorization suppresses the framework's automatic global one and keeps the
 // endpoint metadata (RequireAuthorization / AllowAnonymous) consistent with the gate above.
 app.UseAuthorization();
