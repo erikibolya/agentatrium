@@ -33,14 +33,15 @@ The product is not a new agent runtime. OpenCode owns sessions, tools, permissio
 | Concept | Meaning |
 |---|---|
 | **Project** | A repository, a default branch, a worktree root, a verify command and a budget. |
-| **Role** | A reusable agent definition: prompt, model, permissions, allowed subagents. |
-| **Agent instance** | A role assigned to a project. This is the thing with a desk, a name and a state. |
-| **Task** | A unit of work with acceptance criteria, a role, a priority and a lifecycle. |
+| **Team** | A project-scoped group of agents, tasks and roles. Every project has one default team. See `docs/TEAMS.md`. |
+| **Role** | A reusable agent definition: prompt, model, permissions, allowed subagents. Shared globally (`TeamId` null) or scoped to one team. |
+| **Agent instance** | A role assigned to a project and one team. This is the thing with a desk, a name and a state. |
+| **Task** | A unit of work with acceptance criteria, a role, a team, a priority and a lifecycle. |
 | **Run** | One attempt at a task by one agent instance. Maps to an OpenCode session. |
 | **Run event** | A normalized event from OpenCode: tool call, message, reasoning summary, usage, permission. |
 | **Approval** | A persisted decision that gates a run: a human decision, a reviewer verdict or an automatic review retry. |
 
-An agent instance is always `role × project`. Two programmers on two projects are two instances, two desks and two independent state machines.
+An agent instance is always `role × team × project`. Two programmers on two projects are two instances, two desks and two independent state machines; two programmers in two teams of one project are also two instances. A task likewise belongs to exactly one team, and a team belongs to exactly one project.
 
 ## 5. Roles
 
@@ -54,7 +55,10 @@ Initial role templates:
 | Reviewer | no | no | no | Read the diff, check acceptance criteria, approve or reject. |
 | QA | yes | yes | no | Write and run tests, reproduce failures, report evidence. |
 
-Roles are stored as data, not hard-coded. The seed is a starting point, not a limit.
+Roles are stored as data, not hard-coded. The seed is a starting point, not a limit. The seeded
+roles are shared across every project; projects may additionally create team-scoped roles inside
+a team. Team scoping, the reviewer resolution and the role rules are specified in
+[`TEAMS.md`](TEAMS.md).
 
 ## 6. Task lifecycle
 
@@ -262,8 +266,8 @@ Residual M3 risks: the merge is a local git merge in the project's main checkout
 - **Project.** Name, repository path, default branch, setup/verify commands, worktree root, project and daily budget, review mode and the reviewer role.
 - **Hiring.** The primary recruiting flow is a Hire window reachable from the board and the office. The human chooses a role, a unique name, one of the persisted pixel looks and a model, sees a live preview (desk and role capacity) and confirms. The hire persists immediately, adds a desk and increases that role's parallel capacity; it wakes the supervisor so the next pool pass can use the new agent. The Settings add-agent form remains an advanced fallback.
 - **Agents.** The project roster is editable: add an agent from a role, edit display name/initials/colour/look/desk, choose the role and set an optional model override. The override is per project; an empty override falls back to the role model. The supervisor uses the override for the next run. An agent with run history cannot be deleted; a project must keep at least one agent.
-- **Roles.** The shared role library exposes the OpenCode agent name, fallback model, system prompt and permissions JSON. A role change is global; the per-agent model override is the project-local escape hatch.
-- **Reviewer.** Each project stores its reviewer role name. The review gate uses it instead of the global default. The reviewer role must exist in the role library.
+- **Roles.** The shared role library exposes the OpenCode agent name, fallback model, system prompt and permissions JSON. A shared role change is global; a team role (`Role.TeamId`) is used only inside its team. The per-agent model override remains the project-local escape hatch. Team management, team-scoped roles and the read-only AI role assistant are specified in [`TEAMS.md`](TEAMS.md).
+- **Reviewer.** Each project stores its reviewer role name. The review gate resolves it for the task's team: the team's role with that name first, then the shared role, then the same order for the supervisor fallback. See `docs/TEAMS.md` §6.5.
 - Every save is validated, persisted in PostgreSQL and re-read before the page reports success. The page never shows an optimistic value.
 
 ### Definition of done
@@ -331,9 +335,10 @@ Core tables:
 | Table | Key fields |
 |---|---|
 | `Projects` | `Id`, `Name`, `RepoPath`, `DefaultBranch`, `SetupCommand`, `VerifyCommand`, `WorktreeRoot`, `DefaultWorkerId`, `BudgetUsd`, `DailyBudgetUsd`, `ReviewMode`, `ReviewerRoleName`, `ArchivedAt` (null = active) |
-| `Roles` | `Id`, `Name`, `AgentName`, `Model`, `SystemPrompt`, `PermissionsJson` |
-| `Agents` | `Id`, `ProjectId`, `RoleId`, `WorkerId`, `Model` (optional override), `DisplayName`, `Initials`, `Color`, `DeskIndex`, `State`, `CurrentTask`, `CostToday` |
-| `TaskItems` | `Id`, `ProjectId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts` (monotonic claim sequence), `AgentAttempts` (normal agent budget), `InfrastructureAttempts` (separate infrastructure budget), `MaxAttempts`, `AvailableAt`, `LeaseOwner`, `LeaseUntil`, `StopReason`, `StopDetail`, `DependsOnTaskIds` (jsonb), `WorkScope` |
+| `Teams` | `Id`, `ProjectId`, `Name`, `Slug`, `Color`, `Icon`, `Description`, `Preset`, `IsDefault`, `ArchivedAt` (null = active), `CreatedAt`, `UpdatedAt` |
+| `Roles` | `Id`, `Name`, `AgentName`, `Model`, `SystemPrompt`, `PermissionsJson`, `TeamId` (null = shared library) |
+| `Agents` | `Id`, `ProjectId`, `TeamId`, `RoleId`, `WorkerId`, `Model` (optional override), `DisplayName`, `Initials`, `Color`, `DeskIndex`, `State`, `CurrentTask`, `CostToday` |
+| `TaskItems` | `Id`, `ProjectId`, `TeamId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts` (monotonic claim sequence), `AgentAttempts` (normal agent budget), `InfrastructureAttempts` (separate infrastructure budget), `MaxAttempts`, `AvailableAt`, `LeaseOwner`, `LeaseUntil`, `StopReason`, `StopDetail`, `DependsOnTaskIds` (jsonb), `WorkScope` |
 | `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `WorkerId`, `OpenCodeSessionId`, `Status`, `Attempt`, `WorktreePath`, `BranchName`, `CommitSha`, `PromptText`, `UsageJson`, `DiffStat`, `VerifyCommand`, `VerifyExitCode`, `VerifyStdout`, `VerifyStderr`, `VerifyDurationMs`, `FailureReason`, `Feedback`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
 | `RunEvents` | `Id` (UUIDv7), `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
 | `ProjectLoops` | `Id`, `ProjectId` (unique), `Status`, `StopReason`, `StopDetail`, `StartedAt`, `DeadlineAt`, `UpdatedAt`, `UpdatedBy`, `LastHeartbeatAt` |
@@ -478,8 +483,8 @@ The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with ti
 
 ### Settings (M3+)
 
-- `/settings` (or `/settings/{projectId}`) edits the selected project, its agents, and the global role library. A global project switcher in the header preserves the page and selects the project; `/projects` lists every project and creates a new one with its default Aria/Milo/Nova/Iris/Lina roster.
-- Agents and roles are compact collapsible cards; opening a card reveals the fields, and `+ Add agent` is a visible expander. Roles are global; the per-project override is the agent's model.
+- `/settings` (or `/settings/{projectId}`) edits the selected project, its teams, its agents, and the role library (shared plus team-scoped). A global project switcher in the header preserves the page and selects the project; `/projects` lists every project and creates a new one with its default team and Aria/Milo/Nova/Iris/Lina roster. Team management and the AI role assistant are specified in [`TEAMS.md`](TEAMS.md).
+- Agents and roles are compact collapsible cards; opening a card reveals the fields, and `+ Add agent` is a visible expander. A shared role applies to every team; a team role applies only to its team. The per-project agent model override remains the escape hatch.
 - Themes: the dark operations floor is the default; the header toggle switches the chrome to the documented light palette. The office canvas keeps its own light floor in both themes.
 - Start/Pause/Stop the loop per project is available on the board from M2.12a.
 
