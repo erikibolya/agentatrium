@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Api;
@@ -73,7 +75,82 @@ public sealed class TemporaryBoostApiTests(PostgresFixture fixture) : DatabaseTe
         }
     }
 
-    private async Task<(Project Project, Role Role)> SeedAsync(TimeProvider time)
+    [Fact]
+    public async Task AutoPreviewAndStart_WithoutRole_StaffsOnlyWaitingWork()
+    {
+        var time = TimeProvider.System;
+        var (project, role) = await SeedAsync(time, readyTasks: 3);
+        await using var host = await BoostApiHost.StartAsync(Database);
+
+        var preview = await host.Client.GetFromJsonAsync<TemporaryBoostPreviewResponse>(
+            $"/api/boost/{project.Id}/preview?mode=auto&minutes=30&ceiling=3");
+        Assert.NotNull(preview);
+        Assert.Equal("Auto", preview!.Mode);
+        Assert.Equal(3, preview.Ceiling);
+        Assert.Equal(2, preview.WaitingTasks);
+        Assert.Equal(2, preview.GrantedAgents);
+        Assert.Equal(role.Name, preview.RoleMix.Single().Role);
+
+        var startedResponse = await host.Client.PostAsJsonAsync(
+            $"/api/boost/{project.Id}",
+            new TemporaryBoostApiRequest(
+                "auto",
+                Roles: null,
+                Minutes: 30,
+                Ceiling: 3));
+        Assert.Equal(HttpStatusCode.OK, startedResponse.StatusCode);
+        var started = await startedResponse.Content.ReadFromJsonAsync<TemporaryBoostStartResponse>();
+        Assert.NotNull(started);
+        Assert.Equal("Auto", started!.Boost.Mode);
+        Assert.Equal(3, started.Boost.Ceiling);
+        Assert.Equal(2, started.Boost.GrantedAgents);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            2,
+            await db.Agents.CountAsync(agent =>
+                agent.ProjectId == project.Id && agent.TemporaryBoostId == started.Boost.Id));
+    }
+
+    [Fact]
+    public async Task AutoPreviewAndStart_WithoutACeiling_AreRejectedAndCreateNothing()
+    {
+        var time = TimeProvider.System;
+        var (project, _) = await SeedAsync(time, readyTasks: 1);
+        await using var host = await BoostApiHost.StartAsync(Database);
+
+        var preview = await host.Client.GetAsync(
+            $"/api/boost/{project.Id}/preview?mode=auto&minutes=30");
+        Assert.Equal(HttpStatusCode.BadRequest, preview.StatusCode);
+
+        var started = await host.Client.PostAsJsonAsync(
+            $"/api/boost/{project.Id}",
+            new TemporaryBoostApiRequest("auto", Roles: null, Minutes: 30, Ceiling: null));
+        Assert.Equal(HttpStatusCode.BadRequest, started.StatusCode);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.TemporaryBoosts.AnyAsync(row => row.ProjectId == project.Id));
+        Assert.False(await db.Agents.AnyAsync(agent => agent.TemporaryBoostId != null));
+    }
+
+    [Fact]
+    public async Task AutoStart_WithoutTheHireCapability_IsRefusedAndCreatesNothing()
+    {
+        var time = TimeProvider.System;
+        var (project, _) = await SeedAsync(time, readyTasks: 1);
+        await using var host = await BoostApiHost.StartAsync(Database, denyAccess: true);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/boost/{project.Id}",
+            new TemporaryBoostApiRequest("auto", Roles: null, Minutes: 30, Ceiling: 2));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.TemporaryBoosts.AnyAsync(row => row.ProjectId == project.Id));
+        Assert.False(await db.Agents.AnyAsync(agent => agent.TemporaryBoostId != null));
+    }
+
+    private async Task<(Project Project, Role Role)> SeedAsync(TimeProvider time, int readyTasks = 0)
     {
         await using var db = Database.CreateDbContext();
         var suffix = Guid.NewGuid().ToString("N");
@@ -107,8 +184,57 @@ public sealed class TemporaryBoostApiTests(PostgresFixture fixture) : DatabaseTe
             State = AgentState.Idle,
             StateChangedAt = time.GetUtcNow()
         });
+
+        for (var index = 0; index < readyTasks; index++)
+        {
+            db.TaskItems.Add(new TaskItem
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                Title = $"API auto task {index + 1}",
+                Description = "Do it.",
+                AcceptanceCriteria = "Done.",
+                Status = WorkItemStatus.Ready,
+                Priority = 1,
+                CreatedAt = time.GetUtcNow().AddSeconds(index),
+                AvailableAt = time.GetUtcNow()
+            });
+        }
+
         await db.SaveChangesAsync();
         return (project, role);
+    }
+
+    /// <summary>A member without the roster capability: the API must answer 403 and write nothing.</summary>
+    private sealed class DenyAllProjectAccess : IProjectAccess
+    {
+        public Task<ProjectAccessDecision> CheckAsync(
+            Guid projectId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.Forbidden, projectId));
+
+        public Task<ProjectAccessDecision> CheckRunAsync(
+            Guid runId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.Forbidden, Guid.Empty));
+
+        public Task<ProjectAccessDecision> CheckAutonomySessionAsync(
+            Guid sessionId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.Forbidden, Guid.Empty));
+
+        public Task<bool> IsAdminAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
+
+        public Task<Guid?> GetAccountIdAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<Guid?>(null);
+
+        public Task<IReadOnlySet<Guid>?> GetVisibleProjectIdsAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlySet<Guid>?>(new HashSet<Guid>());
     }
 
     private sealed class BoostApiHost : IAsyncDisposable
@@ -124,7 +250,9 @@ public sealed class TemporaryBoostApiTests(PostgresFixture fixture) : DatabaseTe
 
         public HttpClient Client => _client;
 
-        public static async Task<BoostApiHost> StartAsync(DatabaseHarness database)
+        public static async Task<BoostApiHost> StartAsync(
+            DatabaseHarness database,
+            bool denyAccess = false)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -139,6 +267,12 @@ public sealed class TemporaryBoostApiTests(PostgresFixture fixture) : DatabaseTe
             builder.Services.AddSingleton(time);
             builder.Services.AddSingleton(new SupervisorSignal(time));
             builder.Services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            builder.Services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory, time));
+            if (denyAccess)
+            {
+                builder.Services.AddSingleton<IProjectAccess, DenyAllProjectAccess>();
+            }
+
             builder.Services.AddScoped<TemporaryBoostService>();
 
             var app = builder.Build();

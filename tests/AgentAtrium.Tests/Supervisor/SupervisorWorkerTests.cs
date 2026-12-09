@@ -497,6 +497,44 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         Assert.Null(loop.StopReason);
     }
 
+    [Fact]
+    public async Task RunPoolOnceAsync_WakesTheElasticCapacitySchedulerBeforeTheRosterIsRead()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var scheduler = new RecordingAutoBoostScheduler();
+        var worker = CreateWorker(
+            state,
+            time,
+            new RecordingWorkSource { Next = ClaimedWork(graph) },
+            autoBoost: scheduler);
+
+        await worker.RunPoolOnceAsync();
+
+        // The pool pass is a supervisor wake: elastic roles must be staffed before the roster is
+        // read, otherwise the newly claimable task waits for the next tick.
+        Assert.Equal(1, scheduler.Calls);
+    }
+
+    [Fact]
+    public async Task TickAsync_WakesTheElasticCapacityScheduler()
+    {
+        await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var scheduler = new RecordingAutoBoostScheduler();
+        var worker = CreateWorker(
+            state,
+            time,
+            new RecordingWorkSource(),
+            autoBoost: scheduler);
+
+        await worker.TickAsync();
+
+        Assert.Equal(1, scheduler.Calls);
+    }
+
     private async Task SetAgentErrorAsync(Guid agentId, string currentTask)
     {
         await using var db = Database.CreateDbContext();
@@ -524,7 +562,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         ITaskQueue? queue = null,
         SupervisorOptions? options = null,
         int capacity = 1,
-        MaintenanceGate? maintenanceGate = null)
+        MaintenanceGate? maintenanceGate = null,
+        IAutoBoostScheduler? autoBoost = null)
     {
         var factory = Database.CreateFactory();
         // Existing burst tests assert the sequential one-shot behaviour; concurrency is covered
@@ -567,7 +606,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             time,
             NullLogger<SupervisorWorker>.Instance,
             new FixedSupervisorCapacity(capacity),
-            maintenanceGate);
+            maintenanceGate,
+            autoBoost: autoBoost);
     }
 
     private static WorkItem ClaimedWork(TaskGraph graph) =>
@@ -624,5 +664,17 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
 
         await db.SaveChangesAsync();
         return graph;
+    }
+
+    /// <summary>Counts the elastic-capacity passes a supervisor wake requests.</summary>
+    private sealed class RecordingAutoBoostScheduler : IAutoBoostScheduler
+    {
+        public int Calls { get; private set; }
+
+        public Task ReconcileAsync(CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.CompletedTask;
+        }
     }
 }

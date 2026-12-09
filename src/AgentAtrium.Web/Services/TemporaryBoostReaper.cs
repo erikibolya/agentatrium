@@ -13,6 +13,7 @@ namespace AgentAtrium.Web.Services;
 /// </summary>
 public sealed class TemporaryBoostReaper(
     IServiceScopeFactory scopeFactory,
+    TemporaryBoostAutoScheduler autoScheduler,
     TimeProvider time,
     ILogger<TemporaryBoostReaper> logger) : BackgroundService
 {
@@ -53,6 +54,11 @@ public sealed class TemporaryBoostReaper(
                     "Temporary boost reaper settled {BoostCount} boost(s); their agents no longer contribute capacity.",
                     ended);
             }
+
+            // The reaper is the bounded interval for auto boosts as well as the expiry path: settle
+            // first (so an expired/stopped boost cannot gain agents), then staff the roles that still
+            // have waiting work without an available agent.
+            await autoScheduler.ReconcileAsync(TemporaryBoostActors.Reaper, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

@@ -7,7 +7,14 @@ public enum TemporaryBoostMode
     Duration = 0,
 
     /// <summary>Ends when every task in the immutable snapshot is terminal, or a human stops it.</summary>
-    TaskSet = 1
+    TaskSet = 1,
+
+    /// <summary>
+    /// Ends at a chosen instant like <see cref="Duration"/>, but the human chooses only a ceiling:
+    /// the auto scheduler adds an externalist for a role only while that role has claimable work
+    /// without an available agent.
+    /// </summary>
+    Auto = 2
 }
 
 /// <summary>The durable lifecycle of one temporary boost.</summary>
@@ -53,6 +60,13 @@ public sealed class TemporaryBoost
 
     /// <summary>How many externalists were actually created after the worker/fairness caps.</summary>
     public int GrantedAgents { get; set; }
+
+    /// <summary>
+    /// The hard ceiling for an <see cref="TemporaryBoostMode.Auto"/> boost: the scheduler may never
+    /// hold more live externalists for this boost than this number. Null for the explicit modes,
+    /// whose request already fixes the count.
+    /// </summary>
+    public int? Ceiling { get; set; }
 
     /// <summary>The requested role mix. The created agents follow the granted distribution.</summary>
     public List<TemporaryBoostRoleAllocation> Roles { get; set; } = [];
@@ -104,6 +118,7 @@ public static class TemporaryBoostEventTypes
     public const string Created = "boost.created";
     public const string Capped = "boost.capped";
     public const string Started = "boost.started";
+    public const string Expanded = "boost.expanded";
     public const string Stopped = "boost.stopped";
     public const string Expired = "boost.expired";
     public const string Completed = "boost.completed";
