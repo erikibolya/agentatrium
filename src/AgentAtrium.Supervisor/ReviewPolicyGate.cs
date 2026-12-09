@@ -45,6 +45,19 @@ public sealed class ReviewPolicyGate(
             return;
         }
 
+        // A conflict means another owner is still producing the verdict. Applying the policy now
+        // would either act on an older approval or return the run to the queue while its reviewer
+        // is still running.
+        if (review.IsConflict)
+        {
+            logger.LogInformation(
+                "Review policy for run {RunId} task {TaskId} skipped: another reviewer attempt owns the run ({Code}).",
+                id,
+                taskId,
+                review.ErrorCode);
+            return;
+        }
+
         try
         {
             var decision = await decisions.ApplyGateResultAsync(id, taskId, review, cancellationToken);

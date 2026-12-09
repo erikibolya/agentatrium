@@ -20,6 +20,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<ProjectLoop> ProjectLoops => Set<ProjectLoop>();
     public DbSet<Run> Runs => Set<Run>();
     public DbSet<RunReviewCost> RunReviewCosts => Set<RunReviewCost>();
+    public DbSet<ReviewAttempt> ReviewAttempts => Set<ReviewAttempt>();
     public DbSet<OpenCodeSessionOwner> OpenCodeSessionOwners => Set<OpenCodeSessionOwner>();
     public DbSet<RunEvent> RunEvents => Set<RunEvent>();
     public DbSet<Approval> Approvals => Set<Approval>();
@@ -493,6 +494,41 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.ReviewCosts)
                 .HasForeignKey(x => x.RunId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ReviewAttempt>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.OpenCodeSessionId).HasMaxLength(200);
+            entity.Property(x => x.Directory).HasMaxLength(1024);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.LeaseOwner).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.LeaseExpiresAt).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // The durable fence behind the reviewer lane: wherever two app processes or two ticks
+            // race, only one of them can hold an active reviewer attempt for a run. The winner is
+            // the only process allowed to create a session; everyone else gets a conflict.
+            entity.HasIndex(x => x.RunId)
+                .IsUnique()
+                .HasFilter("\"Status\" IN ('Pending', 'Prompted')")
+                .HasDatabaseName("ux_review_attempts_active_run");
+            entity.HasIndex(x => new { x.RunId, x.Attempt })
+                .IsUnique()
+                .HasDatabaseName("ux_review_attempts_run_attempt");
+            entity.HasIndex(x => new { x.Status, x.LeaseExpiresAt })
+                .HasDatabaseName("ix_review_attempts_status_lease");
+
+            entity.HasOne(x => x.Run)
+                .WithMany()
+                .HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Worker)
+                .WithMany()
+                .HasForeignKey(x => x.WorkerId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<RunEvent>(entity =>

@@ -1229,6 +1229,266 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task ReviewGate_ConcurrentPasses_CreateOneDurableAttemptSessionAndApproval()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+        var healthy = new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
+        var blocking = new BlockingReviewerCreateOpenCode(healthy);
+
+        var firstGate = CreateStandaloneGate(blocking, scenario, reviewTimeoutSeconds: 30);
+        var secondGate = CreateStandaloneGate(healthy, scenario, reviewTimeoutSeconds: 30);
+
+        var first = firstGate.ReviewAsync(RunOutcome.FromRun(scenario.Run), scenario.Task.Id);
+        await blocking.CreateStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The first pass holds the durable claim while it creates its session. A second pass over
+        // the same database must conflict instead of creating another reviewer session.
+        var second = await secondGate.ReviewAsync(RunOutcome.FromRun(scenario.Run), scenario.Task.Id)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(ReviewGateOutcome.Conflict, second.Outcome);
+        Assert.Equal(ReviewErrorCodes.InProgress, second.ErrorCode);
+        Assert.Null(second.ApprovalId);
+
+        blocking.Release();
+        var firstResult = await first.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(ReviewGateOutcome.Approved, firstResult.Outcome);
+
+        await using var db = Database.CreateDbContext();
+        var attempt = await db.ReviewAttempts.AsNoTracking()
+            .SingleAsync(row => row.RunId == scenario.Run.Id);
+        Assert.Equal(ReviewAttemptStatus.Completed, attempt.Status);
+        Assert.Equal(1, attempt.Attempt);
+        Assert.False(string.IsNullOrWhiteSpace(attempt.OpenCodeSessionId));
+        Assert.NotNull(attempt.CompletedAt);
+
+        Assert.Single(server.Sessions);
+        Assert.Equal(
+            attempt.OpenCodeSessionId,
+            Assert.Single(server.Sessions).Id);
+        Assert.Equal(
+            1,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind));
+    }
+
+    [Fact]
+    public async Task ReviewGate_CrashAfterPrompt_ResumesTheDurableSessionWithoutDuplicatingIt()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+        var healthy = new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
+        var crashing = new CrashAfterPromptOpenCode(healthy);
+
+        var crashedGate = CreateStandaloneGate(crashing, scenario, reviewTimeoutSeconds: 30);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            crashedGate.ReviewAsync(RunOutcome.FromRun(scenario.Run), scenario.Task.Id));
+
+        string sessionId;
+        Guid attemptId;
+        await using (var db = Database.CreateDbContext())
+        {
+            // The worker died after the prompt was sent: the session id is durable, no verdict
+            // exists, and the attempt still holds the run's reviewer lane.
+            var attempt = await db.ReviewAttempts.AsNoTracking()
+                .SingleAsync(row => row.RunId == scenario.Run.Id);
+            Assert.Equal(ReviewAttemptStatus.Prompted, attempt.Status);
+            Assert.False(string.IsNullOrWhiteSpace(attempt.OpenCodeSessionId));
+            Assert.Equal(0, await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind));
+            sessionId = attempt.OpenCodeSessionId!;
+            attemptId = attempt.Id;
+        }
+
+        Assert.Single(server.Sessions);
+
+        // A restart finds the expired claim and must resume the recorded session, not start a
+        // second reviewer.
+        await using (var db = Database.CreateDbContext())
+        {
+            var attempt = await db.ReviewAttempts.SingleAsync(row => row.Id == attemptId);
+            attempt.LeaseExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var resumedGate = CreateStandaloneGate(healthy, scenario, reviewTimeoutSeconds: 30);
+        var resumed = await resumedGate.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(ReviewGateOutcome.Approved, resumed.Outcome);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var attempt = await db.ReviewAttempts.AsNoTracking().SingleAsync(row => row.Id == attemptId);
+            Assert.Equal(ReviewAttemptStatus.Completed, attempt.Status);
+            Assert.Equal(sessionId, attempt.OpenCodeSessionId);
+
+            var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind);
+            Assert.Equal(ApprovalStatus.Approved, approval.Status);
+            Assert.Equal(sessionId, ReviewJson.Deserialize<ReviewApprovalPayload>(approval.PayloadJson)!
+                .Reviewer.SessionId);
+        }
+
+        // One reviewer session and one verdict, even though the first process died mid-review.
+        Assert.Single(server.Sessions);
+        Assert.Equal(
+            1,
+            server.Requests.Count(request =>
+                request.Method == "POST" &&
+                request.Path == "/api/session"));
+    }
+
+    [Fact]
+    public async Task ReviewGate_StalePendingAttempt_IsReclaimedInPlace()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        var attemptId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        await using (var seedDb = Database.CreateDbContext())
+        {
+            seedDb.ReviewAttempts.Add(new ReviewAttempt
+            {
+                Id = attemptId,
+                RunId = scenario.Run.Id,
+                TaskId = scenario.Task.Id,
+                WorkerId = scenario.Run.WorkerId,
+                Status = ReviewAttemptStatus.Pending,
+                Attempt = 1,
+                LeaseOwner = "dead-process",
+                LeaseExpiresAt = now.AddMinutes(-1),
+                CreatedAt = now.AddMinutes(-2),
+                UpdatedAt = now.AddMinutes(-2)
+            });
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+        var gate = CreateStandaloneGate(
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            scenario,
+            reviewTimeoutSeconds: 30);
+
+        var result = await gate.ReviewAsync(RunOutcome.FromRun(scenario.Run), scenario.Task.Id);
+
+        Assert.Equal(ReviewGateOutcome.Approved, result.Outcome);
+
+        await using var db = Database.CreateDbContext();
+        var reclaimed = await db.ReviewAttempts.AsNoTracking()
+            .SingleAsync(row => row.RunId == scenario.Run.Id);
+        Assert.Equal(attemptId, reclaimed.Id);
+        Assert.Equal(1, reclaimed.Attempt);
+        Assert.Equal(ReviewAttemptStatus.Completed, reclaimed.Status);
+        Assert.False(string.IsNullOrWhiteSpace(reclaimed.OpenCodeSessionId));
+        Assert.Single(server.Sessions);
+        Assert.Equal(
+            1,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind));
+    }
+
+    [Fact]
+    public async Task ReviewGate_UnresumableOrphan_IsInterruptedAndChargedToTheInfrastructureBudget()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        var attemptId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ReviewAttempts.Add(new ReviewAttempt
+            {
+                Id = attemptId,
+                RunId = scenario.Run.Id,
+                TaskId = scenario.Task.Id,
+                WorkerId = scenario.Run.WorkerId,
+                OpenCodeSessionId = "ses_orphaned_missing",
+                Directory = scenario.Run.WorktreePath,
+                Status = ReviewAttemptStatus.Prompted,
+                Attempt = 1,
+                LeaseOwner = "dead-process",
+                LeaseExpiresAt = now.AddMinutes(-1),
+                CreatedAt = now.AddMinutes(-2),
+                UpdatedAt = now.AddMinutes(-2)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var policy = CreatePolicyGate(
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            scenario);
+
+        var result = await policy.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id);
+
+        Assert.Equal(ReviewGateOutcome.Error, result.Outcome);
+        Assert.Equal(ReviewErrorCodes.OpenCodeFailed, result.ErrorCode);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var attempt = await db.ReviewAttempts.AsNoTracking().SingleAsync(row => row.Id == attemptId);
+            Assert.Equal(ReviewAttemptStatus.Failed, attempt.Status);
+
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+            Assert.Equal(1, task.AgentAttempts);
+            Assert.Equal(1, task.InfrastructureAttempts);
+
+            var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind);
+            Assert.Equal(ApprovalStatus.Pending, approval.Status);
+            var payload = ReviewJson.Deserialize<ReviewApprovalPayload>(approval.PayloadJson)!;
+            Assert.Equal(ReviewVerdict.Error, payload.Verdict);
+            Assert.Equal(ReviewErrorCodes.OpenCodeFailed, payload.ErrorCode);
+        }
+
+        // No second reviewer session was created; the orphan was interrupted where possible.
+        Assert.Empty(server.Sessions);
+        Assert.Contains(server.Requests, request =>
+            request.Method == "POST" &&
+            request.Path == "/api/session/ses_orphaned_missing/interrupt");
+    }
+
+    [Fact]
     public async Task DefaultOptions_UseTheReviewGateInsteadOfAutoComplete()
     {
         var options = new SupervisorOptions();
@@ -1427,6 +1687,144 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             .ToListAsync();
         db.Approvals.RemoveRange(approvals);
         await db.SaveChangesAsync();
+    }
+
+    /// <summary>Holds the first reviewer session creation open so a second gate can race it.</summary>
+    private sealed class BlockingReviewerCreateOpenCode(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        private readonly TaskCompletionSource _release =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource CreateStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => _release.TrySetResult();
+
+        public async Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
+            CancellationToken cancellationToken = default)
+        {
+            if (sessionKind == OpenCodeSessionKind.Review)
+            {
+                CreateStarted.TrySetResult();
+                await _release.Task.WaitAsync(cancellationToken);
+            }
+
+            return await inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
+        }
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default) =>
+            inner.PromptAsync(sessionId, text, cancellationToken);
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            inner.WaitAsync(sessionId, deadline, cancellationToken);
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Simulates a process that dies after prompting the reviewer but before collecting the
+    /// verdict. The prompt reached the fake server; the first wait throws a non-OpenCode exception
+    /// so the gate's normal error handling does not close the attempt.
+    /// </summary>
+    private sealed class CrashAfterPromptOpenCode(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        private readonly HashSet<string> _reviewerSessions = new(StringComparer.Ordinal);
+        private int _crashed;
+
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public async Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default)
+        {
+            await inner.PromptAsync(sessionId, text, cancellationToken);
+            if (text.Contains("You are the Reviewer", StringComparison.Ordinal))
+            {
+                _reviewerSessions.Add(sessionId);
+            }
+        }
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default)
+        {
+            if (_reviewerSessions.Contains(sessionId) &&
+                Interlocked.Exchange(ref _crashed, 1) == 0)
+            {
+                throw new InvalidOperationException(
+                    "Simulated process crash after the reviewer prompt.");
+            }
+
+            return inner.WaitAsync(sessionId, deadline, cancellationToken);
+        }
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
     }
 
     private sealed class ReviewerWaitHangOpenCode(IOpenCodeRunApi inner) : IOpenCodeRunApi
