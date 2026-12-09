@@ -294,16 +294,16 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
                 Hardware: FakeHardware()));
 
         Assert.NotNull(response);
-        Assert.Equal(6, response!.RecommendedSessionCapacity);
-        Assert.Equal(6, response.EffectiveSessionCapacity);
+        Assert.Equal(12, response!.RecommendedSessionCapacity);
+        Assert.Equal(12, response.EffectiveSessionCapacity);
         // One active agent on an empty roster: the server never sends a lane wider than the cap.
         Assert.Equal(1, response.AgentCapacity);
 
         var worker = Assert.Single(await service.GetAllAsync());
         Assert.NotNull(worker.Hardware);
         Assert.Equal(8, worker.Hardware!.PhysicalCores);
-        Assert.Equal(6, worker.RecommendedSessionCapacity);
-        Assert.Equal(6, worker.EffectiveSessionCapacity);
+        Assert.Equal(12, worker.RecommendedSessionCapacity);
+        Assert.Equal(12, worker.EffectiveSessionCapacity);
         Assert.Null(worker.SessionCapacityOverride);
     }
 
@@ -322,7 +322,7 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
 
         Assert.True(lowered.Succeeded, lowered.Error);
         Assert.Equal(2, lowered.Worker!.EffectiveSessionCapacity);
-        Assert.Equal(6, lowered.Worker.RecommendedSessionCapacity);
+        Assert.Equal(12, lowered.Worker.RecommendedSessionCapacity);
         Assert.Equal(2, lowered.Worker.SessionCapacityOverride);
 
         // A later heartbeat must not overwrite the operator's safe limit.
@@ -335,7 +335,7 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
 
         Assert.True(cleared.Succeeded, cleared.Error);
         Assert.Null(cleared.Worker!.SessionCapacityOverride);
-        Assert.Equal(6, cleared.Worker.EffectiveSessionCapacity);
+        Assert.Equal(12, cleared.Worker.EffectiveSessionCapacity);
     }
 
     [Fact]
@@ -348,14 +348,14 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
             created.Token,
             new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
 
-        var tooHigh = await service.SetCapacityOverrideAsync(created.Worker!.Id, 7);
+        var tooHigh = await service.SetCapacityOverrideAsync(created.Worker!.Id, 13);
 
         Assert.False(tooHigh.Succeeded);
-        Assert.Contains("between 1 and 6", tooHigh.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("between 1 and 12", tooHigh.Error, StringComparison.OrdinalIgnoreCase);
 
         var stored = Assert.Single(await service.GetAllAsync());
         Assert.Null(stored.SessionCapacityOverride);
-        Assert.Equal(6, stored.EffectiveSessionCapacity);
+        Assert.Equal(12, stored.EffectiveSessionCapacity);
     }
 
     [Fact]
@@ -382,11 +382,11 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
             new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
 
         Assert.NotNull(response);
-        Assert.Equal(6, response!.RecommendedSessionCapacity);
-        Assert.Equal(6, response.EffectiveSessionCapacity);
+        Assert.Equal(12, response!.RecommendedSessionCapacity);
+        Assert.Equal(12, response.EffectiveSessionCapacity);
         var stored = Assert.Single(await service.GetAllAsync());
         Assert.Equal(64, stored.SessionCapacityOverride);
-        Assert.Equal(6, stored.EffectiveSessionCapacity);
+        Assert.Equal(12, stored.EffectiveSessionCapacity);
     }
 
     [Fact]
@@ -463,8 +463,8 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
             created.Token,
             new WorkerHeartbeatRequest(null, null, null, []));
 
-        Assert.Equal(6, response!.RecommendedSessionCapacity);
-        Assert.Equal(6, response.EffectiveSessionCapacity);
+        Assert.Equal(12, response!.RecommendedSessionCapacity);
+        Assert.Equal(12, response.EffectiveSessionCapacity);
     }
 
     private static WorkerHardwareProfile FakeHardware() => new(
