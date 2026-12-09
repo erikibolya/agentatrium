@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Api;
@@ -19,8 +20,8 @@ public sealed record ReviewEvidenceListResponse(
     IReadOnlyList<ReviewScreenshotResponse> Screenshots);
 
 /// <summary>
-/// The read-only visual evidence surface. It is local/LAN like the review API and must not be
-/// exposed publicly before the M5 auth boundary.
+/// The read-only visual evidence surface. It follows the review API's cookie boundary; an
+/// anonymous request returns 401.
 /// </summary>
 public static class ReviewEvidenceApi
 {
@@ -30,10 +31,19 @@ public static class ReviewEvidenceApi
 
         group.MapGet("/", async (
             Guid runId,
+            HttpContext context,
             IDbContextFactory<AtriumDbContext> factory,
             IReviewEvidenceStore evidence,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeRunAsync(
+                    runId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (!await RunExistsAsync(factory, runId, cancellationToken))
             {
                 return Results.NotFound();
@@ -54,10 +64,19 @@ public static class ReviewEvidenceApi
         group.MapGet("/{fileName}", async (
             Guid runId,
             string fileName,
+            HttpContext context,
             IDbContextFactory<AtriumDbContext> factory,
             IReviewEvidenceStore evidence,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeRunAsync(
+                    runId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (!await RunExistsAsync(factory, runId, cancellationToken))
             {
                 return Results.NotFound();

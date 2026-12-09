@@ -43,6 +43,18 @@ public sealed class Project
     /// <summary>The role used for read-only reviews in this project. Empty falls back to Supervisor options.</summary>
     public string ReviewerRoleName { get; set; } = "Reviewer";
 
+    /// <summary>
+    /// The project kill switch for automatic recovery. It does not block a human Retry; it only
+    /// stops the coordinator from creating a recovery on its own. Defaults to enabled.
+    /// </summary>
+    public bool AutoRecoveryEnabled { get; set; } = true;
+
+    /// <summary>
+    /// The maximum number of recoveries one task may start inside a rolling 24 hours. Zero means
+    /// no automatic recovery for the project's tasks; a human Retry is never affected.
+    /// </summary>
+    public int RecoveryDailyCap { get; set; } = 2;
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     /// <summary>
@@ -51,8 +63,19 @@ public sealed class Project
     /// workspace artifact as read-only history. Restore clears it.
     /// </summary>
     public DateTimeOffset? ArchivedAt { get; set; }
+
+    /// <summary>
+    /// The first-party account that owns this project. Existing rows are backfilled to the
+    /// bootstrap admin on the first authenticated start; a null owner is a pre-auth row until then.
+    /// </summary>
+    public Guid? OwnerAccountId { get; set; }
+    public Account? OwnerAccount { get; set; }
+
     public List<AgentInstance> Agents { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
+    public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
+    public List<ProjectMembership> Memberships { get; set; } = [];
+    public List<DesignStudy> DesignStudies { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
 
@@ -149,6 +172,15 @@ public sealed class AgentInstance
     /// capacity, claim and display read filters expired temporary agents.
     /// </summary>
     public DateTimeOffset? TemporaryUntil { get; set; }
+
+    /// <summary>
+    /// The temporary boost that created this externalist. Null on the permanent roster; a non-null
+    /// value keeps the agent out of the hiring projection, the permanent cost baseline and every
+    /// permanent-roster count. The boost row is retained as audit history.
+    /// </summary>
+    public Guid? TemporaryBoostId { get; set; }
+    public TemporaryBoost? TemporaryBoost { get; set; }
+
     public List<Run> Runs { get; set; } = [];
 }
 
@@ -159,6 +191,29 @@ public sealed class TaskItem
     public Project Project { get; set; } = null!;
     public Guid? RoleId { get; set; }
     public Role? Role { get; set; }
+
+    /// <summary>
+    /// Normal delivery work or a Design Studio study. The default keeps every existing task an
+    /// implementation task, so the queue behaves exactly as before.
+    /// </summary>
+    public TaskKind Kind { get; set; } = TaskKind.Implementation;
+
+    /// <summary>
+    /// On an implementation task created by an approved design, the study that produced it. Null
+    /// for every normal task and for the design task itself.
+    /// </summary>
+    public Guid? SourceDesignStudyId { get; set; }
+    public DesignStudy? SourceDesignStudy { get; set; }
+
+    /// <summary>
+    /// The branch the run worktree starts from. Null keeps the project default branch, which is
+    /// today's behaviour; an approved design sets it to the retained design branch.
+    /// </summary>
+    public string? BaseBranch { get; set; }
+
+    /// <summary>The commit the design branch was frozen at when the variant was approved.</summary>
+    public string? BaseCommit { get; set; }
+
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string AcceptanceCriteria { get; set; } = string.Empty;
@@ -228,6 +283,17 @@ public sealed class TaskItem
     public DateTimeOffset? RetryGuidanceAppliedAt { get; set; }
 
     /// <summary>
+    /// The durable review-decision claim currently applying to this task. A decision must acquire
+    /// the claim before it merges or transitions the task, so a concurrent reject or request
+    /// changes cannot win the status CAS while a merge is in flight. The claim is cleared on every
+    /// terminal decision path; an expired claim is reclaimable after a crash.
+    /// </summary>
+    public Guid? DecisionClaimToken { get; set; }
+
+    /// <summary>When <see cref="DecisionClaimToken"/> stops blocking another decision. Null means no claim.</summary>
+    public DateTimeOffset? DecisionClaimUntil { get; set; }
+
+    /// <summary>
     /// Optional hard budget in USD for this task. Null disables the per-task cap; zero allows no
     /// spend and blocks the task immediately. A negative value is rejected at creation and treated
     /// as an invalid, exhausted budget if it reaches evaluation. Spend is the persisted cost of the
@@ -258,6 +324,21 @@ public sealed class TaskItem
     public string? WorkScope { get; set; }
 
     /// <summary>
+    /// The account that owns this task. It is backfilled together with its project to the
+    /// bootstrap admin; a task submitted by a project member records that member here as well.
+    /// </summary>
+    public Guid? OwnerAccountId { get; set; }
+    public Account? OwnerAccount { get; set; }
+
+    /// <summary>
+    /// The human account that created this task, when it came from a board submission or the
+    /// chat intake. Null for supervisor/orchestrator-created work. This is the audit trail that
+    /// survives a later ownership change; the project is always the task's <see cref="ProjectId"/>.
+    /// </summary>
+    public Guid? CreatedByAccountId { get; set; }
+    public Account? CreatedByAccount { get; set; }
+
+    /// <summary>
     /// The autonomy session that created this task, when it came from an autonomy proposal. The
     /// task's <see cref="WorkScope"/> should be <see cref="AutonomyWorkScope.ForSession"/> so the
     /// session's tasks are serialized oldest-first without blocking unrelated work.
@@ -268,6 +349,9 @@ public sealed class TaskItem
     /// <summary>The autonomy proposal that created this task, when it came from one.</summary>
     public Guid? AutonomyProposalId { get; set; }
     public AutonomyProposal? AutonomyProposal { get; set; }
+
+    /// <summary>The study this task is the design task of; null for implementation tasks.</summary>
+    public DesignStudy? DesignStudy { get; set; }
 
     public List<Run> Runs { get; set; } = [];
 }
@@ -342,10 +426,36 @@ public sealed class Run
     public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? EndedAt { get; set; }
     public decimal CostUsd { get; set; }
+
+    /// <summary>
+    /// Reviewer spend attributed to this run, accumulated from <see cref="ReviewCosts"/>. It is
+    /// separate from <see cref="CostUsd"/> so the builder's own spend is never counted twice; the
+    /// budget gates sum both columns. The review approval payload keeps the per-session evidence.
+    /// </summary>
+    public decimal ReviewCostUsd { get; set; }
+
     public long Tokens { get; set; }
     public string? Summary { get; set; }
     public List<RunEvent> Events { get; set; } = [];
     public List<Approval> Approvals { get; set; } = [];
+    public List<KnowledgeCitation> KnowledgeCitations { get; set; } = [];
+    public List<RunReviewCost> ReviewCosts { get; set; } = [];
+}
+
+/// <summary>
+/// One reviewer session's durable cost. The unique <c>(RunId, SessionId)</c> key makes a repeated
+/// write for the same session idempotent; distinct reviewer attempts accumulate on
+/// <see cref="Run.ReviewCostUsd"/>. This is the ledger behind that column, not a second budget input.
+/// </summary>
+public sealed class RunReviewCost
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid RunId { get; set; }
+    public Run Run { get; set; } = null!;
+    public string SessionId { get; set; } = string.Empty;
+    public decimal CostUsd { get; set; }
+    public long Tokens { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 public sealed class RunEvent
@@ -372,9 +482,41 @@ public sealed class WorkerNode
     public string? MachineName { get; set; }
     public string? OperatingSystem { get; set; }
     public string? AppVersion { get; set; }
+
+    /// <summary>The git commit the worker binary was built from, reported on each heartbeat.</summary>
+    public string? BuildCommit { get; set; }
+
+    /// <summary>
+    /// The heartbeat interval the worker actually runs, in seconds, reported on each heartbeat. The
+    /// server derives the stale warning window from it so a slower heartbeat is not called stale
+    /// between every pair of beats.
+    /// </summary>
+    public int? HeartbeatSeconds { get; set; }
+
     public string RepositoriesJson { get; set; } = "[]";
     public string CapabilitiesJson { get; set; } = "[]";
     public string PathMappingsJson { get; set; } = "[]";
+
+    /// <summary>
+    /// The worker's reported OpenCode lane width as run + review + live sessions. Zero means the
+    /// worker has not reported it; a temporary boost then uses the conservative default.
+    /// </summary>
+    public int OpenCodeLaneCapacity { get; set; }
+
+    /// <summary>The last hardware profile the worker reported, serialized as JSON. Null until a probe.</summary>
+    public string? HardwareProfileJson { get; set; }
+
+    /// <summary>The capacity formula's result for the last reported profile.</summary>
+    public int? RecommendedSessionCapacity { get; set; }
+
+    /// <summary>An operator-configured maximum, stored separately so a reload never loses it.</summary>
+    public int? SessionCapacityOverride { get; set; }
+
+    /// <summary>The cap the scheduler enforces: the override when set, otherwise the recommendation.</summary>
+    public int? EffectiveSessionCapacity { get; set; }
+
+    /// <summary>When the hardware profile was last refreshed.</summary>
+    public DateTimeOffset? HardwareProbedAt { get; set; }
     public DateTimeOffset? LastSeenAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? RevokedAt { get; set; }
@@ -391,7 +533,23 @@ public sealed class WorkerCommand
     public WorkerCommandStatus Status { get; set; } = WorkerCommandStatus.Pending;
     public string? ResultJson { get; set; }
     public string? Error { get; set; }
+
+    /// <summary>
+    /// Set when platform maintenance failed the command without a worker result. Null for a command
+    /// the worker itself completed or failed.
+    /// </summary>
+    public WorkerCommandFailureReason? FailureReason { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Absolute deadline for the command to be claimed and executed. The enqueueing waiter and the
+    /// worker claim share it, so a command left behind by a crashed server cannot run after its
+    /// caller is gone. Null is a legacy row enqueued before the deadline was persisted; such a row
+    /// stays claimable and is covered by the heartbeat and lease sweep instead.
+    /// </summary>
+    public DateTimeOffset? ExpiresAt { get; set; }
+
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset? LeaseUntil { get; set; }

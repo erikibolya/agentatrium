@@ -1,6 +1,7 @@
 ﻿@using AgentAtrium.Core.Reviews
 @using AgentAtrium.Web.Models
 @inject IReviewService Reviews
+@inject IServiceProvider Services
 
 <section data-testid="review-panel"
          data-can-decide="@(Detail.CanDecide ? "true" : "false")"
@@ -199,7 +200,7 @@
              class="mt-3 rounded-xl border border-white/10 bg-black/20 px-2.5 py-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @decision.DecisionTone">@decision.DecisionLabel</span>
-                <span class="font-mono text-[9px] text-slate-500">@decision.Actor · @RunDisplay.Timestamp(decision.DecidedAt)</span>
+                <span class="font-mono text-[9px] text-slate-500">@decision.ActorLabel · @RunDisplay.Timestamp(decision.DecidedAt)</span>
             </div>
             @if (!string.IsNullOrWhiteSpace(decision.Feedback))
             {
@@ -230,7 +231,8 @@
                 {
                     <p data-testid="review-prune-error" class="mt-1 break-words text-[10px] leading-4 text-amber-200">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Review.PruneFailed, decision.PruneError)</p>
                 }
-                @if (!decision.WorktreePruned || !decision.BranchDeleted)
+                @if ((!decision.WorktreePruned || !decision.BranchDeleted) &&
+                     Detail.AutonomySessionId is null)
                 {
                     <button type="button"
                             data-testid="review-retry-prune"
@@ -267,6 +269,11 @@
                         @onclick="ApproveAsync"
                         class="rounded-xl border border-emerald-300/30 bg-emerald-300/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-emerald-100 transition hover:border-emerald-300/50 disabled:cursor-not-allowed disabled:opacity-40">@UiText.Review.Approve</button>
                 <button type="button"
+                        data-testid="review-request-changes"
+                        disabled="@_busy"
+                        @onclick="RequestChangesAsync"
+                        class="rounded-xl border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-amber-100 transition hover:border-amber-300/50 disabled:cursor-not-allowed disabled:opacity-40">@UiText.Review.RequestChanges</button>
+                <button type="button"
                         data-testid="review-reject"
                         disabled="@_busy"
                         @onclick="RejectAsync"
@@ -278,6 +285,13 @@
     {
         <p data-testid="review-pending-message" class="mt-2 text-[10px] leading-4 text-amber-200/80">
             @UiText.Review.PendingHint
+        </p>
+    }
+    else if (Detail.AutonomySessionId is { } autonomySessionId)
+    {
+        <p data-testid="review-autonomy-link" class="mt-2 text-[10px] leading-4 text-[#94a3b8]">
+            This run belongs to an autonomy session. Approve, reject and request changes happen only on the
+            <a href="/autonomy/sessions/@autonomySessionId" class="font-semibold text-[#7dd3fc] underline decoration-[#38bdf8]/40 underline-offset-2">autonomy session review page</a>.
         </p>
     }
     else if (Detail.Decision is null)
@@ -335,6 +349,8 @@
 
     public Task RejectAsync() => DecideAsync(ReviewDecisionKind.Reject);
 
+    public Task RequestChangesAsync() => DecideAsync(ReviewDecisionKind.RequestChanges);
+
     /// <summary>Retries only the prune of an already-approved run; it never merges again.</summary>
     public Task RetryPruneAsync() => DecideAsync(ReviewDecisionKind.Approve);
 
@@ -351,10 +367,11 @@
 
         try
         {
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
             var result = await Reviews.DecideAsync(
                 Detail.Id,
                 decision,
-                ReviewService.HumanActor,
+                actor,
                 _feedback);
 
             if (result.Succeeded)

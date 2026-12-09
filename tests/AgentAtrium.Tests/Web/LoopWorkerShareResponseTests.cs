@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Models;
@@ -15,6 +16,100 @@ public sealed class LoopWorkerShareResponseTests
     private static readonly Guid ProjectId = Guid.Parse("00000000-0000-0000-0000-000000000001");
     private static readonly Guid WaitingId = Guid.Parse("00000000-0000-0000-0000-000000000002");
     private static readonly Guid DrainingId = Guid.Parse("00000000-0000-0000-0000-000000000003");
+
+    [Fact]
+    public void From_ProjectsThePlatformHealthAndWorkerBuildEvidence()
+    {
+        var snapshot = new SupervisorState(TimeProvider.System).Snapshot();
+        var workerId = Guid.Parse("00000000-0000-0000-0000-000000000010");
+        var view = new LoopStatusView(
+            ProjectId,
+            "alpha",
+            ReviewMode.Human,
+            LoopStatus.Stopped,
+            LoopStopReason.RepeatedFailure,
+            "Three failures.",
+            Now,
+            null,
+            Now,
+            ProjectLoopActors.Human,
+            Now,
+            ReadyCount: 1,
+            ActiveRunCount: 0,
+            ActiveTask: null,
+            ProjectCapacity: 1,
+            RoleCapacities: [],
+            Worker: snapshot,
+            PlatformHealth: new ProjectPlatformHealthView(
+                nameof(LoopMaintenanceDisposition.NeedsAttention),
+                LoopStopReason.RepeatedFailure.ToString(),
+                "A human must repair it.",
+                [
+                    new ProjectWorkerHealthView(
+                        workerId,
+                        "erik-pc",
+                        nameof(WorkerHealthState.Stale),
+                        "default",
+                        "abc1234",
+                        Now,
+                        TimeSpan.FromSeconds(100))
+                ],
+                ClaimsBlocked: true));
+
+        var response = LoopStatusResponse.From(view);
+
+        Assert.NotNull(response.PlatformHealth);
+        Assert.Equal(nameof(LoopMaintenanceDisposition.NeedsAttention), response.PlatformHealth!.State);
+        Assert.True(response.PlatformHealth.NeedsAttention);
+        Assert.True(response.PlatformHealth.ClaimsBlocked);
+        Assert.Equal(LoopStopReason.RepeatedFailure.ToString(), response.PlatformHealth.AttentionReason);
+        var worker = Assert.Single(response.PlatformHealth.Workers);
+        Assert.Equal(workerId, worker.WorkerId);
+        Assert.Equal("abc1234", worker.BuildCommit);
+        Assert.Equal(100, worker.HeartbeatAge!.Value.TotalSeconds);
+        Assert.Equal(nameof(WorkerHealthState.Stale), worker.Health);
+    }
+
+    [Theory]
+    [InlineData(nameof(LoopMaintenanceDisposition.AwaitingWork), nameof(LoopStopReason.QueueEmpty))]
+    [InlineData(nameof(LoopMaintenanceDisposition.Paused), nameof(LoopStopReason.PausedByHuman))]
+    [InlineData(nameof(LoopMaintenanceDisposition.Paused), nameof(LoopStopReason.PausedForDeploy))]
+    [InlineData(nameof(LoopMaintenanceDisposition.StoppedByHuman), nameof(LoopStopReason.StoppedByHuman))]
+    public void From_DoesNotProjectAnAttentionReasonForIdlePausedOrHumanStoppedLoops(
+        string state,
+        string internalReason)
+    {
+        var snapshot = new SupervisorState(TimeProvider.System).Snapshot();
+        var view = new LoopStatusView(
+            ProjectId,
+            "alpha",
+            ReviewMode.Human,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            null,
+            Now,
+            null,
+            Now,
+            ProjectLoopActors.Human,
+            Now,
+            ReadyCount: 0,
+            ActiveRunCount: 0,
+            ActiveTask: null,
+            ProjectCapacity: 1,
+            RoleCapacities: [],
+            Worker: snapshot,
+            PlatformHealth: new ProjectPlatformHealthView(
+                state,
+                internalReason,
+                "A normal idle or paused state.",
+                []));
+
+        var response = LoopStatusResponse.From(view);
+
+        Assert.NotNull(response.PlatformHealth);
+        Assert.False(response.PlatformHealth!.NeedsAttention);
+        Assert.Null(response.PlatformHealth.AttentionReason);
+    }
 
     [Fact]
     public void From_ProjectsThePerProjectShareAndWaitingFlag()

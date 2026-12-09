@@ -47,7 +47,8 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         Assert.Contains(">Běhy</a>", czech);
         Assert.Contains(">Nastavení</a>", czech);
         Assert.Contains("Hledat", czech);
-        Assert.Contains(">Aktivní</span>", czech);
+        Assert.Contains(">Ve frontě</span>", czech);
+        Assert.Contains(">V průběhu</span>", czech);
         Assert.Contains(">Hotové</span>", czech);
         Assert.DoesNotContain(">Board</a>", czech);
 
@@ -62,7 +63,8 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         var english = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "en"));
         Assert.Contains(">Board</a>", english);
         Assert.Contains("Search", english);
-        Assert.Contains(">Active</span>", english);
+        Assert.Contains(">Queued</span>", english);
+        Assert.Contains(">In progress</span>", english);
         Assert.DoesNotContain(">Nástěnka</a>", english);
     }
 

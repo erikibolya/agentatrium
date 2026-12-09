@@ -1,10 +1,17 @@
 # Komodo live Stack override.
 #
-# The live stack deploys the prebuilt `agentatrium-preview:local` image. Building from source is
-# a separate, deliberate step so a Komodo deploy cannot silently rebuild with a half-updated
-# checkout. Keep this file next to compose.yaml in the Komodo stack directory.
+# The live stack must NOT build. It runs the image CI publishes to GHCR, so the merged dev digest
+# is the deployed revision. Building from source stays a separate, deliberate local-review step.
+#
+# The Holly deploy gate exports ATRIUM_APP_IMAGE as the exact digest it drained for
+# (ghcr.io/erikibolya/agentatrium@sha256:...). `docker compose pull app && docker compose up -d app`
+# then pulls/restarts exactly that revision, which makes the running-digest verification meaningful.
+# Without the gate, the default tag below is used.
+#
+# Keep this file next to compose.yaml in the Komodo stack directory.
 #
 # Requires Docker Compose 2.24+ for the `!reset` tag.
 services:
   app:
     build: !reset null
+    image: ${ATRIUM_APP_IMAGE:-ghcr.io/erikibolya/agentatrium:dev}

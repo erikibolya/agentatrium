@@ -52,6 +52,15 @@ address was rewritten or the request carries `X-Forwarded-For`. Without this, a 
 trusted Traefik network could send `X-Forwarded-For: 127.0.0.1` and be treated as local when no
 token is configured. A token, when set, ignores the address entirely and is the only credential.
 
+The guard is also the authentication boundary for this machine surface: a caller it authorises
+gets an authenticated principal, so the app-wide cookie gate and the endpoint `[Authorize]`
+fallback admit it without a browser cookie. The configured path therefore must not overlap an app,
+auth or framework route. `AtriumMcpOptions.Validate` refuses a path such as `/api`, `/office`,
+`/office-preview`, `/` or `/_blazor` at startup; a machine credential must never stand in for the
+cookie on a human surface. `ReservedAppPaths` lists every routable page's first segment, and
+`AtriumMcpAuthTests.McpPathOverEveryRealPageRoute_IsRejectedAtStartup` re-derives that list from the
+committed `@page` directives, so adding a page without reserving its route fails the suite.
+
 Configuration example (never commit the token):
 
 ```bash
@@ -165,7 +174,7 @@ Every tool is annotated with `readOnlyHint: true`, `destructiveHint: false` and
 | `atrium_list_run_events` | One run's event timeline | `runId`, `type?`, `limit`, `offset` |
 | `atrium_list_agents` | Agent roster, state and current task | `projectId?`, `state?`, `search?`, `limit`, `offset` |
 | `atrium_get_agent` | One agent | `agentId` |
-| `atrium_get_loop` | Durable loop row, stop reason, deadline and supervisor snapshot | `projectId` |
+| `atrium_get_loop` | Durable loop row, stop reason, deadline, this project's roster capacity and the process-wide supervisor pool | `projectId` |
 | `atrium_list_task_transitions` | Persisted `task.transitioned`, `task.retried`, `task.delegated`, `task.reassigned` and `review.pending` events | `projectId?`, `since?`, `limit`, `offset` |
 | `atrium_get_metrics` | The `/metrics` dashboard read model: throughput, durations, queue waits, per-role utilization, trends and the evidence-based hiring projection | `projectId?`, `roleId?`, `windowDays`, `timeZoneId?` |
 
@@ -202,6 +211,11 @@ Resources:
   complete paged timeline.
 - Task detail includes at most 20 recent runs.
 - Queue categories are individually capped by `limit`; the counts cover the full set.
+- `atrium_get_loop` reports `projectCapacity` (this project's eligible roster, the same
+  `projectCapacity` the loop API and panel show) and `poolCapacity` (the process-wide supervisor
+  pool, which can span several projects). `maxConcurrentRuns` is the legacy name for
+  `poolCapacity`; it keeps its old process-wide value so existing clients are not broken. A caller
+  asking how many runs one project can start must read `projectCapacity`, never the pool.
 - `atrium_get_queue` mirrors the claim predicate. `projectArchived` is `true` for an archived
   project, `readyCount` and `claimableCount` are then both `0`, and persisted `Ready` rows that
   would otherwise be claimable appear under `archived` with a wait reason instead of `claimable`.
@@ -302,6 +316,8 @@ asserts that equality for the same project and window.
 |---|---|
 | Closed read-only catalog and read-only service dependencies | `McpCatalogTests` |
 | Bearer exact-match, loopback-only fallback, forwarded-request refusal and short-token refusal | `AtriumMcpAuthTests` (`SpoofedForwardedLoopback_FromAProxyNetworkPeer_IsStillRefused`) |
+| A machine path that overlaps an app or framework route is refused at startup | `AtriumMcpAuthTests.McpPathOverAnAppRoute_IsRejectedAtStartup` |
+| Every real page route (derived from the `@page` directives, including `/office-preview`) is reserved and refused as the machine path | `AtriumMcpAuthTests.McpPathOverEveryRealPageRoute_IsRejectedAtStartup` |
 | Real Streamable HTTP handshake, tools/list annotations and no mutation tool | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` |
 | Auth refusal before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` |
 | Loopback preview boundary and forwarded-request refusal | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary`, `McpServerTests.NoTokenOnLoopback_RefusesAForwardedRequest` |

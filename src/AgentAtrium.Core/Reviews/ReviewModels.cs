@@ -24,7 +24,13 @@ public enum ReviewFindingSeverity
 public enum ReviewDecisionKind
 {
     Approve,
-    Reject
+    Reject,
+
+    /// <summary>
+    /// A human asks for more work. Like a reject it is a decision record, not a direct status
+    /// write: the supervisor coordinator returns the task to the queue with the feedback.
+    /// </summary>
+    RequestChanges
 }
 
 /// <summary>The actors that can write a review decision.</summary>
@@ -32,6 +38,29 @@ public static class ReviewActors
 {
     public const string Human = "human";
     public const string Supervisor = "supervisor";
+
+    /// <summary>
+    /// A human action is written as the authenticated account's 32-character id. This reads the
+    /// id back from a decision actor, so the payload can carry a structured <c>accountId</c> while
+    /// the existing <c>actor</c> field stays compatible.
+    /// </summary>
+    public static Guid? ParseAccountId(string? actor)
+    {
+        if (string.IsNullOrWhiteSpace(actor))
+        {
+            return null;
+        }
+
+        var trimmed = actor.Trim();
+        if (trimmed.Length == 32 && Guid.TryParseExact(trimmed, "N", out var accountId))
+        {
+            return accountId;
+        }
+
+        return trimmed.Length == 36 && Guid.TryParseExact(trimmed, "D", out accountId)
+            ? accountId
+            : null;
+    }
 }
 
 /// <summary>One file/line finding from the reviewer.</summary>
@@ -187,6 +216,10 @@ public sealed record ReviewDecisionPayload
     public Guid RunId { get; init; }
     public ReviewDecisionKind Decision { get; init; }
     public string Actor { get; init; } = "human";
+
+    /// <summary>The authenticated account that decided, when the actor is an account id.</summary>
+    public Guid? AccountId { get; init; }
+
     public string? Feedback { get; init; }
     public ReviewVerdict? ReviewerVerdict { get; init; }
     public string? ReviewerSummary { get; init; }
@@ -219,7 +252,11 @@ public sealed record ReviewDecisionPayload
     /// <summary>True when an automatic integration recovered a conflicting merge.</summary>
     public bool IntegrationRecovered { get; init; }
 
-    /// <summary>The run branch tip after the successful integration, including the integrated default branch.</summary>
+    /// <summary>
+    /// The run branch tip after the successful integration, including the integrated default
+    /// branch. A later approval retry reuses this exact tip; the merge is refused unless the
+    /// reviewed commit is still its ancestor.
+    /// </summary>
     public string? IntegrationCommitSha { get; init; }
 
     /// <summary>A bounded summary of the automatic integration attempts.</summary>

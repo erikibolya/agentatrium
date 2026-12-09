@@ -1,6 +1,10 @@
+using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Prompts;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using Microsoft.EntityFrameworkCore;
@@ -237,6 +241,43 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task Tick_AtTheEndTime_FinalizesTheSession_AndTheDueSweepWritesOneWindowEndReport()
+    {
+        var graph = await SeedProjectAsync();
+        var session = await AddSessionAsync(
+            graph.Project.Id,
+            maxProposals: 2,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(-1),
+            status: AutonomySessionStatus.Running,
+            startedAt: Now.AddMinutes(-10));
+
+        await CreateRunner(new ManualTimeProvider(Now)).TickAsync();
+
+        await using var db = Database.CreateDbContext();
+        var saved = await db.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+        Assert.Equal(AutonomySessionStatus.Completed, saved.Status);
+        Assert.NotNull(saved.EndedAt);
+
+        // The hosted window sweep is what writes the end-of-window report; the runner only
+        // finalizes the session. The sweep must find the just-ended session.
+        var reports = CreateReportService(new ManualTimeProvider(Now));
+        Assert.Equal(1, await reports.GenerateDueWindowEndReportsAsync());
+
+        var report = await db.AutonomyReports.AsNoTracking().SingleAsync(row => row.SessionId == session.Id);
+        Assert.Equal(AutonomyReportSchema.Version, report.SchemaVersion);
+        Assert.Equal(1, report.Version);
+        Assert.Equal("window_end", report.Trigger);
+        Assert.Equal(Now, report.GeneratedAt);
+        Assert.Equal(Now, report.WindowEnd);
+
+        // A repeated tick and a repeated sweep are idempotent: no second version, no second row.
+        await CreateRunner(new ManualTimeProvider(Now)).TickAsync();
+        Assert.Equal(0, await reports.GenerateDueWindowEndReportsAsync());
+        Assert.Equal(1, await db.AutonomyReports.AsNoTracking().CountAsync(row => row.SessionId == session.Id));
+    }
+
+    [Fact]
     public async Task Tick_AfterTheEndTime_NeverCreatesTheNextProposal()
     {
         var graph = await SeedProjectAsync();
@@ -319,6 +360,57 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
         Assert.Equal(RunStatus.Running, run.Status);
         Assert.Null(run.EndedAt);
         Assert.Equal(AutonomySessionStatus.Cancelled, (await db.AutonomySessions.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task StopAsync_WithAFeatureInReview_LeavesItForHumanReviewAndCreatesNoNewRun()
+    {
+        var graph = await SeedProjectAsync();
+        var session = await AddSessionAsync(
+            graph.Project.Id,
+            maxProposals: 2,
+            status: AutonomySessionStatus.Running,
+            startedAt: Now.AddMinutes(-5));
+        var review = await AddAutonomyTaskAsync(
+            graph.Project.Id,
+            graph.Role.Id,
+            session.Id,
+            proposalId: null,
+            WorkItemStatus.Review,
+            "autonomy feature in review");
+        var runner = CreateRunner(new ManualTimeProvider(Now));
+
+        var stopped = await runner.StopAsync(graph.Project.Id, "human");
+        Assert.True(stopped.Succeeded);
+        Assert.Equal(AutonomySessionStatus.Cancelled, stopped.Session!.Status);
+        Assert.Equal(AutonomyStopReason.StoppedByHuman, stopped.Session.StopReason);
+        Assert.NotNull(stopped.Session.EndedAt);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            // The review is in flight and stays for a human; stopping must not cancel or requeue it.
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+            Assert.Null(task.StopReason);
+            Assert.Null(task.StopDetail);
+
+            var saved = await db.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+            Assert.Equal(AutonomySessionStatus.Cancelled, saved.Status);
+            Assert.Equal(AutonomyStopReason.StoppedByHuman, saved.StopReason);
+            Assert.NotNull(saved.EndedAt);
+            Assert.Equal(0, await db.AutonomyProposals.AsNoTracking().CountAsync());
+            Assert.False(await db.TaskItems.AsNoTracking().AnyAsync(row =>
+                row.AutonomySessionId == session.Id &&
+                row.Status != WorkItemStatus.Review));
+        }
+
+        // A later tick sees a terminal session and creates no proposal or runnable work.
+        var tick = await runner.TickAsync();
+        Assert.Equal(0, tick.CreatedSessions);
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(0, await verify.AutonomyProposals.AsNoTracking().CountAsync());
+        Assert.Single(await verify.TaskItems.AsNoTracking().ToListAsync());
+        Assert.Equal(WorkItemStatus.Review, (await verify.TaskItems.AsNoTracking().SingleAsync()).Status);
     }
 
     [Fact]
@@ -504,6 +596,22 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
         Assert.Equal(AutonomySessionStatus.Failed, saved.Status);
         Assert.Equal(AutonomyStopReason.OrchestratorMissing, saved.StopReason);
         Assert.Equal(0, await CountProposalsAsync(session.Id));
+    }
+
+    private AutonomyReportService CreateReportService(TimeProvider clock)
+    {
+        var evidence = new ReviewEvidenceStore(
+            NullLogger<ReviewEvidenceStore>.Instance,
+            Options.Create(new ReviewEvidenceOptions
+            {
+                RootPath = Path.Combine(Path.GetTempPath(), "atrium-autonomy-report-" + Guid.NewGuid().ToString("N"))
+            }));
+
+        return new AutonomyReportService(
+            Database.CreateFactory(),
+            evidence,
+            clock,
+            NullLogger<AutonomyReportService>.Instance);
     }
 
     private AutonomySessionRunner CreateRunner(

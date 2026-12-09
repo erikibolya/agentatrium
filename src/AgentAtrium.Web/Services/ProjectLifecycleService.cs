@@ -1,6 +1,7 @@
 ﻿using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
@@ -44,7 +45,8 @@ public sealed class ProjectLifecycleService(
     SupervisorSignal signal,
     SupervisorEvents events,
     TimeProvider time,
-    ILogger<ProjectLifecycleService> logger) : IProjectLifecycleService
+    ILogger<ProjectLifecycleService> logger,
+    IProjectAccess? access = null) : IProjectLifecycleService
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -53,8 +55,21 @@ public sealed class ProjectLifecycleService(
         RunStatus.WaitingForApproval
     ];
 
+    // Terminal receipts that carry data belonging to the deleted project. The full payload travels
+    // in PayloadJson; the result of a capture is compacted to a summary by the command service, but
+    // project deletion must still remove the transport receipt and any intake attachment bytes.
+    private static readonly string[] DataBearingWorkerCommandKinds =
+    [
+        WorkerCommandKinds.FileWrite,
+        WorkerCommandKinds.FilePrepareEvidence,
+        WorkerCommandKinds.FileCaptureEvidence
+    ];
+
     private const string HumanOnlyMessage =
         "Project archive and delete are human-only actions. No change was made.";
+
+    private const string AdminOnlyMessage =
+        "Project archive, restore and delete are administrator-only actions. No change was made.";
 
     private const int LoopStopAttempts = 3;
 
@@ -71,6 +86,11 @@ public sealed class ProjectLifecycleService(
         if (!IsHuman(actor))
         {
             return ProjectArchiveResult.Failure(ProjectLifecycleError.HumanOnly, HumanOnlyMessage);
+        }
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return ProjectArchiveResult.Failure(ProjectLifecycleError.AdminOnly, AdminOnlyMessage);
         }
 
         var now = time.GetUtcNow();
@@ -264,6 +284,11 @@ public sealed class ProjectLifecycleService(
             return ProjectRestoreResult.Failure(ProjectLifecycleError.HumanOnly, HumanOnlyMessage);
         }
 
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return ProjectRestoreResult.Failure(ProjectLifecycleError.AdminOnly, AdminOnlyMessage);
+        }
+
         var now = time.GetUtcNow();
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -334,6 +359,11 @@ public sealed class ProjectLifecycleService(
         if (!IsHuman(actor))
         {
             return ProjectDeleteResult.Failure(ProjectLifecycleError.HumanOnly, HumanOnlyMessage);
+        }
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return ProjectDeleteResult.Failure(ProjectLifecycleError.AdminOnly, AdminOnlyMessage);
         }
 
         var cleanup = cleanupOptions ?? ProjectCleanupOptions.Default;
@@ -544,8 +574,9 @@ public sealed class ProjectLifecycleService(
             counts = await CountArtifactsAsync(db, project, cancellationToken);
         }
 
-        // Validate every recorded path before any filesystem change. A foreign or escaping path is
-        // a typed refusal, never a best-effort delete.
+        // Validate every server-owned path before any filesystem change. A foreign or escaping path
+        // is a typed refusal, never a best-effort delete. Worker-owned paths are validated by the
+        // worker's own git.remove because their paths are local to that worker.
         if (!TryValidateWorktreePaths(project, runs, out var pathError))
         {
             return ProjectDeleteResult.Failure(ProjectLifecycleError.InvalidWorktreePath, pathError!);
@@ -808,8 +839,10 @@ public sealed class ProjectLifecycleService(
 
                 // A queued worker command that names one of this project's runs, sessions or
                 // worktrees must never execute after the rows are gone. It is failed in the same
-                // transaction as the row delete, so a rollback restores it unchanged.
-                var expiredCommands = await ExpirePendingWorkerCommandsAsync(
+                // transaction as the row delete, so a rollback restores it unchanged. Terminal
+                // data-bearing receipts (evidence and intake attachments) are deleted here too;
+                // ordinary git/OpenCode receipts stay as diagnostic history until retention.
+                var commandCleanup = await CleanProjectWorkerCommandsAsync(
                     db,
                     lockedTarget,
                     runsToRemove,
@@ -883,7 +916,10 @@ public sealed class ProjectLifecycleService(
                 restoredReplacementId = replacementLocked?.Id;
 
                 await transaction.CommitAsync(cancellationToken);
-                return new DeleteTransaction(ProjectLifecycleError.None, null, expiredCommands);
+                return new DeleteTransaction(
+                    ProjectLifecycleError.None,
+                    null,
+                    commandCleanup.FailedPending + commandCleanup.DeletedTerminal);
             });
 
             if (deleteOutcome.Error != ProjectLifecycleError.None)
@@ -921,24 +957,26 @@ public sealed class ProjectLifecycleService(
         events.NotifyChanged();
 
         logger.LogInformation(
-            "Project {ProjectId} deleted by {Actor}; {TaskCount} tasks, {RunCount} runs, {WorktreeCount} worktrees, {BranchCount} branches and {ExpiredCommandCount} pending worker commands removed.",
+            "Project {ProjectId} deleted by {Actor}; {TaskCount} tasks, {RunCount} runs, {WorktreeCount} worktrees, {BranchCount} branches and {WorkerCommandCount} worker command receipts failed or deleted.",
             projectId,
             actor,
             removedCounts.Tasks,
             removedCounts.Runs,
             removedCounts.Worktrees,
             removedCounts.Branches,
-            deleteOutcome.ExpiredWorkerCommands);
+            deleteOutcome.CleanedWorkerCommands);
 
         return ProjectDeleteResult.Success(removedCounts, restoredReplacementId);
     }
 
     /// <summary>
     /// Fails every still-pending worker command whose JSON payload names one of this project's
-    /// run ids, session ids, task ids, worktree paths or branches. The command row is kept as a
-    /// failed receipt; it is never deleted or rewritten into another project's command.
+    /// run ids, session ids, task ids, worktree paths or branches, and deletes terminal
+    /// data-bearing receipts (evidence and intake attachments) for the project's workers. The
+    /// pending row is kept as a failed receipt; ordinary terminal git/OpenCode receipts are kept
+    /// for diagnostics and age out through <see cref="WorkerCommandLimits.TerminalRetention"/>.
     /// </summary>
-    private static async Task<int> ExpirePendingWorkerCommandsAsync(
+    private static async Task<ProjectWorkerCommandCleanup> CleanProjectWorkerCommandsAsync(
         AtriumDbContext db,
         Project project,
         IReadOnlyList<RunArtifact> runs,
@@ -950,13 +988,8 @@ public sealed class ProjectLifecycleService(
             .Where(command => command.Status == WorkerCommandStatus.Pending)
             .ToListAsync(cancellationToken);
 
-        if (pending.Count == 0)
-        {
-            return 0;
-        }
-
         var needles = ProjectReferenceNeedles(project, runs, taskIds);
-        var expired = 0;
+        var failedPending = 0;
 
         foreach (var command in pending)
         {
@@ -969,15 +1002,46 @@ public sealed class ProjectLifecycleService(
             command.Error = "The project was deleted before this command ran.";
             command.CompletedAt = now;
             command.LeaseUntil = null;
-            expired++;
+            failedPending++;
         }
 
-        if (expired > 0)
+        // Evidence capture and intake attachment payloads are the largest command data. A
+        // terminal row for a deleted project is no longer readable by its owner, so keep only the
+        // ordinary git/OpenCode diagnostic receipts.
+        var workerIds = runs
+            .Where(run => run.WorkerId is { } workerId)
+            .Select(run => run.WorkerId!.Value)
+            .Distinct()
+            .ToArray();
+        var deletedTerminal = 0;
+        if (workerIds.Length > 0)
+        {
+            var terminal = await db.WorkerCommands
+                .Where(command =>
+                    workerIds.Contains(command.WorkerId) &&
+                    (command.Status == WorkerCommandStatus.Completed ||
+                     command.Status == WorkerCommandStatus.Failed) &&
+                    DataBearingWorkerCommandKinds.Contains(command.Kind))
+                .ToListAsync(cancellationToken);
+
+            foreach (var command in terminal)
+            {
+                if (!PayloadReferences(command.PayloadJson, needles))
+                {
+                    continue;
+                }
+
+                db.WorkerCommands.Remove(command);
+                deletedTerminal++;
+            }
+        }
+
+        if (failedPending > 0 || deletedTerminal > 0)
         {
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        return expired;
+        return new ProjectWorkerCommandCleanup(failedPending, deletedTerminal);
     }
 
     private static IReadOnlyList<string> ProjectReferenceNeedles(
@@ -1291,6 +1355,18 @@ public sealed class ProjectLifecycleService(
     {
         error = null;
 
+        // A worker-owned worktree path is local to that worker and may be a Windows or UNC path.
+        // Resolving it with the server's OS rules would corrupt it, so only server-owned paths are
+        // checked here; the worker's git.remove validates its own path.
+        var serverRuns = runs
+            .Where(run => run.WorkerId is null && !string.IsNullOrWhiteSpace(run.WorktreePath))
+            .ToList();
+
+        if (serverRuns.Count == 0)
+        {
+            return true;
+        }
+
         string repositoryPath;
         string worktreeRoot;
         try
@@ -1304,17 +1380,12 @@ public sealed class ProjectLifecycleService(
             return false;
         }
 
-        foreach (var run in runs)
+        foreach (var run in serverRuns)
         {
-            if (string.IsNullOrWhiteSpace(run.WorktreePath))
-            {
-                continue;
-            }
-
             string path;
             try
             {
-                path = Path.GetFullPath(run.WorktreePath);
+                path = Path.GetFullPath(run.WorktreePath!);
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
             {
@@ -1467,7 +1538,9 @@ public sealed class ProjectLifecycleService(
     private sealed record DeleteTransaction(
         ProjectLifecycleError Error,
         string? Message,
-        int ExpiredWorkerCommands);
+        int CleanedWorkerCommands);
+
+    private sealed record ProjectWorkerCommandCleanup(int FailedPending, int DeletedTerminal);
 
     private sealed record ActiveRunArtifact(
         Guid Id,

@@ -12,6 +12,7 @@ public class EnglishText : AtriumText
     public override HeaderText Header { get; } = new();
     public override BoardText Board { get; } = new();
     public override TaskText Task { get; } = new();
+    public override DesignText Design { get; } = new();
     public override PriorityText Priority { get; } = new();
     public override SearchText Search { get; } = new();
     public override IntakeText Intake { get; } = new();
@@ -31,4 +32,7 @@ public class EnglishText : AtriumText
     public override StatusText Status { get; } = new();
     public override RoleText Roles { get; } = new();
     public override MessagesText Messages { get; } = new();
+    public override FailureText Failure { get; } = new();
+    public override RemediationChatText RemediationChat { get; } = new();
+    public override AdminText Admin { get; } = new();
 }

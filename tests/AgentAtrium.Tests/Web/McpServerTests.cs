@@ -6,6 +6,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Metrics;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Mcp;
@@ -144,6 +145,88 @@ public sealed class AtriumMcpAuthTests
         var options = new AtriumMcpOptions { Token = "too-short" };
 
         Assert.Throws<InvalidOperationException>(() => AtriumMcpOptions.Validate(options));
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/api")]
+    [InlineData("/api/mcp")]
+    [InlineData("/office")]
+    [InlineData("/office-preview")]
+    [InlineData("/office-preview/stream")]
+    [InlineData("/_blazor")]
+    public void McpPathOverAnAppRoute_IsRejectedAtStartup(string path)
+    {
+        // The guard authenticates the caller before the cookie gate, so an MCP path that shadowed
+        // an app route would let a machine credential replace the browser cookie there.
+        var options = new AtriumMcpOptions { Path = path, Token = new string('a', 32) };
+
+        Assert.Throws<InvalidOperationException>(() => AtriumMcpOptions.Validate(options));
+    }
+
+    /// <summary>
+    /// The reserved list is hand-maintained, so a new page could quietly become an MCP path. Derive
+    /// every routable page's first segment from the committed <c>@page</c> directives and prove each
+    /// one is refused; a page added without reserving its route fails here.
+    /// </summary>
+    [Fact]
+    public void McpPathOverEveryRealPageRoute_IsRejectedAtStartup()
+    {
+        var routes = PageRouteRoots();
+        Assert.Contains("/", routes);
+        Assert.Contains("/office-preview", routes);
+
+        foreach (var route in routes)
+        {
+            var options = new AtriumMcpOptions { Path = route, Token = new string('a', 32) };
+            var error = Record.Exception(() => AtriumMcpOptions.Validate(options));
+            Assert.True(
+                error is InvalidOperationException,
+                $"The MCP machine path '{route}' must be refused because a page route uses it.");
+        }
+    }
+
+    private static string[] PageRouteRoots()
+    {
+        var pages = Path.Combine(RepoRoot(), "src", "AgentAtrium.Web", "Components", "Pages");
+        Assert.True(Directory.Exists(pages), $"Expected the page directory at {pages}.");
+
+        var roots = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(pages, "*.razor"))
+        {
+            foreach (var line in File.ReadLines(file))
+            {
+                if (!line.StartsWith("@page", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var start = line.IndexOf('"');
+                var end = line.LastIndexOf('"');
+                Assert.True(start >= 0 && end > start, $"Malformed @page directive in {file}: {line}");
+
+                var template = line[(start + 1)..end];
+                var trimmed = template.TrimStart('/');
+                var separator = trimmed.IndexOf('/');
+                roots.Add(separator < 0 ? "/" + trimmed : "/" + trimmed[..separator]);
+            }
+        }
+
+        Assert.NotEmpty(roots);
+        return roots.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private static string RepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null &&
+               !File.Exists(Path.Combine(directory.FullName, "AgentAtrium.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        return directory!.FullName;
     }
 
     [Fact]
@@ -715,6 +798,59 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         });
         Assert.Equal(0, future.GetProperty("total").GetInt32());
         Assert.Empty(future.GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Loop_ReportsTheProjectRosterCapacitySeparatelyFromTheProcessWidePool()
+    {
+        await using var db = Database.CreateDbContext();
+        var first = await TestData.SeedTaskGraphAsync(db);
+        var second = await TestData.SeedTaskGraphAsync(db);
+
+        await using var host = await AtriumMcpHost.StartAsync(Database, Token, Now);
+        // The pool spans both projects; each project still owns only one agent.
+        host.Services.GetRequiredService<SupervisorState>().SetCapacity(2);
+
+        var firstLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = first.Project.Id });
+        Assert.Equal(1, firstLoop.GetProperty("projectCapacity").GetInt32());
+        Assert.Equal(2, firstLoop.GetProperty("poolCapacity").GetInt32());
+        // The legacy field keeps its old process-wide value so existing clients are not broken.
+        Assert.Equal(2, firstLoop.GetProperty("maxConcurrentRuns").GetInt32());
+
+        var secondLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = second.Project.Id });
+        Assert.Equal(1, secondLoop.GetProperty("projectCapacity").GetInt32());
+        Assert.Equal(2, secondLoop.GetProperty("poolCapacity").GetInt32());
+
+        // A second agent on the first project raises only that project's capacity.
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = first.Project.Id,
+            RoleId = first.Role.Id,
+            DisplayName = "Second builder",
+            Initials = "SB",
+            Color = "#000000",
+            DeskIndex = 1
+        });
+        await db.SaveChangesAsync();
+
+        var widenedLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = first.Project.Id });
+        Assert.Equal(2, widenedLoop.GetProperty("projectCapacity").GetInt32());
+        Assert.Equal(2, widenedLoop.GetProperty("poolCapacity").GetInt32());
+
+        var unchangedLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = second.Project.Id });
+        Assert.Equal(1, unchangedLoop.GetProperty("projectCapacity").GetInt32());
     }
 
     [Fact]

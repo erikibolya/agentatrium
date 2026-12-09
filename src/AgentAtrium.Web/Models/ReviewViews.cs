@@ -84,9 +84,13 @@ public sealed record ReviewDecisionEvidence(
     string? ReviewerErrorCode = null,
     string? ReviewerError = null,
     string? ErrorCode = null,
-    string? Error = null)
+    string? Error = null,
+    Guid? AccountId = null)
 {
     public bool IsAutomatic => string.Equals(Actor, ReviewActors.Supervisor, StringComparison.Ordinal);
+
+    /// <summary>The stable acting account when the payload has one; legacy rows keep their actor.</summary>
+    public string ActorLabel => AccountId is { } accountId ? accountId.ToString("N") : Actor;
 
     public string DecisionLabel => ReviewDisplay.DecisionLabel(Decision, Actor);
 
@@ -125,7 +129,8 @@ public sealed record ReviewDecisionEvidence(
             payload.ReviewerErrorCode,
             payload.ReviewerError,
             payload.ErrorCode,
-            payload.Error);
+            payload.Error,
+            payload.AccountId);
     }
 }
 
@@ -153,6 +158,7 @@ public static class ReviewDisplay
             return decision switch
             {
                 ReviewDecisionKind.Approve => UiText.Review.AutoApproved,
+                ReviewDecisionKind.RequestChanges => UiText.Review.AutoRetried,
                 _ => UiText.Review.AutoRetried
             };
         }
@@ -160,6 +166,7 @@ public static class ReviewDisplay
         return decision switch
         {
             ReviewDecisionKind.Approve => UiText.Review.ApprovedByHuman,
+            ReviewDecisionKind.RequestChanges => UiText.Review.ChangesRequestedByHuman,
             _ => UiText.Review.RejectedByHuman
         };
     }
@@ -167,6 +174,7 @@ public static class ReviewDisplay
     public static string DecisionTone(ReviewDecisionKind decision) => decision switch
     {
         ReviewDecisionKind.Approve => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        ReviewDecisionKind.RequestChanges => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
         _ => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"
     };
 

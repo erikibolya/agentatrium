@@ -2,6 +2,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using System.Data.Common;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -709,6 +710,130 @@ public sealed class ProjectLoopStoreTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(LoopStatus.Stopped, row.Status);
         Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
     }
+
+    [Fact]
+    public async Task StartWithAudit_CommitsTheRecoveryTransitionAndItsAuditRowTogether()
+    {
+        var now = new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero);
+        var graph = await SeedLoopAsync(new ProjectLoop
+        {
+            Status = LoopStatus.Stopped,
+            StopReason = LoopStopReason.QueueEmpty,
+            UpdatedAt = now.AddMinutes(-5),
+            UpdatedBy = ProjectLoopActors.Supervisor
+        });
+        // The production factory enables transient-failure retries, so this exercises the real
+        // execution-strategy path around the transaction.
+        var store = new ProjectLoopStore(Database.CreateRetryingFactory(), TimeProvider.System);
+        var loop = await store.GetOrCreateAsync(graph.Project.Id);
+
+        var result = await store.StartWithAuditAsync(
+            graph.Project.Id,
+            ProjectLoopActors.Supervisor,
+            now,
+            RecoveryAudit(graph.Project.Id, loop.UpdatedAt, now));
+
+        Assert.Equal(ProjectLoopTransitionOutcome.Changed, result.Outcome);
+        Assert.Equal(LoopStatus.Running, result.Loop.Status);
+
+        await using var verify = Database.CreateDbContext();
+        var row = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        var action = await verify.PlatformMaintenanceActions.AsNoTracking().SingleAsync();
+        Assert.Equal(PlatformMaintenanceActionKinds.LoopRecovered, action.Kind);
+        Assert.Equal(graph.Project.Id, action.ProjectId);
+        Assert.Equal(LoopStopReason.QueueEmpty.ToString(), action.Reason);
+
+        // A repeated tick finds the loop Running and writes no second audit row.
+        var repeated = await store.StartWithAuditAsync(
+            graph.Project.Id,
+            ProjectLoopActors.Supervisor,
+            now,
+            RecoveryAudit(graph.Project.Id, loop.UpdatedAt, now));
+
+        Assert.Equal(ProjectLoopTransitionOutcome.InvalidState, repeated.Outcome);
+        Assert.Equal(1, await verify.PlatformMaintenanceActions.CountAsync());
+    }
+
+    [Fact]
+    public async Task StartWithAudit_WhenTheAuditInsertFails_RollsTheStartBack()
+    {
+        var now = new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero);
+        var graph = await SeedLoopAsync(new ProjectLoop
+        {
+            Status = LoopStatus.Stopped,
+            StopReason = LoopStopReason.QueueEmpty,
+            UpdatedAt = now.AddMinutes(-5),
+            UpdatedBy = ProjectLoopActors.Supervisor
+        });
+        var store = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
+        var loop = await store.GetOrCreateAsync(graph.Project.Id);
+
+        // The detail column is varchar(2000): a longer value makes the audit insert fail, which must
+        // roll back the loop UPDATE instead of leaving a Running loop without recovery evidence.
+        var audit = RecoveryAudit(graph.Project.Id, loop.UpdatedAt, now);
+        audit.Detail = new string('x', 2001);
+
+        await Assert.ThrowsAnyAsync<DbException>(
+            () => store.StartWithAuditAsync(
+                graph.Project.Id,
+                ProjectLoopActors.Supervisor,
+                now,
+                audit));
+
+        await using var verify = Database.CreateDbContext();
+        var row = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Null(row.StartedAt);
+        Assert.Empty(await verify.PlatformMaintenanceActions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task StartWithAudit_WhenTheRecoveryAuditAlreadyExists_StillStartsWithoutDuplicatingIt()
+    {
+        var now = new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero);
+        var graph = await SeedLoopAsync(new ProjectLoop
+        {
+            Status = LoopStatus.Stopped,
+            StopReason = LoopStopReason.QueueEmpty,
+            UpdatedAt = now.AddMinutes(-5),
+            UpdatedBy = ProjectLoopActors.Supervisor
+        });
+        var store = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
+        var loop = await store.GetOrCreateAsync(graph.Project.Id);
+        var audit = RecoveryAudit(graph.Project.Id, loop.UpdatedAt, now);
+
+        // An earlier tick recorded the evidence and the process died before the start committed.
+        await using (var db = Database.CreateDbContext())
+        {
+            db.PlatformMaintenanceActions.Add(audit);
+            await db.SaveChangesAsync();
+        }
+
+        var result = await store.StartWithAuditAsync(
+            graph.Project.Id,
+            ProjectLoopActors.Supervisor,
+            now,
+            RecoveryAudit(graph.Project.Id, loop.UpdatedAt, now));
+
+        Assert.Equal(ProjectLoopTransitionOutcome.Changed, result.Outcome);
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(LoopStatus.Running, (await verify.ProjectLoops.SingleAsync()).Status);
+        Assert.Equal(1, await verify.PlatformMaintenanceActions.CountAsync());
+    }
+
+    private static PlatformMaintenanceAction RecoveryAudit(
+        Guid projectId,
+        DateTimeOffset previousUpdatedAt,
+        DateTimeOffset now) => new()
+        {
+            Kind = PlatformMaintenanceActionKinds.LoopRecovered,
+            ProjectId = projectId,
+            Reason = LoopStopReason.QueueEmpty.ToString(),
+            Detail = "Claimable work appeared while the loop was stopped queue-empty.",
+            IdempotencyKey = $"loop.recovered:{projectId}:{previousUpdatedAt:O}",
+            CreatedAt = now
+        };
 
     /// <summary>
     /// Waits until the store's conditional UPDATE is actually blocked by the test's row lock, so

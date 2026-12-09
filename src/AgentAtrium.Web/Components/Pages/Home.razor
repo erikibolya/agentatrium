@@ -29,9 +29,9 @@ else if (_snapshot is null)
 {
     <div class="flex min-h-screen items-center justify-center bg-[#0b1120] px-6">
         <div class="max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-6 text-center">
-            <p class="font-mono text-[11px] uppercase tracking-[0.24em] @(EmptyIsError ? "text-amber-300" : "text-[#38bdf8]")">@(EmptyIsError ? UiText.Board.ReadFailed : UiText.Board.EmptyAtrium)</p>
-            <h1 class="mt-3 text-[22px] font-semibold text-white">@(EmptyIsError ? UiText.Board.BoardCouldNotBeRead : UiText.Board.NoProject)</h1>
-            <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">@EmptyMessage</p>
+            <p class="font-mono text-[11px] uppercase tracking-[0.24em] @(EmptyIsError || _projectAccessDenied ? "text-amber-300" : "text-[#38bdf8]")">@(EmptyIsError ? UiText.Board.ReadFailed : _projectAccessDenied ? UiText.Messages.ProjectAccessDenied : UiText.Board.EmptyAtrium)</p>
+            <h1 class="mt-3 text-[22px] font-semibold text-white">@(EmptyIsError ? UiText.Board.BoardCouldNotBeRead : _projectAccessDenied ? UiText.Messages.ProjectAccessDenied : UiText.Board.NoProject)</h1>
+            <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">@(_projectAccessDenied ? UiText.Settings.ProjectAccessDenied : EmptyMessage)</p>
             <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@UiText.Board.ReadOnlyHint @RefreshHint</p>
             <p class="mt-4 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.16em] @LiveTone"
                data-testid="live-indicator"
@@ -52,11 +52,16 @@ else
                    OnBoard="ShowBoardAsync"
                    OnOffice="ShowOfficeAsync">
             <Actions>
-                <button type="button"
-                        data-testid="boost-button-header"
-                        class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
-                        @onclick="OpenBoostAsync">Boost</button>
-                <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
+                @if (CanManage)
+                {
+                    <button type="button"
+                            data-testid="boost-button-header"
+                            aria-label="Temporary boost"
+                            title="Add temporary externalists that expire and never change the permanent roster"
+                            class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
+                            @onclick="OpenBoostAsync"><span class="hidden sm:inline">Temporary boost</span><span class="sm:hidden">Boost</span></button>
+                    <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
+                }
             </Actions>
         </AppHeader>
 
@@ -75,7 +80,7 @@ else
 
         @* The banner reads the persisted autonomy session through AutonomySessionService. It renders
            nothing when the project has no session, so the board never invents one. *@
-        <AutonomySessionBanner ProjectId="Snapshot.ProjectId" RefreshToken="_autonomyRefreshToken" />
+        <AutonomySessionBanner ProjectId="Snapshot.ProjectId" CanManage="CanManage" RefreshToken="_autonomyRefreshToken" />
 
         <div class="flex flex-1 overflow-hidden">
             @if (_view != "desk")
@@ -83,6 +88,7 @@ else
                 <ProjectPanel Snapshot="Snapshot"
                               ProjectId="Snapshot.ProjectId"
                               SelectedAgentId="_selectedAgentId"
+                              CanManage="CanManage"
                               OnSelectAgent="SelectAgentFromPanel"
                               OnHire="OpenHireAsync"
                               OnBoost="OpenBoostAsync"
@@ -113,15 +119,36 @@ else
                                     <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> @UiText.Board.Search
                                     <span class="hidden rounded border border-[#334155] px-1 py-0.5 font-mono text-[9px] text-[#64748b] sm:inline">Ctrl K</span>
                                 </button>
-                                <button type="button"
-                                        data-testid="new-task-button"
-                                        class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
-                                        @onclick="OpenNewTaskAsync">
-                                    <span class="text-[15px] leading-none">+</span> @UiText.Board.NewTask
-                                </button>
+                                @if (CanSubmitTask)
+                                {
+                                    <button type="button"
+                                            data-testid="submit-task-button"
+                                            class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-semibold text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
+                                            @onclick="OpenSubmitTaskAsync">
+                                        <span class="text-[15px] leading-none">+</span> @UiText.Board.SubmitTask
+                                    </button>
+                                    <button type="button"
+                                            data-testid="new-task-button"
+                                            class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
+                                            @onclick="OpenNewTaskAsync">
+                                        <span class="text-[15px] leading-none">+</span> @UiText.Board.NewTask
+                                    </button>
+                                }
                             </div>
                         </div>
                     </section>
+
+                    @if (CanManage && ActiveBoosts.Count > 0)
+                    {
+                        <div class="mt-4">
+                            <ActiveBoostBadge Boosts="ActiveBoosts"
+                                              CanManage="CanManage"
+                                              Busy="_boostBusy"
+                                              Prefix="board-"
+                                              OnManage="OpenBoostAsync"
+                                              OnStop="StopBoostAsync" />
+                        </div>
+                    }
 
                     <section class="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
                         @foreach (var stat in Stats)
@@ -154,7 +181,10 @@ else
                         <div class="mt-4">
                             <NeedsAttentionView Tasks="AttentionTasks"
                                                  Busy="_retryBusy"
-                                                 OnRetry="RetryBlockedTaskRequestAsync" />
+                                                 Explanations="@_failureExplanations"
+                                                 ExplanationError="@_failureExplanationError"
+                                                 OnRetry="RetryBlockedTaskRequestAsync"
+                                                 OnOpenRemediation="OpenRetryDialog" />
                         </div>
                     }
 
@@ -201,35 +231,51 @@ else
 
                     <section class="mt-4 space-y-2" data-testid="board">
                         <div class="flex flex-wrap items-end justify-between gap-3 px-1">
-                            <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
+                            <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" data-testid="board-tabs" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
                                 <button type="button"
                                         role="tab"
-                                        id="board-tab-active"
-                                        data-testid="board-tab-active"
-                                        aria-selected="@(IsBoardTab("active") ? "true" : "false")"
+                                        id="board-tab-queued"
+                                        data-testid="board-tab-queued"
+                                        data-board-tab="queued"
+                                        aria-selected="@(IsBoardTab("queued") ? "true" : "false")"
                                         aria-controls="board-panel"
-                                        class="@BoardTabClass("active")"
-                                        @onclick='() => SelectBoardTab("active")'>
-                                    <span class="h-2 w-2 rounded-full bg-sky-400"></span>
-                                    <span>@UiText.Board.ActiveTab</span>
-                                    <span data-testid="board-tab-active-count"
-                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("active") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@ActiveTasks.Count</span>
+                                        class="@BoardTabClass("queued")"
+                                        @onclick='() => SelectBoardTab("queued")'>
+                                    <span aria-hidden="true" class="h-2 w-2 rounded-full bg-sky-400"></span>
+                                    <span>@UiText.Board.QueuedTab</span>
+                                    <span data-testid="board-tab-queued-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("queued") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@QueuedTasks.Count</span>
+                                </button>
+                                <button type="button"
+                                        role="tab"
+                                        id="board-tab-progress"
+                                        data-testid="board-tab-progress"
+                                        data-board-tab="progress"
+                                        aria-selected="@(IsBoardTab("progress") ? "true" : "false")"
+                                        aria-controls="board-panel"
+                                        class="@BoardTabClass("progress")"
+                                        @onclick='() => SelectBoardTab("progress")'>
+                                    <span aria-hidden="true" class="h-2 w-2 rounded-full bg-[#a3e635]"></span>
+                                    <span>@UiText.Board.ProgressTab</span>
+                                    <span data-testid="board-tab-progress-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("progress") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@ProgressTasks.Count</span>
                                 </button>
                                 <button type="button"
                                         role="tab"
                                         id="board-tab-done"
                                         data-testid="board-tab-done"
+                                        data-board-tab="done"
                                         aria-selected="@(IsBoardTab("done") ? "true" : "false")"
                                         aria-controls="board-panel"
                                         class="@BoardTabClass("done")"
                                         @onclick='() => SelectBoardTab("done")'>
-                                    <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
+                                    <span aria-hidden="true" class="h-2 w-2 rounded-full bg-emerald-400"></span>
                                     <span>@UiText.Board.DoneTab</span>
                                     <span data-testid="board-tab-done-count"
                                           class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("done") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@DoneTasks.Count</span>
                                 </button>
                             </div>
-                            <p class="text-[11px] text-[#64748b]">@(IsBoardTab("active") ? UiText.Board.ActiveHint : UiText.Board.DoneHint)</p>
+                            <p class="text-[11px] text-[#64748b]">@BoardHint</p>
                         </div>
 
                         <div id="board-panel"
@@ -240,7 +286,7 @@ else
                              class="space-y-2">
                             @if (BoardTasks.Count == 0)
                             {
-                                <div class="rounded-xl border border-dashed border-[#334155] px-4 py-8 text-center text-[12px] text-[#64748b]">@BoardEmptyText</div>
+                                <div data-testid="board-empty" class="rounded-xl border border-dashed border-[#334155] px-4 py-8 text-center text-[12px] text-[#64748b]">@BoardEmptyText</div>
                             }
                             @foreach (var task in BoardTasks)
                             {
@@ -294,8 +340,12 @@ else
                                      SnapshotAt="_lastGoodAt"
                                      LiveState="@LiveState"
                                      SelectedAgentId="_selectedAgentId"
+                                     CanManage="CanManage"
+                                     BoostBusy="_boostBusy"
                                      OnSelectAgent="SelectAgentFromOffice"
                                      OnHire="OpenHireAsync"
+                                     OnBoost="OpenBoostAsync"
+                                     OnStopBoost="StopBoostAsync"
                                      OnBackToBoard="ShowBoardAsync"
                                      OnOpenBoardReview="OpenBoardReviewAsync" />
                 </main>
@@ -330,6 +380,13 @@ else
                         @if (!string.IsNullOrWhiteSpace(selectedTask.Description))
                         {
                             <p class="mt-3 text-[13px] leading-5 text-[#94a3b8]">@selectedTask.Description</p>
+                        }
+                        @if (selectedTask.IsDesignTask)
+                        {
+                            <DesignBriefPanel ProjectId="@Snapshot.ProjectId!.Value"
+                                              TaskId="@selectedTask.Id"
+                                              CanManage="@CanManage"
+                                              OnChanged="OnDesignChangedAsync" />
                         }
                         @if (selectedTask.ParentTaskId is { } parentId &&
                              Snapshot.Tasks.FirstOrDefault(task => task.Id == parentId) is { } parent)
@@ -501,7 +558,7 @@ else
 
         @* Below lg the project sidebar (and its loop panel) is hidden. This drawer is the
            narrow-screen doorway to the same LoopPanel and therefore the same durable state. *@
-        <LoopPanelDrawer ProjectId="Snapshot.ProjectId" />
+        <LoopPanelDrawer ProjectId="Snapshot.ProjectId" CanManage="CanManage" />
 
         @if (_showNewTask)
         {
@@ -578,6 +635,17 @@ else
                         <span class="text-[10px] leading-4 text-[#64748b]">@UiText.Board.BudgetHint</span>
                     </div>
 
+                    <label class="mt-2 flex cursor-pointer items-start gap-2 rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2" data-testid="new-task-visual-change-row">
+                        <input data-testid="new-task-visual-change"
+                               type="checkbox"
+                               @bind="_intakeVisualChange"
+                               class="mt-0.5 h-3.5 w-3.5 rounded border-[#475569] bg-[#0b1120] text-[#c084fc] focus:ring-[#c084fc]/40" />
+                        <span class="min-w-0">
+                            <span class="block text-[11px] font-semibold text-[#e2e8f0]">@UiText.Design.VisualChange</span>
+                            <span class="block text-[10px] leading-4 text-[#94a3b8]">@UiText.Design.VisualChangeHint</span>
+                        </span>
+                    </label>
+
                     @if (_taskError is not null)
                     {
                         <p data-testid="new-task-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_taskError</p>
@@ -598,11 +666,19 @@ else
             </div>
         }
 
+        @if (_showSubmitTask && Snapshot.ProjectId is { } submitProjectId)
+        {
+            <SubmitTaskDialog ProjectId="submitProjectId"
+                              OnClose="CloseSubmitTaskAsync"
+                              OnCreated="OnTaskSubmittedAsync" />
+        }
+
         @if (_showHire && _hireSettings is not null)
         {
             <HireAgentDialog ProjectName="@Snapshot.ProjectName"
                              Roles="_hireSettings.Roles"
                              Agents="_hireSettings.Agents"
+                             TemporaryAgents="_hireSettings.TemporaryAgents ?? []"
                              Busy="@_hireBusy"
                              Error="@_hireError"
                              OnHire="HireAgentAsync"
@@ -635,9 +711,15 @@ else
         {
             <TemporaryBoostDialog ProjectName="@Snapshot.ProjectName"
                                  Roles="_boostSettings.Roles"
+                                 ReadyTasks="ReadyTasks"
+                                 ActiveBoost="@_boostActive"
+                                 Preview="@_boostPreview"
+                                 PreviewBusy="@_boostPreviewBusy"
                                  Busy="@_boostBusy"
                                  Error="@_boostError"
+                                 OnPreview="PreviewBoostAsync"
                                  OnStart="StartBoostAsync"
+                                 OnStop="StopBoostAsync"
                                  OnClose="CloseBoostAsync" />
         }
         else if (_showBoost)
@@ -649,6 +731,17 @@ else
                     <button type="button" class="mt-3 rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-slate-300" @onclick="CloseBoostAsync">Close</button>
                 </div>
             </div>
+        }
+
+        @if (_retryDialogTask is not null)
+        {
+            <RetryBlockedTaskDialog Task="_retryDialogTask"
+                                    ProjectId="Snapshot.ProjectId ?? Guid.Empty"
+                                    Explanation="ExplanationFor(_retryDialogTask.Id)"
+                                    Busy="_retryBusy"
+                                    Error="@_boardError"
+                                    OnRetry="ConfirmRetryAsync"
+                                    OnClose="CloseRetryDialog" />
         }
 
         @if (_boostMessage is not null)
@@ -682,9 +775,10 @@ else
     [Parameter] public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromSeconds(3);
 
     private DashboardSnapshot? _snapshot;
+    private bool _projectAccessDenied;
     private bool _loading = true;
     private string _view = "board";
-    private string _boardTab = "active";
+    private string _boardTab = "queued";
     private Guid? _selectedAgentId;
     private Guid? _deskAgentId;
     private Guid? _selectedTaskId;
@@ -706,13 +800,17 @@ else
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
     private bool _showNewTask;
+    private bool _showSubmitTask;
     private bool _showSearch;
     private TaskSearchDialog? _searchDialog;
     private bool _showHire;
     private bool _showBoost;
     private bool _boostBusy;
     private bool _boostLoading;
+    private bool _boostPreviewBusy;
     private ProjectSettingsView? _boostSettings;
+    private TemporaryBoostActiveStatus? _boostActive;
+    private TemporaryBoostPreviewResult? _boostPreview;
     private string? _boostError;
     private string? _boostMessage;
     private bool _hireLoading;
@@ -727,8 +825,13 @@ else
     private Guid? _priorityBusyTaskId;
     private string? _boardError;
     private bool _retryBusy;
+    private IReadOnlyDictionary<Guid, TaskFailureExplanation> _failureExplanations =
+        new Dictionary<Guid, TaskFailureExplanation>();
+    private string? _failureExplanationError;
+    private TaskCard? _retryDialogTask;
     private string _intakeText = string.Empty;
     private decimal? _intakeBudget;
+    private bool _intakeVisualChange;
     private readonly List<IntakeAttachment> _intakeAttachments = [];
     private readonly HashSet<Guid> _expandedGoalIds = [];
     private IJSObjectReference? _intakePasteModule;
@@ -737,12 +840,25 @@ else
     private bool _intakePasteInitializing;
     private ElementReference _intakeMessageTextarea;
     private bool _intakeFocusPending;
+    private Guid? _pendingScrollTaskId;
     private IJSObjectReference? _searchModule;
     private DotNetObjectReference<Home>? _searchDotNetRef;
     private bool _searchShortcutInitialized;
     private bool _disposed;
 
     private DashboardSnapshot Snapshot => _snapshot!;
+
+    /// <summary>Only an administrator may hire, boost or change the loop from the board.</summary>
+    private bool CanManage => _snapshot?.CanManage == true;
+
+    /// <summary>
+    /// The active temporary capacity from the same dashboard snapshot as the tasks and roster.
+    /// Only a manager renders it; the boost service still enforces the capability server-side.
+    /// </summary>
+    private IReadOnlyList<TemporaryBoostSummary> ActiveBoosts => _snapshot?.TemporaryBoosts ?? [];
+
+    /// <summary>A member may submit a task to a project it can read; the server re-checks it.</summary>
+    private bool CanSubmitTask => _snapshot?.CanSubmitTask == true;
 
     private string PageTitleText => _view switch
     {
@@ -765,6 +881,10 @@ else
 
     private int InFlight => _snapshot?.Tasks.Count(t =>
         t.Status is WorkItemStatus.Running or WorkItemStatus.Review) ?? 0;
+
+    /// <summary>The Ready tasks a TaskSet boost can snapshot or a human can select.</summary>
+    private IReadOnlyList<TaskCard> ReadyTasks =>
+        _snapshot?.Tasks.Where(task => task.Status == WorkItemStatus.Ready).ToArray() ?? [];
 
     private int NeedsYou => _snapshot?.Tasks.Count(t =>
         t.Status is WorkItemStatus.Review or WorkItemStatus.Blocked) ?? 0;
@@ -890,6 +1010,13 @@ else
 
         // Ctrl/Cmd+K is a window-level shortcut; register it once with the live circuit.
         await EnsureSearchShortcutAsync();
+
+        // A new-task success scrolls the created goal after its tab has rendered the row.
+        if (_pendingScrollTaskId is { } pendingScroll)
+        {
+            _pendingScrollTaskId = null;
+            await ScrollTaskIntoViewAsync(pendingScroll);
+        }
     }
 
     private async Task RunRefreshLoopAsync(CancellationToken cancellationToken)
@@ -944,12 +1071,26 @@ else
             if (snapshot is null)
             {
                 // A reachable database without a project is an empty board, not a stale or
-                // invented one. Drop the old board and its selection.
+                // invented one. An explicit project that the account may not read is a denial,
+                // never an existence confirmation.
+                _projectAccessDenied = false;
+                if (ProjectId is { } requested &&
+                    Services.GetService<IProjectAccess>() is { } access)
+                {
+                    var decision = await access.CheckAsync(
+                        requested,
+                        ProjectCapability.Read,
+                        cancellationToken);
+                    _projectAccessDenied = !decision.Allowed &&
+                        decision.Error is not ProjectAccessError.ProjectNotFound;
+                }
+
                 ClearBoard();
             }
             else
             {
-                await ApplySnapshotAsync(snapshot);
+                _projectAccessDenied = false;
+                await ApplySnapshotAsync(snapshot, cancellationToken);
                 _lastGoodAt = DateTimeOffset.Now;
             }
 
@@ -980,9 +1121,12 @@ else
         }
     }
 
-    private async Task ApplySnapshotAsync(DashboardSnapshot snapshot)
+    private async Task ApplySnapshotAsync(
+        DashboardSnapshot snapshot,
+        CancellationToken cancellationToken = default)
     {
         _snapshot = snapshot;
+        await LoadFailureExplanationsAsync(snapshot, cancellationToken);
 
         // Preserve the user's selection across refreshes; prune it only when the id disappears.
         if (_selectedAgentId is not { } agentId || snapshot.Agents.All(agent => agent.Id != agentId))
@@ -1005,6 +1149,11 @@ else
         {
             _selectedTaskId = null;
             ClearRunDetail();
+        }
+
+        if (_retryDialogTask is { } retryTask && snapshot.Tasks.All(task => task.Id != retryTask.Id))
+        {
+            _retryDialogTask = null;
         }
 
         if (_selectedTaskId is not { } selectedTaskId)
@@ -1043,6 +1192,74 @@ else
             ClearRunDetail();
         }
     }
+
+    /// <summary>
+    /// Reads the typed failure explanation for every blocked task. The read is scoped to the
+    /// rendered project and to the local admin viewer; a failed read leaves the persisted stop
+    /// reason in place and reports the real error instead of inventing a cause.
+    /// </summary>
+    private async Task LoadFailureExplanationsAsync(
+        DashboardSnapshot snapshot,
+        CancellationToken cancellationToken)
+    {
+        var blocked = snapshot.Tasks
+            .Where(task => task.Status == WorkItemStatus.Blocked)
+            .ToArray();
+
+        var explanations = new Dictionary<Guid, TaskFailureExplanation>();
+        if (blocked.Length == 0)
+        {
+            _failureExplanations = explanations;
+            _failureExplanationError = null;
+            return;
+        }
+
+        if (snapshot.ProjectId is not { } projectId ||
+            Services.GetService<ITaskFailureExplanationService>() is not { } failureExplanations)
+        {
+            // The enrichment is read-only. A host that renders the board without the service (unit
+            // tests, a partial host) keeps the persisted stop reason instead of failing the board.
+            _failureExplanations = explanations;
+            _failureExplanationError = null;
+            return;
+        }
+
+        var viewer = Services.GetService<IFailureViewerAccess>() is { } viewerAccess
+            ? await viewerAccess.GetViewerAsync(cancellationToken)
+            : FailureViewer.LocalAdmin;
+
+        try
+        {
+            foreach (var task in blocked)
+            {
+                var lookup = await failureExplanations.GetAsync(
+                    task.Id,
+                    projectId,
+                    viewer,
+                    cancellationToken);
+
+                if (lookup.Explanation is { } explanation)
+                {
+                    explanations[task.Id] = explanation;
+                }
+            }
+
+            _failureExplanations = explanations;
+            _failureExplanationError = null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _failureExplanations = explanations;
+            _failureExplanationError = Describe(ex);
+        }
+    }
+
+    private TaskFailureExplanation? ExplanationFor(Guid taskId) =>
+        _failureExplanations.TryGetValue(taskId, out var explanation) ? explanation : null;
 
     private async Task LoadRunDetailAsync(Guid runId)
     {
@@ -1210,8 +1427,8 @@ else
 
     /// <summary>
     /// Only a non-terminal task is editable, matching <see cref="ITaskService.UpdatePriorityAsync"/>.
-    /// An incomplete goal whose own status is already Done or Cancelled can stay on the Active tab
-    /// as Delegated, but its priority is read-only because the write would be rejected.
+    /// An incomplete goal whose own status is already Done or Cancelled can stay on the In progress
+    /// tab as Delegated, but its priority is read-only because the write would be rejected.
     /// </summary>
     private bool IsPriorityEditable(TaskCard task) =>
         task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled;
@@ -1240,7 +1457,7 @@ else
         _selectedAgentId = null;
         _deskAgentId = null;
         _selectedTaskId = null;
-        _boardTab = "active";
+        _boardTab = "queued";
         ClearRunDetail();
         _lastGoodAt = null;
     }
@@ -1249,33 +1466,35 @@ else
         (snapshot.Agents.FirstOrDefault(agent => agent.State == AgentState.Working)
             ?? snapshot.Agents.FirstOrDefault())?.Id;
 
-    /// <summary>Not finished yet; review and blocked work is surfaced before the queue.</summary>
-    private IReadOnlyList<TaskCard> ActiveTasks =>
-        _snapshot is null
-            ? []
-            : _snapshot.Tasks
-                .Where(task => task.ParentTaskId is null)
-                .Where(task => task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled
-                    || IsIncompleteGoal(task))
-                .OrderBy(task => IsIncompleteGoal(task) ? 0 : StatusRank(task.Status))
-                .ThenBy(task => task.Priority)
-                .ThenBy(task => task.CreatedAt)
-                .ToArray();
+    /// <summary>
+    /// The work waiting to be claimed: Backlog and Ready top-level tasks, priority first. Status does
+    /// not rank here, so a P1 Backlog row sorts above a P3 Ready row.
+    /// </summary>
+    private IReadOnlyList<TaskCard> QueuedTasks =>
+        BoardOrdering.Sort(TopLevelTasks("queued"), _ => 0);
 
-    /// <summary>Finished work, newest first by the run end time, then creation.</summary>
+    /// <summary>
+    /// Live work: Review and Blocked first, then Running, with a terminal incomplete goal in the
+    /// first band because its steps still carry open work.
+    /// </summary>
+    private IReadOnlyList<TaskCard> ProgressTasks =>
+        BoardOrdering.Sort(TopLevelTasks("progress"), ProgressRank);
+
+    /// <summary>Finished work, newest first by the run end time, then creation and id.</summary>
     private IReadOnlyList<TaskCard> DoneTasks =>
-        _snapshot is null
-            ? []
-            : _snapshot.Tasks
-                .Where(task => task.ParentTaskId is null)
-                .Where(task => (task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
-                    && !IsIncompleteGoal(task))
-                .OrderByDescending(task => task.LatestRun?.EndedAt ?? task.CreatedAt)
-                .ThenBy(task => task.Priority)
-                .ToArray();
+        TopLevelTasks("done")
+            .OrderByDescending(task => task.LatestRun?.EndedAt ?? task.CreatedAt)
+            .ThenBy(task => task.Priority)
+            .ThenBy(task => task.Id)
+            .ToArray();
 
-    /// <summary>The one list the tab panel draws; the other tab's tasks stay out of the DOM.</summary>
-    private IReadOnlyList<TaskCard> BoardTasks => IsBoardTab("active") ? ActiveTasks : DoneTasks;
+    /// <summary>The one list the tab panel draws; the other tabs' tasks stay out of the DOM.</summary>
+    private IReadOnlyList<TaskCard> BoardTasks => _boardTab switch
+    {
+        "queued" => QueuedTasks,
+        "progress" => ProgressTasks,
+        _ => DoneTasks
+    };
 
     /// <summary>
     /// Every blocked task, child steps included. The panel is intentionally independent of the
@@ -1288,6 +1507,7 @@ else
                 .Where(task => task.Status == WorkItemStatus.Blocked)
                 .OrderBy(task => task.Priority)
                 .ThenBy(task => task.CreatedAt)
+                .ThenBy(task => task.Id)
                 .ToArray();
 
     /// <summary>
@@ -1303,9 +1523,54 @@ else
                 .ThenBy(task => task.CreatedAt)
                 .ToArray();
 
-    private string BoardEmptyText => IsBoardTab("active") ? UiText.Board.EmptyActive : UiText.Board.EmptyDone;
+    private string BoardEmptyText => _boardTab switch
+    {
+        "queued" => UiText.Board.EmptyQueued,
+        "progress" => UiText.Board.EmptyProgress,
+        _ => UiText.Board.EmptyDone
+    };
 
-    private bool IsBoardTab(string tab) => string.Equals(_boardTab, tab, StringComparison.Ordinal);
+    private string BoardHint => _boardTab switch
+    {
+        "queued" => UiText.Board.QueuedHint,
+        "progress" => UiText.Board.ProgressHint,
+        _ => UiText.Board.DoneHint
+    };
+
+    private bool IsBoardTab(string tab) =>
+        string.Equals(_boardTab, tab, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The single status-to-tab placement function. Children never own a tab; callers pass only
+    /// top-level rows. An incomplete goal whose own status is terminal stays in In progress.
+    /// </summary>
+    private static string TabOf(TaskCard task)
+    {
+        if (task.ParentTaskId is not null)
+        {
+            throw new InvalidOperationException("A child row never owns a board tab.");
+        }
+
+        if (IsIncompleteGoal(task) && task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
+        {
+            return "progress";
+        }
+
+        return task.Status switch
+        {
+            WorkItemStatus.Backlog or WorkItemStatus.Ready => "queued",
+            WorkItemStatus.Running or WorkItemStatus.Review or WorkItemStatus.Blocked => "progress",
+            _ => "done"
+        };
+    }
+
+    private IReadOnlyList<TaskCard> TopLevelTasks(string tab) =>
+        _snapshot is null
+            ? []
+            : _snapshot.Tasks
+                .Where(task => task.ParentTaskId is null &&
+                    string.Equals(TabOf(task), tab, StringComparison.Ordinal))
+                .ToArray();
 
     /// <summary>A goal remains a feature in progress until every child is finished.</summary>
     private static bool IsIncompleteGoal(TaskCard task) =>
@@ -1314,14 +1579,12 @@ else
     private static string DisplayStatus(TaskCard task) =>
         IsIncompleteGoal(task) ? UiText.Status.Delegated : UiText.Status.TaskLabel(task.Status);
 
-    private static int StatusRank(WorkItemStatus status) => status switch
-    {
-        WorkItemStatus.Review or WorkItemStatus.Blocked => 0,
-        WorkItemStatus.Running => 1,
-        WorkItemStatus.Ready => 2,
-        WorkItemStatus.Backlog => 3,
-        _ => 4
-    };
+    /// <summary>Band 0 is human-attention work; band 1 is a plain Running row.</summary>
+    private static int ProgressRank(TaskCard task) =>
+        task.Status is WorkItemStatus.Review or WorkItemStatus.Blocked ||
+        IsIncompleteGoal(task) && task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled
+            ? 0
+            : 1;
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 
@@ -1388,7 +1651,7 @@ else
         _selectedAgentId = null;
         _deskAgentId = null;
         _selectedTaskId = null;
-        _boardTab = "active";
+        _boardTab = "queued";
         _boardError = null;
         _taskMessage = null;
         ClearRunDetail();
@@ -1442,11 +1705,21 @@ else
     /// </summary>
     public async Task OpenBoostAsync()
     {
+        // The service enforces HireAgent; the page must not even open the dialog for a reader who
+        // cannot manage the instance, so temporary capacity never appears as an invitation.
+        if (!CanManage)
+        {
+            return;
+        }
+
         _boostError = null;
         _boostMessage = null;
         _boostSettings = null;
+        _boostActive = null;
+        _boostPreview = null;
         _showBoost = true;
         _boostBusy = false;
+        _boostPreviewBusy = false;
         _boostLoading = true;
         StateHasChanged();
 
@@ -1460,6 +1733,19 @@ else
             if (_boostSettings is null)
             {
                 _boostError = "The roles could not be read.";
+                return;
+            }
+
+            if (Snapshot.ProjectId is { } id && _boostSettings.Roles.Count > 0)
+            {
+                var service = Services.GetService<TemporaryBoostService>()
+                    ?? throw new InvalidOperationException("Temporary boost is not registered.");
+                _boostActive = await service.GetActiveAsync(id);
+                var role = _boostSettings.Roles[0];
+                await LoadBoostPreviewAsync(
+                    id,
+                    service,
+                    new TemporaryBoostInput(role.Id, 2, 30));
             }
         }
         catch (Exception)
@@ -1480,14 +1766,59 @@ else
     {
         _showBoost = false;
         _boostLoading = false;
+        _boostPreviewBusy = false;
         _boostSettings = null;
         _boostError = null;
+        _boostActive = null;
+        _boostPreview = null;
         return Task.CompletedTask;
+    }
+
+    /// <summary>Reads one estimate without creating agents; every input change refreshes it.</summary>
+    public async Task PreviewBoostAsync(TemporaryBoostInput input)
+    {
+        if (Snapshot.ProjectId is not { } projectId || _boostPreviewBusy)
+        {
+            return;
+        }
+
+        var service = Services.GetService<TemporaryBoostService>();
+        if (service is null)
+        {
+            _boostError = "Temporary boost is not registered.";
+            return;
+        }
+
+        _boostPreviewBusy = true;
+        StateHasChanged();
+        try
+        {
+            await LoadBoostPreviewAsync(projectId, service, input);
+        }
+        catch (Exception)
+        {
+            _boostError = "The estimate could not be read.";
+        }
+        finally
+        {
+            _boostPreviewBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadBoostPreviewAsync(
+        Guid projectId,
+        TemporaryBoostService service,
+        TemporaryBoostInput input)
+    {
+        var preview = await service.PreviewAsync(projectId, input.ToRequest());
+        _boostPreview = preview;
+        _boostError = preview.CanStart ? null : preview.Error;
     }
 
     public async Task StartBoostAsync(TemporaryBoostInput input)
     {
-        if (_boostBusy || Snapshot.ProjectId is not { } projectId)
+        if (_boostBusy || !CanManage || Snapshot.ProjectId is not { } projectId)
         {
             return;
         }
@@ -1500,20 +1831,83 @@ else
         {
             var service = Services.GetService<TemporaryBoostService>()
                 ?? throw new InvalidOperationException("Temporary boost is not registered.");
-            var result = await service.StartAsync(projectId, input.RoleId, input.Count, input.Minutes);
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.StartAsync(projectId, input.ToRequest(), actor);
+            if (!result.Succeeded || result.Boost is null)
+            {
+                _boostError = result.Error ?? result.Preview.Error;
+                _boostPreview = result.Preview;
+                return;
+            }
+
+            _boostPreview = result.Preview;
+            _boostActive = await service.GetActiveAsync(projectId);
+            var until = result.Boost.ExpiresAt is { } expires
+                ? $" until {expires.ToLocalTime():HH:mm}"
+                : $" for {result.Boost.TaskSetSize} snapshotted task(s)";
+            _boostMessage = $"{result.Boost.GrantedAgents} temporary externalist(s) started{until}.";
+            if (result.Boost.Warning is { } warning)
+            {
+                _boostMessage += $" {warning}";
+            }
+
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            _boostError = "The temporary boost could not be started.";
+        }
+        finally
+        {
+            _boostBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// Stops every active boost in the project immediately; in-flight runs keep their sessions.
+    /// The status card is an aggregate, so the single Stop action must target all of them rather
+    /// than only the first boost the aggregate happened to expose.
+    /// </summary>
+    public async Task StopBoostAsync()
+    {
+        if (_boostBusy || !CanManage || Snapshot.ProjectId is not { } projectId)
+        {
+            return;
+        }
+
+        _boostBusy = true;
+        _boostError = null;
+        StateHasChanged();
+        try
+        {
+            var service = Services.GetService<TemporaryBoostService>()
+                ?? throw new InvalidOperationException("Temporary boost is not registered.");
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.StopAsync(projectId, null, actor);
             if (!result.Succeeded)
             {
                 _boostError = result.Error;
                 return;
             }
 
-            _showBoost = false;
-            _boostMessage = $"{result.Count} temporary externalist(s) started until {result.Until:HH:mm}.";
+            _boostActive = null;
+            _boostMessage = result.Boosts.Count == 0
+                ? "No active boost was running."
+                : $"Stopped {result.Boosts.Sum(boost => boost.GrantedAgents)} temporary externalist(s).";
             await RefreshAsync();
+
+            if (_boostSettings is { Roles.Count: > 0 } settings)
+            {
+                await LoadBoostPreviewAsync(
+                    projectId,
+                    service,
+                    new TemporaryBoostInput(settings.Roles[0].Id, 2, 30));
+            }
         }
         catch (Exception)
         {
-            _boostError = "The temporary boost could not be started.";
+            _boostError = "The temporary boost could not be stopped.";
         }
         finally
         {
@@ -1600,21 +1994,32 @@ else
     }
 
     /// <summary>
-    /// Applies a search selection: switches back to the Active board, expands the goal that owns the
-    /// step, selects the task and asks the browser to scroll its row into view.
+    /// Applies a search selection: switches back to the board, opens the owning top-level task's
+    /// tab, expands the goal that owns the step, selects the task and asks the browser to scroll
+    /// its row into view. A stale dialog result leaves the board untouched.
     /// </summary>
     public async Task SelectTaskFromSearchAsync(TaskCard task)
     {
+        var owner = task.ParentTaskId is { } parentId
+            ? _snapshot?.Tasks.FirstOrDefault(candidate =>
+                candidate.Id == parentId && candidate.ParentTaskId is null)
+            : _snapshot?.Tasks.FirstOrDefault(candidate =>
+                candidate.Id == task.Id && candidate.ParentTaskId is null);
+        if (owner is null)
+        {
+            return;
+        }
+
         if (!string.Equals(_view, "board", StringComparison.Ordinal))
         {
             _view = "board";
             await ReplaceUrlAsync(ProjectId);
         }
 
-        _boardTab = "active";
-        if (task.ParentTaskId is { } parentId)
+        _boardTab = TabOf(owner);
+        if (task.ParentTaskId is { } goalId)
         {
-            _expandedGoalIds.Add(parentId);
+            _expandedGoalIds.Add(goalId);
         }
 
         await SelectTaskAsync(task);
@@ -1714,6 +2119,47 @@ else
         }
     }
 
+    /// <summary>
+    /// Opens the direct task form. The form always uses the board's active project; it has no
+    /// project field for a browser to forge.
+    /// </summary>
+    public void OpenSubmitTaskAsync()
+    {
+        _taskError = null;
+        _taskMessage = null;
+        _boardError = null;
+        _showSubmitTask = true;
+    }
+
+    public Task CloseSubmitTaskAsync()
+    {
+        _showSubmitTask = false;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Re-reads the board after a design brief save or approval changed task state.</summary>
+    public async Task OnDesignChangedAsync()
+    {
+        await RefreshAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>Closes the form, re-reads the board and reports the persisted task.</summary>
+    public async Task OnTaskSubmittedAsync(Guid taskId)
+    {
+        _showSubmitTask = false;
+        _taskMessage = UiText.Board.TaskSubmitted;
+        await RefreshAsync();
+
+        if (_snapshot?.Tasks.FirstOrDefault(task => task.Id == taskId && task.ParentTaskId is null) is { } created)
+        {
+            _boardTab = TabOf(created);
+            _selectedTaskId = created.Id;
+            StateHasChanged();
+            _pendingScrollTaskId = created.Id;
+        }
+    }
+
     /// <summary>Opens the chat intake; Aria is always the receiving role.</summary>
     public void OpenNewTaskAsync()
     {
@@ -1722,6 +2168,7 @@ else
         _boardError = null;
         _intakeText = string.Empty;
         _intakeBudget = null;
+        _intakeVisualChange = false;
         _intakeAttachments.Clear();
         _showNewTask = true;
         // The textarea is rendered after this batch; the next render moves focus into it.
@@ -2030,7 +2477,8 @@ else
                 projectId,
                 _intakeText,
                 _intakeAttachments,
-                _intakeBudget);
+                _intakeBudget,
+                _intakeVisualChange);
             if (!result.Succeeded)
             {
                 _taskError = result.Error;
@@ -2041,6 +2489,17 @@ else
             _taskMessage = UiText.Intake.Sent;
             await ReleaseIntakePasteAsync();
             await RefreshAsync();
+
+            // The supervisor may already have claimed the new goal, so place it by its persisted
+            // status and scroll once the tab's row is in the DOM.
+            if (result.TaskId is { } createdId &&
+                _snapshot?.Tasks.FirstOrDefault(candidate =>
+                    candidate.Id == createdId && candidate.ParentTaskId is null) is { } created)
+            {
+                _boardTab = TabOf(created);
+                StateHasChanged();
+                _pendingScrollTaskId = created.Id;
+            }
         }
         catch (Exception)
         {
@@ -2054,16 +2513,35 @@ else
     }
 
     /// <summary>
-    /// Retries one blocked task through the durable retry service, then re-reads the board. The
-    /// message is only shown after the persisted update; a failure leaves the task untouched and
-    /// reports the real reason. A no-note retry keeps the previous behavior.
+    /// Opens the retry dialog with the same typed explanation the Needs Attention card shows.
     /// </summary>
-    public Task RetryBlockedTaskAsync(TaskCard task) => RetryBlockedTaskAsync(task, null);
+    public void OpenRetryDialog(TaskCard task)
+    {
+        _retryDialogTask = task;
+        _boardError = null;
+    }
+
+    public void CloseRetryDialog()
+    {
+        _retryDialogTask = null;
+        _boardError = null;
+    }
 
     /// <summary>
-    /// Retries a blocked task with an optional human guidance note. The note is persisted with the
-    /// task and injected into the next run prompt as advice; it never replaces the task or lifts a
-    /// gate.
+    /// Confirms a retry from the dialog: the typed guidance, when present, is persisted with the
+    /// task so the next builder sees the expected fix.
+    /// </summary>
+    public Task ConfirmRetryAsync(RetryTaskRequest request) =>
+        RetryBlockedTaskAsync(request.Task, request.Guidance);
+
+    /// <summary>Retries a blocked task without guidance; kept for the direct board action and tests.</summary>
+    public Task RetryBlockedTaskAsync(TaskCard task) => RetryBlockedTaskAsync(task, guidance: null);
+
+    /// <summary>
+    /// Retries one blocked task through the durable retry service, then re-reads the board. The
+    /// message is only shown after the persisted update; a failure leaves the task untouched and
+    /// reports the real reason. An optional human guidance note is persisted with the task and
+    /// injected into the next run prompt as advice; it never replaces the task or lifts a gate.
     /// </summary>
     public async Task RetryBlockedTaskAsync(TaskCard task, string? guidance)
     {
@@ -2078,7 +2556,7 @@ else
 
         try
         {
-            var result = await TaskRetry.RetryBlockedAsync(task.Id, guidance);
+            var result = await TaskRetry.RetryBlockedAsync(task.Id, guidance: guidance);
             if (!result.Succeeded)
             {
                 _boardError = result.Error ?? UiText.Messages.TaskRetryFailed;
@@ -2088,6 +2566,7 @@ else
             _taskMessage = result.LoopRestarted
                 ? string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetriedLoop, task.Title)
                 : string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetried, task.Title);
+            _retryDialogTask = null;
             await RefreshAsync();
         }
         catch (Exception ex)
@@ -2118,24 +2597,25 @@ else
     public Task ShowOfficeAsync() => SetViewAsync("office");
 
     /// <summary>
-    /// The approval desk's one navigation action. It opens the board's Active tab, where Review and
-    /// Blocked tasks already sort first, and deliberately does not select a task: with zero or
-    /// several review tasks any choice would be invented.
+    /// The approval desk's one navigation action. It opens the board on In progress, where Review
+    /// and Blocked tasks sort first, and deliberately does not select a task: with zero or several
+    /// review tasks any choice would be invented.
     /// </summary>
     public async Task OpenBoardReviewAsync()
     {
-        _boardTab = "active";
+        _boardTab = "progress";
         await SetViewAsync("board");
         StateHasChanged();
     }
 
     /// <summary>
-    /// Switches the board panel between Active and Done. Selection, run evidence and expanded goals
-    /// are component state, so they survive the switch; only the drawn list changes.
+    /// Switches the board panel between Queued, In progress and Done. Selection, run evidence and
+    /// expanded goals are component state, so they survive the switch; only the drawn list changes.
     /// </summary>
     public void SelectBoardTab(string tab)
     {
-        if (!string.Equals(tab, "active", StringComparison.OrdinalIgnoreCase) &&
+        if (!string.Equals(tab, "queued", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(tab, "progress", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(tab, "done", StringComparison.OrdinalIgnoreCase))
         {
             return;

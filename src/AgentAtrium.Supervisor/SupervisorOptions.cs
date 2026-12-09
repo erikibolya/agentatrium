@@ -32,6 +32,19 @@ public sealed class SupervisorOptions
     /// <summary>How long a claimed task stays leased to this worker. Default 300 seconds.</summary>
     public int LeaseSeconds { get; set; } = 300;
 
+    /// <summary>
+    /// How long the durable single-supervisor lease remains valid without a renewal. Only the owner
+    /// may claim, stop, review, recover or merge; after this window another app process may take
+    /// over. Default 120 seconds.
+    /// </summary>
+    public int SupervisorLeaseSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// How often the supervisor lease is renewed and a passive instance retries acquisition. Must
+    /// be shorter than <see cref="SupervisorLeaseSeconds"/>; default 20 seconds.
+    /// </summary>
+    public int SupervisorLeaseRenewSeconds { get; set; } = 20;
+
     /// <summary>Upper bound for one OpenCode run. Default 1800 seconds.</summary>
     public int RunTimeoutSeconds { get; set; } = 1800;
 
@@ -84,6 +97,14 @@ public sealed class SupervisorOptions
     public int ReviewTimeoutSeconds { get; set; } = 900;
 
     /// <summary>
+    /// Lease for the durable reviewer attempt that is written before any OpenCode reviewer session
+    /// exists. A live review renews the lease while it waits; after a crash another process may
+    /// take the attempt over once the lease expires and resume or interrupt the recorded session
+    /// instead of starting a duplicate. Default 300 seconds.
+    /// </summary>
+    public int ReviewAttemptLeaseSeconds { get; set; } = 300;
+
+    /// <summary>
     /// Deadline for one OpenCode command sent to a worker (create session, set agent, prompt,
     /// messages, stats, diff, interrupt). Default 600 seconds; the previous fixed two minutes was
     /// too short for a loaded worker to create a session.
@@ -103,4 +124,15 @@ public sealed class SupervisorOptions
     /// never a fabricated approval.
     /// </summary>
     public string ReviewerRoleName { get; set; } = "Reviewer";
+
+    /// <summary>
+    /// Estimated maximum cost of one builder run held against the project and daily budgets from
+    /// claim until the terminal cost is persisted. The reservation is capped by the remaining
+    /// headroom, so a run can still start near the limit; the live poll raises the reservation to
+    /// the observed cost. Zero or a negative value falls back to the default. Default 1.00.
+    /// </summary>
+    public decimal BudgetReservationUsd { get; set; } = DefaultBudgetReservationUsd;
+
+    /// <summary>The fallback estimate used when <see cref="BudgetReservationUsd"/> is not positive.</summary>
+    public const decimal DefaultBudgetReservationUsd = 1.00m;
 }

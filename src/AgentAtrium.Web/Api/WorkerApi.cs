@@ -1,15 +1,57 @@
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace AgentAtrium.Web.Api;
 
 /// <summary>HTTP surface for the worker registry and heartbeat.</summary>
 public static class WorkerApi
 {
+    /// <summary>
+    /// Raises the per-request body ceiling for the worker command completion route only. Kestrel's
+    /// 30,000,000-byte default is below the base64 JSON of a maximum evidence capture, so a
+    /// successful capture could otherwise be rejected with 413 and lost. Every other route keeps
+    /// the default limit.
+    /// </summary>
+    public static IApplicationBuilder UseWorkerCompletionBodyLimit(this IApplicationBuilder app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return app.UseWhen(
+            context => IsCompletionRequest(context.Request),
+            branch => branch.Use(async (context, next) =>
+            {
+                var feature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+                if (feature is { IsReadOnly: false })
+                {
+                    feature.MaxRequestBodySize = WorkerCommandLimits.CompletionBodyBytes;
+                }
+
+                await next(context);
+            }));
+    }
+
+    private static bool IsCompletionRequest(HttpRequest request) =>
+        HttpMethods.IsPost(request.Method)
+        && request.Path.StartsWithSegments(
+            "/api/worker/commands",
+            StringComparison.OrdinalIgnoreCase,
+            out var remaining)
+        && remaining.Value is { Length: > 0 } tail
+        && tail.EndsWith("/complete", StringComparison.OrdinalIgnoreCase);
+
     public static IEndpointRouteBuilder MapWorkerApi(this IEndpointRouteBuilder app)
     {
+        // The registry UI is a human surface and uses the cookie. Worker-facing calls carry a
+        // per-worker bearer token and are checked by the service, so they stay off the cookie
+        // challenge and return 401 themselves.
         var admin = app.MapGroup("/api/workers");
-        var worker = app.MapGroup("/api/worker");
+        admin.AddEndpointFilter(async (context, next) =>
+        {
+            var denied = await context.HttpContext.AuthorizeInstanceAdminAsync(
+                context.HttpContext.RequestAborted);
+            return denied ?? await next(context);
+        });
+        var worker = app.MapGroup("/api/worker").AllowAnonymous();
 
         admin.MapGet("/", async (
             WorkerRegistryService workers,
@@ -52,7 +94,11 @@ public static class WorkerApi
                 return Results.Unauthorized();
             }
 
-            await commands.ExtendLeasesAsync(result.WorkerId, cancellationToken);
+            await commands.ExtendLeasesAsync(
+                result.WorkerId,
+                request.WorkerInstanceId,
+                request.ActiveCommandIds,
+                cancellationToken);
             return Results.Ok(result);
         });
 
@@ -70,6 +116,7 @@ public static class WorkerApi
 
         worker.MapPost("/commands/next", async (
             HttpContext context,
+            WorkerCommandClaimRequest? claim,
             WorkerRegistryService workers,
             WorkerCommandService commands,
             CancellationToken cancellationToken) =>
@@ -80,7 +127,11 @@ public static class WorkerApi
                 return Results.Unauthorized();
             }
 
-            var command = await commands.NextAsync(worker.Id, cancellationToken);
+            // Older workers send no body and keep the unconditional claim. A current worker sends
+            // exactly the lanes whose bounded queue has room, so a full lane cannot starve the rest.
+            // NextAsync re-checks the worker registry inside the claim SQL, so a revoke that commits
+            // between this token check and the claim cannot hand a command to the revoked worker.
+            var command = await commands.NextAsync(worker.Id, claim?.Lanes, cancellationToken);
             return command is null ? Results.NoContent() : Results.Ok(command);
         });
 
@@ -98,8 +149,24 @@ public static class WorkerApi
                 return Results.Unauthorized();
             }
 
+            if (WorkerCommandLimits.IsResultTooLarge(request.ResultJson))
+            {
+                // A result that fits the route's body limit but exceeds the stored-result bound is
+                // refused with a typed outcome. The worker maps 413 to TooLarge and reports the
+                // loss locally instead of retrying an identical oversized payload.
+                return Results.Json(
+                    new WorkerErrorResponse(
+                        "too_large",
+                        $"The command result exceeds the {WorkerCommandLimits.CompletionResultChars}-character limit and was not stored."),
+                    statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
+
             var applied = await commands.CompleteAsync(worker.Id, commandId, request, cancellationToken);
-            return applied ? Results.NoContent() : Results.NotFound();
+            return applied is null
+                ? Results.NotFound(new WorkerErrorResponse(
+                    "not_found",
+                    "The worker command does not exist for this worker."))
+                : Results.Ok(applied);
         });
 
         return app;

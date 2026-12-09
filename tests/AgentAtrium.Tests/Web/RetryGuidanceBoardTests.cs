@@ -88,6 +88,9 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
         }
 
         await host.InvokeAsync(() => host.Page.ReloadBoardAsync());
+        // The claimed task is Running now, so its row lives on the In progress tab.
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+        await host.InvokeAsync(() => host.Page.ReloadBoardAsync());
         await host.WaitForAsync(
             () => WebUtility.HtmlDecode(host.Html).Contains("Guidance applied to an earlier run", StringComparison.Ordinal),
             "the applied guidance state on the task row");

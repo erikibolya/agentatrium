@@ -131,6 +131,91 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task HumanDecision_UsesTheSignedInAccountAndRendersTheAccountId()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
+        var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        var accountId = Guid.NewGuid();
+        await using var renderer = CreateRenderer(service, accountId);
+        var runQuery = new RunQueryService(Database.CreateFactory());
+        var detail = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(detail);
+
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail!, EventCallback.Empty));
+        component.Component.SetFeedback("Add the missing regression test.");
+        await InvokeAsync(
+            renderer,
+            component,
+            Parameters(detail!, EventCallback.Empty),
+            component.Component.RejectAsync);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+            var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+            Assert.Equal(accountId.ToString("N"), payload.Actor);
+            Assert.Equal(accountId, payload.AccountId);
+        }
+
+        var fresh = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(fresh);
+        var freshComponent = await renderer.RenderAsync<ReviewPanel>(Parameters(fresh!, EventCallback.Empty));
+        var html = renderer.GetHtml(freshComponent.ComponentId);
+        Assert.Contains("data-testid=\"review-decision\"", html);
+        Assert.Contains(accountId.ToString("N"), html);
+    }
+
+    [Fact]
+    public async Task RequestChanges_RequeuesWithFeedbackAndRendersTheDecision()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
+        var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        await using var renderer = CreateRenderer(service);
+        var runQuery = new RunQueryService(Database.CreateFactory());
+        var detail = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(detail);
+
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail!, EventCallback.Empty));
+        var initial = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"review-request-changes\"", initial);
+
+        component.Component.SetFeedback("Add the missing regression test.");
+        await InvokeAsync(renderer, component, Parameters(detail!, EventCallback.Empty), component.Component.RequestChangesAsync);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Contains("Add the missing regression test.", task.StopDetail);
+        }
+
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+
+        var fresh = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(fresh);
+        var freshComponent = await renderer.RenderAsync<ReviewPanel>(Parameters(fresh!, EventCallback.Empty));
+        var html = renderer.GetHtml(freshComponent.ComponentId);
+        Assert.Contains("data-testid=\"review-decision\"", html);
+        Assert.Contains("data-decision=\"RequestChanges\"", html);
+        Assert.Contains("changes requested by human", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Add the missing regression test.", html);
+        Assert.DoesNotContain("data-testid=\"review-approve\"", html);
+        Assert.DoesNotContain("data-testid=\"review-request-changes\"", html);
+        Assert.DoesNotContain("data-testid=\"review-reject\"", html);
+    }
+
+    [Fact]
     public async Task FailedMerge_ShowsTheTypedErrorAndKeepsTheControls()
     {
         using var repo = new ToyRepoFixture();
@@ -480,11 +565,19 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
         await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    private static ComponentTestRenderer CreateRenderer(IReviewService service)
+    private ComponentTestRenderer CreateRenderer(IReviewService service, Guid? actorAccountId = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(service);
+        if (actorAccountId is { } accountId)
+        {
+            var account = new MutableCurrentAccount(accountId);
+            services.AddSingleton<ICurrentAccount>(account);
+            services.AddSingleton<IProjectAccess>(
+                new ProjectAccessService(Database.CreateFactory(), account));
+        }
+
         return new ComponentTestRenderer(services.BuildServiceProvider());
     }
 

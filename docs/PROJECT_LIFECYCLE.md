@@ -166,8 +166,8 @@ returns `LastActiveProject` and the open dialog shows the same copy in `project-
 
 No button, link, agent tool, MCP tool, supervisor method or `/api` route archives or deletes a
 project. `LoopPanel` has no lifecycle action. The OpenCode adapter cannot issue one. A future API
-would need the M5 auth boundary and an owner role; until then the only surface is the two Blazor
-routes above.
+would need the per-project owner role; the account/cookie boundary already exists (`docs/AUTH.md`),
+but the only lifecycle surface is still the two Blazor routes above.
 
 ## 4. Archive versus permanent delete
 
@@ -358,10 +358,13 @@ no step is implicit.
    `Failed` with `Error = "The project was deleted before this command ran."`, `CompletedAt = now`
    and `LeaseUntil = null`. Unrelated commands stay `Pending`. The command row is kept as a failed
    receipt, never deleted.
-9. **Remove rows child-first.** `Approvals`, `RunEvents`, `Runs`, `TaskItems`, `Agents` (the EF
-   entity is `AgentInstance`; the table is `Agents` in `docs/SPEC.md` §10), `ProjectLoops`, then
-   `Projects`. If a replacement was chosen and is archived, clear its `ArchivedAt` in the same
-   transaction. Commit. This is the only irreversible step for rows.
+9. **Remove rows child-first.** `Approvals`, `RunEvents`, `Runs`, `TaskItems`,
+   `TemporaryBoostEvents`, `TemporaryBoosts`, `Agents` (the EF entity is `AgentInstance`; the
+   table is `Agents` in `docs/SPEC.md` §10), the team-scoped `Roles` whose `TeamId` belongs to the
+   project's teams (shared roles are never deleted), `Teams`, `ProjectLoops`, then `Projects`. If a
+   replacement was chosen and is archived, clear its `ArchivedAt` in the same transaction. Commit.
+   This is the only irreversible step for rows. The teams extension is specified in
+   `docs/TEAMS.md` §4.6.
 10. **Remove workspace artifacts.** After the commit, remove each recorded worktree through
     `IWorktreeService.RemoveAsync` (missing local paths are skipped), delete each recorded
     `atrium/` branch through `DeleteBranchAsync` (protected branches are never targeted), delete
@@ -441,8 +444,9 @@ sessions; see §4.
 ## 7. Human-only rule and the explicit actor
 
 AgentAtrium is a LAN/VPN control surface for shell-capable agents. Archiving, restoring and
-deleting a project are reserved for the human owner. This is a product guard, not a substitute for
-the M5 auth boundary; the app still must not be exposed publicly before M5.
+deleting a project are reserved for the human owner. This is a product guard. The first-party
+cookie boundary is in place (`docs/AUTH.md`); per-project owner permissions are still a later
+slice, so keep the host on the LAN/VPN.
 
 Rules:
 
@@ -882,7 +886,9 @@ Integration (Postgres + a temporary git repository), already shipped:
 - Restore clears `ArchivedAt`, leaves the loop Stopped, changes no task/artifact, and makes the
   project eligible for the default again.
 - Delete removes the child rows in the documented order (`Approvals`, `RunEvents`, `Runs`,
-  `TaskItems`, `Agents`, `ProjectLoops`, `Projects`), removes only the recorded worktrees and
+  `TaskItems`, `TemporaryBoostEvents`, `TemporaryBoosts`, `Agents`, the project's team-scoped
+  `Roles`, `Teams`, `ProjectLoops`, `Projects`; shared roles survive — `docs/TEAMS.md` §4.6),
+  removes only the recorded worktrees and
   branches, removes only the project's evidence/intake folders, keeps `RepoPath` and its `.git`
   intact, restores a chosen archived replacement, and fails only the matching pending worker
   commands.
@@ -904,4 +910,4 @@ Integration (Postgres + a temporary git repository), already shipped:
 - Deleting the repository checkout, running `git clean`/`git reset`, or touching files
   AgentAtrium did not create.
 - Per-agent, per-role or per-project permission overrides for archive/delete.
-- A public or API-only lifecycle surface before the M5 auth boundary.
+- A public or API-only lifecycle surface before per-project owner authorization exists.

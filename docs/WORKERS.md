@@ -25,7 +25,7 @@ The first slice adds:
 - `Workers` table: one row per machine, one unique name, a SHA-256 token hash and the last reported repositories.
 - `POST /api/workers` creates a worker and returns its raw token **once**. Only the hash is stored.
 - `GET /api/workers` lists workers with online/offline state and reported repositories.
-- `POST /api/workers/{id}/revoke` revokes a token; the worker's next heartbeat is 401.
+- `POST /api/workers/{id}/revoke` revokes a token and applies the command kill switch: the worker's next call is 401, its claims join the registry and refuse a revoked or absent worker, and its Pending commands are failed with `WorkerRevoked` so their waiters observe the revocation.
 - `POST /api/worker/heartbeat` (Bearer token) updates machine/OS/version, repositories, path mappings and `LastSeenAt`. A worker is online for 180 seconds after the last heartbeat.
 - `GET /api/worker/me` (Bearer token) reads the caller's worker without changing presence.
 - `/workers` displays the registry and lets the operator create/revoke tokens.
@@ -36,15 +36,20 @@ The execution slice adds:
 - `Project.DefaultWorkerId` and an optional `AgentInstance.WorkerId` override, editable in `/settings`.
 - `Run.WorkerId`. The server selects `agent.WorkerId ?? project.DefaultWorkerId`; a null value keeps the run on the server-local OpenCode.
 - A durable `WorkerCommands` queue. The server enqueues OpenCode calls; the worker polls `POST /api/worker/commands/next`, executes them against its local OpenCode and posts the result to `/api/worker/commands/{id}/complete`.
-- `WorkerOpenCodeRouter` implements `IOpenCodeRunApi`. For a run with a worker it routes session creation and all session calls through the command queue and caches the `session -> worker` mapping; otherwise it calls the server-local OpenCode.
+- `WorkerOpenCodeRouter` implements `IOpenCodeRunApi`. For a run with a worker it routes session creation and all session calls through the command queue and persists the `session -> worker` owner and session kind in `OpenCodeSessionOwners`, so a restarted app keeps a worker-backed chat or review on its worker and lane instead of falling back to the local OpenCode; otherwise it calls the server-local OpenCode. A chat with no run is routed to `Project.DefaultWorkerId` when the project checkout is the session directory.
 - Path mappings (`server prefix -> local prefix`) are reported by the worker. The server renders the builder and reviewer prompts with the worker-local worktree/repository/evidence paths; the worker maps the session directory before calling its OpenCode.
 - The worker runs a command loop alongside the heartbeat. The server extends command leases from the periodic heartbeat, so a long `wait` stays alive; a dead worker's lease expires and the server request fails.
 
 The worker-owned slice adds:
 
-- `WorkerGitWorktreeService` implements `IWorktreeService` on the server. Every worktree call for a project with `DefaultWorkerId` (or a passed `Run.WorkerId`) is a typed command to that worker; projects without a worker keep the local service.
+- `WorkerGitWorktreeService` implements `IWorktreeService` on the server. Every worktree call for a project with `DefaultWorkerId` (or a passed `Run.WorkerId`) is a typed command to that worker; projects without a worker keep the local service. The review merge guard reads the default-branch head with `git.resolveBranchHead` through this service, so it keys on the exact head the worker will merge into; a worker read failure fails the decision closed instead of skipping the repeated-merge cap. **Deployment order:** update the Windows worker before the server. An older worker reports the new kind as unknown, so the guard fails closed and the decision blocks until the worker is updated; it never falls back to a server-local clone.
 - `WorktreeHandle.WorkerId` records which machine owns the checkout. All later calls (`IsDirty`, commit, diff, head, remove, merge, branch delete) route by that id, so a run stays on the machine that created it even if the project assignment changes.
-- `WorkerCommandRunner` runs the verify/setup command on the worker that owns the run worktree.
+- `WorkerCommandRunner` runs the verify/setup command on the worker that owns the run worktree. It also routes a worker-backed project's shared-checkout path (`Project.RepoPath`) to that project's default worker, so a project-level command such as the merge guard's `git rev-parse` never falls back to a server-local clone.
+- The platform checkout sync uses the same bridge: `git.inspectCheckout` reads the worker-local
+  integration checkout, `git.syncCheckout` merges its remote default and repairs auto-sync branches,
+  and `forge.publishAutoSync`/`forge.supersedeAutoSync` push/close branches and open/close pull
+  requests with the worker's own git credentials and authenticated `gh`. The server never opens the
+  worker's repository path and never needs a local watchdog script.
 - Typed git failures cross the worker boundary as a structured `WorkerCommandError`; the server rebuilds the `WorktreeException`, so `NothingToCommit` adoption, merge conflicts and stale/dirty-checkout safety keep their typed meaning instead of collapsing into `CommandFailed`.
 - The worker executes `git.*` and `command.run` in `WorkerGitExecutor` using the same `GitWorktreeService` and `ProcessCommandRunner` as the server, after mapping the project paths.
 - `Run.WorktreePath` stores the worker-local path. The server never opens it as a filesystem path; prompts are rendered with that path, and the worker maps it (or uses it as-is when there is no mapping).
@@ -77,13 +82,17 @@ The worker never waits for a command to finish inside the poll loop. The loop cl
 command as soon as the previous claim is handed to a lane, and each kind family executes on its own
 bounded lane:
 
-- `opencode.*` — starts with the configured floor (`OpenCodeConcurrency`, eight by default) and
-  widens to the server's roster total on every heartbeat, up to 64. A role with several agents can
+- `opencode.*` — starts at the configured width (`OpenCodeConcurrency`, eight by default) and then
+  follows the server's lane capacity on every heartbeat, up to 64. The lane capacity is the
+  active roster capped by the worker's effective hardware capacity, so a hire widens the lane but
+  never past what the machine can serve. A smaller roster or an operator-lowered session cap
+  narrows it again: only idle consumers retire, an executing command is never cancelled, and new
+  claims respect the lower width as the excess consumers drain. A role with several agents can
   therefore run several sessions at once without raising a local setting. Session calls for one
   agent remain ordered by the supervisor; separate agents do not queue behind each other.
 - `opencode.*` reviewer commands — one reserved slot (`OpenCodeReviewConcurrency`). The server
   marks every command of a review session with `reviewer: true` (create-session carries the
-  explicit `OpenCodeSessionKind.Review`, later calls inherit it from the returned session id), so
+  explicit `OpenCodeSessionKind.Review`, later calls read it from the persisted session owner), so
   the reviewer lane never accepts builder work. A completed run's review therefore gets an
   OpenCode slot even when every run lane is busy and cannot hit its create-session deadline.
 - `git.*` — one serial slot; a hung git operation cannot hold the OpenCode or verify lane.
@@ -94,19 +103,21 @@ Each lane has its own bounded queue (16 commands by default) and its own consume
 heartbeat and the server's command-lease extension run independently of every lane, so a hung
 command cannot stop presence or lease renewal.
 
-The `opencode.*` width is a worker-side echo of the roster, not a second supervisor limit. The
+The `opencode.*` width is a worker-side echo of the safe lane, not a second supervisor limit. The
 supervisor still decides how many agents may run in parallel; the lane only has to be wide enough
 not to serialize them. The worker heartbeat returns the number of agents on the server's active
-roster; the runtime compares it with the local lane and starts extra consumers when the roster is
-larger. A hire therefore widens the live lane on the next heartbeat, without a restart. The lane
-never shrinks, and 64 is the hard ceiling for one worker; a bigger floor registers another worker.
+roster capped by the worker's effective session capacity; the runtime compares it with the local
+lane, starts consumers when the safe lane is larger, and retires idle consumers when it is smaller.
+A hire therefore widens the live lane on the next heartbeat, without a restart; lowering the roster
+or the operator cap narrows it the same way. 64 is the hard ceiling for one worker; a bigger
+capacity registers another worker.
 
-The configured width is a floor, not a ceiling: **OpenCode lanes (min)** in the tray settings
-(or `OpenCodeConcurrency` in `%APPDATA%\AgentAtrium\worker.json`) is passed to the runtime when the
-worker starts and applies on the next **Save & start**. The value is clamped to 1..64. Embedded
-hosts can pass `WorkerCommandRuntimeOptions` to `WorkerRuntime.StartAsync` or its constructor; a
-worker with a smaller OpenCode box lowers the floor there. The reported lane width is visible in
-the tray status while the worker is running.
+The configured width is the starting width, not a permanent floor: **OpenCode lanes (start)** in the
+tray settings (or `OpenCodeConcurrency` in `%APPDATA%\AgentAtrium\worker.json`) is passed to the
+runtime when the worker starts and applies on the next **Save & start**. The value is clamped to
+1..64. Embedded hosts can pass `WorkerCommandRuntimeOptions` to `WorkerRuntime.StartAsync` or its
+constructor; a worker with a smaller OpenCode box lowers the starting width there. The reported lane
+width is visible in the tray status while the worker is running.
 
 Every command also has an explicit deadline. `WorkerCommandTimeouts` in `AgentAtrium.Core` is the
 single source of truth used by both the server waiters and the worker:
@@ -118,7 +129,30 @@ single source of truth used by both the server waiters and the worker:
 | `opencode.prompt` | 5 minutes |
 | `opencode.wait` | payload deadline + 6 minutes, with a 1-minute floor |
 | `command.run` | payload timeout + 5 minutes, or 6 hours when the payload timeout is infinite |
+| `forge.*` | 5 minutes |
 | `files.write` | 2 minutes |
+
+Two longer deadlines belong to presence rather than one command. A running command's lease is
+**10 minutes** (`WorkerCommandTimeouts.CommandLease`); the worker heartbeat renews it. A worker is
+**offline after 180 seconds** without a heartbeat (`WorkerCommandTimeouts.WorkerOfflineAfter`). The
+board marks it **stale** after a warning window derived from the worker's own reported heartbeat
+interval: three intervals, with a 90-second floor for the default 30-second heartbeat
+(`WorkerHealthPolicy.StaleAfterFor`). A worker configured to beat every 120 seconds is therefore
+online between beats instead of being reported stale forever, and an interval whose window reaches
+past the 180-second presence window simply has no stale band and goes straight to offline. The
+heartbeat carries `HeartbeatSeconds`; an older worker that does not report it keeps the 90-second
+default. Platform maintenance fails a pending command for an offline worker
+(`WorkerCommandFailureReason.WorkerOffline`) and a running command whose lease expired
+(`CommandLeaseExpired`), records the typed reason on the command and writes one
+`worker-command.stale` audit row through the idempotent audit store. The server waiter then sees a
+normal failed command instead of holding the queue behind a dead worker. This cleanup is in-process;
+no local watchdog script is needed.
+
+Every heartbeat also reports the worker binary's build commit (`BuildCommit`, the source-revision
+tail of the assembly informational version) and app version. A plain version such as `1.0.0` is not
+a commit and is reported as no commit. `/api/workers` and the `/workers` page show the commit and
+heartbeat age, and the loop API/panel show the same health for every worker assigned to a project
+(default or agent override) with `Online`, `Stale`, `Offline`, `NeverSeen` or `Revoked` state.
 
 When a deadline expires the worker cancels the executor's linked token, waits a short grace period
 (5 seconds by default) and abandons an executor that ignores cancellation. It then posts
@@ -131,9 +165,91 @@ abandoned work actually ends.
 
 A project whose `RepoPath` is a worker-local checkout does not need a shared mount and should have no server-prefix mapping. A worker that shares a Holly mount (the earlier preview setup) can keep the `/workspace` mapping for prompts; the worktree path the server stores is already worker-local.
 
-Evidence capture is still server-side: a worker-owned worktree's `.agentatrium/evidence` files are not visible to the server, so the gallery needs a worker evidence command in the next slice.
+Evidence capture for a worker-owned run is delegated to the worker: `files.prepareEvidence` creates the ignored `.agentatrium/evidence` folder and `files.captureEvidence` returns the manifest and accepted images as base64. The server copies them into its durable evidence store. The completion route accepts up to 64 MiB, so the ~33 MiB base64 JSON of the existing 25 MiB capture cap fits with almost two times margin instead of hitting Kestrel's 30,000,000-byte default. A result above 56 MiB or a body above the route limit is rejected with the typed `TooLarge` outcome, never a silent loss. The worker keeps its five-minute execution deadline while the server waits two extra minutes for the post, and the client's completion budget is five minutes.
+
+Once the waiting caller has read a capture, the completed `WorkerCommands` row is compacted to a short receipt (path, file count and byte count). The evidence store is the only durable copy of the bytes, so the database does not retain a duplicate base64 snapshot. Terminal non-live command receipts are deleted after seven days by platform maintenance; project deletion removes terminal `files.write` and evidence receipts for the project's runs immediately. Ordinary git/OpenCode receipts stay as diagnostic history.
 
 On Windows, a merge can succeed while prune fails with `Permission denied` because the local OpenCode server still holds the worktree directory for the builder or reviewer session. The decision records `merged=true` with `pruneError`; do not redo the merge. Close the session (or restart the local OpenCode server), then retry prune. A second retry after the first `git worktree remove` partially succeeded can report "is not a working tree" because git removed the registration before failing on the files; the folder can then be deleted manually. Closing the session before prune is the next fix.
+
+## Hardware discovery and the effective session cap
+
+A worker reports a hardware profile and the app never schedules more sessions than the machines
+that run them can serve. The probe is cheap and bounded: it reads the runtime's logical core count,
+the physical core count when the platform exposes it (`GetLogicalProcessorInformationEx` on Windows,
+`/proc/cpuinfo` on Linux), total/available memory, the OS and architecture, and an optional NVIDIA
+GPU through a two-second `nvidia-smi` query when the tool is present. It never benchmarks, never
+blocks a heartbeat (the profile is cached and refreshed every 10 minutes), and never reports a GPU
+the host did not name. On Windows the kernel32 call is a single cheap query, not WMI, so the real
+worker host reports the same physical-core count the formula uses.
+
+The recommended capacity is conservative and deliberately simple. The model runs through an API,
+so one session is local CPU/RAM work (OpenCode, edits, git, builds and tests); the GPU is reported
+for diagnostics and future local-inference adapters, but it is **not** part of this formula:
+
+```
+physical = profile.PhysicalCores                       // when reported
+physical = ceil(profile.LogicalCores / 2)              // otherwise: assume SMT
+cpuSlots = max(1, (physical - 1) * 2)                  // one core reserve, two API sessions/core
+ramSource = AvailableRamBytes ?? TotalRamBytes
+ramSlots = max(1, (ramSource - 4 GiB) / 1 GiB)         // keep 4 GiB reserve, 1 GiB/session
+recommended = clamp(min(cpuSlots, ramSlots), 1, 12)
+```
+
+The one-core reserve and 1 GiB/session are enough because a session is mostly waiting on the
+remote provider. The heavy local commands are serialized by the worker's `GitConcurrency = 1` and
+`CommandRunConcurrency = 1`; the 4 GiB reserve absorbs a build/verify spike. If those lanes are
+widened, revisit this formula. Two sessions per remaining physical core is deliberately not 1:1
+with cores; a slow provider only holds its slot longer. The GPU badge on the worker card stays
+visible, but it never lowers the session count. A local inference worker needs a separate adapter
+and formula; the shared default must not assume VRAM is consumed by API calls.
+
+An operator can set a per-worker cap on `/workers`. The override may only **lower** the effective
+cap: `effective = min(override, recommended)`. The page rejects a value above the recommendation
+(with the allowed range in the message) instead of silently changing it. Both values and the formula
+are shown on the worker card; clearing the override returns to the recommendation. A legacy row
+with an override above the recommendation is clamped on the next heartbeat, so it cannot widen the
+machine.
+
+A worker that has never reported hardware is treated as the conservative **2-session default**
+everywhere: the worker card shows `effective 2`, the cluster pool adds 2 for it, and the claim
+predicate caps it at 2. It is never treated as unlimited. This keeps the displayed value identical
+to the value the scheduler enforces; a mixed fleet keeps the unprobed worker in the sum instead of
+silently dropping it once an upgraded worker reports a cap.
+
+Provider latency is remote; the local work is CPU/RAM bound. The formula does not try to measure
+latency per tick. A slow provider only makes a session hold its slot longer; the cap limits
+concurrent sessions and the supervisor waits for a free lane instead of queueing a createSession.
+The fixed reserve (two cores and 4 GiB for the OS, the worker, git and verify) plus the 12-session
+ceiling is deliberately conservative. Observed saturation is visible in the loop's
+`waiting for worker lane` status, the boost dialog's current agent count, and the per-project share
+plan; an operator can lower the override when a machine is slower than its core count suggests.
+The probe reads available RAM at probe time, so a machine already under memory pressure recommends
+fewer sessions.
+
+The cap is enforced in four places:
+
+- **Heartbeat.** The response carries the recommended and effective capacity; `AgentCapacity` is
+  the roster total capped by the effective value, so a hire never widens a worker past its hardware.
+  A worker without a profile reports the conservative default instead of an unbounded lane.
+- **Claims.** The durable claim joins the agent's worker (its `WorkerId` override or the project's
+  `DefaultWorkerId`) and refuses the task while the worker's `Running` tasks already equal its
+  effective capacity. The task stays `Ready`; the supervisor reports `waiting for worker lane` with
+  the worker name and cap instead of starting a `createSession` that would queue and time out. The
+  claim takes a transaction-scoped PostgreSQL advisory lock for each worker that can run the
+  project's work, so two supervisor instances cannot both see a free slot and oversubscribe the
+  same machine. The reviewer and live lanes keep their own reserved workers, so a review is not
+  blocked by a full run lane.
+- **Pool width.** `HardwareAwareSupervisorCapacity` reads the roster on every refill and caps the
+  total pool at the sum of the online workers' effective capacities (or the roster when no worker
+  is online). Two workers add capacity independently; a revoked worker stops counting. An online
+  worker without a profile contributes the conservative default.
+- **Boosts.** A temporary boost adds logical agents (one fixed role, a task-set snapshot, or the
+  auto mode's role-by-role demand), but the service counts every active agent that resolves to the
+  worker, across all projects sharing it, and reduces the requested count to the worker's remaining
+  capacity after the reviewer/live reserve. It refuses a boost when the worker is already full, and
+  serializes simultaneous boosts (and the auto scheduler's wake/reaper passes) with an advisory
+  lock. The boost dialog shows the cap, the available slots and the active/free work lanes before
+  and while the operator runs it.
 
 ## Tray app
 
@@ -153,14 +269,14 @@ For a worker that runs on the same host as the server, leave the path mappings e
 
 - The worker token is created in `/workers`; it is shown once and stored only as a SHA-256 hash.
 - Worker endpoints require `Authorization: Bearer <token>`.
-- A revoked token is rejected immediately.
-- The registry API is an unauthenticated local/LAN surface until the M5 auth boundary, like the loop and review APIs. Do not expose it publicly before M5.
+- A revoked token is rejected immediately. The claim SQL also joins the registry and requires `RevokedAt IS NULL` plus a live presence window, so a command cannot be claimed in the auth-to-claim window. Revocation fails the worker's Pending commands at once; Running commands stop being renewed and are settled by the revoked branch of the maintenance sweep (or by a heartbeat lease extension that races the revoke), with a `worker-command.revoked` audit row.
+- The registry API (`/api/workers`) follows the first-party cookie boundary; an anonymous call returns `401`. Worker-facing calls (`/api/worker/*`) keep their per-worker bearer token and return `401` without it.
 - The token identifies the machine, not a human. A worker can only report its own presence/repositories; it cannot create claims or read other workers.
 - Repositories are worker-local paths. The server stores them for display and future routing; the server never uses them as its own filesystem path.
 
 ## Next slices
 
-1. **Evidence and visual review on worker-owned checkouts.** Add a worker command that captures the prepared screenshots and manifest (and serves the bytes), so the review gallery works when the repository is not mounted on the server.
+1. **Evidence retention and serving.** Keep the durable evidence store bounded per project and stream worker-captured images through the review API; the capture/upload path and its 64 MiB completion transport are in place.
 2. **Claims and leases.** Let a worker claim task work directly (`next`/heartbeat/release) instead of only receiving OpenCode commands; the server caps concurrency and keeps one branch owner.
 3. **Live activity.** Add a worker activity endpoint with the last step/log lines and a live session transcript in the run page.
 4. **Assignment UI.** The current `/settings` selects one worker for a project and an optional override per agent. Add online/repo matching and fallback when the assigned worker is offline.

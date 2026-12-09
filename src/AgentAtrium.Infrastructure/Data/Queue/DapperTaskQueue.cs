@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Worktrees;
 using Dapper;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,7 +22,8 @@ namespace AgentAtrium.Infrastructure.Data.Queue;
 public sealed class DapperTaskQueue(
     IDbContextFactory<AtriumDbContext> factory,
     TimeProvider? time = null,
-    int maxInfrastructureFailures = 5) : ITaskQueue
+    int maxInfrastructureFailures = 5,
+    IRecoveredRunSessionInterrupter? recoveryInterrupter = null) : ITaskQueue
 {
     /// <summary>
     /// Infrastructure failures (including an expired lease) allowed before recovery blocks a task.
@@ -34,6 +36,13 @@ public sealed class DapperTaskQueue(
     /// retry deterministic; the run itself carries the failure evidence.
     /// </summary>
     public static readonly TimeSpan RecoveryBackoff = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Upper bound for interrupting an orphaned session during recovery. The interrupt runs inside
+    /// the recovery transaction, before the task is requeued, so a new attempt can never overlap the
+    /// old session; the bound keeps an unreachable worker from holding the row locks indefinitely.
+    /// </summary>
+    private static readonly TimeSpan RecoveryInterruptTimeout = TimeSpan.FromSeconds(5);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly int _maxInfrastructureFailures = Math.Max(1, maxInfrastructureFailures);
@@ -48,6 +57,10 @@ public sealed class DapperTaskQueue(
     /// different queue from the claimant.
     /// </summary>
     /// <remarks>
+    /// Design Studio: a design task is not claimable until its study has an approved brief. The
+    /// study, not the task status alone, is the gate: <c>BriefApproved</c> starts the first design
+    /// run and <c>RevisionRequested</c> starts a later round. A normal task has no study row and is
+    /// unaffected.
     /// Dependencies: every id in the row's jsonb <c>DependsOnTaskIds</c> array must resolve to a
     /// task whose status is <c>Done</c>. A missing id is never treated as satisfied, so a dangling
     /// dependency can only hold a task back.
@@ -59,6 +72,15 @@ public sealed class DapperTaskQueue(
     private const string ClaimablePredicateSql = """
         t."Status" = 'Ready'
           AND t."AgentAttempts" < t."MaxAttempts"
+          AND (
+              t."Kind" <> 'DesignStudy'
+              OR EXISTS (
+                  SELECT 1
+                  FROM "DesignStudies" AS design_study
+                  WHERE design_study."TaskId" = t."Id"
+                    AND design_study."Status" IN ('BriefApproved', 'RevisionRequested')
+              )
+          )
           AND NOT EXISTS (
               SELECT 1
               FROM jsonb_array_elements_text(t."DependsOnTaskIds") AS dependency(id)
@@ -88,6 +110,67 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// The cap actually enforced for a worker. A stored effective value wins; otherwise the
+    /// recommendation; otherwise the conservative no-profile default. This is the SQL twin of
+    /// <see cref="AgentAtrium.Core.Workers.WorkerHardwareCapacity.EffectiveOrDefault"/> so the page,
+    /// the pool and the claim predicate cannot disagree. The expression references
+    /// <c>cap_worker</c> and is embedded by every query that reads a worker cap.
+    /// </summary>
+    private const string WorkerEffectiveCapacitySql =
+        """GREATEST(COALESCE(NULLIF(cap_worker."EffectiveSessionCapacity", 0), NULLIF(cap_worker."RecommendedSessionCapacity", 0), 2), 1)""";
+
+    /// <summary>
+    /// Blocks a candidate when the worker its agent targets already has its effective session
+    /// capacity fully claimed. The load is the project's <c>Running</c> tasks (the claim sets that
+    /// state in the same transaction) whose agent resolves to the same worker, plus any active run
+    /// row on the worker. Counting the claimed task rather than only <c>Runs</c> closes the window
+    /// between the claim and the executor inserting the run row, so a worker can never be
+    /// oversubscribed by a create-session storm. A worker without a hardware profile is capped by
+    /// the same conservative default the page shows, never left unbounded.
+    /// </summary>
+    private static readonly string WorkerCapacityPredicateSql = $"""
+        NOT EXISTS (
+            SELECT 1
+            FROM "Workers" AS cap_worker
+            WHERE cap_worker."Id" = COALESCE(
+                      a."WorkerId",
+                      (SELECT cap_project."DefaultWorkerId"
+                       FROM "Projects" AS cap_project
+                       WHERE cap_project."Id" = t."ProjectId"))
+              AND cap_worker."RevokedAt" IS NULL
+              AND (
+                  SELECT COUNT(*)
+                  FROM "TaskItems" AS busy_task
+                  JOIN "Agents" AS busy_agent
+                    ON busy_agent."Id" = busy_task."ClaimedAgentId"
+                  WHERE busy_task."Status" = 'Running'
+                    AND COALESCE(
+                            busy_agent."WorkerId",
+                            (SELECT busy_project."DefaultWorkerId"
+                             FROM "Projects" AS busy_project
+                             WHERE busy_project."Id" = busy_task."ProjectId"))
+                        = cap_worker."Id"
+              ) >= {WorkerEffectiveCapacitySql}
+        )
+        """;
+
+    /// <summary>
+    /// The workers that can run work for a project. The claim takes a transaction-scoped advisory
+    /// lock for each one, so two supervisor instances (or a direct queue caller) cannot both see
+    /// <c>count &lt; cap</c> and claim different tasks onto the same worker. The ids are sorted so
+    /// two projects sharing several workers acquire the locks in the same order and cannot deadlock.
+    /// </summary>
+    private const string ProjectWorkerIdsSql = """
+        SELECT DISTINCT COALESCE(a."WorkerId", p."DefaultWorkerId") AS "WorkerId"
+        FROM "Agents" AS a
+        JOIN "Projects" AS p ON p."Id" = a."ProjectId"
+        WHERE a."ProjectId" = @projectId
+          AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+          AND COALESCE(a."WorkerId", p."DefaultWorkerId") IS NOT NULL
+        ORDER BY 1;
+        """;
+
+    /// <summary>
     /// Claims one task together with one idle agent of that task's role. The roster is the
     /// concurrency source: a role with N agents can have at most N claimed tasks, and an agent can
     /// hold at most one active run. An agent is idle when no other Running task reserved it and no
@@ -109,6 +192,20 @@ public sealed class DapperTaskQueue(
               ON a."ProjectId" = t."ProjectId"
              AND a."RoleId" = t."RoleId"
              AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+             AND (
+                 a."TemporaryBoostId" IS NULL
+                 OR EXISTS (
+                     SELECT 1
+                     FROM "TemporaryBoosts" AS boost
+                     WHERE boost."Id" = a."TemporaryBoostId"
+                       AND boost."Status" = 'Active'
+                       AND (boost."ExpiresAt" IS NULL OR boost."ExpiresAt" > @now)
+                       AND (
+                           boost."Mode" IN ('Duration', 'Auto')
+                           OR boost."TaskSetTaskIds" ? t."Id"::text
+                       )
+                 )
+             )
             WHERE t."ProjectId" = @projectId
               AND t."AvailableAt" <= @now
               AND {ClaimablePredicateSql}
@@ -131,6 +228,7 @@ public sealed class DapperTaskQueue(
                   WHERE "Id" = @projectId
                     AND "ArchivedAt" IS NULL
               )
+              AND {WorkerCapacityPredicateSql}
             ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC, a."DeskIndex" ASC, a."Id" ASC
             LIMIT 1
             FOR UPDATE OF t, a SKIP LOCKED
@@ -215,6 +313,52 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// Removes every exhausted row from the claimable face of the queue. A Ready row at the agent
+    /// budget can never be claimed, so leaving it Ready is the bug this statement closes. A stale
+    /// Running row is included only when no active run and no live lease can still finish it; the
+    /// final allowed attempt keeps its live lease and is never killed by the watchdog.
+    /// </summary>
+    /// <remarks>
+    /// The detail is built in SQL from the row's own counters so one statement repairs every row
+    /// with an accurate old value. Only <c>AgentAttempts</c> is compared with <c>MaxAttempts</c>;
+    /// <c>Attempts</c> is the monotonic claim sequence and may legitimately exceed the maximum
+    /// after infrastructure retries.
+    /// </remarks>
+    private const string EnforceAttemptBudgetSql = """
+        UPDATE "TaskItems" AS t
+        SET "Status" = 'Blocked',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "ClaimedAgentId" = NULL,
+            "StopReason" = @reason,
+            "StopDetail" = CASE
+                WHEN t."Status" = 'Ready' THEN
+                    'The agent attempt budget is exhausted after ' || t."AgentAttempts" || ' of ' || t."MaxAttempts"
+                    || ' attempts (claim sequence ' || t."Attempts" || '); the task was blocked instead of left Ready, '
+                    || 'where the queue could never claim it. A human retry grants a fresh agent budget.'
+                ELSE
+                    'The task was Running with an exhausted agent attempt budget (' || t."AgentAttempts" || ' of '
+                    || t."MaxAttempts" || ', claim sequence ' || t."Attempts" || ') and no active run or live lease; '
+                    || 'it was blocked instead of left in an unclaimable state. A human retry grants a fresh agent budget.'
+            END
+        WHERE t."ProjectId" = @projectId
+          AND t."AgentAttempts" >= t."MaxAttempts"
+          AND (
+              t."Status" = 'Ready'
+              OR (
+                  t."Status" = 'Running'
+                  AND (t."LeaseOwner" IS NULL OR t."LeaseUntil" IS NULL OR t."LeaseUntil" < @now)
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM "Runs" AS active_run
+                      WHERE active_run."TaskId" = t."Id"
+                        AND active_run."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+                  )
+              )
+          );
+        """;
+
+    /// <summary>
     /// A Ready row is only claimable when its role has at least one agent on the project roster.
     /// The claim joins the agent, so a role with zero agents (or a task without a role) can never
     /// be claimed; the count and next-ready reads carry the same predicate to stay consistent.
@@ -225,6 +369,21 @@ public sealed class DapperTaskQueue(
             FROM "Agents" AS roster_agent
             WHERE roster_agent."ProjectId" = t."ProjectId"
               AND roster_agent."RoleId" = t."RoleId"
+              AND (roster_agent."TemporaryUntil" IS NULL OR roster_agent."TemporaryUntil" > @now)
+              AND (
+                  roster_agent."TemporaryBoostId" IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM "TemporaryBoosts" AS staffed_boost
+                      WHERE staffed_boost."Id" = roster_agent."TemporaryBoostId"
+                        AND staffed_boost."Status" = 'Active'
+                        AND (staffed_boost."ExpiresAt" IS NULL OR staffed_boost."ExpiresAt" > @now)
+                        AND (
+                            staffed_boost."Mode" IN ('Duration', 'Auto')
+                            OR staffed_boost."TaskSetTaskIds" ? t."Id"::text
+                        )
+                  )
+              )
         )
         """;
 
@@ -261,6 +420,73 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// <summary>
+    /// Counts Ready work held back by an unfinished dependency or by an earlier same-scope task.
+    /// This is the complement of the claim predicate inside the Ready rows that still have agent
+    /// attempts left: backoff, staffing and worker capacity are separate wait states and are not
+    /// part of this count.
+    /// </summary>
+    private static readonly string DeferredReadyCountSql = $"""
+        SELECT COUNT(*)::int
+        FROM "TaskItems" AS t
+        WHERE t."ProjectId" = @projectId
+          AND t."Status" = 'Ready'
+          AND t."AgentAttempts" < t."MaxAttempts"
+          AND NOT ({ClaimablePredicateSql})
+          AND {ActiveProjectPredicateSql};
+        """;
+
+    /// <summary>
+    /// The existence form of the claim, used by keep-alive and platform maintenance. It embeds the
+    /// same predicate fragments as <see cref="ClaimSql"/> (due time, attempts, dependencies, work
+    /// scope, staffing/boost, an idle agent, worker session capacity and the active-project guard)
+    /// so a restart cannot be triggered by a row the claimant would skip.
+    /// </summary>
+    private static readonly string HasClaimableWorkSql = $"""
+        SELECT EXISTS (
+            SELECT 1
+            FROM "TaskItems" AS t
+            JOIN "Agents" AS a
+              ON a."ProjectId" = t."ProjectId"
+             AND a."RoleId" = t."RoleId"
+             AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+             AND (
+                 a."TemporaryBoostId" IS NULL
+                 OR EXISTS (
+                     SELECT 1
+                     FROM "TemporaryBoosts" AS boost
+                     WHERE boost."Id" = a."TemporaryBoostId"
+                       AND boost."Status" = 'Active'
+                       AND (boost."ExpiresAt" IS NULL OR boost."ExpiresAt" > @now)
+                       AND (
+                           boost."Mode" IN ('Duration', 'Auto')
+                           OR boost."TaskSetTaskIds" ? t."Id"::text
+                       )
+                 )
+             )
+            WHERE t."ProjectId" = @projectId
+              AND t."AvailableAt" <= @now
+              AND {ClaimablePredicateSql}
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM "TaskItems" AS busy
+                  WHERE busy."ProjectId" = t."ProjectId"
+                    AND busy."ClaimedAgentId" = a."Id"
+                    AND busy."Status" = 'Running'
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM "Runs" AS active_run
+                  WHERE active_run."AgentInstanceId" = a."Id"
+                    AND active_run."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+              )
+              AND {WorkerCapacityPredicateSql}
+              AND {ActiveProjectPredicateSql}
+        );
+        """;
+
+
+    /// <summary>
     /// Finds otherwise-claimable work that is waiting only for a same-role agent. The role name is
     /// reported so the board can say "hire a Designer" instead of a generic claim-race message.
     /// </summary>
@@ -278,6 +504,71 @@ public sealed class DapperTaskQueue(
         LIMIT 1;
         """;
 
+    /// <summary>
+    /// Groups claimable Ready work by role for the auto boost scheduler. The predicate is the claim
+    /// predicate, so the scheduler never staffs a role whose only rows are still waiting on a
+    /// dependency or on an earlier same-scope task. The order (highest priority first) is the
+    /// scheduler's allocation order when capacity is tight.
+    /// </summary>
+    private static readonly string ClaimableReadyByRoleSql = $"""
+        SELECT t."RoleId" AS "RoleId",
+               role."Name" AS "Role",
+               COUNT(*)::int AS "ReadyCount"
+        FROM "TaskItems" AS t
+        JOIN "Roles" AS role ON role."Id" = t."RoleId"
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND {ActiveProjectPredicateSql}
+        GROUP BY t."RoleId", role."Name"
+        ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, role."Name";
+        """;
+
+    /// <summary>
+    /// The ids behind <see cref="ClaimableReadyByRoleSql"/>. The auto scheduler needs task identity
+    /// (not only counts) to know whether an idle task-set externalist can actually claim one of the
+    /// waiting tasks in its snapshot.
+    /// </summary>
+    private static readonly string ClaimableReadyTaskIdsSql = $"""
+        SELECT t."Id"
+        FROM "TaskItems" AS t
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND {ActiveProjectPredicateSql}
+        ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC;
+        """;
+
+    /// <summary>
+    /// Finds otherwise-claimable work that is waiting only because its worker is at capacity. The
+    /// caller reports the worker name and cap so the board can show a precise wait instead of a
+    /// generic claim race.
+    /// </summary>
+    private static readonly string WorkerCapacityBlockedReadySql = $"""
+        SELECT cap_worker."Name" AS "Worker",
+               COUNT(DISTINCT t."Id")::int AS "ReadyCount",
+               {WorkerEffectiveCapacitySql} AS "EffectiveCapacity"
+        FROM "TaskItems" AS t
+        JOIN "Agents" AS a
+          ON a."ProjectId" = t."ProjectId"
+         AND a."RoleId" = t."RoleId"
+         AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+        JOIN "Workers" AS cap_worker
+          ON cap_worker."Id" = COALESCE(
+                 a."WorkerId",
+                 (SELECT cap_project."DefaultWorkerId"
+                  FROM "Projects" AS cap_project
+                  WHERE cap_project."Id" = t."ProjectId"))
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND NOT {WorkerCapacityPredicateSql}
+          AND {ActiveProjectPredicateSql}
+        GROUP BY cap_worker."Name", {WorkerEffectiveCapacitySql}
+        ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, cap_worker."Name"
+        LIMIT 1;
+        """;
+
     private const string SelectExpiredSql = """
         SELECT "Id", "Attempts", "InfrastructureAttempts"
         FROM "TaskItems"
@@ -291,11 +582,38 @@ public sealed class DapperTaskQueue(
         """;
 
     private const string SelectLatestRunSql = """
-        SELECT "Status", "AgentInstanceId"
+        SELECT "Id", "Status", "AgentInstanceId", "CommitSha", "CostUsd", "Summary"
         FROM "Runs"
         WHERE "TaskId" = @taskId
         ORDER BY "Attempt" DESC, "StartedAt" DESC, "Id" DESC
         LIMIT 1;
+        """;
+
+    /// <summary>
+    /// The lifecycle's durable marker for a successful builder run that stays in Review. Lease
+    /// recovery writes the same marker for a committed success whose lifecycle never ran, so a
+    /// recovered Review carries the same evidence as a normal builder success.
+    /// </summary>
+    private const string ReviewPendingEventType = "review.pending";
+
+    private static readonly string ReviewPendingMarkerExistsSql = $"""
+        SELECT EXISTS (
+            SELECT 1
+            FROM "RunEvents"
+            WHERE "RunId" = @runId
+              AND "Type" = '{ReviewPendingEventType}'
+        );
+        """;
+
+    private const string AddRecoveredAgentCostSql = """
+        UPDATE "Agents"
+        SET "CostToday" = "CostToday" + @cost
+        WHERE "Id" = @agentId;
+        """;
+
+    private static readonly string RecordRecoveredReviewPendingSql = $"""
+        INSERT INTO "RunEvents" ("Id", "RunId", "Type", "PayloadJson", "CreatedAt")
+        VALUES (@id, @runId, '{ReviewPendingEventType}', CAST(@payload AS jsonb), @createdAt);
         """;
 
     private const string TaskSucceededToReviewSql = """
@@ -321,7 +639,18 @@ public sealed class DapperTaskQueue(
             END
         WHERE r."TaskId" = @taskId
           AND r."Status" IN ('Starting', 'Running', 'WaitingForApproval')
-        RETURNING r."Id", r."AgentInstanceId";
+        RETURNING r."Id", r."AgentInstanceId", r."OpenCodeSessionId", r."WorkerId",
+                  r."WorktreePath", r."BranchName";
+        """;
+
+    /// <summary>
+    /// Marks the orphan run's checkout as unsafe to reuse. Recovery writes it only when it cannot
+    /// prove the run's OpenCode session stopped; the executor reads it before the next attempt and
+    /// removes/recreates the checkout instead of adopting it.
+    /// </summary>
+    private static readonly string RecordWorktreeUnsafeSql = $"""
+        INSERT INTO "RunEvents" ("Id", "RunId", "Type", "PayloadJson", "CreatedAt")
+        VALUES (@id, @runId, '{WorktreeEventTypes.Unsafe}', CAST(@payload AS jsonb), @createdAt);
         """;
 
     private const string ResetRecoveredAgentSql = """
@@ -378,6 +707,16 @@ public sealed class DapperTaskQueue(
           AND "Status" = 'Running';
         """;
 
+    /// <summary>
+    /// Drops the builder budget reservation left by a crashed run. Recovery owns the terminal
+    /// decision (the orphan run becomes Failed, or a Succeeded run moves the task to Review), so
+    /// the estimate must not keep holding project/daily headroom after the task is recovered.
+    /// </summary>
+    private const string ReleaseBudgetReservationsSql = """
+        DELETE FROM "BudgetReservations"
+        WHERE "TaskId" = @taskId;
+        """;
+
     /// <inheritdoc />
     public async Task<TaskClaim?> TryClaimAsync(
         Guid projectId,
@@ -399,12 +738,26 @@ public sealed class DapperTaskQueue(
             throw new ArgumentOutOfRangeException(nameof(lease), lease, "The lease must be positive.");
         }
 
-        var now = _time.GetUtcNow();
-        var leaseUntil = now + lease;
-
         return await InTransactionAsync(
             async (connection, transaction) =>
             {
+                // Serialize claims for the same worker before counting its load. The in-process
+                // claim gate already serializes the normal supervisor path, but the queue contract
+                // allows concurrent claimants (another supervisor instance, a host-only caller).
+                await LockProjectWorkersAsync(
+                    connection,
+                    transaction,
+                    projectId,
+                    _time.GetUtcNow(),
+                    cancellationToken);
+
+                // Read the claim clock only after the worker locks are held. A claimant that waited
+                // on another claim must write a lease that is still live when this transaction
+                // commits, not one that expired while it was blocked. StartedAt, the claim
+                // predicates and LeaseUntil all use this same fresh instant.
+                var now = _time.GetUtcNow();
+                var leaseUntil = now + lease;
+
                 var row = await connection.QuerySingleOrDefaultAsync<ClaimRow>(
                     new CommandDefinition(
                         ClaimSql,
@@ -457,7 +810,7 @@ public sealed class DapperTaskQueue(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
+        if (TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task))
         {
             return await BlockAsync(
                 claim,
@@ -482,7 +835,7 @@ public sealed class DapperTaskQueue(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
+        if (TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task))
         {
             return await BlockAsync(
                 claim,
@@ -552,6 +905,16 @@ public sealed class DapperTaskQueue(
     }
 
     /// <inheritdoc />
+    public Task<int> EnforceAttemptBudgetAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync(
+            EnforceAttemptBudgetSql,
+            new { projectId, now, reason = TaskStopReason.MaxAttempts.ToString() },
+            cancellationToken);
+
+    /// <inheritdoc />
     public async Task<int> CountReadyAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)
@@ -566,6 +929,20 @@ public sealed class DapperTaskQueue(
     }
 
     /// <inheritdoc />
+    public async Task<bool> HasClaimableWorkAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.GetDbConnection().ExecuteScalarAsync<bool>(
+            new CommandDefinition(
+                HasClaimableWorkSql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+    }
+
+    /// <inheritdoc />
     public async Task<DateTimeOffset?> GetNextReadyAtAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)
@@ -575,10 +952,24 @@ public sealed class DapperTaskQueue(
         var nextReadyAt = await db.Database.GetDbConnection().ExecuteScalarAsync<DateTime?>(
             new CommandDefinition(
                 NextReadyAtSql,
-                new { projectId },
+                new { projectId, now = _time.GetUtcNow() },
                 cancellationToken: cancellationToken));
 
         return AsUtc(nextReadyAt);
+    }
+
+    /// <inheritdoc />
+    public async Task<int> CountDeferredReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.GetDbConnection().ExecuteScalarAsync<int>(
+            new CommandDefinition(
+                DeferredReadyCountSql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
     }
 
     /// <inheritdoc />
@@ -595,6 +986,58 @@ public sealed class DapperTaskQueue(
                 cancellationToken: cancellationToken));
 
         return row is null ? null : new UnstaffedReadyWork(row.Role, row.ReadyCount);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<RoleReadyWork>> GetClaimableReadyByRoleAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var rows = await db.Database.GetDbConnection().QueryAsync<ClaimableReadyByRoleRow>(
+            new CommandDefinition(
+                ClaimableReadyByRoleSql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+
+        return rows
+            .Select(row => new RoleReadyWork(row.RoleId, row.Role, row.ReadyCount))
+            .ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<Guid>> GetClaimableReadyTaskIdsAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var rows = await db.Database.GetDbConnection().QueryAsync<Guid>(
+            new CommandDefinition(
+                ClaimableReadyTaskIdsSql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+
+        return rows.ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var row = await db.Database.GetDbConnection().QuerySingleOrDefaultAsync<WorkerCapacityRow>(
+            new CommandDefinition(
+                WorkerCapacityBlockedReadySql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+
+        return row is null
+            ? null
+            : new WorkerCapacityReadyWork(row.Worker, row.ReadyCount, row.EffectiveCapacity);
     }
 
     /// <inheritdoc />
@@ -615,6 +1058,15 @@ public sealed class DapperTaskQueue(
 
                 foreach (var task in expired)
                 {
+                    // Recovery is the terminal decision for this claim; a leftover reservation
+                    // would keep the budget held despite the run being failed or reviewed.
+                    await connection.ExecuteAsync(
+                        new CommandDefinition(
+                            ReleaseBudgetReservationsSql,
+                            new { taskId = task.Id },
+                            transaction,
+                            cancellationToken: cancellationToken));
+
                     var latestRun = await connection.QuerySingleOrDefaultAsync<LatestRunRow>(
                         new CommandDefinition(
                             SelectLatestRunSql,
@@ -626,12 +1078,27 @@ public sealed class DapperTaskQueue(
                         string.Equals(
                             latestRun.Status,
                             RunStatus.Succeeded.ToString(),
-                            StringComparison.Ordinal))
+                            StringComparison.Ordinal) &&
+                        !string.IsNullOrWhiteSpace(latestRun.CommitSha))
                     {
                         // A run finished successfully just before its executor could commit the
                         // task transition. Success wins over expiry: move the task to Review and
-                        // never requeue a task whose latest run succeeded. The run is terminal, so
-                        // its agent is Idle; a crash may have left the Working start state behind.
+                        // never requeue a task whose latest run succeeded. The lifecycle may never
+                        // have run in this crash window, so recovery writes its review-pending
+                        // marker and agent cost below instead of leaving the Review without the
+                        // evidence a normal builder success carries.
+                        //
+                        // Only a builder success qualifies: it records the commit in the same
+                        // transaction as Running -> Review, so this recovery path sees a commit.
+                        // An orchestrator run is marked Succeeded without a commit and applies its
+                        // goal transition, children and cost in a later lifecycle transaction. A
+                        // crash between them leaves exactly that shape, and sending the goal to
+                        // code review would fail the reviewer with CommitMissing and reject the
+                        // task without replaying the plan. Falling through requeues it on the
+                        // infrastructure budget instead, so the orchestrator is asked again.
+                        //
+                        // The run is terminal, so its agent is Idle; a crash may have left the
+                        // Working start state behind.
                         if (!TaskStateMachine.CanTransition(
                                 WorkItemStatus.Running,
                                 WorkItemStatus.Review))
@@ -647,6 +1114,70 @@ public sealed class DapperTaskQueue(
                                 transaction,
                                 cancellationToken: cancellationToken));
 
+                        // A crash between the executor's success transaction and the lifecycle left
+                        // the task Running without the review-pending evidence. Apply the same
+                        // durable marker and agent cost the lifecycle would have written, and use
+                        // the marker as the idempotency record: a run that already has it (the
+                        // lifecycle committed before this recovery, or a second recovery) gets no
+                        // second cost. The marker, task transition and cost share this transaction,
+                        // so a failed marker insert rolls the cost and transition back.
+                        var markerExists = await connection.ExecuteScalarAsync<bool>(
+                            new CommandDefinition(
+                                ReviewPendingMarkerExistsSql,
+                                new { runId = latestRun.Id },
+                                transaction,
+                                cancellationToken: cancellationToken));
+
+                        var costAdded = 0m;
+
+                        if (!markerExists)
+                        {
+                            var agentRows = await connection.ExecuteAsync(
+                                new CommandDefinition(
+                                    AddRecoveredAgentCostSql,
+                                    new
+                                    {
+                                        agentId = latestRun.AgentInstanceId,
+                                        cost = latestRun.CostUsd
+                                    },
+                                    transaction,
+                                    cancellationToken: cancellationToken));
+
+                            costAdded = agentRows == 1 ? latestRun.CostUsd : 0m;
+
+                            var detail =
+                                $"Run {latestRun.Id} succeeded before its lease expired; recovery moved the task to Review for the M3 reviewer gate.";
+
+                            await connection.ExecuteAsync(
+                                new CommandDefinition(
+                                    RecordRecoveredReviewPendingSql,
+                                    new
+                                    {
+                                        id = Guid.CreateVersion7(),
+                                        runId = latestRun.Id,
+                                        payload = JsonSerializer.Serialize(
+                                            new
+                                            {
+                                                taskId = task.Id,
+                                                status = WorkItemStatus.Review.ToString(),
+                                                actor = "supervisor",
+                                                reason = ReviewPendingEventType,
+                                                detail,
+                                                attempt = task.Attempts,
+                                                runId = latestRun.Id,
+                                                agentId = latestRun.AgentInstanceId,
+                                                costUsd = costAdded,
+                                                commitSha = latestRun.CommitSha,
+                                                summary = latestRun.Summary,
+                                                recovered = true
+                                            },
+                                            EventJsonOptions),
+                                        createdAt = now
+                                    },
+                                    transaction,
+                                    cancellationToken: cancellationToken));
+                        }
+
                         await ResetRecoveredAgentAsync(
                             connection,
                             transaction,
@@ -658,6 +1189,10 @@ public sealed class DapperTaskQueue(
                         continue;
                     }
 
+                    // Everything else - including a Succeeded orchestrator run that recorded no
+                    // commit because its delegation transaction never ran - is an unfinished
+                    // attempt: fail only the active orphan runs (a terminal Succeeded row is left
+                    // untouched as evidence) and requeue the task on the infrastructure budget.
                     var failedRuns = (await connection.QueryAsync<OrphanRunRow>(
                         new CommandDefinition(
                             FailOrphanRunsSql,
@@ -674,7 +1209,8 @@ public sealed class DapperTaskQueue(
                     {
                         for (var index = 0; index < failedRuns.Count; index++)
                         {
-                            var runId = failedRuns[index].Id;
+                            var orphan = failedRuns[index];
+                            var runId = orphan.Id;
 
                             await connection.ExecuteAsync(
                                 new CommandDefinition(
@@ -683,10 +1219,25 @@ public sealed class DapperTaskQueue(
                                     transaction,
                                     cancellationToken: cancellationToken));
 
+                            // Stop the orphaned session before the task is requeued. The task row is
+                            // still locked/Running and no new attempt can be claimed, so this can
+                            // never interrupt a newer attempt's session. The interrupt is bounded;
+                            // an unreachable worker becomes durable evidence instead of blocking
+                            // recovery forever.
+                            var interrupt = await TryInterruptRecoveredRunAsync(
+                                orphan,
+                                cancellationToken);
+
+                            var worktreeUnsafe = recoveryInterrupter is not null &&
+                                                 !interrupt.Succeeded &&
+                                                 !string.IsNullOrWhiteSpace(orphan.WorktreePath);
+
                             // The recovery transaction writes the run evidence too: the failed row
                             // is the durable fact and the timeline explains who ended it. The
                             // timestamp is nudged by one microsecond per run so several orphan
                             // runs recovered together keep a stable order.
+                            var eventAt = now.AddTicks(10 * (index + 1));
+
                             await connection.ExecuteAsync(
                                 new CommandDefinition(
                                     RecordRunFailedEventSql,
@@ -701,13 +1252,49 @@ public sealed class DapperTaskQueue(
                                                 taskId = task.Id,
                                                 attempt = task.Attempts,
                                                 recovered = true,
-                                                source = "lease-recovery"
+                                                source = "lease-recovery",
+                                                sessionId = orphan.OpenCodeSessionId,
+                                                workerId = orphan.WorkerId,
+                                                interruptAttempted = interrupt.Attempted,
+                                                interruptSucceeded = interrupt.Succeeded,
+                                                interruptError = interrupt.Error,
+                                                worktreeUnsafe
                                             },
                                             EventJsonOptions),
-                                        createdAt = now.AddTicks(10 * (index + 1))
+                                        createdAt = eventAt
                                     },
                                     transaction,
                                     cancellationToken: cancellationToken));
+
+                            if (worktreeUnsafe)
+                            {
+                                await connection.ExecuteAsync(
+                                    new CommandDefinition(
+                                        RecordWorktreeUnsafeSql,
+                                        new
+                                        {
+                                            id = Guid.CreateVersion7(),
+                                            runId,
+                                            payload = JsonSerializer.Serialize(
+                                                new
+                                                {
+                                                    runId,
+                                                    taskId = task.Id,
+                                                    attempt = task.Attempts,
+                                                    sessionId = orphan.OpenCodeSessionId,
+                                                    workerId = orphan.WorkerId,
+                                                    worktreePath = orphan.WorktreePath,
+                                                    branch = orphan.BranchName,
+                                                    reason = "The orphaned OpenCode session could not be interrupted; the next attempt must recreate this checkout instead of reusing it.",
+                                                    error = interrupt.Error,
+                                                    recovered = true
+                                                },
+                                                EventJsonOptions),
+                                            createdAt = eventAt.AddTicks(1)
+                                        },
+                                        transaction,
+                                        cancellationToken: cancellationToken));
+                            }
                         }
                     }
 
@@ -780,6 +1367,85 @@ public sealed class DapperTaskQueue(
             cancellationToken);
     }
 
+    /// <summary>
+    /// Takes a transaction-scoped advisory lock for every worker that can run this project's work.
+    /// The lock is released automatically on commit/rollback, so a failed or cancelled claim never
+    /// leaves a worker locked. A project with no worker (server-local OpenCode) locks nothing.
+    /// </summary>
+    private static async Task LockProjectWorkersAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var workerIds = await connection.QueryAsync<Guid>(
+            new CommandDefinition(
+                ProjectWorkerIdsSql,
+                new { projectId, now },
+                transaction,
+                cancellationToken: cancellationToken));
+
+        foreach (var workerId in workerIds)
+        {
+            await connection.ExecuteAsync(
+                new CommandDefinition(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(@key, 0));",
+                    new { key = workerId.ToString("D") },
+                    transaction,
+                    cancellationToken: cancellationToken));
+        }
+    }
+
+    /// <summary>
+    /// Interrupts one orphaned session while recovery still owns the task row. The result is
+    /// evidence, never a recovery failure: an unreachable worker or a missing session id makes the
+    /// checkout unsafe instead of rolling back the lease recovery.
+    /// </summary>
+    private async Task<RecoveryInterrupt> TryInterruptRecoveredRunAsync(
+        OrphanRunRow run,
+        CancellationToken cancellationToken)
+    {
+        if (recoveryInterrupter is null)
+        {
+            // A host without the worker/OpenCode bridge (for example a database-only test host)
+            // has no session to interrupt and no way to prove one is gone. Keep the pre-existing
+            // recovery shape rather than writing a marker no one can act on.
+            return new RecoveryInterrupt(false, false, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(run.OpenCodeSessionId))
+        {
+            return new RecoveryInterrupt(
+                false,
+                false,
+                "No OpenCode session id was recorded for the orphaned run.");
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(RecoveryInterruptTimeout);
+
+        try
+        {
+            var result = await recoveryInterrupter.InterruptAsync(
+                new RecoveredRunSession(run.Id, run.OpenCodeSessionId, run.WorkerId),
+                timeout.Token);
+
+            return result.Succeeded
+                ? new RecoveryInterrupt(true, true, null)
+                : new RecoveryInterrupt(true, false, result.Error);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Shutdown cancels the whole recovery transaction; it rolls back and retries later.
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new RecoveryInterrupt(true, false, $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
     private static Task<int> ResetRecoveredAgentAsync(
         DbConnection connection,
         DbTransaction transaction,
@@ -837,7 +1503,10 @@ public sealed class DapperTaskQueue(
         value is { } present ? AsUtc(present) : null;
 
     private static string ExhaustedDetail(TaskClaim claim) =>
-        $"The attempt budget is exhausted after {claim.Task.AgentAttempts} of {claim.Task.MaxAttempts} attempts; the task was blocked instead of returned to the queue.";
+        TaskAttemptBudget.ExhaustedDetail(
+            claim.Task.AgentAttempts,
+            claim.Task.MaxAttempts,
+            claim.Attempt);
 
     /// <summary>
     /// The columns the queue needs from <c>RETURNING *</c>. Dapper ignores the rest. Timestamps
@@ -849,6 +1518,10 @@ public sealed class DapperTaskQueue(
         public Guid Id { get; set; }
         public Guid ProjectId { get; set; }
         public Guid? RoleId { get; set; }
+        public string Kind { get; set; } = nameof(TaskKind.Implementation);
+        public Guid? SourceDesignStudyId { get; set; }
+        public string? BaseBranch { get; set; }
+        public string? BaseCommit { get; set; }
         public string Title { get; set; } = string.Empty;
         public string Description { get; set; } = string.Empty;
         public string AcceptanceCriteria { get; set; } = string.Empty;
@@ -883,6 +1556,10 @@ public sealed class DapperTaskQueue(
             Id = Id,
             ProjectId = ProjectId,
             RoleId = RoleId,
+            Kind = Enum.Parse<TaskKind>(Kind),
+            SourceDesignStudyId = SourceDesignStudyId,
+            BaseBranch = BaseBranch,
+            BaseCommit = BaseCommit,
             Title = Title,
             Description = Description,
             AcceptanceCriteria = AcceptanceCriteria,
@@ -921,6 +1598,20 @@ public sealed class DapperTaskQueue(
         public int ReadyCount { get; set; }
     }
 
+    private sealed class WorkerCapacityRow
+    {
+        public string Worker { get; set; } = string.Empty;
+        public int ReadyCount { get; set; }
+        public int EffectiveCapacity { get; set; }
+    }
+
+    private sealed class ClaimableReadyByRoleRow
+    {
+        public Guid RoleId { get; set; }
+        public string Role { get; set; } = string.Empty;
+        public int ReadyCount { get; set; }
+    }
+
     private sealed class ExpiredRow
     {
         public Guid Id { get; set; }
@@ -932,11 +1623,25 @@ public sealed class DapperTaskQueue(
     {
         public Guid Id { get; set; }
         public Guid AgentInstanceId { get; set; }
+        public string? OpenCodeSessionId { get; set; }
+        public Guid? WorkerId { get; set; }
+        public string? WorktreePath { get; set; }
+        public string? BranchName { get; set; }
     }
+
+    /// <summary>The bounded interrupt result recorded on the recovered run.</summary>
+    private readonly record struct RecoveryInterrupt(
+        bool Attempted,
+        bool Succeeded,
+        string? Error);
 
     private sealed class LatestRunRow
     {
+        public Guid Id { get; set; }
         public string? Status { get; set; }
         public Guid AgentInstanceId { get; set; }
+        public string? CommitSha { get; set; }
+        public decimal CostUsd { get; set; }
+        public string? Summary { get; set; }
     }
 }

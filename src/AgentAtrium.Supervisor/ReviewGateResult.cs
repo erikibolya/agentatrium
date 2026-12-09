@@ -18,7 +18,13 @@ public enum ReviewGateOutcome
     Rejected,
 
     /// <summary>The reviewer could not produce a valid verdict; no approval was recorded.</summary>
-    Error
+    Error,
+
+    /// <summary>
+    /// Another process or tick owns the run's durable reviewer attempt. The caller must not start
+    /// a second session; it waits for the owner's verdict or retries after the lease expires.
+    /// </summary>
+    Conflict
 }
 
 /// <summary>Result of one reviewer gate pass.</summary>
@@ -38,7 +44,30 @@ public sealed record ReviewGateResult(
         null,
         null);
 
+    /// <summary>
+    /// Another owner holds the durable reviewer attempt. No approval and no session were created
+    /// by this pass; the review policy must not be applied to a verdict that is still in flight.
+    /// </summary>
+    public static ReviewGateResult InProgress(string message) => new(
+        ReviewGateOutcome.Conflict,
+        null,
+        null,
+        ReviewErrorCodes.InProgress,
+        message,
+        null);
+
+    /// <summary>The durable claim was lost before the verdict could be persisted.</summary>
+    public static ReviewGateResult ClaimLost(string message) => new(
+        ReviewGateOutcome.Conflict,
+        null,
+        null,
+        ReviewErrorCodes.ClaimLost,
+        message,
+        null);
+
     public bool IsError => Outcome == ReviewGateOutcome.Error;
+
+    public bool IsConflict => Outcome == ReviewGateOutcome.Conflict;
 }
 
 /// <summary>

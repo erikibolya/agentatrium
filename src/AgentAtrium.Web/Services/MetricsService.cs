@@ -4,6 +4,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Metrics;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,7 +18,8 @@ namespace AgentAtrium.Web.Services;
 public sealed class MetricsService(
     IDbContextFactory<AtriumDbContext> factory,
     MetricsSettingsStore settingsStore,
-    TimeProvider time) : IMetricsService
+    TimeProvider time,
+    IProjectAccess? access = null) : IMetricsService
 {
     private const string TransitionedEventType = "task.transitioned";
 
@@ -27,14 +29,27 @@ public sealed class MetricsService(
     {
         ArgumentNullException.ThrowIfNull(query);
 
+        if (query.ProjectId is { } requested &&
+            !await access.AllowsAsync(requested, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
         var now = time.GetUtcNow();
         var settings = await settingsStore.GetAsync(cancellationToken);
         var thresholds = settings.ToThresholds();
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        if (visibleProjectIds is { Count: 0 })
+        {
+            return null;
+        }
+
         var projectRows = await db.Projects
             .AsNoTracking()
+            .Where(project => visibleProjectIds == null || visibleProjectIds.Contains(project.Id))
             .OrderBy(project => project.CreatedAt)
             .ThenBy(project => project.Id)
             .Select(project => new
@@ -79,9 +94,13 @@ public sealed class MetricsService(
             .Select(role => new MetricsRoleOption(role.Id, role.Name))
             .ToListAsync(cancellationToken);
 
+        // Hiring evidence is the permanent roster only. A temporary boost is a burst, not a hire,
+        // and must never raise the agent count that the hiring projection scales from.
         var agentRows = await db.Agents
             .AsNoTracking()
-            .Where(agent => agent.ProjectId == project.Id)
+            .Where(agent => agent.ProjectId == project.Id
+                && agent.TemporaryBoostId == null
+                && agent.TemporaryUntil == null)
             .Select(agent => new { agent.RoleId })
             .ToListAsync(cancellationToken);
 
@@ -107,6 +126,7 @@ public sealed class MetricsService(
                 task.AvailableAt,
                 task.CompletedAt,
                 task.Attempts,
+                task.AgentAttempts,
                 task.MaxAttempts))
             .ToListAsync(cancellationToken);
 
@@ -142,7 +162,7 @@ public sealed class MetricsService(
                 run.Agent.Role.Name,
                 run.StartedAt,
                 run.EndedAt,
-                run.CostUsd,
+                run.CostUsd + run.ReviewCostUsd,
                 run.Status,
                 run.Attempt))
             .ToListAsync(cancellationToken);
@@ -166,7 +186,7 @@ public sealed class MetricsService(
         var projectSpent = await db.Runs
             .AsNoTracking()
             .Where(run => run.Task.ProjectId == project.Id)
-            .SumAsync(run => (decimal?)run.CostUsd, cancellationToken) ?? 0m;
+            .SumAsync(run => (decimal?)(run.CostUsd + run.ReviewCostUsd), cancellationToken) ?? 0m;
 
         var taskById = tasks.ToDictionary(task => task.Id);
         var transitionsByTask = transitions
@@ -335,10 +355,17 @@ public sealed class MetricsService(
     public Task<MetricsSettings> GetSettingsAsync(CancellationToken cancellationToken = default) =>
         settingsStore.GetAsync(cancellationToken);
 
-    public Task<MetricsSettingsResult> SaveSettingsAsync(
+    public async Task<MetricsSettingsResult> SaveSettingsAsync(
         MetricsSettingsUpdate update,
-        CancellationToken cancellationToken = default) =>
-        settingsStore.SaveAsync(update, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return new MetricsSettingsResult(null, UiText.Messages.AdminOnly);
+        }
+
+        return await settingsStore.SaveAsync(update, cancellationToken);
+    }
 
     private static async Task<IReadOnlyList<TaskTransitionRow>> LoadTransitionsAsync(
         AtriumDbContext db,
@@ -748,8 +775,11 @@ public sealed class MetricsService(
         var roleRunsInRange = runsInRange.Where(run => run.RoleId == role.Id).ToArray();
         var roleTasks = tasks.Where(task => task.RoleId == role.Id).ToArray();
         var completed = roleTasks.Count(task => task.CompletedAt >= range.StartUtc && task.CompletedAt < range.EndUtc);
+        // Queue depth uses the normal agent budget, never the monotonic claim sequence: an
+        // infrastructure retry may raise Attempts above MaxAttempts while the task is still
+        // claimable.
         var queueDepth = roleTasks.Count(task =>
-            task.Status == WorkItemStatus.Ready && task.Attempts < task.MaxAttempts);
+            task.Status == WorkItemStatus.Ready && task.AgentAttempts < task.MaxAttempts);
 
         // Busy time is clipped to the elapsed part of the range. An open run ends at "now", so a
         // Today/This week/This month preset does not count the rest of the future period as busy.
@@ -1006,7 +1036,7 @@ public sealed class MetricsService(
         "Blocked and cancelled counts come from persisted task.transitioned events, scoped to the selected project and role (a role filter never shows another role's failures); a legacy blocked row without an event falls back to its latest run end inside the range.",
         "Review rejection is (reject + error verdicts) ÷ verdicts in range. Retry rate is the share of runs started in range with Attempt > 1; it counts actual re-runs, not review verdicts.",
         "Utilization clips run time to the elapsed part of the range (start → now, never a future range end) and divides it by the role's agent capacity over the same elapsed window. An open run ends at now. Busy time is actual run time, not wall-clock time from task start to Done.",
-        "Cost is the persisted Run.CostUsd of runs started in the range. Cost per completed task uses completed tasks in the same range.",
+        "Cost is the persisted Run.CostUsd plus Run.ReviewCostUsd of runs started in the range. Cost per completed task uses completed tasks in the same range.",
         "Trend charts stop at the last bucket that has started, and the current bucket is measured to now. Future buckets are omitted because they have not been observed; no value is back-projected into them.",
         "A queue-wait bucket with no run start is a gap, not a zero: the chart breaks the line and the screen-reader table names the bucket “No runs started”, because an average over zero runs is undefined.",
         "Cost per completed task is shown only when at least one task completed in the window. With runs but no completions the page shows “—”, never cost ÷ runs under a per-completion label.",
@@ -1021,6 +1051,7 @@ public sealed class MetricsService(
         DateTimeOffset AvailableAt,
         DateTimeOffset? CompletedAt,
         int Attempts,
+        int AgentAttempts,
         int MaxAttempts);
 
     private sealed record RunRow(

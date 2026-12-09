@@ -10,6 +10,8 @@
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <!-- Drives the real HTTP pipeline (forms, cookies, redirects) in the auth acceptance tests. -->
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.2" />
     <!-- Used directly to create and drop the per-collection test databases. -->
     <PackageReference Include="Npgsql" Version="10.0.4" />
     <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />

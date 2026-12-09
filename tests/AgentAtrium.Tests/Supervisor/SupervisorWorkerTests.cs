@@ -300,6 +300,73 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RunPoolOnceAsync_WhenOnlyAReviewWaitRemains_ReportsWaitingForReview()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var review = await SeedReviewTaskAsync(graph, availableAt: Now.AddMinutes(2));
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var reviewGate = new RecordingReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            new ScriptedWorkSource(_ => null),
+            reviewGate: reviewGate);
+
+        await worker.RunPoolOnceAsync();
+
+        // The builder lane saw the Review row and left it for the review lane. The review is not
+        // due yet, so no reviewer pipeline started and the pass ended on the review wait itself.
+        // This is not a retry backoff: the loop is waiting for the review lane or the human.
+        Assert.Empty(reviewGate.Calls);
+        var snapshot = state.Snapshot();
+        Assert.Equal("waiting for review", snapshot.Status);
+        Assert.Equal(0, snapshot.ActiveCount);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(task => task.Id == review.Id)).Status);
+    }
+
+    [Fact]
+    public void StatusFor_ReviewWait_ReportsWaitingForReviewInsteadOfRetry()
+    {
+        Assert.Equal(
+            "waiting for review",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForReview("A review is due.")));
+        Assert.Equal(
+            "waiting for review",
+            SupervisorWorker.StatusFor(LoopOutcome.Reviewed(
+                ReviewGateResult.Skipped,
+                "The review gate advanced the task; polling again.")));
+    }
+
+    [Fact]
+    public void StatusFor_KeepsTheRetryRoleCapacityAndDependencyLabels()
+    {
+        Assert.Equal(
+            "waiting for retry",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForRetry("Waiting for retry backoff until 10:00 UTC.")));
+        Assert.Equal(
+            "waiting for role",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForRole("Hire one agent of role 'Builder'.")));
+        Assert.Equal(
+            "waiting for worker lane",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForWorkerLane("The worker lane is full.")));
+
+        // Dependency waits still use the pre-existing generic NoWorkDetail fallback. This fix only
+        // separates review from retry, so the dependency projection is deliberately unchanged.
+        Assert.Equal(
+            "waiting for retry",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForDependency("A dependency is unfinished.")));
+    }
+
+    [Fact]
     public async Task ExecuteAsync_StopsTheImmediateBurstAtTheBound()
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
@@ -497,6 +564,191 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         Assert.Null(loop.StopReason);
     }
 
+    [Fact]
+    public async Task RunPoolOnceAsync_WakesTheElasticCapacitySchedulerBeforeTheRosterIsRead()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var scheduler = new RecordingAutoBoostScheduler();
+        var worker = CreateWorker(
+            state,
+            time,
+            new RecordingWorkSource { Next = ClaimedWork(graph) },
+            autoBoost: scheduler);
+
+        await worker.RunPoolOnceAsync();
+
+        // The pool pass is a supervisor wake: elastic roles must be staffed before the roster is
+        // read, otherwise the newly claimable task waits for the next tick.
+        Assert.Equal(1, scheduler.Calls);
+    }
+
+    [Fact]
+    public async Task TickAsync_WakesTheElasticCapacityScheduler()
+    {
+        await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var scheduler = new RecordingAutoBoostScheduler();
+        var worker = CreateWorker(
+            state,
+            time,
+            new RecordingWorkSource(),
+            autoBoost: scheduler);
+
+        await worker.TickAsync();
+
+        Assert.Equal(1, scheduler.Calls);
+    }
+
+    [Fact]
+    public async Task RunPoolOnceAsync_WithTheLease_ClaimsLikeASingleInstance()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var lease = CreateLease(state, time, "single-instance");
+        Assert.True(await lease.TryAcquireAsync());
+
+        var source = new ScriptedWorkSource(call => call == 1 ? ClaimedWork(graph) : null);
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(state, time, source, executor: executor, lease: lease);
+
+        await worker.RunPoolOnceAsync();
+
+        Assert.Single(executor.Claims);
+        Assert.Equal(graph.Task.Id, executor.Claims[0].Task.Id);
+        Assert.True(state.Snapshot().Lease?.IsOwner);
+    }
+
+    [Fact]
+    public async Task RunPoolOnceAsync_WithTheLease_SchedulesTheDueReview()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        await SeedReviewTaskAsync(graph, Now.AddMinutes(-1));
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var lease = CreateLease(state, time, "review-owner");
+        Assert.True(await lease.TryAcquireAsync());
+
+        var reviewGate = new NoOpReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            new ScriptedWorkSource(_ => null),
+            reviewGate: reviewGate,
+            lease: lease);
+
+        await worker.RunPoolOnceAsync();
+
+        Assert.True(reviewGate.Calls > 0);
+    }
+
+    [Fact]
+    public async Task RunPoolOnceAsync_PassiveInstance_DoesNotClaimOrStopTheLoop()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var ownerState = new SupervisorState(time);
+        var passiveState = new SupervisorState(time);
+        var ownerLease = CreateLease(ownerState, time, "owner-instance");
+        var passiveLease = CreateLease(passiveState, time, "passive-instance");
+        Assert.True(await ownerLease.TryAcquireAsync());
+        Assert.False(await passiveLease.TryAcquireAsync());
+
+        // A due review is present as well; the passive instance must not start that reviewer.
+        await SeedReviewTaskAsync(graph, Now.AddMinutes(-1));
+        var reviewGate = new NoOpReviewGate();
+        var source = new ScriptedWorkSource(_ => ClaimedWork(graph));
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(
+            passiveState,
+            time,
+            source,
+            executor: executor,
+            reviewGate: reviewGate,
+            lease: passiveLease);
+
+        await worker.RunPoolOnceAsync();
+
+        Assert.Equal(0, source.Calls);
+        Assert.Empty(executor.Claims);
+        Assert.Equal(0, reviewGate.Calls);
+        Assert.Equal("passive", passiveState.Snapshot().Status);
+        Assert.False(passiveState.Snapshot().Lease?.IsOwner);
+        Assert.Equal("owner-instance", passiveState.Snapshot().Lease?.OwnerId);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+    }
+
+    [Fact]
+    public async Task ExpiredLease_NewOwnerClaims_AndTheOldOwnerStopsScheduling()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var oldState = new SupervisorState(time);
+        var newState = new SupervisorState(time);
+        var oldLease = CreateLease(oldState, time, "old-instance");
+        var newLease = CreateLease(newState, time, "new-instance");
+        Assert.True(await oldLease.TryAcquireAsync());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                UPDATE "SupervisorLeases"
+                SET "LeaseExpiresAt" = now() - interval '1 second'
+                WHERE "Id" = {SupervisorLease.SingletonId}
+                """);
+        }
+
+        Assert.False(await oldLease.RenewAsync());
+        Assert.True(await newLease.TryAcquireAsync());
+
+        var oldSource = new ScriptedWorkSource(_ => ClaimedWork(graph));
+        var oldWorker = CreateWorker(
+            oldState,
+            time,
+            oldSource,
+            executor: new RecordingRunExecutor(),
+            lease: oldLease);
+        await oldWorker.RunPoolOnceAsync();
+        Assert.Equal(0, oldSource.Calls);
+
+        var newSource = new ScriptedWorkSource(call => call == 1 ? ClaimedWork(graph) : null);
+        var newExecutor = new RecordingRunExecutor();
+        var newWorker = CreateWorker(newState, time, newSource, executor: newExecutor, lease: newLease);
+        await newWorker.RunPoolOnceAsync();
+
+        Assert.Single(newExecutor.Claims);
+        Assert.Equal(graph.Task.Id, newExecutor.Claims[0].Task.Id);
+    }
+
+    private SupervisorLeaseService CreateLease(
+        SupervisorState state,
+        TimeProvider time,
+        string instanceId)
+    {
+        var options = Options.Create(new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            SupervisorLeaseSeconds = 60,
+            SupervisorLeaseRenewSeconds = 10
+        });
+
+        return new SupervisorLeaseService(
+            Database.CreateFactory(),
+            options,
+            new AtriumInstance(time, instanceId),
+            new SupervisorSignal(time),
+            state,
+            time,
+            NullLogger<SupervisorLeaseService>.Instance);
+    }
+
     private async Task SetAgentErrorAsync(Guid agentId, string currentTask)
     {
         await using var db = Database.CreateDbContext();
@@ -524,7 +776,10 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         ITaskQueue? queue = null,
         SupervisorOptions? options = null,
         int capacity = 1,
-        MaintenanceGate? maintenanceGate = null)
+        MaintenanceGate? maintenanceGate = null,
+        IAutoBoostScheduler? autoBoost = null,
+        IReviewGate? reviewGate = null,
+        SupervisorLeaseService? lease = null)
     {
         var factory = Database.CreateFactory();
         // Existing burst tests assert the sequential one-shot behaviour; concurrency is covered
@@ -541,11 +796,12 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
-            new NoOpReviewGate(),
+            reviewGate ?? new NoOpReviewGate(),
             state,
             supervisorOptions,
             time,
-            NullLogger<SupervisorLoop>.Instance);
+            NullLogger<SupervisorLoop>.Instance,
+            lease: lease);
         var recovery = new SupervisorRecovery(
             factory,
             taskQueue,
@@ -567,7 +823,9 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             time,
             NullLogger<SupervisorWorker>.Instance,
             new FixedSupervisorCapacity(capacity),
-            maintenanceGate);
+            maintenanceGate,
+            autoBoost: autoBoost,
+            lease: lease);
     }
 
     private static WorkItem ClaimedWork(TaskGraph graph) =>
@@ -598,10 +856,9 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
         graph.Task.Status = taskStatus;
-        if (availableAt is { } readyAt)
-        {
-            graph.Task.AvailableAt = readyAt;
-        }
+        // The worker tests use a fixed manual clock; the row must be due on that clock, not wall time.
+        graph.Task.CreatedAt = Now.AddMinutes(-5);
+        graph.Task.AvailableAt = availableAt ?? Now.AddMinutes(-5);
 
         db.ProjectLoops.Add(new ProjectLoop
         {
@@ -624,5 +881,54 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
 
         await db.SaveChangesAsync();
         return graph;
+    }
+
+    /// <summary>
+    /// Seeds a Review task whose latest run succeeded. A future <paramref name="availableAt"/>
+    /// makes the builder lane report the review wait without the review lane advancing it yet.
+    /// </summary>
+    private async Task<TaskItem> SeedReviewTaskAsync(TaskGraph graph, DateTimeOffset availableAt)
+    {
+        await using var db = Database.CreateDbContext();
+        var task = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "review wait",
+            Description = "review wait",
+            AcceptanceCriteria = "review wait",
+            Status = WorkItemStatus.Review,
+            Priority = 1,
+            Attempts = 1,
+            MaxAttempts = 3,
+            AvailableAt = availableAt,
+            CreatedAt = Now.AddMinutes(-5)
+        };
+        db.TaskItems.Add(task);
+        await db.SaveChangesAsync();
+
+        db.Runs.Add(new Run
+        {
+            TaskId = task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Succeeded,
+            Attempt = 1,
+            StartedAt = Now.AddMinutes(-10),
+            EndedAt = Now.AddMinutes(-9)
+        });
+        await db.SaveChangesAsync();
+        return task;
+    }
+
+    /// <summary>Counts the elastic-capacity passes a supervisor wake requests.</summary>
+    private sealed class RecordingAutoBoostScheduler : IAutoBoostScheduler
+    {
+        public int Calls { get; private set; }
+
+        public Task ReconcileAsync(CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.CompletedTask;
+        }
     }
 }

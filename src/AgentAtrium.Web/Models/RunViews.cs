@@ -1,5 +1,6 @@
 using System.Globalization;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Reviews;
 
 namespace AgentAtrium.Web.Models;
@@ -89,15 +90,21 @@ public sealed record RunDetail(
     string? WorkerName = null,
     Guid TaskId = default,
     Guid AgentId = default,
-    Guid ProjectId = default)
+    Guid ProjectId = default,
+    Guid? AutonomySessionId = null,
+    bool CanReview = true,
+    IReadOnlyList<KnowledgeCitationView>? KnowledgeCitations = null)
 {
     /// <summary>
     /// A human may decide only while the task is still in Review, the run is Succeeded, the
     /// reviewer approved it, this run is the newest attempt and no decision is persisted. A
-    /// reviewer reject or error retries automatically and never offers a human approval.
+    /// reviewer reject or error retries automatically and never offers a human approval. An
+    /// autonomy feature is decided on its session review page, never on the run page.
     /// </summary>
     public bool CanDecide =>
+        CanReview &&
         IsLatestRun &&
+        AutonomySessionId is null &&
         Review is { Verdict: ReviewVerdict.Approve } &&
         TaskStatus == WorkItemStatus.Review &&
         Status == RunStatus.Succeeded &&

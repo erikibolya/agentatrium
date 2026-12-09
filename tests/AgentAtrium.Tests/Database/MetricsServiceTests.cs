@@ -486,6 +486,74 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task GetAsync_ActiveTemporaryBoostDoesNotChangeThePermanentCapacityOrCostBaseline()
+    {
+        var (project, seed) = await SeedMetricsAsync();
+        var service = CreateService();
+        var query = new MetricsQuery(project.Id, Preset: MetricsPeriodPreset.Today, TimeZoneId: "UTC");
+
+        var before = await service.GetAsync(query);
+        Assert.NotNull(before);
+        var beforeRole = Assert.Single(before.Roles, role => role.RoleId == seed.Programmer.Id);
+        var beforeHire = Assert.Single(before.Hiring, hire => hire.RoleId == seed.Programmer.Id);
+
+        // A running boost is real capacity for the queue, but it is not a hire. The metrics
+        // capacity denominator and the hiring projection's fixed cost baseline must stay put.
+        await using (var db = Database.CreateDbContext())
+        {
+            var boost = new TemporaryBoost
+            {
+                ProjectId = project.Id,
+                Mode = TemporaryBoostMode.Duration,
+                Status = TemporaryBoostStatus.Active,
+                RequestedAgents = 3,
+                GrantedAgents = 3,
+                Roles = [new TemporaryBoostRoleAllocation(seed.Programmer.Id, seed.Programmer.Name, 3)],
+                ExpiresAt = Now.AddMinutes(30),
+                CreatedAt = Now,
+                StatusChangedAt = Now
+            };
+            db.TemporaryBoosts.Add(boost);
+
+            for (var index = 0; index < 3; index++)
+            {
+                db.Agents.Add(new AgentInstance
+                {
+                    ProjectId = project.Id,
+                    RoleId = seed.Programmer.Id,
+                    DisplayName = $"Externist {index + 2}",
+                    Initials = $"EX{index + 2}",
+                    Color = "#fbbf24",
+                    Avatar = AgentAvatars.Default.Id,
+                    DeskIndex = 10 + index,
+                    State = AgentState.Idle,
+                    StateChangedAt = Now,
+                    TemporaryBoostId = boost.Id,
+                    TemporaryUntil = Now.AddMinutes(30)
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var after = await service.GetAsync(query);
+        Assert.NotNull(after);
+        var afterRole = Assert.Single(after.Roles, role => role.RoleId == seed.Programmer.Id);
+        var afterHire = Assert.Single(after.Hiring, hire => hire.RoleId == seed.Programmer.Id);
+
+        // Per-role capacity, utilization and the hiring projection count the permanent roster only.
+        Assert.Equal(beforeRole.AgentCount, afterRole.AgentCount);
+        Assert.Equal(beforeRole.UtilizationPercent, afterRole.UtilizationPercent);
+        Assert.Equal(beforeHire.AgentCount, afterHire.AgentCount);
+        Assert.Equal(beforeHire.Outcome, afterHire.Outcome);
+        Assert.Equal(beforeHire.ExtraAgents, afterHire.ExtraAgents);
+        Assert.Equal(beforeHire.ExtraFixedCostPerPeriod, afterHire.ExtraFixedCostPerPeriod);
+        Assert.Equal(beforeHire.ExtraCostPerPeriod, afterHire.ExtraCostPerPeriod);
+        Assert.Equal(beforeHire.ProjectedPeriodCost, afterHire.ProjectedPeriodCost);
+        Assert.Equal(1, afterRole.AgentCount);
+    }
+
+    [Fact]
     public async Task SettingsStore_DefaultsAndPersistsValidatedThresholds()
     {
         var store = new MetricsSettingsStore(Database.CreateFactory(), new FixedTimeProvider(Now));

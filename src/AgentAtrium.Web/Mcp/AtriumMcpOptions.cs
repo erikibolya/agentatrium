@@ -58,7 +58,61 @@ public sealed class AtriumMcpOptions
         {
             throw new InvalidOperationException("Atrium:Mcp:Path must be an absolute path such as /mcp.");
         }
+
+        // NormalizedPath turns an empty or slash-only path into the default /mcp. Reject the site
+        // root explicitly instead of silently moving the machine endpoint; "/" is the board page.
+        if (!string.IsNullOrWhiteSpace(options.Path) &&
+            options.Path.Trim().Trim('/').Length == 0)
+        {
+            throw new InvalidOperationException(
+                "Atrium:Mcp:Path must not be the site root; '/' is the board page.");
+        }
+
+        // The MCP guard authenticates the caller before the cookie gate. If the configured path
+        // overlapped an app or framework route, a machine credential could stand in for the
+        // browser cookie on that surface. Keep MCP on a dedicated path.
+        var normalized = options.NormalizedPath;
+        foreach (var reserved in ReservedAppPaths)
+        {
+            if (normalized.Equals(reserved, StringComparison.OrdinalIgnoreCase)
+                || normalized.StartsWith(reserved + "/", StringComparison.OrdinalIgnoreCase)
+                || reserved.StartsWith(normalized + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Atrium:Mcp:Path must not overlap the app route '{reserved}'.");
+            }
+        }
     }
+
+    /// <summary>
+    /// App, auth and framework prefixes that must never be the MCP machine path. Every routable
+    /// page under <c>Components/Pages</c> contributes its first literal segment here; the
+    /// <c>McpPathOverEveryRealPageRoute_IsRejectedAtStartup</c> test re-derives the list from the
+    /// <c>@page</c> directives, so adding a page without reserving it fails the suite.
+    /// </summary>
+    private static readonly string[] ReservedAppPaths =
+    [
+        "/",
+        "/api",
+        "/auth",
+        "/login",
+        "/register",
+        "/account",
+        "/office",
+        "/office-preview",
+        "/projects",
+        "/runs",
+        "/settings",
+        "/workers",
+        "/metrics",
+        "/admin",
+        "/autonomy",
+        "/Error",
+        "/not-found",
+        "/_blazor",
+        "/_framework",
+        "/_content"
+    ];
 }
 
 /// <summary>Pure authorization decision, kept separate so tests can cover non-loopback callers.</summary>

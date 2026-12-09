@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
+using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Prompts;
+using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
@@ -136,6 +139,50 @@ public sealed class AutonomyApiTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.False(status.CanStart);
         Assert.Equal(AutonomyPrompt.ReviewModeAutonomousMessage, status.BlockingMessage);
         Assert.Null(status.ActiveSession);
+    }
+
+    [Theory]
+    [InlineData(LoopStatus.Paused, "supervisor_paused", AutonomyStopReason.SupervisorPaused)]
+    [InlineData(LoopStatus.Stopped, "supervisor_stopped", AutonomyStopReason.SupervisorStopped)]
+    public async Task Start_WhenTheSupervisorIsPausedOrStopped_ReturnsTheTypedConflictAndPersistsTheRefusal(
+        LoopStatus loopStatus,
+        string errorCode,
+        AutonomyStopReason stopReason)
+    {
+        var graph = await SeedProjectAsync(ReviewMode.Human);
+        await using (var db = Database.CreateDbContext())
+        {
+            var loop = await db.ProjectLoops.SingleAsync(row => row.ProjectId == graph.Project.Id);
+            loop.Status = loopStatus;
+            loop.UpdatedAt = Now;
+            await db.SaveChangesAsync();
+        }
+
+        await using var host = await AutonomyApiHost.StartAsync(Database, Now);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/autonomy/{graph.Project.Id}/start",
+            new AutonomyStartRequest("Improve the board.", 30, 1, 10m));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<AutonomyErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal(errorCode, error.Error);
+        Assert.NotNull(error.SessionId);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var session = await db.AutonomySessions.AsNoTracking().SingleAsync();
+            Assert.Equal(error.SessionId, session.Id);
+            Assert.Equal(AutonomySessionStatus.Skipped, session.Status);
+            Assert.Equal(stopReason, session.StopReason);
+            Assert.False(string.IsNullOrWhiteSpace(session.Error));
+            Assert.Equal(0, await db.AutonomyProposals.AsNoTracking().CountAsync());
+            Assert.Equal(0, await db.TaskItems.AsNoTracking().CountAsync());
+            Assert.Equal(
+                loopStatus,
+                (await db.ProjectLoops.AsNoTracking().SingleAsync()).Status);
+        }
     }
 
     [Fact]
@@ -323,6 +370,11 @@ public sealed class AutonomyApiTests(PostgresFixture fixture) : DatabaseTestBase
                 DefaultMaxProposals = 1,
                 DefaultBudgetCapUsd = 25m
             }));
+            builder.Services.AddSingleton<IAutonomyReportService>(_ => new AutonomyReportService(
+                factory,
+                new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+                time,
+                NullLogger<AutonomyReportService>.Instance));
             builder.Services.AddSingleton<AutonomySessionRunner>();
 
             var app = builder.Build();

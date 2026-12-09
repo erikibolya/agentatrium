@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Services;
@@ -241,6 +242,9 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             task.RetryGuidanceActor = "human";
             task.RetryGuidancePending = true;
             task.RetryGuidanceUpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-3);
+            task.Attempts = 4;
+            task.AgentAttempts = 3;
+            task.MaxAttempts = 3;
             await db.SaveChangesAsync();
         }
 
@@ -258,6 +262,110 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.True(card.RetryGuidancePending);
         Assert.NotNull(card.RetryGuidanceUpdatedAt);
         Assert.Null(card.RetryGuidanceAppliedAt);
+        // The card exposes the normal agent budget separately from the monotonic claim sequence.
+        Assert.Equal(4, card.Attempts);
+        Assert.Equal(3, card.AgentAttempts);
+        Assert.Equal(3, card.MaxAttempts);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_ProjectsTheLastPlatformSyncResultOntoTheBoard()
+    {
+        var project = TestData.NewProject($"dashboard-sync-{Guid.NewGuid():N}");
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+        }
+
+        var at = new DateTimeOffset(2026, 12, 9, 0, 30, 0, TimeSpan.Zero);
+        var report = new ProjectSyncReport(
+            project.Id,
+            null,
+            ProjectSyncState.Published,
+            "Pushed 'chore/auto-sync-202612090030' and opened its auto-sync pull request.",
+            at,
+            Branch: "chore/auto-sync-202612090030",
+            CommitSha: "1111111111111111111111111111111111111111",
+            PullRequestUrl: "https://example.test/pr/30");
+        var store = new ProjectSyncStateStore();
+        store.Record(report);
+
+        var snapshot = await CreateService(syncState: store).GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.Same(report, snapshot.ProjectSync);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_ForAMachineRead_ProjectsNoManageOrReviewCapability()
+    {
+        var project = TestData.NewProject($"dashboard-machine-{Guid.NewGuid():N}");
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService(access: AccessFor(null, isMachine: true))
+            .GetSnapshotAsync(project.Id);
+
+        Assert.NotNull(snapshot);
+        Assert.Equal(project.Id, snapshot.ProjectId);
+        Assert.False(snapshot.CanManage);
+        Assert.False(snapshot.CanReview);
+        Assert.False(snapshot.CanSubmitTask);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_ForAHumanAdminAndReviewer_KeepsTheManageAndReviewProjection()
+    {
+        var project = TestData.NewProject($"dashboard-human-{Guid.NewGuid():N}");
+        var admin = new Account
+        {
+            DisplayName = "Admin",
+            Email = "dashboard-admin@example.test",
+            NormalizedEmail = "dashboard-admin@example.test",
+            PasswordHash = "not-a-real-hash",
+            SecurityStamp = Guid.NewGuid().ToString("N"),
+            Role = AccountRole.Admin,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        var reviewer = new Account
+        {
+            DisplayName = "Reviewer",
+            Email = "dashboard-reviewer@example.test",
+            NormalizedEmail = "dashboard-reviewer@example.test",
+            PasswordHash = "not-a-real-hash",
+            SecurityStamp = Guid.NewGuid().ToString("N"),
+            Role = AccountRole.User,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            db.Accounts.AddRange(admin, reviewer);
+            db.ProjectMemberships.Add(new ProjectMembership
+            {
+                ProjectId = project.Id,
+                AccountId = reviewer.Id,
+                CanReview = true
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var adminSnapshot = await CreateService(access: AccessFor(admin.Id))
+            .GetSnapshotAsync(project.Id);
+        Assert.NotNull(adminSnapshot);
+        Assert.True(adminSnapshot.CanManage);
+        Assert.True(adminSnapshot.CanReview);
+
+        var reviewerSnapshot = await CreateService(access: AccessFor(reviewer.Id))
+            .GetSnapshotAsync(project.Id);
+        Assert.NotNull(reviewerSnapshot);
+        Assert.False(reviewerSnapshot.CanManage);
+        Assert.True(reviewerSnapshot.CanReview);
     }
 
     [Fact]
@@ -495,16 +603,67 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             ParentTaskId = parentId
         };
 
+    [Fact]
+    public async Task GetSnapshot_ExposesTheDesignKindAndStudyLinkOnTheBoardCard()
+    {
+        var project = TestData.NewProject($"dashboard-design-{Guid.NewGuid():N}");
+        var designTask = TestData.NewTask(
+            project,
+            "Compact board study",
+            status: WorkItemStatus.Backlog);
+        designTask.Kind = TaskKind.DesignStudy;
+        var study = new DesignStudy
+        {
+            ProjectId = project.Id,
+            Task = designTask,
+            Title = "Compact board study",
+            Brief = "A denser board built from the real components.",
+            Status = DesignStudyStatus.Draft
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            db.DesignStudies.Add(study);
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var card = Assert.Single(snapshot.Tasks);
+        Assert.Equal(TaskKind.DesignStudy, card.Kind);
+        Assert.True(card.IsDesignTask);
+        Assert.False(card.IsFromDesign);
+        Assert.Equal(study.Id, card.DesignStudyId);
+        Assert.Equal("Compact board study", card.DesignStudyTitle);
+        Assert.Equal(DesignStudyStatus.Draft, card.DesignStudyStatus);
+    }
+
     private DashboardService CreateService(
         IDbContextFactory<AtriumDbContext>? factory = null,
         IOpenCodeClient? client = null,
         IOpenCodeLiveState? liveState = null,
-        IWorkerOpenCodeLiveService? workerLive = null) => new(
+        IWorkerOpenCodeLiveService? workerLive = null,
+        ProjectSyncStateStore? syncState = null,
+        IProjectAccess? access = null) => new(
         factory ?? Database.CreateFactory(),
         client ?? new OfflineOpenCodeClient(),
         new SupervisorState(TimeProvider.System),
         liveState,
-        workerLive);
+        workerLive,
+        access: access,
+        syncState: syncState);
+
+    private ProjectAccessService AccessFor(Guid? accountId, bool isMachine = false) =>
+        new(Database.CreateFactory(), new FixedCurrentAccount(accountId, isMachine));
+
+    private sealed class FixedCurrentAccount(Guid? accountId, bool isMachine) : ICurrentAccount
+    {
+        public Task<CurrentAccountIdentity?> GetAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<CurrentAccountIdentity?>(
+                new CurrentAccountIdentity(accountId, isMachine));
+    }
 
     [Fact]
     public async Task GetSnapshot_DerivesSessionCountFromTheLiveProjectionWithTheApiCountAsFallback()

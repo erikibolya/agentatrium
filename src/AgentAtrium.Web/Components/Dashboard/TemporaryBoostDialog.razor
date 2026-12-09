@@ -1,67 +1,296 @@
+@using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Models
 @using AgentAtrium.Web.Services
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
 
 <div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
-     data-testid="temporary-boost-dialog">
+     data-testid="temporary-boost-dialog"
+     @onclick="BackdropCloseAsync"
+     @onkeydown="HandleKeyDownAsync">
         <div role="dialog"
              aria-modal="true"
              aria-labelledby="temporary-boost-title"
-             class="w-full max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-5 shadow-2xl">
+             aria-describedby="temporary-boost-description"
+             tabindex="-1"
+             @ref="DialogElement"
+             @onclick:stopPropagation="true"
+             class="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#334155] bg-[#111827] p-5 shadow-2xl outline-none scrollbar-thin">
             <div class="flex items-start justify-between gap-4">
                 <div>
                     <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-amber-200">Temporary capacity</p>
                     <h2 id="temporary-boost-title" class="mt-1 text-[22px] font-semibold text-white">Temporary boost</h2>
-                    <p class="mt-1 text-[13px] leading-5 text-slate-400">
-                        Hire externalists for @ProjectName for a short burst. They expire automatically and never change the permanent roster.
+                    <p id="temporary-boost-description" class="mt-1 text-[13px] leading-5 text-slate-400">
+                        Add externalists for @ProjectName for a deadline or a task burst. They expire automatically, never change the permanent roster or its cost baseline, and never take the reviewer lane or another project's share.
                     </p>
                 </div>
                 <button type="button"
                         data-testid="temporary-boost-close"
+                        aria-label="Close the temporary boost dialog"
                         class="rounded-lg border border-[#334155] px-2 py-1 text-[12px] text-slate-300 hover:border-slate-400"
                         @onclick="CloseAsync">×</button>
             </div>
 
-            @if (Roles.Count == 0)
+            @if (ActiveBoost is not null)
             {
-                <p class="mt-4 text-[13px] text-amber-100">No roles are available. Hire a role first.</p>
-            }
-            else
-            {
-                <div class="mt-5 grid gap-4">
-                    <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
-                        Role
-                        <select data-testid="temporary-boost-role"
-                                class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
-                                @bind="_roleId">
-                            @foreach (var role in Roles)
+                <div data-testid="temporary-boost-active"
+                     class="mt-4 rounded-xl border border-amber-300/30 bg-amber-300/[0.06] px-3 py-2.5 text-[12px] leading-5 text-amber-100">
+                    <div class="flex items-start justify-between gap-3">
+                        <div>
+                            <p class="font-semibold">@ActiveBoost.Agents temporary externalist(s) active</p>
+                            <p data-testid="temporary-boost-active-until" class="mt-0.5 text-[11px] text-amber-100/80">
+                                @ActiveSummary
+                            </p>
+                            <p data-testid="temporary-boost-active-roles" class="mt-0.5 text-[11px] text-amber-100/80">
+                                @ActiveRolesLabel
+                            </p>
+                            @if (ActiveBoost.WorkerLaneCapacity > 0)
                             {
-                                <option value="@role.Id">@role.Name · @role.AgentsInProject agent(s)</option>
+                                <p data-testid="temporary-boost-active-capacity" class="mt-0.5 text-[11px] text-amber-100/80">
+                                    @ActiveCapacityLabel
+                                </p>
                             }
-                        </select>
-                    </label>
-
-                    <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
-                        Externalists
-                        <input data-testid="temporary-boost-count"
-                               type="number"
-                               min="1"
-                               max="@TemporaryBoostService.MaxAgents"
-                               class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
-                               @bind="_count" />
-                    </label>
-
-                    <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
-                        Duration
-                        <select data-testid="temporary-boost-duration"
-                                class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
-                                @bind="_minutes">
-                            <option value="15">15 minutes</option>
-                            <option value="30">30 minutes</option>
-                            <option value="60">1 hour</option>
-                            <option value="120">2 hours</option>
-                        </select>
-                    </label>
+                            @if ((ActiveBoost.Boosts?.Count ?? 1) > 1)
+                            {
+                                <p data-testid="temporary-boost-stop-scope" class="mt-0.5 text-[11px] text-amber-100/80">
+                                    One Stop action ends all @ActiveBoost.Boosts!.Count active boosts.
+                                </p>
+                            }
+                            @if (ActiveBoost.Warning is { } activeWarning)
+                            {
+                                <p class="mt-1 text-[11px] text-amber-200">@activeWarning</p>
+                            }
+                        </div>
+                        <button type="button"
+                                data-testid="temporary-boost-stop"
+                                disabled="@Busy"
+                                aria-label="Stop the temporary boost"
+                                class="shrink-0 rounded-xl border border-red-300/40 bg-red-300/10 px-3 py-1.5 text-[11px] font-semibold text-red-200 transition hover:border-red-300/70 disabled:opacity-50"
+                                @onclick="RequestStop">@((ActiveBoost.Boosts?.Count ?? 1) > 1 ? "Stop all" : "Stop now")</button>
+                    </div>
+                    @if (_confirmStop)
+                    {
+                        <div data-testid="temporary-boost-stop-confirm"
+                             role="alertdialog"
+                             aria-labelledby="temporary-boost-stop-confirm-title"
+                             class="mt-2 rounded-lg border border-red-300/35 bg-red-300/[0.07] px-3 py-2">
+                            <p id="temporary-boost-stop-confirm-title" class="text-[12px] font-semibold text-red-100">
+                                Stop the temporary boost?
+                            </p>
+                            <p class="mt-0.5 text-[11px] leading-4 text-red-100/80">
+                                The temporary externalists stop claiming work and leave the floor. The permanent roster, its hiring projection and its cost baseline stay unchanged. In-flight runs may finish.
+                            </p>
+                            <div class="mt-2 flex flex-wrap justify-end gap-2">
+                                <button type="button"
+                                        data-testid="temporary-boost-keep"
+                                        class="rounded-lg border border-[#334155] px-2.5 py-1 text-[11px] text-slate-300 hover:border-slate-400"
+                                        @onclick="CancelStop">Keep running</button>
+                                <button type="button"
+                                        data-testid="temporary-boost-stop-confirm-button"
+                                        disabled="@Busy"
+                                        class="rounded-lg border border-red-300/50 bg-red-300/15 px-2.5 py-1 text-[11px] font-semibold text-red-100 transition hover:border-red-300/80 disabled:opacity-50"
+                                        @onclick="ConfirmStopAsync">Confirm stop</button>
+                            </div>
+                        </div>
+                    }
                 </div>
+            }
+
+            <div class="mt-5 grid gap-4">
+                    <fieldset data-testid="temporary-boost-mode" class="grid gap-2">
+                        <legend class="text-[11px] font-medium text-slate-300">Mode</legend>
+                        <div class="grid grid-cols-3 gap-2">
+                            <label class="cursor-pointer rounded-xl border px-3 py-2 text-[12px] @(Mode == TemporaryBoostMode.Duration ? "border-amber-300/60 bg-amber-300/10 text-amber-100" : "border-[#334155] text-slate-300")">
+                                <input type="radio"
+                                       name="boost-mode"
+                                       data-testid="temporary-boost-mode-duration"
+                                       class="mr-2 accent-amber-300"
+                                       checked="@(Mode == TemporaryBoostMode.Duration)"
+                                       @onchange="() => ChangeModeAsync(TemporaryBoostMode.Duration)" />
+                                Duration
+                            </label>
+                            <label class="cursor-pointer rounded-xl border px-3 py-2 text-[12px] @(Mode == TemporaryBoostMode.TaskSet ? "border-amber-300/60 bg-amber-300/10 text-amber-100" : "border-[#334155] text-slate-300")">
+                                <input type="radio"
+                                       name="boost-mode"
+                                       data-testid="temporary-boost-mode-task-set"
+                                       class="mr-2 accent-amber-300"
+                                       checked="@(Mode == TemporaryBoostMode.TaskSet)"
+                                       @onchange="() => ChangeModeAsync(TemporaryBoostMode.TaskSet)" />
+                                Task set
+                            </label>
+                            <label class="cursor-pointer rounded-xl border px-3 py-2 text-[12px] @(Mode == TemporaryBoostMode.Auto ? "border-amber-300/60 bg-amber-300/10 text-amber-100" : "border-[#334155] text-slate-300")">
+                                <input type="radio"
+                                       name="boost-mode"
+                                       data-testid="temporary-boost-mode-auto"
+                                       class="mr-2 accent-amber-300"
+                                       checked="@(Mode == TemporaryBoostMode.Auto)"
+                                       @onchange="() => ChangeModeAsync(TemporaryBoostMode.Auto)" />
+                                Auto
+                            </label>
+                        </div>
+                        @if (Mode == TemporaryBoostMode.Auto)
+                        {
+                            <p class="text-[11px] leading-4 text-slate-400">
+                                Uses every free work lane: the scheduler adds an externalist only for a role whose waiting tasks have no available agent. The reviewer/live lane and other ready projects keep their share.
+                            </p>
+                        }
+                    </fieldset>
+
+                    @if (Mode != TemporaryBoostMode.Auto)
+                    {
+                        @if (Roles.Count == 0)
+                        {
+                            <p class="text-[12px] text-amber-100">No roles are available. Hire a role first, or switch to Auto.</p>
+                        }
+                        else
+                        {
+                            <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                                Role
+                                <select data-testid="temporary-boost-role"
+                                        class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                                        value="@_roleId"
+                                        @onchange="OnRoleChangedAsync">
+                                    @foreach (var role in Roles)
+                                    {
+                                        <option value="@role.Id">@role.Name · @role.AgentsInProject permanent agent(s)</option>
+                                    }
+                                </select>
+                            </label>
+
+                            <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                                Externalists
+                                <input data-testid="temporary-boost-count"
+                                       type="number"
+                                       min="1"
+                                       max="@TemporaryBoostService.MaxAgents"
+                                       class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                                       value="@_count"
+                                       @onchange="OnCountChangedAsync" />
+                            </label>
+                        }
+                    }
+                    else
+                    {
+                        <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                            Ceiling
+                            <input data-testid="temporary-boost-ceiling"
+                                   type="number"
+                                   min="1"
+                                   max="@TemporaryBoostService.MaxAgents"
+                                   class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                                   value="@_ceiling"
+                                   @onchange="OnCeilingChangedAsync" />
+                            <span class="text-[10px] font-normal leading-4 text-slate-500">The most externalists this auto boost may hold. It may use fewer.</span>
+                        </label>
+                    }
+
+                    @if (Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto)
+                    {
+                        <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                            Duration
+                            <select data-testid="temporary-boost-duration"
+                                    class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                                    value="@_minutes"
+                                    @onchange="OnMinutesChangedAsync">
+                                @foreach (var choice in TemporaryBoostService.DurationChoices)
+                                {
+                                    <option value="@choice">@DurationLabel(choice)</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                    else
+                    {
+                        <div data-testid="temporary-boost-task-set" class="grid gap-2 rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2.5">
+                            <label class="flex items-start gap-2 text-[12px] leading-5 text-slate-300">
+                                <input type="checkbox"
+                                       data-testid="temporary-boost-snapshot"
+                                       class="mt-0.5 accent-amber-300"
+                                       checked="@_useSnapshot"
+                                       @onchange="OnSnapshotChangedAsync" />
+                                <span>Snapshot every currently claimable Ready task (@ReadyTasks.Count ready)</span>
+                            </label>
+                            @if (!_useSnapshot)
+                            {
+                                <div class="max-h-40 space-y-1 overflow-y-auto pr-1 scrollbar-thin">
+                                    @if (ReadyTasks.Count == 0)
+                                    {
+                                        <p class="text-[11px] text-amber-200">No Ready task is available to select.</p>
+                                    }
+                                    else
+                                    {
+                                        @foreach (var task in ReadyTasks)
+                                        {
+                                            <label class="flex items-start gap-2 rounded-lg px-1 py-1 text-[11px] leading-4 text-slate-300 hover:bg-white/[0.03]">
+                                                <input type="checkbox"
+                                                       data-testid="temporary-boost-task"
+                                                       data-task-id="@task.Id"
+                                                       class="mt-0.5 accent-amber-300"
+                                                       checked="@_selectedTaskIds.Contains(task.Id)"
+                                                       @onchange="args => ToggleTaskAsync(task.Id, args)" />
+                                                <span class="truncate">@task.Title</span>
+                                            </label>
+                                        }
+                                    }
+                                </div>
+                            }
+                            <p class="text-[10px] leading-4 text-slate-500">
+                                The snapshot is fixed when the boost starts. Tasks created afterwards never extend the boost.
+                            </p>
+                        </div>
+                    }
+                </div>
+
+                @if (PreviewBusy)
+                {
+                    <p data-testid="temporary-boost-preview-busy" class="mt-3 font-mono text-[10px] uppercase tracking-[0.16em] text-slate-400">Estimating…</p>
+                }
+                else if (Preview is not null)
+                {
+                    <div data-testid="temporary-boost-preview" class="mt-4 rounded-xl border border-[#334155] bg-[#0b1120]/70 px-3 py-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Preview / estimate</p>
+                            <span data-testid="temporary-boost-extra-slots"
+                                  data-slots="@Preview.GrantedAgents"
+                                  class="font-mono text-[11px] font-semibold @(Preview.Capped ? "text-amber-200" : "text-lime-200")">
+                                @Preview.GrantedAgents extra slot(s)
+                            </span>
+                        </div>
+                        <dl class="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] leading-4">
+                            <div>
+                                <dt class="text-slate-500">Role mix</dt>
+                                <dd data-testid="temporary-boost-role-mix" class="text-slate-200">@RoleMixLabel</dd>
+                            </div>
+                            <div>
+                                <dt class="text-slate-500">Worker cap</dt>
+                                <dd data-testid="temporary-boost-worker-cap" class="text-slate-200">@WorkerCapLabel</dd>
+                            </div>
+                            <div>
+                                <dt class="text-slate-500">Reviewer lane</dt>
+                                <dd class="text-slate-200">@Preview.ReviewerReservedLanes reserved</dd>
+                            </div>
+                            <div>
+                                <dt class="text-slate-500">Fair share</dt>
+                                <dd data-testid="temporary-boost-fair-share" class="text-slate-200">@FairShareLabel</dd>
+                            </div>
+                            <div>
+                                <dt class="text-slate-500">Estimate</dt>
+                                <dd data-testid="temporary-boost-estimate" class="text-slate-200">@EstimateLabel</dd>
+                            </div>
+                            <div>
+                                <dt class="text-slate-500">Task set</dt>
+                                <dd data-testid="temporary-boost-task-count" class="text-slate-200">@TaskSetLabel</dd>
+                            </div>
+                        </dl>
+                        @if (Preview.Warning is { } warning)
+                        {
+                            <p data-testid="temporary-boost-warning" class="mt-2 rounded-lg border border-amber-300/30 bg-amber-300/[0.06] px-2 py-1.5 text-[11px] leading-4 text-amber-100">
+                                @warning
+                            </p>
+                        }
+                    </div>
+                }
 
                 @if (!string.IsNullOrWhiteSpace(Error))
                 {
@@ -73,28 +302,135 @@
                             class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-slate-300"
                             @onclick="CloseAsync">Cancel</button>
                     <button type="button"
+                            data-testid="temporary-boost-preview-button"
+                            disabled="@PreviewBusy"
+                            class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-slate-200 disabled:opacity-50"
+                            @onclick="RequestPreviewAsync">Recalculate</button>
+                    <button type="button"
                             data-testid="temporary-boost-start"
-                            disabled="@Busy"
+                            disabled="@(Busy || (Preview is not null && !Preview.CanStart))"
                             class="rounded-xl bg-amber-300 px-4 py-2 text-[12px] font-semibold text-[#111827] disabled:opacity-50"
                             @onclick="StartAsync">
                         @(Busy ? "Starting…" : "Start boost")
                     </button>
                 </div>
-            }
         </div>
     </div>
 
 @code {
     [Parameter] public string ProjectName { get; set; } = string.Empty;
     [Parameter] public IReadOnlyList<RoleSettingsView> Roles { get; set; } = [];
+    [Parameter] public IReadOnlyList<TaskCard> ReadyTasks { get; set; } = [];
+    [Parameter] public TemporaryBoostActiveStatus? ActiveBoost { get; set; }
+    [Parameter] public TemporaryBoostPreviewResult? Preview { get; set; }
+    [Parameter] public bool PreviewBusy { get; set; }
     [Parameter] public bool Busy { get; set; }
     [Parameter] public string? Error { get; set; }
+    [Parameter] public EventCallback<TemporaryBoostInput> OnPreview { get; set; }
     [Parameter] public EventCallback<TemporaryBoostInput> OnStart { get; set; }
+    [Parameter] public EventCallback OnStop { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
 
     private Guid _roleId;
     private int _count = 2;
+    private int _ceiling = 4;
     private int _minutes = 30;
+    private bool _useSnapshot = true;
+    private bool _confirmStop;
+    private readonly HashSet<Guid> _selectedTaskIds = [];
+    private IJSObjectReference? _focusModule;
+    private bool _focusTrapArmed;
+
+    public ElementReference DialogElement { get; set; }
+
+    private TemporaryBoostMode Mode { get; set; } = TemporaryBoostMode.Duration;
+
+    private string ActiveSummary
+    {
+        get
+        {
+            if (ActiveBoost is null)
+            {
+                return string.Empty;
+            }
+
+            var boosts = ActiveBoost.Boosts is { Count: > 0 } list ? list : null;
+            var count = boosts?.Count ?? 1;
+            var hasAuto = ActiveBoost.Mode == TemporaryBoostMode.Auto
+                || (boosts?.Any(boost => boost.Mode == TemporaryBoostMode.Auto) ?? false);
+            if (hasAuto)
+            {
+                var until = ActiveBoost.Mode == TemporaryBoostMode.Auto
+                    && ActiveBoost.Until > DateTimeOffset.UtcNow
+                        ? $" until {ActiveBoost.Until.ToLocalTime():HH:mm}"
+                        : string.Empty;
+                return $"Auto boost · {ActiveBoost.Agents} externalist(s){until} · stops at its deadline or when no work remains.";
+            }
+
+            if (count > 1)
+            {
+                var durationEnd = boosts!
+                    .Where(boost => boost.Mode == TemporaryBoostMode.Duration && boost.ExpiresAt is not null)
+                    .Select(boost => boost.ExpiresAt!.Value)
+                    .DefaultIfEmpty()
+                    .Max();
+                return durationEnd > DateTimeOffset.UtcNow
+                    ? $"{ActiveBoost.Agents} externalist(s) across {count} active boosts; duration boosts end by {durationEnd.ToLocalTime():HH:mm}."
+                    : $"{ActiveBoost.Agents} externalist(s) across {count} active boosts.";
+            }
+
+            return ActiveBoost.Mode == TemporaryBoostMode.Duration && ActiveBoost.Until > DateTimeOffset.UtcNow
+                ? $"Duration boost until {ActiveBoost.Until.ToLocalTime():HH:mm}."
+                : $"{ActiveBoost.Agents} externalist(s) working the task-set snapshot.";
+        }
+    }
+
+    private string ActiveRolesLabel => ActiveBoost is null || ActiveBoost.Roles.Count == 0
+        ? "No externalists staffed yet."
+        : "By role: " + string.Join(" · ", ActiveBoost.Roles.Select(role => $"{role.Role} × {role.Agents}"));
+
+    private string ActiveCapacityLabel
+    {
+        get
+        {
+            if (ActiveBoost is null)
+            {
+                return string.Empty;
+            }
+
+            var reserved = Preview?.ReviewerReservedLanes ?? 1;
+            var workLanes = Math.Max(0, ActiveBoost.WorkerLaneCapacity - reserved);
+            return $"{ActiveBoost.CapacityUsed} of {workLanes} work lane(s) used · {ActiveBoost.CapacityRemaining} free · reviewer/live lane reserved.";
+        }
+    }
+
+    private string RoleMixLabel => Preview is null || Preview.RoleMix.Count == 0
+        ? "None"
+        : string.Join(", ", Preview.RoleMix.Select(role => $"{role.Role} × {role.Agents}"));
+
+    private string WorkerCapLabel => Preview is null
+        ? "—"
+        : $"{Preview.GrantedAgents} of {Preview.WorkerAvailableSlots} free · {Preview.WorkerLaneCapacity} lanes ({Preview.WorkerSource})";
+
+    private string FairShareLabel => Preview is null
+        ? "—"
+        : Preview.OtherReadyProjects == 0 || Preview.FairShareLimit is null
+            ? "No other ready project"
+            : $"{Preview.FairShareLimit} extra beside {Preview.OtherReadyProjects} ready project(s)";
+
+    private string EstimateLabel => Preview is null
+        ? "—"
+        : $"≈ {Preview.EstimatedMinutes} min · ${Preview.EstimatedCostUsd:0.00}";
+
+    private string TaskSetLabel => Preview is null
+        ? "—"
+        : Preview.Mode switch
+        {
+            TemporaryBoostMode.TaskSet => $"{Preview.TaskSetSize} task(s) in snapshot",
+            TemporaryBoostMode.Auto =>
+                $"{Preview.WaitingTasks} agent(s) needed · ceiling {Preview.Ceiling}",
+            _ => "Duration mode"
+        };
 
     protected override void OnParametersSet()
     {
@@ -102,12 +438,245 @@
         {
             _roleId = Roles[0].Id;
         }
+
+        if (ActiveBoost is null)
+        {
+            _confirmStop = false;
+        }
+
+        if (_useSnapshot)
+        {
+            _selectedTaskIds.Clear();
+        }
     }
 
-    private Task CloseAsync() => OnClose.InvokeAsync();
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // The modal declares aria-modal, so Tab must stay inside it and closing must return focus
+        // to the Boost button that opened it. The JS bridge owns both; the C# focus call is only a
+        // fallback for a browser where the module could not load.
+        var trapped = await ArmFocusTrapAsync();
+
+        try
+        {
+            if (!trapped && RendererInfo.IsInteractive)
+            {
+                await DialogElement.FocusAsync();
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or JSException)
+        {
+            // Static prerendering and a closed circuit have no focus target; Escape and the close
+            // button still work once the dialog is interactive.
+        }
+    }
+
+    private async Task<bool> ArmFocusTrapAsync()
+    {
+        if (_focusTrapArmed)
+        {
+            return true;
+        }
+
+        try
+        {
+            _focusModule ??= await JS.InvokeAsync<IJSObjectReference>(
+                "import",
+                "./js/boost-dialog.js");
+            await _focusModule.InvokeVoidAsync("open", DialogElement);
+            _focusTrapArmed = true;
+            return true;
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException
+            or ObjectDisposedException
+            or JSException
+            or InvalidOperationException)
+        {
+            // A prerender has no JS runtime and a closed circuit has no document. The dialog still
+            // closes through Escape or the close button; only the trap is unavailable.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Releases the trap and returns focus to the opening button before the parent removes the
+    /// dialog from the render tree.
+    /// </summary>
+    private async Task ReleaseFocusTrapAsync()
+    {
+        if (!_focusTrapArmed || _focusModule is null)
+        {
+            _focusTrapArmed = false;
+            return;
+        }
+
+        _focusTrapArmed = false;
+        try
+        {
+            await _focusModule.InvokeVoidAsync("close");
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException
+            or ObjectDisposedException
+            or JSException
+            or InvalidOperationException)
+        {
+            // The circuit or the document is already gone; there is no focus left to restore.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await ReleaseFocusTrapAsync();
+
+        if (_focusModule is not null)
+        {
+            try
+            {
+                await _focusModule.DisposeAsync();
+            }
+            catch (Exception exception) when (exception is JSDisconnectedException
+                or ObjectDisposedException
+                or JSException
+                or InvalidOperationException)
+            {
+                // The module was already released with the circuit.
+            }
+        }
+
+        _focusModule = null;
+    }
+
+    private static string DurationLabel(int minutes) => minutes switch
+    {
+        60 => "1 hour",
+        120 => "2 hours",
+        _ => $"{minutes} minutes"
+    };
+
+    private TemporaryBoostInput BuildInput() => new(
+        _roleId,
+        Math.Clamp(_count, 1, TemporaryBoostService.MaxAgents),
+        _minutes,
+        Mode,
+        _useSnapshot,
+        _useSnapshot ? null : _selectedTaskIds.ToArray(),
+        Math.Clamp(_ceiling, 1, TemporaryBoostService.MaxAgents));
+
+    private async Task CloseAsync()
+    {
+        await ReleaseFocusTrapAsync();
+        await OnClose.InvokeAsync();
+    }
+
+    private Task BackdropCloseAsync() => Busy ? Task.CompletedTask : CloseAsync();
+
+    private async Task HandleKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (!string.Equals(args.Key, "Escape", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        // Escape backs out of the destructive confirmation first, then closes the dialog.
+        if (_confirmStop)
+        {
+            _confirmStop = false;
+            return;
+        }
+
+        await CloseAsync();
+    }
+
+    private void RequestStop() => _confirmStop = true;
+
+    private void CancelStop() => _confirmStop = false;
+
+    private async Task ConfirmStopAsync()
+    {
+        _confirmStop = false;
+        await OnStop.InvokeAsync();
+    }
+
+    private async Task ChangeModeAsync(TemporaryBoostMode mode)
+    {
+        Mode = mode;
+        await RequestPreviewAsync();
+    }
+
+    private async Task OnRoleChangedAsync(ChangeEventArgs args)
+    {
+        if (Guid.TryParse(args.Value?.ToString(), out var roleId))
+        {
+            _roleId = roleId;
+            await RequestPreviewAsync();
+        }
+    }
+
+    private async Task OnCountChangedAsync(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out var count))
+        {
+            _count = Math.Clamp(count, 1, TemporaryBoostService.MaxAgents);
+            await RequestPreviewAsync();
+        }
+    }
+
+    private async Task OnCeilingChangedAsync(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out var ceiling))
+        {
+            _ceiling = Math.Clamp(ceiling, 1, TemporaryBoostService.MaxAgents);
+            await RequestPreviewAsync();
+        }
+    }
+
+    private async Task OnMinutesChangedAsync(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out var minutes))
+        {
+            _minutes = minutes;
+            await RequestPreviewAsync();
+        }
+    }
+
+    private async Task OnSnapshotChangedAsync(ChangeEventArgs args)
+    {
+        _useSnapshot = args.Value is bool value ? value : !_useSnapshot;
+        if (_useSnapshot)
+        {
+            _selectedTaskIds.Clear();
+        }
+
+        await RequestPreviewAsync();
+    }
+
+    private async Task ToggleTaskAsync(Guid taskId, ChangeEventArgs args)
+    {
+        if (args.Value is bool selected && selected)
+        {
+            _selectedTaskIds.Add(taskId);
+        }
+        else
+        {
+            _selectedTaskIds.Remove(taskId);
+        }
+
+        await RequestPreviewAsync();
+    }
+
+    private Task RequestPreviewAsync() =>
+        Mode != TemporaryBoostMode.Auto && _roleId == Guid.Empty
+            ? Task.CompletedTask
+            : OnPreview.InvokeAsync(BuildInput());
 
     private Task StartAsync() =>
-        _roleId == Guid.Empty
+        (Mode != TemporaryBoostMode.Auto && _roleId == Guid.Empty)
+            || (Mode == TemporaryBoostMode.TaskSet && !_useSnapshot && _selectedTaskIds.Count == 0)
             ? Task.CompletedTask
-            : OnStart.InvokeAsync(new TemporaryBoostInput(_roleId, Math.Clamp(_count, 1, TemporaryBoostService.MaxAgents), _minutes));
+            : OnStart.InvokeAsync(BuildInput());
 }

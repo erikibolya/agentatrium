@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Guidance;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
@@ -78,7 +79,78 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("actor").GetString());
         Assert.Equal("VerifyFailed", payload.RootElement.GetProperty("previousStopReason").GetString());
         Assert.Contains("needs a human", payload.RootElement.GetProperty("previousStopDetail").GetString()!);
+        // The audit names both the old and new budget, so a human can see exactly what the retry
+        // changed. Attempts (the claim sequence) is unchanged; only the agent budget is extended.
+        Assert.Equal(3, payload.RootElement.GetProperty("previousAttempts").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("previousAgentAttempts").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("previousMaxAttempts").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("newAttempts").GetInt32());
+        Assert.Equal(0, payload.RootElement.GetProperty("newAgentAttempts").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("newMaxAttempts").GetInt32());
         Assert.False(payload.RootElement.GetProperty("loopRestarted").GetBoolean());
+    }
+
+    [Fact]
+    public async Task RetryBlocked_StoresHumanGuidanceForTheNextAttemptAndTheRetryEvent()
+    {
+        var graph = await SeedGraphAsync();
+        var run = (await AddFailedRunsAsync(graph, 1, 2, 3))[^1];
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 3;
+                task.AgentAttempts = 3;
+                task.StopReason = TaskStopReason.VerifyFailed;
+                task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed).";
+            });
+        var descriptionBefore = (await ReadTaskAsync(graph.Task.Id)).Description;
+
+        var result = await CreateService().RetryBlockedAsync(
+            graph.Task.Id,
+            guidance: "Fix the parser test and keep the new null check.");
+
+        Assert.True(result.Succeeded);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        // Guidance lives on its own pending fields and is injected into the next prompt; the task
+        // description itself is never rewritten by a retry.
+        Assert.Equal(
+            "Fix the parser test and keep the new null check.",
+            task.RetryGuidance);
+        Assert.True(task.RetryGuidancePending);
+        Assert.Equal(TaskRetryActors.Human, task.RetryGuidanceActor);
+        Assert.Equal(descriptionBefore, task.Description);
+
+        await using var db = Database.CreateDbContext();
+        var retried = await db.RunEvents.AsNoTracking()
+            .SingleAsync(row => row.RunId == run.Id && row.Type == TaskRetryService.RetriedEventType);
+        using var payload = JsonDocument.Parse(retried.PayloadJson);
+        Assert.Equal(
+            "Fix the parser test and keep the new null check.",
+            payload.RootElement.GetProperty("guidance").GetString());
+        Assert.True(payload.RootElement.GetProperty("guidancePending").GetBoolean());
+    }
+
+    [Fact]
+    public async Task RetryBlocked_WithoutGuidance_LeavesTheDescriptionUnchanged()
+    {
+        var graph = await SeedGraphAsync();
+        await AddFailedRunsAsync(graph, 1, 2, 3);
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 3;
+                task.AgentAttempts = 3;
+                task.StopReason = TaskStopReason.Timeout;
+            });
+
+        var before = (await ReadTaskAsync(graph.Task.Id)).Description;
+        Assert.True((await CreateService().RetryBlockedAsync(graph.Task.Id, guidance: "   ")).Succeeded);
+
+        Assert.Equal(before, (await ReadTaskAsync(graph.Task.Id)).Description);
     }
 
     [Fact]
@@ -127,6 +199,37 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(
             4,
             await db.Runs.CountAsync(candidate => candidate.TaskId == graph.Task.Id));
+    }
+
+    [Fact]
+    public async Task RetryBlocked_RepairsANonPositiveMaximumSoTheRowIsClaimable()
+    {
+        var graph = await SeedGraphAsync();
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                // Hand-repaired data: 0 would make AgentAttempts = 0 still unclaimable (0 >= 0).
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 2;
+                task.AgentAttempts = 0;
+                task.MaxAttempts = 0;
+                task.StopReason = TaskStopReason.MaxAttempts;
+            });
+
+        Assert.True((await CreateService().RetryBlockedAsync(graph.Task.Id)).Succeeded);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(0, task.AgentAttempts);
+        Assert.Equal(TaskAttemptBudget.DefaultMaxAttempts, task.MaxAttempts);
+
+        var claim = await new DapperTaskQueue(Database.CreateFactory(), new ManualTimeProvider(Now))
+            .TryClaimAsync(graph.Project.Id, "retry-test", TimeSpan.FromMinutes(5));
+        Assert.NotNull(claim);
+        Assert.Equal(graph.Task.Id, claim.TaskId);
+        Assert.Equal(3, claim.Attempt);
+        Assert.Equal(1, claim.Task.AgentAttempts);
     }
 
     [Fact]

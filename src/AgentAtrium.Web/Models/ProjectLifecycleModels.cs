@@ -21,7 +21,10 @@ public enum ProjectLifecycleError
     OpenCodeUnreachable,
     InvalidWorktreePath,
     CleanupFailed,
-    Conflict
+    Conflict,
+
+    /// <summary>Project lifecycle is reserved for an administrator.</summary>
+    AdminOnly
 }
 
 /// <summary>

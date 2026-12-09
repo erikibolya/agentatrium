@@ -1237,7 +1237,7 @@ public sealed class AutonomySessionRunner(
             .Where(run => run.Task.AutonomySessionId == session.Id
                 && TerminalRunStatuses.Contains(run.Status)
                 && run.StartedAt >= from)
-            .SumAsync(run => run.CostUsd, cancellationToken);
+            .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
     }
 
     private async Task<bool> HasRepeatedFailuresAsync(

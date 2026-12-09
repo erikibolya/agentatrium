@@ -23,6 +23,12 @@ public sealed class TaskCreateInput
 
     /// <summary>Optional per-task budget. Null disables the cap; zero allows no spend.</summary>
     public decimal? BudgetUsd { get; set; }
+
+    /// <summary>
+    /// Opt-in Design Studio intake. When set, the submission opens a design study with a Backlog
+    /// design task instead of a Ready implementation task; the admin must approve the brief first.
+    /// </summary>
+    public bool VisualChange { get; set; }
 }
 
 /// <summary>The persisted result of a task create request.</summary>
@@ -31,6 +37,27 @@ public sealed record TaskCreateResult(bool Succeeded, Guid? TaskId, string? Erro
     public static TaskCreateResult Created(Guid taskId) => new(true, taskId, null);
     public static TaskCreateResult Failed(string error) => new(false, null, error);
 }
+
+/// <summary>
+/// One persisted task as the member-facing HTTP surface returns it. The project and the creator
+/// are read back from the row, never from the request, so a forged form field cannot reassign them.
+/// </summary>
+public sealed record TaskReadResult(
+    Guid Id,
+    Guid ProjectId,
+    Guid? RoleId,
+    string Title,
+    string Description,
+    string AcceptanceCriteria,
+    WorkItemStatus Status,
+    int Priority,
+    int MaxAttempts,
+    decimal? BudgetUsd,
+    Guid? CreatedByAccountId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset AvailableAt,
+    TaskKind Kind = TaskKind.Implementation,
+    Guid? SourceDesignStudyId = null);
 
 /// <summary>Why a board priority change did or did not persist.</summary>
 public enum TaskPriorityOutcome
@@ -86,6 +113,11 @@ public interface ITaskService
         TaskCreateInput input,
         CancellationToken cancellationToken = default);
 
+    Task<TaskReadResult?> GetAsync(
+        Guid projectId,
+        Guid taskId,
+        CancellationToken cancellationToken = default);
+
     Task<TaskPriorityResult> UpdatePriorityAsync(
         Guid projectId,
         Guid taskId,
@@ -96,12 +128,19 @@ public interface ITaskService
 /// <inheritdoc />
 public sealed class TaskService(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider time) : ITaskService
+    TimeProvider time,
+    IProjectAccess? access = null,
+    IDesignService? designs = null) : ITaskService
 {
     public async Task<TaskFormOptions> GetFormAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return new TaskFormOptions([]);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var rows = await db.Agents
@@ -134,6 +173,13 @@ public sealed class TaskService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.AllowsAsync(projectId, ProjectCapability.SubmitTask, cancellationToken))
+        {
+            // Do not reveal whether the forged project id exists. A member outside the project
+            // sees the same answer as an unknown project.
+            return TaskCreateResult.Failed(UiText.Messages.ProjectGone);
+        }
 
         var title = input.Title.Trim();
         var description = input.Description.Trim();
@@ -170,6 +216,33 @@ public sealed class TaskService(
                 UiText.Messages.BudgetNotNegative);
         }
 
+        // A visual change is a design study, not an implementation task. The selected role is
+        // deliberately ignored: the study runs as the project's Designer, and the task stays in
+        // Backlog until an administrator approves the brief.
+        if (input.VisualChange)
+        {
+            if (designs is null)
+            {
+                return TaskCreateResult.Failed(UiText.Design.LoadFailed);
+            }
+
+            var study = await designs.CreateAsync(
+                projectId,
+                new DesignCreateInput
+                {
+                    Title = title,
+                    Brief = description,
+                    AcceptanceCriteria = acceptance,
+                    Priority = input.Priority,
+                    BudgetUsd = input.BudgetUsd
+                },
+                cancellationToken: cancellationToken);
+
+            return study.Succeeded && study.Study is { } created
+                ? TaskCreateResult.Created(created.TaskId)
+                : TaskCreateResult.Failed(study.Message ?? UiText.Design.SaveFailed);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         if (!await db.Projects.AsNoTracking().AnyAsync(project => project.Id == projectId, cancellationToken))
@@ -184,8 +257,13 @@ public sealed class TaskService(
             return TaskCreateResult.Failed(UiText.Messages.RoleGone);
         }
 
+        var activeAt = DateTimeOffset.UtcNow;
         var hasAgent = await db.Agents.AsNoTracking().AnyAsync(
-            agent => agent.ProjectId == projectId && agent.RoleId == role.Id,
+            agent => agent.ProjectId == projectId
+                && agent.RoleId == role.Id
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt)
+                && (agent.TemporaryBoostId == null
+                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active),
             cancellationToken);
         if (!hasAgent)
         {
@@ -193,6 +271,9 @@ public sealed class TaskService(
                 UiText.Messages.RoleMissingAgent);
         }
 
+        // The project comes from the caller's active project, and the creator is the authenticated
+        // account. Neither is accepted from the form body; the server writes both for audit.
+        var creatorId = access is null ? null : await access.GetAccountIdAsync(cancellationToken);
         var now = time.GetUtcNow();
         var task = new TaskItem
         {
@@ -206,6 +287,8 @@ public sealed class TaskService(
             Attempts = 0,
             MaxAttempts = input.MaxAttempts,
             BudgetUsd = input.BudgetUsd,
+            OwnerAccountId = creatorId,
+            CreatedByAccountId = creatorId,
             CreatedAt = now,
             AvailableAt = now
         };
@@ -214,6 +297,40 @@ public sealed class TaskService(
         await db.SaveChangesAsync(cancellationToken);
 
         return TaskCreateResult.Created(task.Id);
+    }
+
+    public async Task<TaskReadResult?> GetAsync(
+        Guid projectId,
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            // A non-member gets the same answer as an unknown project.
+            return null;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.Id == taskId && task.ProjectId == projectId)
+            .Select(task => new TaskReadResult(
+                task.Id,
+                task.ProjectId,
+                task.RoleId,
+                task.Title,
+                task.Description,
+                task.AcceptanceCriteria,
+                task.Status,
+                task.Priority,
+                task.MaxAttempts,
+                task.BudgetUsd,
+                task.CreatedByAccountId,
+                task.CreatedAt,
+                task.AvailableAt,
+                task.Kind,
+                task.SourceDesignStudyId))
+            .SingleOrDefaultAsync(cancellationToken);
     }
 
     public async Task<TaskPriorityResult> UpdatePriorityAsync(
@@ -225,6 +342,11 @@ public sealed class TaskService(
         if (priority is < 1 or > 5)
         {
             return TaskPriorityResult.Invalid();
+        }
+
+        if (!await access.AllowsAsync(projectId, ProjectCapability.SubmitTask, cancellationToken))
+        {
+            return TaskPriorityResult.NotFound();
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);

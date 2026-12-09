@@ -77,7 +77,9 @@ public interface IProjectDirectory
 }
 
 /// <inheritdoc />
-public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory) : IProjectDirectory
+public sealed class ProjectDirectory(
+    IDbContextFactory<AtriumDbContext> factory,
+    IProjectAccess? access = null) : IProjectDirectory
 {
     public Task<IReadOnlyList<ProjectOption>> ListAsync(CancellationToken cancellationToken = default) =>
         ListCoreAsync(project => project.ArchivedAt == null, includeCounts: false, cancellationToken);
@@ -97,6 +99,11 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var project = await db.Projects
@@ -130,6 +137,11 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
         var projects = await ListCoreAsync(
             project => project.Id == projectId,
             includeCounts: true,
@@ -144,7 +156,18 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        if (visibleProjectIds is { Count: 0 })
+        {
+            return [];
+        }
+
         var projectsQuery = db.Projects.AsNoTracking();
+        if (visibleProjectIds is not null)
+        {
+            projectsQuery = projectsQuery.Where(project => visibleProjectIds.Contains(project.Id));
+        }
+
         if (predicate is not null)
         {
             projectsQuery = projectsQuery.Where(predicate);
@@ -177,7 +200,9 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
 
         var agentCounts = await db.Agents
             .AsNoTracking()
-            .Where(agent => projectIds.Contains(agent.ProjectId))
+            .Where(agent => projectIds.Contains(agent.ProjectId)
+                && agent.TemporaryBoostId == null
+                && agent.TemporaryUntil == null)
             .GroupBy(agent => agent.ProjectId)
             .Select(group => new { ProjectId = group.Key, Count = group.Count() })
             .ToDictionaryAsync(row => row.ProjectId, row => row.Count, cancellationToken);

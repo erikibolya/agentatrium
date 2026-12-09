@@ -20,7 +20,9 @@ details:
 - `SPEC.md` §8/§10 use `Attempts` as shorthand for the attempt budget. The current schema splits
   the monotonic claim sequence (`TaskItems.Attempts`) from the user-visible agent budget
   (`TaskItems.AgentAttempts`) and adds a separate `InfrastructureAttempts` budget. This document
-  names all three (§5.1).
+  names all three (§5.1). A Ready or stale Running row that reaches the agent budget is now blocked
+  by `AttemptBudgetWatchdog` with `TaskStopReason.MaxAttempts`; it is never left in a silently
+  unclaimable state.
 - `ARCHITECTURE.md` §3.2 describes lease recovery as requeue-or-block at the attempt limit. The
   current queue gives the agent attempt back and spends `InfrastructureAttempts`; it blocks at
   `Supervisor:MaxInfrastructureFailures` (§4.5, §7).
@@ -77,17 +79,22 @@ run concurrently with other pipelines.
 
 ### 1.3 Bounded pipeline pool
 
-The pool width is the persisted roster, not a setting:
+The pool width is the persisted roster, measured per project:
 
 - `SupervisorWorker` reads the roster at the start of every pool pass and before every refill
-  through `ISupervisorCapacity` (`RosterSupervisorCapacity` counts the agents of active,
-  non-archived projects) and writes the count to `SupervisorRunCoordinator.SetCapacity`. While the
-  pool is busy it re-reads the roster on a short refresh interval, so a hire opens the new slot
-  inside the running pass without a process restart; an empty roster is clamped to one slot so the
+  through `ISupervisorCapacity`. `RosterSupervisorCapacity.GetProjectCapacitiesAsync` reports the
+  usable agents of every non-archived project (expired temporary agents excluded, a project with no
+  agents reported as zero). The worker sums only the projects whose loop is Running in the current
+  pass, so a Stopped, Paused or archived project contributes no slots and cannot inflate another
+  project's share. The per-project counts are passed to `SupervisorFairShare`, which caps each
+  project at its own agents. While the pool is busy it re-reads the roster on a short refresh
+  interval, so a hire, a temporary boost expiry, a pause or a resume opens or closes the slot inside
+  the running pass without a process restart. `GetCapacityAsync` remains the whole non-archived
+  roster total for callers that need it, and an empty roster is clamped to one internal lane so the
   loop can still observe and stop an empty queue. There is no durable concurrency row, no
   `Supervisor:MaxConcurrentRuns` option and no `/api/loop/settings` endpoint.
-- A wake opens up to the capacity number of builder pipelines, and one extra pipeline only when a
-  running project has a due review and no reviewer pipeline is already running. The reviewer
+- A wake opens up to the usable capacity number of builder pipelines, and one extra pipeline only
+  when a running project has a due review and no reviewer pipeline is already running. The reviewer
   pipeline is not a builder slot: the worker counts builder pipelines separately, so a finished
   builder is refilled even while a review session is in flight.
 - **Cross-project fairness.** Each builder pipeline is bound to one project. The worker allocates
@@ -95,38 +102,40 @@ The pool width is the persisted roster, not a setting:
   the builder slots still held by projects that are no longer eligible (a paused/stopped project
   or one excluded for this pass whose run is still draining); the remaining budget is split so
   every eligible running project receives `budget / projectCount` slots and the first
-  `budget % projectCount` projects in **rotation order** receive one extra. The rotation offset
-  starts at the oldest project and is then moved just past the project that received the last slot
-  in the plan that was just filled, so the next freed slot goes to the next project in line instead
-  of staying with the project that just finished. That step matters when there are more ready
-  projects than slots: a rotation window can contain two projects while only one slot is free, so a
-  cursor pinned to the window head would serve the same two projects forever while the window tail
-  stayed at zero. Stepping past the served project walks the waiting projects one completion at a
-  time, so with four ready projects and two slots each project receives its turn rather than two
-  projects renewing both slots. An equal deficit between two projects is broken by that same
-  rotation position, not by
-  the oldest-first caller order. The same order and offset always produce the same shares, so the
-  policy is deterministic rather than random. A scheduling decision therefore never hands every
-  free slot to one project
-  while another eligible project waits, even when a paused project's long run occupies part of the
-  pool. With more projects than slots the first projects in rotation order receive the slots, and a
-  project with zero slots is reported as waiting; a lone project receives the whole capacity. A
-  project that already holds
-  more runs than its current share (it was alone and filled the pool before another project became
-  ready) is **over share**: it finishes those runs but starts nothing new, and the next freed slot
-  goes to the waiting project, so the monopoly drains instead of renewing itself. A project that
-  returns `NoWork` or `Idle` (paused/stopped) is excluded for the rest of the pass and its share is
+  `budget % projectCount` projects in **rotation order** receive one extra, never past a project's
+  own usable agents. A project that reaches its cap drops out and any spare is redistributed to a
+  project with headroom; when no eligible project can claim the rest, those slots stay unused
+  instead of being displayed as phantom capacity. The rotation offset starts at the oldest project
+  and is then moved just past the project that received the last slot in the plan that was just
+  filled, so the next freed slot goes to the next project in line instead of staying with the
+  project that just finished. That step matters when there are more ready projects than slots: a
+  rotation window can contain two projects while only one slot is free, so a cursor pinned to the
+  window head would serve the same two projects forever while the window tail stayed at zero.
+  Stepping past the served project walks the waiting projects one completion at a time, so with
+  four ready projects and two slots each project receives its turn rather than two projects renewing
+  both slots. An equal deficit between two projects is broken by that same rotation position, not by
+  the oldest-first caller order. The same order, offset and caps always produce the same shares, so
+  the policy is deterministic rather than random. A scheduling decision therefore never hands every
+  free slot to one project while another eligible project waits, even when a paused project's long
+  run occupies part of the pool. With more projects than usable slots the first projects in
+  rotation order receive the slots, and a project with zero slots is reported as waiting; a lone
+  project may use every slot its own agents can staff. A project that already holds more runs than
+  its current share (it was alone and filled the pool before another project became ready) is
+  **over share**: it finishes those runs but starts nothing new, and the next freed slot goes to the
+  waiting project, so the monopoly drains instead of renewing itself. A project that returns
+  `NoWork` or `Idle` (paused/stopped) is excluded for the rest of the pass and its share is
   released to the remaining projects; a `RanTask` completion clears the exclusions because it may
   release a dependency or the next same-scope task. When the draining project's run ends, its
   reserved slot joins the next allocation. The policy is a pure function of the ordered project
-  ids, the in-flight counts, the capacity and the rotation offset, so it is deterministic and
-  covered by `SupervisorFairShareTests`.
-- A capacity change (a hire raises the roster total) is re-read while the pool is busy on
-  `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision allocates the new
-  slot to the waiting project; runs already in flight are not cancelled or restarted. Pausing or
-  stopping a project likewise removes it from the next allocation without touching its in-flight
-  run. A deployment drain follows the same rule: the pool pass returns before reconciliation or
-  keep-alive writes and reports `draining`; in-flight runs are left to finish, not killed.
+  ids, the in-flight counts, the capacity, the rotation offset and the project caps, so it is
+  deterministic and covered by `SupervisorFairShareTests`.
+- A capacity change (a hire, a temporary boost ending, a project pause or a resume) is re-read while
+  the pool is busy on `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision
+  allocates the new slot to the project that owns the agent; runs already in flight are not
+  cancelled or restarted. Pausing or stopping a project likewise removes its agents from the next
+  allocation without touching its in-flight run. A deployment drain follows the same rule: the pool
+  pass returns before reconciliation or keep-alive writes and reports `draining`; in-flight runs are
+  left to finish, not killed.
 - The status surfaces the share plan: `SupervisorSnapshot.ProjectLoads` (and the loop API's
   `Worker.ProjectShares`) lists each eligible project's slots, active pipelines and waiting flag,
   plus a row for an ineligible project whose run still holds a slot (`Eligible: false`,
@@ -136,12 +145,19 @@ The pool width is the persisted roster, not a setting:
   **Pool shares**, with the project names resolved in one query by `LoopControlService`, so a human
   can see which project holds a slot, which one is `waiting · no slot`, which one is still finishing
   runs `over share` from a wider moment (and therefore starts nothing new) and which one is
-  `draining` after a pause/stop. The plan is the last scheduling decision, not a durable
-  reservation.
+  `draining` after a pause/stop. The panel's total is the sum of the eligible projects' real slots,
+  not the process-wide roster, so a slot no project can claim is never shown as usable. The plan is
+  the last scheduling decision, not a durable reservation.
 - The queue enforces the stricter per-role and per-agent limit atomically. A role with N agents can
   run N tasks of that role concurrently, each claimed task reserves one idle agent
   (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus
   `ux_runs_active_task`). When every eligible agent of the role is busy, the task stays Ready.
+- A task whose assigned worker is at its effective session capacity also stays Ready. The claim
+  joins the agent's worker (or the project default), takes a transaction-scoped advisory lock for
+  that worker and refuses while its `Running` tasks already fill the cap. The loop reports
+  `LoopWaitKind.WorkerCapacity` (`waiting for worker lane`) with the worker name and cap instead of
+  starting a `createSession` that would queue and time out. The reviewer and live lanes reserve
+  their own worker slots, so a review is not blocked by a full builder lane.
 - `SupervisorLoop.ExecuteOnceAsync` claims at most one task per call. It evaluates the stop gates,
   then reserves the reviewer slot when a review is due; only when no review was found does it
   consult the work source. A full builder pool never prevents a due review from starting, and a
@@ -165,6 +181,64 @@ Source: `src/AgentAtrium.Supervisor/SupervisorWorker.cs`, `SupervisorRunCoordina
 `SupervisorFairShare.cs`, `SupervisorCapacity.cs`,
 `src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs`,
 `src/AgentAtrium.Supervisor/DependencyInjection.cs`.
+
+### 1.4 In-process platform maintenance
+
+The app owns the three duties a local watchdog used to perform. `PlatformMaintenanceService`
+(`src/AgentAtrium.Web/Services/PlatformMaintenanceService.cs`) is a hosted `BackgroundService` on a
+bounded timer (`PlatformMaintenance:IntervalSeconds`, default 60 s, with a short startup delay).
+`PlatformMaintenanceCoordinator` runs one pass over every non-archived project that has a default
+worker or a non-expired agent-level worker override; a project with no worker is left untouched.
+The policy is the pure `LoopMaintenancePolicy` in the supervisor assembly.
+
+| Loop state | Maintenance action |
+|---|---|
+| `Running` | nothing |
+| `Paused`, `PausedByHuman`, `PausedForDeploy` | never resumed; a human/deploy owns the pause |
+| `Stopped` with `QueueEmpty` (or no reason) and claimable Ready/Review work | restart with the supervisor actor |
+| `Stopped` with `OpenCodeUnavailable`, `UnexpectedError`, `MaxAttempts` or another infrastructure-shaped reason, and the project's last terminal runs (up to `MaxConsecutiveFailures`) are all `Failed`/`TimedOut` with `LeaseExpired`/`Infrastructure` | restart with the supervisor actor |
+| `Stopped` with `RepeatedFailure`, `NoProgress`, `BudgetExhausted` or `Deadline` | stays stopped; reported as Needs Attention with the typed reason |
+| `Stopped` with `StoppedByHuman` | stays stopped; reported as the neutral `Stopped by human` state with the typed reason, no attention banner and no audit row |
+| `Stopped` with a blocked `ReviewMergeFailed` task and no other claimable work | stays stopped; reported as `ReviewMergeFailed` |
+| `Stopped` with any other reason, or an infrastructure-shaped reason whose last terminal runs include a success or a non-infrastructure failure | stays stopped; reported with the typed reason |
+
+Every restart is a normal `ProjectLoopStore.StartWithAuditAsync` transition: it runs the same
+conditional `Stopped → Running` UPDATE and inserts the `loop.recovered` audit row in one database
+transaction, so a crash can never leave a Running loop without its recovery evidence and a failed
+audit insert rolls the start back. A human start, budget/deadline/failure gate or a concurrent
+actor wins and the maintenance write is skipped. The
+queue-empty branch is the same rule the supervisor's keep-alive uses; the maintenance timer covers
+it for worker-owned projects even when the supervisor poll is idle.
+
+The coordinator also fails stale worker commands through `WorkerCommandService`: a pending command
+whose worker has not heartbeated for `WorkerCommandTimeouts.WorkerOfflineAfter` (180 s) is failed
+with `WorkerCommandFailureReason.WorkerOffline`, and a running command whose lease is older than
+`WorkerCommandTimeouts.CommandLease` (10 min) is failed with `CommandLeaseExpired`. The command row
+keeps the typed reason and error, and the server waiter sees a normal failed command instead of
+blocking the queue. The audit row is written through `PlatformMaintenanceAuditStore`, whose unique
+idempotency key makes a second app instance recording the same stale command a no-op instead of a
+unique violation that would abort the tick.
+
+Every action writes a `PlatformMaintenanceActions` audit row (`loop.recovered`,
+`loop.needs-attention` or `worker-command.stale`) with a deterministic idempotency key. The unique
+key and the durable loop/command status make a repeated or overlapping tick a no-op. The same
+coordinator exposes the read-only `GetProjectHealthAsync`: the loop disposition, the typed reason
+and each assigned worker's build commit, heartbeat age and
+`Online`/`Stale`/`Offline`/`NeverSeen`/`Revoked` state. Only
+`LoopMaintenanceDisposition.NeedsAttention` is an attention state: a human/deploy pause, a
+deliberate human stop and an idle `QueueEmpty` wait keep their typed reason internally but are not
+surfaced as attention and carry no API attention reason. Both the health read and the board status
+read (`LoopControlService.GetStatusAsync`) use `ProjectLoopStore.GetAsync` and treat a missing loop
+row as `Stopped`, so rendering the board never inserts loop state; only the supervisor, the
+maintenance tick or a human action creates it. A missing row leaves the update timestamp and actor
+null, and the loop panel says no row is recorded instead of showing a write that never happened. The loop API
+(`GET /api/loop/{projectId}`) and the loop panel render that view, so an offline or stale worker is
+visible instead of being restarted by a hidden script. The panel labels the health state, the typed
+reason and the heartbeat age from the UI catalog, so the Czech board never falls back to English
+chrome. No local watchdog is a prerequisite for these three duties.
+
+Source: `PlatformMaintenanceService.cs`, `PlatformMaintenanceCoordinator.cs`,
+`LoopMaintenancePolicy.cs`, `PlatformMaintenanceAuditStore.cs`, `WorkerHealth.cs`.
 
 ## 2. State machines
 
@@ -337,7 +411,9 @@ idempotent, a different decision is a conflict, and only one decision row is exp
 | no decision | reviewer `Approve` + `Human` mode | no decision, waits | remains `Review` | `review.pending`/existing review approval |
 | no decision | reviewer `Approve` + `Autonomous` mode | `Approved` | `Review -> Done` after merge | `review.decision`, merge, prune evidence |
 | no decision | reviewer `Reject` | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, `review.auto_retry` |
-| no decision | reviewer `Error` (non-infrastructure) | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, reviewer error snapshot |
+| no decision | reviewer `Error` (configuration: role/model/worktree/branch/commit) | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `review.configuration_failed`; attempts unchanged |
+| no decision | stored `review` approval payload unreadable | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `MalformedApprovalPayload` in `StopDetail`, `review.payload_unreadable`; attempts unchanged |
+| no decision | reviewer `Error` (output) | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, reviewer error snapshot |
 | no decision | reviewer `Error` (infrastructure) | no decision | remains `Review` | infrastructure counter/backoff, `review.infrastructure_failure` |
 | no decision | autonomous merge exhausted | `Rejected` with `ErrorCode = AutoMergeFailed` | `Review -> Blocked` | `review.decision`, `review.auto_merge_failed` |
 | one decision | same decision repeated | unchanged | none | idempotent success; an approved decision may retry only the prune |
@@ -367,7 +443,9 @@ external call, so a crash leaves recoverable evidence.
 
 **What happens.** `SupervisorLoop.ExecuteOnceAsync` re-reads the loop row under the claim gate and
 refuses to claim unless it is `Running` and the in-flight builder count is below the roster
-capacity (a due review reserves its own lane first). It
+capacity (a due review reserves its own lane first). Before this, the worker's pool pass runs the
+attempt-budget watchdog (`ITaskQueue.EnforceAttemptBudgetAsync`), so an exhausted Ready row has
+already become a visible Blocked row instead of being skipped by the claim predicate. The loop then
 evaluates the stop gates, then calls `IWorkSource.TryGetNextAsync(projectId, workerId)`.
 `QueueWorkSource` calls `ITaskQueue.TryClaimAsync`, which is one statement in a transaction:
 
@@ -558,16 +636,23 @@ always conditional on `Review`; a stale/non-`Review` task is a no-op.
 | `Approve` | `Human` | wait for a human; no decision, no merge | remains `Review` | review approval; loop reports "waiting for a human review decision" |
 | `Approve` | `Autonomous` | merge the reviewed commit into `Project.DefaultBranch`, then prune | `Review -> Done` | `review.decision` approved, `review.merged`/`review.auto_approved`, prune evidence |
 | `Reject` | either | automatic retry with the reviewer evidence and backoff, or block at the agent attempt budget | `Review -> Ready` or `Review -> Blocked` | `review.decision` rejected, `review.auto_retry`, `task.transitioned` |
-| `Error` (non-infrastructure) | either | same as reject; the typed error is copied into the decision | `Review -> Ready` or `Review -> Blocked` | `review.decision` rejected with reviewer error snapshot |
+| `Error` (configuration: missing/invalid role or model, missing worktree/branch/commit) | either | block for a human; the reviewer never ran and a builder retry cannot repair the cause | `Review -> Blocked` | `review.configuration_failed`, `TaskStopReason.ReviewerConfigFailed`, reviewer error code in `StopDetail`; attempts unchanged |
+| unreadable stored `review` payload | either | block for a human; no reviewer retry can read the same corrupt row, and the blocked task leaves `Review` so later candidates are not starved | `Review -> Blocked` | `review.payload_unreadable`, `TaskStopReason.ReviewerConfigFailed`, `MalformedApprovalPayload` in `StopDetail`; attempts unchanged |
+| `Error` (output: malformed verdict, OpenCode failure, worktree modification) | either | retry with the reviewer evidence and backoff, or block at the agent attempt budget | `Review -> Ready` or `Review -> Blocked` | `review.decision` rejected with reviewer error snapshot |
 | `Error` (infrastructure: worker/OpenCode lane, timeout, evidence) | either | keep the completed run in `Review`, increment `InfrastructureAttempts`, set `AvailableAt = now + RetryBackoffSeconds`, retry the reviewer; block after `MaxInfrastructureFailures` | remains `Review`, or `Review -> Blocked` | `review.infrastructure_failure`, `task.transitioned` on block |
 
-The reject/error path never waits for a human. It writes a `review.decision` with actor
+The reject/output-error path never waits for a human. It writes a `review.decision` with actor
 `supervisor`, `Decision=Reject`, the reviewer verdict/findings/feedback/error, and no human
 feedback. Below the attempt budget the task returns to `Ready` at
 `now + Supervisor:RetryBackoffSeconds` with the lease cleared; at
 `AgentAttempts >= MaxAttempts` it becomes `Blocked` with `TaskStopReason.MaxAttempts`. The next
 builder prompt loads the latest decision payload, so reviewer findings/feedback and the typed
-error are present as reviewer evidence, never as human feedback.
+error are present as reviewer evidence, never as human feedback. A reviewer configuration or
+run-evidence failure is the exception: the reviewer never ran, so the policy blocks immediately
+with `TaskStopReason.ReviewerConfigFailed`, keeps the completed run and spends no builder attempt.
+An unreadable stored `review` payload is the same terminal attention state, not a retry: the row
+can never become a verdict, so the policy blocks with `MalformedApprovalPayload` in `StopDetail`
+and `review.payload_unreadable`, keeping the run and approval for a human to repair or replace.
 
 In `Human` mode, the human can approve or reject only a reviewer-approved, latest, succeeded run
 in `Review`. Approve merges and prunes; reject requires feedback and returns `Review -> Ready`/
@@ -647,6 +732,10 @@ coordinator counts earlier `review.merge_failed`, `review.auto_merge_failed` and
 task blocks with `ReviewMergeFailed`/`RepeatedMergeFailure`. Because the key contains the
 default-branch head, a repaired default branch (merged with its remote, a resolved auto-sync
 branch, a fresh commit) produces a new key and the reviewed commit may be retried deliberately.
+On a worker-backed project the head comes from that worker's own checkout through
+`git.resolveBranchHead`; the server never reads a local clone. If the worker cannot return the
+head, the decision fails closed with `DefaultBranchHeadUnavailable` and a
+`ReviewCheckoutNotReady` stop instead of merging without the cap.
 `review.preflight_failed` is deliberately excluded from that count: cleaning a dirty checkout or
 checking out the default branch repairs the merge target without moving its head, and the
 preflight failure already blocks the task instead of requeueing it. A checkout preflight, a merge
@@ -671,10 +760,12 @@ For a loop that is `Running`, the checks run in this fixed order:
 2. **Deadline.** If `DeadlineAt` is set and `now >= DeadlineAt`, stop with `Deadline`. A null
    deadline is not a stop.
 3. **Project budget**, then **daily budget.** Sum the persisted cost of terminal runs
-   (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) joined through `TaskItems.ProjectId`; the daily
-   gate uses terminal runs whose `StartedAt` is in the current UTC day. Stop with
-   `BudgetExhausted` if spend is greater than or equal to the limit. The project gate is checked
-   before the daily gate, so a loop that exhausts both reports the project reason.
+   (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) joined through `TaskItems.ProjectId` plus the
+   live builder `BudgetReservations`; the daily gate uses terminal runs and reservations whose
+   `StartedAt` is in the current UTC day. Stop with `BudgetExhausted` only when terminal spend
+   itself is at or above the limit; when live reservations consume the remaining headroom the loop
+   waits with `NoWork` / `Budget` instead of persisting a stop. The project gate is checked before
+   the daily gate, so a loop that exhausts both reports the project reason.
 4. **Repeated failure.** Consider the newest `MaxConsecutiveFailures` terminal runs that started at
    or after `ProjectLoop.StartedAt`, ordered by `EndedAt ?? StartedAt` descending then id. If the
    full set is failures (`Failed`, `TimedOut`, `Cancelled`), stop with `RepeatedFailure`.
@@ -689,9 +780,10 @@ For a loop that is `Running`, the checks run in this fixed order:
    only restarts `QueueEmpty`). It is independent of `MaxConsecutiveFailures`: when that gate is
    disabled with a non-positive value, the no-progress guard still runs.
 6. **Claim / no-work checks.** Under the claim gate, advance a due review first (it has its own
-   reserved lane); otherwise refuse a builder claim when the builder pool is full; call the
-   work source; if nothing is claimable, distinguish in-flight work, an active run, a retry
-   backoff, a due-but-unclaimed race and Review work (§4.4).
+   reserved lane); otherwise refuse a builder claim when the builder pool is full; take a durable
+   budget reservation (bind it to the exact claim or return it when the work source finds nothing);
+   call the work source; if nothing is claimable, distinguish in-flight work, an active run, a
+   retry backoff, a due-but-unclaimed race, reserved budget and Review work (§4.4).
 7. **QueueEmpty.** Only when there is no claimable Ready row, no active run, no in-flight pipeline,
    no retry backoff, no actionable Review task and no reviewer-approved work waiting for a human:
    `TryStopAsync` writes `Stopped`, `QueueEmpty`, a detail and the supervisor actor in one
@@ -754,11 +846,11 @@ scope task in Ready/Running/Review). The loop uses it to distinguish these cases
 | No claimable Ready row, no active run, no in-flight pipeline, no Review work | `Stopped(QueueEmpty)` | stop |
 | A Ready row exists but `AvailableAt` is in the future | `WaitingForRetry`/`NoWork` with the backoff | stays `Running` |
 | A Ready row is due but the work source returned nothing (another claimant/race) | `NoWork` | stays `Running`; a later tick retries |
-| A Ready row is at or above `MaxAttempts` | unclaimable; ignored | can still reach `QueueEmpty` |
+| A Ready row is at or above `MaxAttempts` | the watchdog first blocks it with `TaskStopReason.MaxAttempts`; a legacy row that appears between passes is unclaimable but never hidden | the block is visible in Needs Attention; a row found only by the claim path can still reach `QueueEmpty` until the next watchdog pass |
 | A Ready row is blocked by an unfinished dependency | unclaimable; not queued work | can still reach `QueueEmpty`; the claim loop itself does not spin (but see the keep-alive caveat below) |
 | A Ready row is blocked by an earlier same-scope `Ready`/`Running`/`Review` task | unclaimable; not queued work | can still reach `QueueEmpty`; the claim loop itself does not spin (but see the keep-alive caveat below) |
 | An active run (`Starting`/`Running`/`WaitingForApproval`) exists | `NoWork` | stays `Running` |
-| Another pipeline of this coordinator is in flight | `NoWork` | stays `Running` |
+| Another pipeline of this project is in flight | `NoWork` | stays `Running` |
 | A `Review` task has an actionable latest succeeded run (missing verdict, reviewer reject/error, autonomous approve) and is not held by an infrastructure backoff | `NoWork`; the loop advances the review gate | stays `Running` |
 | A `Review` task is held by an infrastructure backoff (`AvailableAt` in the future) | `NoWork`; the reviewer is not retried until the backoff | stays `Running` |
 | A `Review` task is reviewer-approved and waiting for a human (`Human` mode) | `NoWork` with "waiting for a human review decision" | stays `Running` |
@@ -842,6 +934,24 @@ so the task gets exactly `MaxAttempts` normal attempts. The attempt limit is als
 claim predicate (`AgentAttempts < MaxAttempts`); a `Ready` row at the limit is unclaimable and is
 ignored by the queue-empty wait.
 
+**Watchdog invariant.** A Ready row at the limit must not stay Ready just because the claim skips
+it. `AttemptBudgetWatchdog` runs on startup, after every lease-recovery pass and on every pool
+pass, independently of the loop status (a stopped project cannot hide it). It calls
+`ITaskQueue.EnforceAttemptBudgetAsync`, one statement that blocks every Ready row with
+`AgentAttempts >= MaxAttempts` and every stale Running row with the same budget, no active run and
+no live lease. The row gets `TaskStopReason.MaxAttempts` and a detail naming the agent attempts,
+`MaxAttempts` and the claim sequence. It never compares `Attempts`, so a task whose claim sequence
+is above the maximum because of infrastructure retries but whose `AgentAttempts` is still low stays
+Ready and claimable. A live Running row is never touched: the final allowed attempt may finish and
+its own failure applies the block.
+
+**Automatic unblocking.** The watchdog and the keep-alive may only make a task Ready again when the
+agent budget is actually available. Keep-alive already requires `AgentAttempts < MaxAttempts`; the
+watchdog only blocks. The automatic reviewer retry returns to Ready only below the budget and
+blocks at it. The only path that raises the budget is an explicit human Retry, which sets
+`AgentAttempts = 0` (and repairs a non-positive `MaxAttempts` to the default) and records the old
+and new counters in `task.retried`. A direct retry therefore always produces a claimable row.
+
 **Infrastructure failure.** A worker/OpenCode lane timeout/unavailability or an expired lease is
 handled on the separate infrastructure budget: the claim's `AgentAttempts` is given back, the task
 is requeued with the backoff and the agent returns to `Idle`. The task blocks with
@@ -855,9 +965,11 @@ no run row and no agent is touched. The task is requeued with the backoff. If it
 attempts left, it is left for lease recovery rather than blocked here.
 
 **Zero/negative `MaxAttempts`.** The UI/API and delegated-plan parser never produce a value
-outside 1–10. A hand-repaired `MaxAttempts <= 0` makes a `Ready` row unclaimable
-(`AgentAttempts < MaxAttempts` is false); the loop will not run it and there is no automatic
-repair. This is a data-repair edge, not a supported budget.
+outside 1–10. A hand-repaired `MaxAttempts <= 0` is treated as exhausted
+(`AgentAttempts >= MaxAttempts`), so the watchdog blocks it as `MaxAttempts` and Needs Attention
+offers Retry. Retry repairs the maximum to `TaskAttemptBudget.DefaultMaxAttempts` and clears the
+agent budget, so the row is claimable instead of silently unclaimable. It is still not a supported
+budget; the repair exists so bad data cannot hide work.
 
 **Review rounds vs attempts.** The reviewer does not have its own round counter. A reviewer
 reject/error writes a decision and returns the task to `Ready` (or blocks at the agent budget).
@@ -916,31 +1028,50 @@ Source: `SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`, `SupervisorCapacit
 
 ### 5.4 Project and daily USD budgets
 
-- **Spend basis.** The project gate sums `Runs.CostUsd` for terminal runs (`Succeeded`, `Failed`,
-  `TimedOut`, `Cancelled`) whose task belongs to the project. The daily gate sums terminal runs
-  whose `StartedAt` is in the current UTC day (`[dayStart, dayStart + 1 day)`). The sums are
-  decimal throughout (`LoopBudgetCalculator`), never `double`.
-- **Equality is exhausted.** The gate stops when `spent >= limit`, not only when strictly above.
+- **Spend basis.** The project gate sums `Runs.CostUsd + Runs.ReviewCostUsd` for terminal
+  runs (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) whose task belongs to the project, plus the
+  live `BudgetReservations` of in-flight builder runs. The daily gate does the same for terminal
+  runs and reservations whose `StartedAt` is in the current UTC day
+  (`[dayStart, dayStart + 1 day)`). The sums are decimal throughout (`LoopBudgetCalculator`),
+  never `double`.
+- **Equality is exhausted.** The gate stops when `spent + reserved >= limit`, not only when
+  strictly above.
 - **Zero is valid.** A project or daily budget of `0` is a hard "no spend" limit and stops
   immediately (even with zero spend). A daily budget of `null` disables the daily gate.
 - **Negative is invalid and exhausted.** A negative project or daily limit is treated as an
   exhausted budget stop with an explicit "invalid (negative)" detail. No work may start under a
   nonsensical limit.
 - **Precedence.** Project is evaluated before daily; a loop that exhausts both reports the project
-  reason. The first budget decision is persisted as `BudgetExhausted` with the limit and spend.
-- **Per-tick, not atomic.** The check is a snapshot before the claim; concurrent supervisors can
-  slightly overshoot a just-under-limit check. The intended deployment is one worker per project.
+  reason. The first terminal-spend budget decision is persisted as `BudgetExhausted` with the limit
+  and spend. A fully reserved project waits with `NoWork` / `Budget` instead of persisting a stop;
+  only terminal spend itself is a durable stop.
+- **Reserved at claim time.** `BudgetReservationStore.TryReserveAsync` takes a row under a
+  per-project advisory lock before the work source is asked for work; the amount is
+  `Supervisor:BudgetReservationUsd` capped by the remaining project and daily headroom. The row is
+  bound to the exact `(TaskId, Attempt)` claim before the pipeline registers. The lifecycle
+  releases it on success, failure, timeout, cancellation and a run-less budget block; lease
+  recovery deletes a crashed run's row; an unbound ticket expires after two minutes. A reservation
+  is an estimate, not a cap: the live poll raises its own row to the accrued cost and still
+  interrupts at the real limit.
 - **Not the source of truth.** `AgentInstance.CostToday` is a display cache and is not used for
   the gate. It is not updated by lease recovery and is not a daily rollover ledger.
-- **Reviewer cost gap.** The reviewer session's cost is stored on the `review` approval payload
-  but is not added to a `Run` row and therefore is not counted by the project/daily budget (the
-  gate sums terminal runs only). Multiple reviewer passes each carry their own payload cost, none
-  of which is budgeted. This is a known gap.
-- **No per-task budget.** Per-task caps and alerts are later work; the current budgets are project
-  and daily only.
+- **Reviewer cost is budgeted.** A reviewer session's cost is written to
+  `Runs.ReviewCostUsd` and to the per-session `RunReviewCosts` ledger with the approval payload
+  as evidence. The unique `(RunId, SessionId)` ledger key makes a repeated write idempotent;
+  distinct reviewer attempts accumulate. The claim-time task cap, the live run check and the
+  project/daily gates all add `ReviewCostUsd` to the builder's own `CostUsd`, never instead of
+  it. A review is not started when the builder already exhausted a budget; the loop stops or the
+  task blocks exactly as the corresponding gate would.
+- **Per-task budget.** A task's own `BudgetUsd` is a hard cap on its terminal-run spend,
+  including reviewer cost. It is evaluated before a claim, during a live run and before an inline
+  reviewer; a task-only cap blocks that task and leaves the project loop Running. It does not
+  raise a separate alert.
 
-Source: `LoopBudgetCalculator.cs`, `LoopBudgetCalculatorTests.cs`, `SupervisorLoop.cs`
-(`EvaluateStopConditionsAsync`), `ReviewModels.cs` (`ReviewApprovalPayload.CostUsd`).
+Source: `LoopBudgetCalculator.cs`, `BudgetReservationStore.cs`, `LoopBudgetCalculatorTests.cs`,
+`SupervisorLoopTests.cs` (reservation admission), `RunExecutorTests.cs` (live poll),
+`SupervisorLoop.cs` (`EvaluateStopConditionsAsync`), `RunLifecycle.cs` (release),
+`ReviewModels.cs` (`ReviewApprovalPayload.CostUsd`), `ReviewGate.cs`
+(`PersistReviewCostAsync`).
 
 ### 5.5 Repeated-failure streak
 
@@ -1019,7 +1150,7 @@ Source: `SupervisorLoop.cs` (`EvaluateNoProgressAsync`), `SupervisorOptions.cs`,
 | Human approve only for a reviewer-approved latest succeeded `Review` run | `DecideAsync` checks task `Review`, latest run, `Succeeded`, reviewer `Approve`, commit/branch/worktree present, no existing decision; in `Human` mode this is the normal path, while `Autonomous` normally merges first but still accepts a human decision if the run is still in `Review` | `InvalidState`, `Conflict`, `ReviewPending`, `Validation`; no transition | `ReviewDecisionCoordinator.cs` |
 | Human reject requires feedback | Human rejection with empty feedback is rejected before any write | `Validation`; max 4 KB | `ReviewDecisionCoordinator.cs` |
 | Human/autonomous decisions are idempotent | Same decision repeated is a successful no-op; different decision is a conflict; approved decision may retry only the prune | `Conflict`; no second merge | `ReviewDecisionCoordinator.cs` |
-| Local/LAN only until M5 auth | `/api/loop/...`, `/api/runs/{id}/review[/decision]`, `/api/runs/{id}/evidence[/file]` and the board/run pages have no authentication in M2/M3; they are a local/LAN control surface | must not be exposed publicly; M5 auth boundary required | `LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs`, `README.md` |
+| Cookie boundary | `/api/loop/...`, `/api/runs/{id}/review[/decision]`, `/api/runs/{id}/evidence[/file]` and the board/run pages require a first-party cookie session | anonymous API calls return `401`; pages redirect to `/login`; see `docs/AUTH.md` | `LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs`, `README.md` |
 
 **Read-only is not an OS sandbox.** The reviewer's permissions come from the OpenCode role config;
 the worktree/HEAD check is the fallback. A malicious or misconfigured role that can write outside
@@ -1037,9 +1168,11 @@ completes the decision; a human reject in that window is possible and would retu
 |---|---|---|
 | Crash before the run row is inserted | `TaskItems` is `Running` with a lease and `Attempts` | lease expiry -> `RecoverExpiredAsync`: no orphan run, task requeued/blocks on infrastructure budget; agent reset |
 | Crash after `Starting`/`Running` run row | run row, task lease, `run.started` | orphan run -> `Failed`/`LeaseExpired`, `run.failed`, pending approvals expired, task requeued (30 s) or blocked at `MaxInfrastructureFailures`; agent `Idle`/`Error` |
-| Crash after the executor's success transaction but before `RunLifecycle` | task `Review`, run `Succeeded`, commit/worktree, `run.succeeded`/`worktree.retained`; no `review.pending` | the loop's review-advance path runs the reviewer for the succeeded run; the lifecycle cost marker is not replayed, so `AgentInstance.CostToday` can miss this cost (run row/project budget still count it) |
+| Crash leaves the run `Succeeded` with a commit but the task still `Running` when its lease expires | run `Succeeded` + commit, task `Running`, no `review.pending` | `RecoverExpiredAsync` moves `Running -> Review` and writes the `review.pending` marker and the run's agent cost in the same recovery transaction; a repeated recovery or a late lifecycle finds the marker and adds no second cost |
+| Crash after the executor's success transaction but before `RunLifecycle`, with the task already `Review` | task `Review`, run `Succeeded`, commit/worktree, `run.succeeded`/`worktree.retained`; no `review.pending` | the loop's review-advance path runs the reviewer for the succeeded run; this shape is already past lease recovery, so the lifecycle cost marker is still not replayed and `AgentInstance.CostToday` can miss this cost (run row/project budget still count it) |
 | Crash after `review.pending` but before the reviewer | `review.pending` marker, agent cost, task `Review` | next tick sees no `review` approval and starts the reviewer; the marker makes lifecycle idempotency safe |
-| Reviewer crashes/times out before a durable approval | task `Review`, run `Succeeded`, no approval or an infrastructure error | next tick retries the reviewer; an infrastructure error is retried on `InfrastructureAttempts` and blocks after `MaxInfrastructureFailures`; a non-infrastructure error is recorded and the policy returns the task to `Ready`/`Blocked` |
+| Reviewer crashes/times out before a durable approval | task `Review`, run `Succeeded`, no approval or an infrastructure error | next tick retries the reviewer; an infrastructure error is retried on `InfrastructureAttempts` and blocks after `MaxInfrastructureFailures`; a reviewer configuration or run-evidence failure blocks with `ReviewerConfigFailed` and does not spend a builder attempt; an output error is recorded and the policy returns the task to `Ready`/`Blocked` |
+| Missing reviewer role or invalid reviewer model | typed `ReviewerRoleMissing`/`ReviewerRoleInvalid`/`ReviewerModelInvalid`, `ApprovalStatus.Pending` review approval, no reviewer session | the policy blocks the task with `ReviewerConfigFailed`, keeps the completed run/worktree and writes `review.configuration_failed`; no builder rerun and no new agent attempt |
 | Malformed reviewer output | typed `Error`/`Pending` approval with `ErrorCode`/`Error`, no approval fabricated | policy writes `review.decision` reject; task `Ready` with backoff or `Blocked` at the agent budget; the next prompt carries the typed reviewer error |
 | Crash after reviewer approval but before policy | `review` approval, task `Review` | `FindReviewToAdvance`/`ApplyGateResultAsync` retries the idempotent policy: Human waits, Autonomous merges, reject/error requeues |
 | Project checkout is stale at approve time | task `Review` (Human) or `Blocked` with `ReviewCheckoutNotReady` (Autonomous), run `Succeeded`, worktree/branch intact; `review.preflight_failed` or a typed `PreflightFailed` response | repair via `POST /api/projects/{id}/sync` (merge remote, replace a stale auto-sync branch with a backup) or check out/clean the default branch by hand. In Human mode approve the same run again; in Autonomous mode use Retry (`Blocked -> Ready`, a new run) after checking the branch. `GET /api/projects/{id}/checkout` shows the typed state |
@@ -1048,7 +1181,7 @@ completes the decision; a human reject in that window is possible and would retu
 | Crash after `Done` + decision but before prune | task `Done`, decision payload with `worktreePruned=false` | repeated approve/Retry prune removes the worktree/branch and updates the payload; a missing worktree/branch counts as pruned/deleted |
 | Crash after prune but before payload update | task `Done`, decision payload stale | repeated approve retries prune; missing worktree/branch are treated as success; payload is corrected |
 | Policy/reviewer throws unexpectedly | reviewer approval (if any) remains durable; task `Review` | the loop logs and the next tick retries; a review policy exception never invents a transition |
-| Existing review approval payload unreadable | `review` approval row exists | `ReviewGate` returns `MalformedApprovalPayload`; the policy returns `Conflict`; the task stays `Review`; the loop retries on the next tick without a dedicated backoff (known gap) |
+| Existing review approval payload unreadable | `review` approval row exists | `ReviewGate` returns `MalformedApprovalPayload`; the policy blocks `Review -> Blocked` with `TaskStopReason.ReviewerConfigFailed`, the typed code in `StopDetail` and `review.payload_unreadable`; the task leaves `Review`, so the next tick can advance a healthy review and the same corrupt row is not retried forever |
 | Duplicate reviewer sessions (two processes) | both may append `review` approvals | latest approval wins; there is no unique `(RunId, Kind)` index; residual risk |
 | Expired lease while the loop is Paused/Stopped | task `Running`, lease expires | the independent recovery timer reclaims it; it never claims work and does not restart the loop |
 | Project archived during a run | run/approval/task rows remain | the project is not selected/claimed; recovery only considers non-archived projects; an in-flight pipeline can still finish |
@@ -1056,15 +1189,21 @@ completes the decision; a human reject in that window is possible and would retu
 **Cost-cache gaps.** Two paths deliberately keep the run row as the source of truth and do not
 update the display cache:
 
-1. `RecoverExpiredAsync` does not add the recovered run's `CostUsd` to `AgentInstance.CostToday`;
-   the run row and project budget count it.
-2. A crash after the executor success transaction but before `RunLifecycle` means no
-   `review.pending` marker is written; the review-advance path starts the reviewer but does not
-   replay the lifecycle cost, so `CostToday` can miss that run's cost. The run row/project budget
-   still count it.
+1. For a failed/requeued orphan run, `RecoverExpiredAsync` does not add the recovered run's
+   `CostUsd` to `AgentInstance.CostToday`; the run row and project budget count it. The
+   committed-success path that recovery moves to `Review` is the exception: it writes the
+   `review.pending` marker and the run's agent cost together, exactly once per run.
+2. A crash after the executor success transaction but before `RunLifecycle`, with the task already
+   back in `Review`, means no `review.pending` marker is written; the review-advance path starts
+   the reviewer but does not replay the lifecycle cost, so `CostToday` can miss that run's cost.
+   The run row/project budget still count it. The `Running` shape of the same crash is covered by
+   lease recovery above.
 
-In addition, the reviewer session cost is recorded on the `review` approval payload but is not
-added to a run or to the project/daily budget at all. These are known gaps, not silent successes.
+In addition, the reviewer session cost is written to `Runs.ReviewCostUsd` and the
+`RunReviewCosts` ledger, so the project/daily/task gates count it. The approval payload remains
+the per-session evidence. A process crash after the reviewer session ends but before that write
+can still lose the last session's cost; the next reviewer attempt is a new session and is
+counted normally.
 
 ## 8. Open questions and residual risks
 
@@ -1078,8 +1217,9 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 3. **Residual risk — reviewer read-only is not an OS sandbox.** The role permissions, prompt and
    worktree/HEAD check are the enforcement. A misconfigured role with write access outside the
    worktree is not contained.
-4. **Residual risk — reviewer cost is unbudgeted.** Reviewer sessions cost money but are not
-   counted by the project/daily budget; only the approval payload records the cost.
+4. **Residual risk — a crashed reviewer write can lose its cost.** The reviewer cost is written
+   only after the session ends. A process crash before that write loses the last session's cost
+   from the ledger; the approval payload may also be absent. The next attempt is counted normally.
 5. **Residual risk — `CostToday` can miss costs.** Lease recovery and the crash-before-lifecycle
    path do not update `AgentInstance.CostToday`; it is a display cache, not the budget source.
 6. **Residual risk — merge-before-decision.** A crash between the merge commit and the decision
@@ -1097,9 +1237,10 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 10. **Known gap — no separate review-round counter.** The code bounds rounds with
     `AgentAttempts`/`MaxAttempts`, so the development loop's fixed two-round cap only holds at the
     default `MaxAttempts = 3`; a task configured with more attempts gets more rounds.
-11. **Known gap — unreadable approval payload has no backoff.** The task stays in `Review` and the
-    loop retries every tick; there is no `AvailableAt`/infrastructure budget for this specific
-    corruption path.
+11. **Resolved — unreadable approval payload is a typed block.** The task leaves `Review` and is
+    blocked with `TaskStopReason.ReviewerConfigFailed` and `MalformedApprovalPayload` in
+    `StopDetail`; a malformed reviewer *verdict* is still a readable `Error` payload and keeps its
+    automatic retry.
 12. **Known gap — the goal planning worktree has no prune path.** A multi-task goal's planning
     worktree is retained for inspection and is never merged or pruned; a one-task goal reuses the
     worktree for the specialist and follows the normal review/prune path.
@@ -1109,8 +1250,10 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
     bridge may make this a first-class executor state.
 14. **Known gap — no per-task budget.** Only the project and daily budgets exist; per-task caps
     and alerts are later work.
-15. **Known gap — hand-repaired attempt limits.** A `MaxAttempts <= 0` Ready row is unclaimable
-    and is not repaired automatically; a human/data repair is required.
+15. **Resolved — hand-repaired attempt limits.** A `MaxAttempts <= 0` row is treated as exhausted
+    by the watchdog and blocked with `TaskStopReason.MaxAttempts`. The human Retry repairs the
+    maximum to `TaskAttemptBudget.DefaultMaxAttempts` while granting a fresh agent budget, so the
+    retried row is claimable instead of recreating the same silent skip.
 16. **Residual risk — keep-alive restart churn.** The keep-alive query is broader than the claim
     predicate. A stopped loop with only a dependency/scope-blocked Ready row, or a stale Review
     row, can be restarted and QueueEmpty-stopped on every poll. The claim loop itself does not
@@ -1129,6 +1272,7 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 | `SupervisorRunCoordinator.cs` | roster-derived pool width, claim gate, in-flight set, reserved reviewer lane |
 | `SupervisorKeepAlive.cs` | QueueEmpty auto-restart only |
 | `SupervisorRecovery.cs` | expired-lease recovery across non-archived projects |
+| `AttemptBudgetWatchdog.cs` | blocks exhausted Ready/stale Running rows with `MaxAttempts` independently of loop status |
 | `SupervisorCapacity.cs` | roster-derived pool width and per-role capacity read model |
 | `RunExecutor.cs` | run row, worktree, prompt/session, wait, verify, commit, success CAS |
 | `RunLifecycle.cs` | `review.pending`, retry/block, terminal agent state/cost, delegation |
@@ -1140,16 +1284,18 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 | `src/AgentAtrium.Core/Domain/RunStateMachine.cs` | run transitions |
 | `src/AgentAtrium.Core/Domain/LoopBudgetCalculator.cs` | decimal project/daily budget math |
 | `src/AgentAtrium.Core/Domain/Entities.cs` | `TaskItem`, `Run`, `ProjectLoop`, `Approval` fields |
+| `src/AgentAtrium.Core/Queue/TaskAttemptBudget.cs` | the single definition of agent-budget exhaustion and its detail |
 | `src/AgentAtrium.Core/Domain/Enums.cs` | statuses, stop reasons, review mode |
 | `src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs` | `FOR UPDATE SKIP LOCKED` claim, lease, requeue, recovery |
 | `src/AgentAtrium.Infrastructure/Data/ProjectLoopStore.cs` | human loop transitions and `TryStopAsync` |
 | `src/AgentAtrium.Infrastructure/Git/GitWorktreeService.cs` | worktree, commit, merge, integration, prune |
-| `src/AgentAtrium.Web/Api/LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs` | unauthenticated local/LAN control surface |
+| `src/AgentAtrium.Web/Api/LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs` | cookie-protected control surface (`docs/AUTH.md`) |
 | `src/AgentAtrium.Web/Services/LoopControlService.cs`, `Components/Dashboard/LoopPanel.razor` | loop status view, resolved project names for the pool-share plan and the rendered **Pool shares** section |
 
 Relevant tests: `tests/AgentAtrium.Tests/Supervisor/SupervisorLoopTests.cs` (gates, queue-empty,
 budgets, repeated failure), `SupervisorPipelineTests.cs`, `SupervisorPoolTests.cs`,
-`SupervisorPoolQueueOrderingTests.cs`, `SupervisorRecoveryTests.cs`, `ReviewGateTests.cs`,
+`SupervisorPoolQueueOrderingTests.cs`, `SupervisorRecoveryTests.cs`, `AttemptBudgetWatchdogTests.cs`,
+`TaskQueueTests.cs` (enforce/claim), `TaskRetryServiceTests.cs`, `ReviewGateTests.cs`,
 `RunLifecycleTests.cs`, `RunExecutorTests.cs`, `SupervisorKeepAliveTests.cs`,
 `LoopBudgetCalculatorTests.cs`, `TaskStateMachineTests.cs`, `RunStateMachineTests.cs`,
 `Worktrees/GitWorktreeServiceTests.cs` and `Web/ReviewDecisionServiceTests.cs`.

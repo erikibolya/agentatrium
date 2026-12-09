@@ -33,7 +33,8 @@ public interface IAutonomySessionService
 public sealed class AutonomySessionService(
     AutonomySessionRunner runner,
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider time) : IAutonomySessionService
+    TimeProvider time,
+    IProjectAccess? access = null) : IAutonomySessionService
 {
     private static readonly AutonomySessionStatus[] ActiveStatuses =
     [
@@ -61,6 +62,11 @@ public sealed class AutonomySessionService(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
         var result = await runner.GetStatusAsync(projectId, cancellationToken);
         return result.Succeeded && result.Status is not null
             ? await BuildBoardAsync(result.Status, cancellationToken)
@@ -76,6 +82,14 @@ public sealed class AutonomySessionService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        if (input.ProjectId is { } requestedProjectId &&
+            !await access.AllowsAsync(requestedProjectId, ProjectCapability.ManageLoop, cancellationToken))
+        {
+            return AutonomyActionResult.Failure(
+                UiText.Messages.AdminOnly,
+                [new AutonomyFieldError("project", UiText.Messages.AdminOnly)]);
+        }
 
         var errors = Validate(input);
         if (errors.Count > 0)
@@ -189,6 +203,13 @@ public sealed class AutonomySessionService(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.ManageLoop, cancellationToken))
+        {
+            return AutonomyActionResult.Failure(
+                UiText.Messages.AdminOnly,
+                [new AutonomyFieldError("project", UiText.Messages.AdminOnly)]);
+        }
+
         var result = await runner.StopAsync(projectId, ProjectLoopActors.Human, cancellationToken);
         var board = result.Status is not null
             ? await BuildBoardAsync(result.Status, cancellationToken)
@@ -211,6 +232,11 @@ public sealed class AutonomySessionService(
         Guid sessionId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAutonomySessionAsync(sessionId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var session = await db.AutonomySessions
@@ -289,7 +315,7 @@ public sealed class AutonomySessionService(
             .Where(run => run.Task.AutonomySessionId == sessionId
                 && TerminalRunStatuses.Contains(run.Status)
                 && run.StartedAt >= from)
-            .SumAsync(run => run.CostUsd, cancellationToken);
+            .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
 
         return new AutonomySessionDetail(
             session.Id,

@@ -28,6 +28,9 @@ public sealed record OrchestratorPromptInput
     /// <summary>The persisted actor that supplied <see cref="RetryGuidance"/>.</summary>
     public string? RetryGuidanceActor { get; init; }
 
+    /// <summary>The bounded, ordered project knowledge block for the orchestrator.</summary>
+    public string? KnowledgeContext { get; init; }
+
     /// <summary>The language the model must write the plan's prose in. Null keeps the prompt unchanged.</summary>
     public string? OutputLanguage { get; init; }
 }
@@ -113,6 +116,11 @@ public static class OrchestratorPromptRenderer
         foreach (var role in input.Roles.OrderBy(role => role.Name, StringComparer.OrdinalIgnoreCase))
         {
             lines.Add($"- {role.Name}: {role.Purpose}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(input.KnowledgeContext))
+        {
+            lines.AddRange(["", input.KnowledgeContext.Trim()]);
         }
 
         var outputLanguage = PromptOutputLanguage.Directive(input.OutputLanguage);

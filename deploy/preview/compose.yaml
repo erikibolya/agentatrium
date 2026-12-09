@@ -1,11 +1,11 @@
 # =============================================================================
 # AgentAtrium PREVIEW stack — LAN/VPN ONLY, NOT PRODUCTION.
 #
-# This stack has NO application authentication. Anyone who can reach the Traefik route can
-# start the supervisor, which runs shell-capable agents. Keep the DNS record and route on the
-# LAN/VPN only; do not publish it to the internet. The M5 auth boundary (login, roles, audit)
-# must exist before this stack is exposed publicly. The Traefik IP allowlist below is defense in
-# depth for the LAN/VPN boundary, not application authentication.
+# The app requires a first-party account session. Bootstrap the administrator from the
+# deployment .env/secret store for the first start, then disable the bootstrap password
+# (see docs/AUTH.md). Keep the DNS record and route on the LAN/VPN only; do not publish it to
+# the internet. The Traefik IP allowlist below is defense in depth for the LAN/VPN boundary,
+# not application authentication.
 #
 # The OpenCode server is dedicated to this stack. It does NOT join the shared opencode
 # container or its network, has no Docker socket, no whole-/mnt/user mount and sees only the
@@ -14,6 +14,11 @@
 #
 # The real Holly deployment is a Komodo stack. This file is a reviewable preview template and
 # a rollback reference, not the long-lived operating configuration.
+#
+# The live stack layers compose.komodo.yaml on top: it drops `build` and runs the merged GHCR dev
+# image (${ATRIUM_APP_IMAGE:-ghcr.io/erikibolya/agentatrium:dev}). The local default below keeps a
+# source build possible for review. Never point the live stack at a local-only tag: the Holly gate
+# verifies the running GHCR digest before it records a deploy.
 # =============================================================================
 name: agentatrium-preview
 
@@ -22,7 +27,7 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
-    image: agentatrium-preview:local
+    image: ${ATRIUM_APP_IMAGE:-agentatrium-preview:local}
     restart: unless-stopped
     depends_on:
       postgres:
@@ -36,6 +41,14 @@ services:
       # trusted for X-Forwarded-For/Proto. Do not also set ASPNETCORE_FORWARDEDHEADERS_ENABLED;
       # that would add a second, broader forwarded-headers middleware.
       ForwardedHeaders__KnownNetworks: 172.28.0.0/16
+
+      # First-party auth. Set these for exactly one first start, then unset the password and
+      # set ATRIUM_BOOTSTRAP_ENABLED=false. The password is never committed here.
+      AgentAtrium__Security__BootstrapAdmin__Enabled: ${ATRIUM_BOOTSTRAP_ENABLED:-false}
+      AgentAtrium__Security__BootstrapAdmin__Email: ${ATRIUM_BOOTSTRAP_EMAIL:-}
+      AgentAtrium__Security__BootstrapAdmin__DisplayName: ${ATRIUM_BOOTSTRAP_DISPLAY_NAME:-Administrator}
+      AgentAtrium__Security__BootstrapAdmin__Password: ${ATRIUM_BOOTSTRAP_PASSWORD:-}
+      Maintenance__ApiKey: ${ATRIUM_MAINTENANCE_KEY:-}
 
       # Dedicated identity for commits made by the supervisor. Do not use the human's identity;
       # without these, the first run fails at `git commit` in the container.
@@ -99,8 +112,8 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: traefik_network
-      # Defense in depth only: limit the unauthenticated preview to private ranges. This is NOT
-      # application auth. Check the exact client range if the VPN uses another network.
+      # Defense in depth only: limit the preview to private ranges. This is NOT the application
+      # auth boundary. Check the exact client range if the VPN uses another network.
       traefik.http.routers.agentatrium-preview.middlewares: agentatrium-preview-lan
       traefik.http.middlewares.agentatrium-preview-lan.ipallowlist.sourcerange: 192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
       traefik.http.routers.agentatrium-preview.rule: Host(`agent-atrium.ibolya.cz`)

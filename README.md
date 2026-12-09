@@ -40,12 +40,26 @@ Requirements: .NET 10 SDK, Node 20+, Docker.
 # 1. Start PostgreSQL (port 5433)
 docker compose up -d --wait db
 
-# 2. Restore the local EF tool and run the app
+# 2. Restore the local EF tool
 dotnet tool restore
+
+# 3. First start only: create the first administrator from the environment.
+#    Never commit this password; unset it and set Enabled=false after the first start.
+export AgentAtrium__Security__BootstrapAdmin__Enabled=true
+export AgentAtrium__Security__BootstrapAdmin__Email=admin@example.local
+export AgentAtrium__Security__BootstrapAdmin__DisplayName="Administrator"
+export AgentAtrium__Security__BootstrapAdmin__Password='use-a-strong-unique-password'
+
+# 4. Run the app
 dotnet run --project src/AgentAtrium.Web
 ```
 
-Open <http://localhost:5051>. The app applies migrations and seeds a starter team (ordinary persisted rows) on the first start. If PostgreSQL is unavailable, the board keeps the last good snapshot and shows it as paused with the read error; it never substitutes demo data. A reachable database without a project shows an empty state.
+Open <http://localhost:5051> and sign in with the bootstrap account. The app applies migrations and
+seeds a starter team (ordinary persisted rows) on the first start. The bootstrap runs only while the
+account table is empty and assigns existing projects/tasks to that admin. If PostgreSQL is
+unavailable, the board keeps the last good snapshot and shows it as paused with the read error; it
+never substitutes demo data. A reachable database without a project shows an empty state. The full
+account, recovery and security runbook is in `docs/AUTH.md`.
 
 ### Web assets
 
@@ -84,13 +98,15 @@ A successful run stays in Review. The supervisor starts one read-only reviewer s
 - **Reject** returns the task to Ready with the reviewer/human feedback, or blocks it at the attempt budget. The worktree is kept and the next prompt contains the reviewer findings and the human feedback. A human reject after a reviewer approve/error needs explicit human feedback; after a reviewer reject, the reviewer evidence may be used but is labelled as reviewer feedback, not human feedback.
 - The human controls stay hidden until the reviewer verdict is durable. If the reviewer crashes or the verdict is missing, the supervisor recovers it on a later tick; a decision attempted before then returns 409 `review_pending`.
 
-The review endpoints are `GET /api/runs/{runId}/review` and `POST /api/runs/{runId}/review/decision`. Like the loop API they are unauthenticated and intended for a local/LAN control surface only; do not expose them publicly before the M5 auth boundary.
+The review endpoints are `GET /api/runs/{runId}/review` and `POST /api/runs/{runId}/review/decision`. They follow the first-party cookie boundary: an anonymous API call returns `401`, and the run pages redirect to `/login`. See `docs/AUTH.md`.
 
 ### Preview deployment
 
-`deploy/preview/` contains a LAN/VPN-only preview compose template for Holly and an exact runbook. It runs a dedicated, isolated OpenCode service (never the shared container), and it has **no application authentication**: do not publish it publicly before the M5 auth boundary. The real deployment is a Komodo stack.
+`deploy/preview/` contains a LAN/VPN-only preview compose template for Holly and an exact runbook. It runs a dedicated, isolated OpenCode service (never the shared container). It uses the same first-party account boundary as the main app; bootstrap the administrator from the environment and keep the route LAN/VPN-only. The real deployment is a Komodo stack. See `docs/AUTH.md`.
 
-A green `dev` merge publishes `ghcr.io/erikibolya/agentatrium:dev` and then triggers Komodo's Global Auto Update immediately through a signed, best-effort webhook; Komodo's 15-minute schedule remains the fallback. See [`deploy/komodo/auto-update.md`](deploy/komodo/auto-update.md) for the GitHub Actions secrets, rotation and how to disable the trigger.
+A green `dev` merge publishes `ghcr.io/erikibolya/agentatrium:dev`. Publishing is not deploying: the Holly-side deploy gate polls GHCR, drains the app and restarts it only on a `Ready` drain, because GitHub-hosted runners cannot reach the LAN/VPN-only maintenance API. Komodo Global Auto Update and stack auto-update must be disabled (the runbook carries the operator handoff and the evidence to record) so there is one deployer only. See [`deploy/komodo/holly-deploy-gate.md`](deploy/komodo/holly-deploy-gate.md) for installation, the single-deployer rule and the failure table.
+
+**Before the first publish of an image with the authenticated maintenance API**, set **both** sides of the deploy key: the GitHub Actions secret `ATRIUM_MAINTENANCE_KEY` and the app environment `Maintenance__ApiKey`. `/api/maintenance/*` returns `401` without it, and the CI drain fails closed with an explicit error instead of publishing an image it cannot drain. See `docs/AUTH.md` section 6.
 
 ### Read-only MCP server
 
@@ -113,6 +129,7 @@ docs/
   SPEC.md                      product and behaviour specification
   ARCHITECTURE.md              system design and decisions
   SUPERVISOR_LOOP.md           authoritative claim→run→verify→review loop, states, budgets and gates
+  TEAMS.md                     project teams, team-scoped roles and the read-only AI role assistant
   CHECKOUT_SYNC.md             review preflight, shared-checkout sync/auto-sync repair and no-progress recovery
   TESTING.md                   test inventory and policy
   LOCALIZATION.md              EN/CS language modes, switcher, persistence and agent output
@@ -126,7 +143,7 @@ docs/
 - **M2 — supervisor** (done): queue claim, worktree per task, run, verify, retry, budgets, stop gates and lease recovery.
 - **M3 — review gate** (done): read-only reviewer, structured verdict, human approve/reject, local merge into the default branch, worktree pruning and rejection feedback.
 - **M4 — budgets and safety**: per-task budget caps, sandbox, kill-switch hardening.
-- **M5 — operations**: runs replay, notifications, auth boundary, remote PR/CI merge policy, Docker/Holly deployment.
+- **M5 — operations**: account foundation and cookie auth boundary (done), runs replay, notifications, project permissions, remote PR/CI merge policy, Docker/Holly deployment.
 
 ## Design credit
 

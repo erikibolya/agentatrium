@@ -16,6 +16,13 @@
         <p class="text-[11px] text-[#fca5a5]/80">@UiText.Task.NeedsAttentionHint</p>
     </div>
 
+    @if (!string.IsNullOrWhiteSpace(ExplanationError))
+    {
+        <p data-testid="failure-explanation-error" class="mt-2 text-[11px] leading-5 text-[#fca5a5]">
+            @UiText.Failure.MissingExplanation @ExplanationError
+        </p>
+    }
+
     <ul class="mt-3 space-y-2">
         @foreach (var task in Tasks)
         {
@@ -32,6 +39,14 @@
                         {
                             <span class="rounded-full border border-[#f87171]/25 px-1.5 py-0.5 text-[#fecaca]">@reasonCode</span>
                         }
+                        @if (task.MaxAttempts > 0)
+                        {
+                            @* Always show the normal agent budget, never the monotonic claim sequence:
+                               infrastructure retries can raise the claim number without spending it. *@
+                            <span data-testid="needs-attention-attempts"
+                                  data-agent-attempts="@task.AgentAttempts"
+                                  data-max-attempts="@task.MaxAttempts">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.AgentAttemptsUsed, task.AgentAttempts, task.MaxAttempts)</span>
+                        }
                         <span>@(task.AgentName ?? UiText.Task.Unassigned)</span>
                     </p>
                     @if (!string.IsNullOrWhiteSpace(task.StopDetail))
@@ -43,6 +58,7 @@
                            data-stop-detail="@task.StopDetail"
                            class="mt-1 line-clamp-2 break-words text-[12px] leading-5 text-[#e2e8f0]">@UiText.Task.BlockedForReason</p>
                     }
+                    <FailureExplanationPanel Explanation="ExplanationFor(task.Id)" Task="task" />
 
                     @if (!string.IsNullOrWhiteSpace(task.RetryGuidance))
                     {
@@ -90,6 +106,13 @@
                             @onclick="() => RetryAsync(task, GetGuidance(task.Id))">
                         @UiText.Task.RetryWithGuidance
                     </button>
+                    <button type="button"
+                            data-testid="needs-attention-remediation"
+                            disabled="@Busy"
+                            class="rounded-xl border border-[#334155] px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-300 transition hover:border-slate-400 disabled:opacity-40"
+                            @onclick="() => OnOpenRemediation.InvokeAsync(task)">
+                        @UiText.RemediationChat.Open
+                    </button>
                 </div>
             </li>
         }
@@ -106,6 +129,18 @@
 
     [Parameter] public EventCallback<RetryTaskRequest> OnRetry { get; set; }
 
+    /// <summary>Opens the audit/remediation dialog with the typed failure explanation.</summary>
+    [Parameter] public EventCallback<TaskCard> OnOpenRemediation { get; set; }
+
+    /// <summary>
+    /// The typed failure explanations keyed by task id. A missing entry renders the honest
+    /// "no detailed explanation" fallback; it never blocks the retry action.
+    /// </summary>
+    [Parameter] public IReadOnlyDictionary<Guid, TaskFailureExplanation>? Explanations { get; set; }
+
+    /// <summary>The real read error when explanations could not be loaded; never a made-up cause.</summary>
+    [Parameter] public string? ExplanationError { get; set; }
+
     private string GetGuidance(Guid taskId) =>
         _guidance.TryGetValue(taskId, out var value) ? value : string.Empty;
 
@@ -115,4 +150,9 @@
         OnRetry.InvokeAsync(new RetryTaskRequest(
             task,
             string.IsNullOrWhiteSpace(guidance) ? null : guidance.Trim()));
+
+    private TaskFailureExplanation? ExplanationFor(Guid taskId) =>
+        Explanations is not null && Explanations.TryGetValue(taskId, out var explanation)
+            ? explanation
+            : null;
 }

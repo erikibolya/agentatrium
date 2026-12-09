@@ -12,6 +12,7 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Api;
+using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -87,6 +88,35 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.NotNull(error);
         Assert.Equal("conflict", error.Error);
         Assert.Contains("reject", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RequestChanges_ReturnsReadyAndPersistsFeedbackThroughTheHttpSurface()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("request-changes", "Add the missing regression test."));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ReviewResponse>();
+        Assert.NotNull(body);
+        Assert.Equal("Ready", body.TaskStatus);
+        Assert.Equal("RequestChanges", body.Decision!.Decision);
+        Assert.Equal("human", body.Decision.Actor);
+        Assert.Equal("Add the missing regression test.", body.Decision.Feedback);
+        Assert.False(body.CanDecide);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Contains("Add the missing regression test.", task.StopDetail);
     }
 
     [Fact]
@@ -197,6 +227,40 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         var error = await response.Content.ReadFromJsonAsync<ReviewErrorResponse>();
         Assert.NotNull(error);
         Assert.Equal("validation", error.Error);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task CrossSiteDecision_IsRefusedWithTyped403AndCreatesNoDecision()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/runs/{scenario.Run.Id}/review/decision")
+        {
+            Content = JsonContent.Create(new ReviewDecisionRequest("reject", "cross-site probe"))
+        };
+        request.Headers.Add("Sec-Fetch-Site", "cross-site");
+        var response = await host.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<AtriumApiCsrfError>();
+        Assert.NotNull(error);
+        Assert.Equal(AtriumApiCsrfGuard.ErrorCode, error.Error);
 
         await using var db = Database.CreateDbContext();
         Assert.Equal(
@@ -353,6 +417,120 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.True(Directory.Exists(scenario.Handle.Path));
     }
 
+    [Fact]
+    public async Task TwoReviewers_PersistTheirAccountsAndANonReviewerStaysForbidden()
+    {
+        using var repo = new ToyRepoFixture();
+        var approved = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await RenameReviewerRoleAsync(approved.Reviewer.Id);
+        var rejected = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await RenameReviewerRoleAsync(rejected.Reviewer.Id);
+        var refused = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var first = await SeedAccountAsync(AccountRole.Admin, "Ada Reviewer");
+        var second = await SeedAccountAsync(AccountRole.Admin, "Grace Reviewer");
+        var reader = await SeedAccountAsync(AccountRole.User, "Read-only member");
+        await AddMembershipAsync(refused.Project.Id, reader.Id, canReview: false);
+
+        var current = new MutableCurrentAccount(first.Id);
+        await using var host = await ReviewApiHost.StartAsync(Database, currentAccount: current);
+
+        var approveResponse = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{approved.Run.Id}/review/decision",
+            new ReviewDecisionRequest("approve", null));
+        Assert.Equal(HttpStatusCode.OK, approveResponse.StatusCode);
+        var approveBody = await approveResponse.Content.ReadFromJsonAsync<ReviewResponse>();
+        Assert.NotNull(approveBody);
+        Assert.Equal(first.Id.ToString("N"), approveBody.Decision!.Actor);
+        Assert.Equal(first.Id, approveBody.Decision.AccountId);
+
+        current.AccountId = second.Id;
+        var rejectResponse = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{rejected.Run.Id}/review/decision",
+            new ReviewDecisionRequest("reject", "Add the missing regression test."));
+        Assert.Equal(HttpStatusCode.OK, rejectResponse.StatusCode);
+        var rejectBody = await rejectResponse.Content.ReadFromJsonAsync<ReviewResponse>();
+        Assert.NotNull(rejectBody);
+        Assert.Equal(second.Id.ToString("N"), rejectBody.Decision!.Actor);
+        Assert.Equal(second.Id, rejectBody.Decision.AccountId);
+
+        current.AccountId = reader.Id;
+        var forbidden = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{refused.Run.Id}/review/decision",
+            new ReviewDecisionRequest("request-changes", "I am not a reviewer."));
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        await using var db = Database.CreateDbContext();
+        var approvedDecision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == approved.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var approvedPayload = ReviewJson.Deserialize<ReviewDecisionPayload>(approvedDecision.PayloadJson)!;
+        Assert.Equal(ReviewDecisionKind.Approve, approvedPayload.Decision);
+        Assert.Equal(first.Id.ToString("N"), approvedPayload.Actor);
+        Assert.Equal(first.Id, approvedPayload.AccountId);
+
+        var rejectedDecision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == rejected.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var rejectedPayload = ReviewJson.Deserialize<ReviewDecisionPayload>(rejectedDecision.PayloadJson)!;
+        Assert.Equal(ReviewDecisionKind.Reject, rejectedPayload.Decision);
+        Assert.Equal(second.Id.ToString("N"), rejectedPayload.Actor);
+        Assert.Equal(second.Id, rejectedPayload.AccountId);
+
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == refused.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    private async Task RenameReviewerRoleAsync(Guid roleId)
+    {
+        // ReviewScenarioFactory reuses the default role name. Free it so a second scenario can be
+        // seeded into the same database; the decision path reads the reviewer from the approval
+        // payload, not from the role name.
+        await using var db = Database.CreateDbContext();
+        var role = await db.Roles.SingleAsync(row => row.Id == roleId);
+        role.Name = $"Reviewer {Guid.NewGuid():N}";
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<Account> SeedAccountAsync(AccountRole role, string displayName)
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N");
+        var account = new Account
+        {
+            DisplayName = displayName,
+            Email = $"{suffix}@example.test",
+            NormalizedEmail = $"{suffix}@example.test",
+            PasswordHash = "not-used-by-this-test",
+            SecurityStamp = suffix,
+            Role = role,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.Accounts.Add(account);
+        await db.SaveChangesAsync();
+        return account;
+    }
+
+    private async Task AddMembershipAsync(Guid projectId, Guid accountId, bool canReview)
+    {
+        await using var db = Database.CreateDbContext();
+        db.ProjectMemberships.Add(new ProjectMembership
+        {
+            ProjectId = projectId,
+            AccountId = accountId,
+            CanReview = canReview
+        });
+        await db.SaveChangesAsync();
+    }
+
     private sealed class ReviewApiHost : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -366,7 +544,10 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         public HttpClient Client => _client;
 
-        public static async Task<ReviewApiHost> StartAsync(DatabaseHarness database, string? evidenceRoot = null)
+        public static async Task<ReviewApiHost> StartAsync(
+            DatabaseHarness database,
+            string? evidenceRoot = null,
+            ICurrentAccount? currentAccount = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -411,8 +592,15 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
                     NullLogger<ReviewDecisionCoordinator>.Instance));
             builder.Services.AddScoped<ReviewService>();
             builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
+            if (currentAccount is not null)
+            {
+                builder.Services.AddSingleton(currentAccount);
+                builder.Services.AddScoped<IProjectAccess>(
+                    _ => new ProjectAccessService(factory, currentAccount));
+            }
 
             var app = builder.Build();
+            app.UseTestCookieAuthenticationAndApiCsrfGuard();
             app.MapReviewApi();
             app.MapReviewEvidenceApi();
             await app.StartAsync();

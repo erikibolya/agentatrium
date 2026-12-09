@@ -1,0 +1,113 @@
+@page "/register"
+@layout AuthLayout
+@attribute [AllowAnonymous]
+@using AgentAtrium.Core.Security
+@using AgentAtrium.Web.Infrastructure
+
+<PageTitle>Create account · AgentAtrium</PageTitle>
+
+<section data-testid="register-card"
+         class="rounded-3xl border border-[#334155] bg-[#111827]/90 p-6 shadow-2xl shadow-black/30">
+    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">Open registration</p>
+    <h1 class="mt-2 text-2xl font-semibold text-white">Create your account</h1>
+    <p class="mt-2 text-[13px] leading-6 text-[#94a3b8]">
+        New accounts are normal users. An administrator is created only by the documented
+        first-boot bootstrap, never by this form.
+    </p>
+
+    @if (Feedback is not null)
+    {
+        <p data-testid="register-feedback"
+           role="alert"
+           class="mt-4 rounded-xl border border-red-300/25 bg-red-300/[0.08] px-3 py-2 text-[12px] text-red-100">
+            @Feedback
+        </p>
+    }
+
+    <form method="post" action="/auth/register" data-testid="register-form" class="mt-5 space-y-4">
+        <AntiforgeryToken />
+        <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
+
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#94a3b8]">Display name</span>
+            <input data-testid="register-display-name"
+                   name="displayName"
+                   type="text"
+                   autocomplete="name"
+                   maxlength="120"
+                   required
+                   class="mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-sm text-white outline-none transition focus:border-[#38bdf8]" />
+        </label>
+
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#94a3b8]">Email</span>
+            <input data-testid="register-email"
+                   name="email"
+                   type="email"
+                   autocomplete="email"
+                   maxlength="254"
+                   required
+                   class="mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-sm text-white outline-none transition focus:border-[#38bdf8]" />
+        </label>
+
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#94a3b8]">Password</span>
+            <input data-testid="register-password"
+                   name="password"
+                   type="password"
+                   autocomplete="new-password"
+                   required
+                   class="mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-sm text-white outline-none transition focus:border-[#38bdf8]" />
+        </label>
+
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#94a3b8]">Confirm password</span>
+            <input data-testid="register-confirm-password"
+                   name="confirmPassword"
+                   type="password"
+                   autocomplete="new-password"
+                   required
+                   class="mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-sm text-white outline-none transition focus:border-[#38bdf8]" />
+        </label>
+
+        <p data-testid="register-password-policy" class="rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2 text-[11px] leading-5 text-[#94a3b8]">
+            <span class="font-semibold text-[#cbd5e1]">Password policy:</span> @AtriumPasswordPolicy.Description
+        </p>
+
+        <button type="submit"
+                data-testid="register-submit"
+                class="w-full rounded-xl bg-[#38bdf8] px-4 py-2.5 text-sm font-semibold text-[#0b1120] transition hover:bg-[#7dd3fc]">
+            Create account
+        </button>
+    </form>
+
+    <p class="mt-5 text-center text-[12px] text-[#94a3b8]">
+        Already have an account?
+        <a data-testid="register-login-link" href="@LoginHref" class="font-semibold text-[#7dd3fc] hover:text-white">Sign in</a>
+    </p>
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "error")]
+    public string? Error { get; set; }
+
+    [SupplyParameterFromQuery(Name = "returnUrl")]
+    public string? ReturnUrlValue { get; set; }
+
+    private string SafeReturnUrl => ReturnUrl.Normalize(ReturnUrlValue, string.Empty);
+
+    private string LoginHref => SafeReturnUrl.Length == 0
+        ? "/login"
+        : "/login?returnUrl=" + Uri.EscapeDataString(SafeReturnUrl);
+
+    private string? Feedback => Error switch
+    {
+        "weak" => "That password is not strong enough. " + AtriumPasswordPolicy.Description,
+        "email" => "Enter a valid email address.",
+        "name" => "Enter a display name of up to 120 characters.",
+        "mismatch" => "The two passwords do not match.",
+        "antiforgery" => "The registration form expired. Try again.",
+        "validation" => "We couldn't create an account with those details. Check the form and try again.",
+        _ => null
+    };
+}

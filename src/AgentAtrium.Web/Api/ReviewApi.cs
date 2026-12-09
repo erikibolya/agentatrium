@@ -4,7 +4,10 @@ using AgentAtrium.Web.Services;
 
 namespace AgentAtrium.Web.Api;
 
-/// <summary>Request body for a human review decision. The actor is the local human constant, not a client claim.</summary>
+/// <summary>
+/// Request body for a human review decision. The actor is resolved from the authenticated
+/// account, never from a client claim.
+/// </summary>
 public sealed record ReviewDecisionRequest(string? Decision, string? Feedback);
 
 /// <summary>One reviewer finding as returned by the HTTP surface.</summary>
@@ -44,6 +47,7 @@ public sealed record ReviewDecisionEvidenceResponse(
     Guid ApprovalId,
     string Decision,
     string Actor,
+    Guid? AccountId,
     string? Feedback,
     string? ReviewerVerdict,
     string? ReviewerSummary,
@@ -115,6 +119,7 @@ public sealed record ReviewResponse(
                     view.Decision.ApprovalId,
                     view.Decision.Decision.ToString(),
                     view.Decision.Actor,
+                    view.Decision.AccountId,
                     view.Decision.Feedback,
                     view.Decision.ReviewerVerdict?.ToString(),
                     view.Decision.ReviewerSummary,
@@ -132,8 +137,8 @@ public sealed record ReviewResponse(
 public sealed record ReviewErrorResponse(string Error, string Message);
 
 /// <summary>
-/// The review HTTP surface. There is no authentication in M3: like the loop API, it is a
-/// local/LAN control surface and must not be exposed publicly before the M5 auth boundary.
+/// The review HTTP surface. Like the loop API it is protected by the first-party cookie gate; an
+/// anonymous call returns 401 before the handler runs.
 /// </summary>
 public static class ReviewApi
 {
@@ -143,9 +148,18 @@ public static class ReviewApi
 
         group.MapGet("/", async (
             Guid runId,
+            HttpContext context,
             IReviewService reviews,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeRunAsync(
+                    runId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var view = await reviews.GetAsync(runId, cancellationToken);
             return view is null
                 ? Results.NotFound(new ReviewErrorResponse("run_not_found", $"No run exists with id {runId}."))
@@ -155,20 +169,30 @@ public static class ReviewApi
         group.MapPost("/decision", async (
             Guid runId,
             ReviewDecisionRequest request,
+            HttpContext context,
             IReviewService reviews,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeRunAsync(
+                    runId,
+                    ProjectCapability.ReviewDecision,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (!TryParseDecision(request.Decision, out var decision))
             {
                 return Results.BadRequest(new ReviewErrorResponse(
                     "validation",
-                    "decision must be 'approve' or 'reject'."));
+                    "decision must be 'approve', 'reject' or 'request-changes'."));
             }
 
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
             var result = await reviews.DecideAsync(
                 runId,
                 decision,
-                ReviewService.HumanActor,
+                actor,
                 request.Feedback,
                 cancellationToken);
 
@@ -201,6 +225,12 @@ public static class ReviewApi
             case "rejected":
                 decision = ReviewDecisionKind.Reject;
                 return true;
+            case "request-changes":
+            case "request_changes":
+            case "requestchanges":
+            case "changes-requested":
+                decision = ReviewDecisionKind.RequestChanges;
+                return true;
             default:
                 return false;
         }
@@ -222,6 +252,11 @@ public static class ReviewApi
             new ReviewErrorResponse("merge_failed", result.Message ?? "The merge failed.")),
         ReviewDecisionError.PreflightFailed => Results.Conflict(
             new ReviewErrorResponse("preflight_failed", result.Message ?? "The project checkout is not ready for a merge.")),
+        ReviewDecisionError.Forbidden => Results.Json(
+            new ReviewErrorResponse(
+                "forbidden",
+                result.Message ?? "Your project membership does not include review decisions."),
+            statusCode: StatusCodes.Status403Forbidden),
         _ => Results.Problem(result.Message)
     };
 }

@@ -1,5 +1,6 @@
 ﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Guidance;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
@@ -34,7 +35,9 @@ public interface ITaskRetryService
     /// next claim gets a new run attempt. An infrastructure block also clears the separate
     /// infrastructure budget. The blocked task keeps its prior stop reason in the emitted
     /// <c>task.retried</c> event; the row itself no longer shows a stop reason. A retry by a human
-    /// also restarts a loop that the repeated-failure gate stopped.
+    /// also restarts a loop that the repeated-failure gate stopped. An optional guidance note is
+    /// persisted on the task and rendered into the next run prompt as advice; it never replaces the
+    /// task or its acceptance criteria.
     /// </summary>
     Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
@@ -67,11 +70,12 @@ public static class TaskRetryActors
 /// signal wakes the worker, and its keep-alive restarts a loop that stopped only because the queue
 /// was empty.
 /// <para>
-/// An optional guidance note is persisted with the task and a human actor. A retry with a note
-/// replaces the previous note and marks it pending until the next claim renders it into the run
-/// prompt; a retry without a note keeps the previous note untouched. Both values are recorded in
-/// the <c>task.retried</c> event and in a durable <see cref="RetryGuidanceAudit"/> row that also
-/// exists for a task with no run.
+/// An optional guidance note is persisted with the task and an allowed actor (the human board
+/// action or the deterministic recovery coordinator). A retry with a note replaces the previous
+/// note and marks it pending until the next claim renders it into the run prompt; a retry without a
+/// note keeps the previous note untouched. Both values are recorded in the <c>task.retried</c>
+/// event and in a durable <see cref="RetryGuidanceAudit"/> row that also exists for a task with no
+/// run.
 /// </para>
 /// </remarks>
 public sealed class TaskRetryService(
@@ -81,7 +85,8 @@ public sealed class TaskRetryService(
     SupervisorEvents supervisorEvents,
     ProjectLoopStore loops,
     TimeProvider time,
-    ILogger<TaskRetryService> logger) : ITaskRetryService
+    ILogger<TaskRetryService> logger,
+    IProjectAccess? access = null) : ITaskRetryService
 {
     /// <summary>Run event emitted when a human retries a blocked task.</summary>
     public const string RetriedEventType = "task.retried";
@@ -113,8 +118,10 @@ public sealed class TaskRetryService(
             return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGuidanceUnusable);
         }
 
-        if (nextGuidance is not null &&
-            !string.Equals(actor, TaskRetryActors.Human, StringComparison.Ordinal))
+        // Guidance steers the next attempt, so it may only come from a human or the deterministic
+        // recovery coordinator (which retries as its own audited system actor). An agent cannot
+        // attach advice to its own retry.
+        if (nextGuidance is not null && !IsGuidanceActorAllowed(actor))
         {
             return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGuidanceRequiresHuman);
         }
@@ -140,6 +147,10 @@ public sealed class TaskRetryService(
         DateTimeOffset? nextGuidanceAppliedAt = null;
         bool nextGuidancePending = false;
         bool guidanceReplaced = false;
+        int? previousAttempts = null;
+        int? previousAgentAttempts = null;
+        int? previousMaxAttempts = null;
+        var newMaxAttempts = TaskAttemptBudget.DefaultMaxAttempts;
 
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
@@ -159,6 +170,9 @@ public sealed class TaskRetryService(
                     candidate.RetryGuidanceUpdatedAt,
                     candidate.RetryGuidancePending,
                     candidate.RetryGuidanceAppliedAt,
+                    candidate.Attempts,
+                    candidate.AgentAttempts,
+                    candidate.MaxAttempts,
                     LatestRunId = candidate.Runs
                         .OrderByDescending(run => run.StartedAt)
                         .ThenByDescending(run => run.Id)
@@ -168,6 +182,11 @@ public sealed class TaskRetryService(
                 .SingleOrDefaultAsync(cancellationToken);
 
             if (task is null)
+            {
+                return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGone);
+            }
+
+            if (!await access.AllowsAsync(task.ProjectId, ProjectCapability.SubmitTask, cancellationToken))
             {
                 return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGone);
             }
@@ -191,6 +210,12 @@ public sealed class TaskRetryService(
             previousStopReason = task.StopReason;
             previousStopDetail = task.StopDetail;
             title = task.Title;
+            previousAttempts = task.Attempts;
+            previousAgentAttempts = task.AgentAttempts;
+            previousMaxAttempts = task.MaxAttempts;
+            // A hand-repaired non-positive maximum would still make AgentAttempts = 0 unclaimable
+            // (0 >= 0). Repair it here so a direct retry always produces a claimable row.
+            newMaxAttempts = TaskAttemptBudget.NormalizeMaxAttempts(task.MaxAttempts);
 
             // A new note replaces the previous one. A retry without a note keeps the existing
             // guidance untouched, including a note that is still waiting to be applied.
@@ -216,6 +241,7 @@ public sealed class TaskRetryService(
                     UPDATE "TaskItems"
                     SET "Status" = {ready},
                         "AgentAttempts" = 0,
+                        "MaxAttempts" = {newMaxAttempts},
                         "InfrastructureAttempts" = CASE
                             WHEN "StopReason" = {infrastructureFailed} THEN 0
                             ELSE "InfrastructureAttempts"
@@ -292,6 +318,14 @@ public sealed class TaskRetryService(
                         guidancePending = nextGuidancePending,
                         guidanceAppliedAt = nextGuidanceAppliedAt,
                         guidanceReplaced,
+                        previousAttempts,
+                        previousAgentAttempts,
+                        previousMaxAttempts,
+                        // Attempts is the claim sequence and does not move on a retry; the retry
+                        // only grants a fresh agent budget, so that is the number that changes.
+                        newAttempts = previousAttempts,
+                        newAgentAttempts = 0,
+                        newMaxAttempts,
                         loopRestarted,
                         retriedAt = now
                     },
@@ -336,6 +370,14 @@ public sealed class TaskRetryService(
 
         return TaskRetryResult.Retried(taskId, loopRestarted);
     }
+
+    /// <summary>
+    /// Whether an actor may attach guidance to a retry. Only the board's human actor and the
+    /// deterministic recovery coordinator may do so; arbitrary agents cannot steer their own retry.
+    /// </summary>
+    private static bool IsGuidanceActorAllowed(string actor) =>
+        string.Equals(actor, TaskRetryActors.Human, StringComparison.Ordinal) ||
+        string.Equals(actor, TaskRecoveryActors.Orchestrator, StringComparison.Ordinal);
 
     /// <summary>
     /// A human retry grants a fresh attempt budget, so a loop the repeated-failure gate stopped may

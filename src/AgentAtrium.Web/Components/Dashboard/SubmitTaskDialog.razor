@@ -1,0 +1,202 @@
+@using AgentAtrium.Web.Services
+@inject ITaskService Tasks
+
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+     data-testid="submit-task-modal"
+     @onclick="CloseAsync">
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="submit-task-title"
+         class="w-full max-w-2xl rounded-2xl border border-[#334155] bg-[#111827] p-4 shadow-2xl lg:p-5"
+         @onclick:stopPropagation>
+        <div class="flex items-start justify-between gap-3">
+            <div>
+                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">@UiText.Board.SubmitTask</p>
+                <h2 id="submit-task-title" class="mt-1 text-[18px] font-semibold text-white">@UiText.Board.SubmitTaskTitle</h2>
+                <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">@UiText.Board.SubmitTaskHint</p>
+            </div>
+            <button type="button"
+                    data-testid="submit-task-close"
+                    class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white"
+                    @onclick="CloseAsync">@UiText.Common.Close</button>
+        </div>
+
+        @if (_loading)
+        {
+            <p data-testid="submit-task-loading" class="mt-4 text-[12px] text-[#94a3b8]">@UiText.Common.Loading</p>
+        }
+        else if (_roles.Count == 0)
+        {
+            <p data-testid="submit-task-unavailable" role="alert" class="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-3 py-2 text-[12px] text-amber-100">
+                @UiText.Board.TaskFormUnavailable
+            </p>
+        }
+        else
+        {
+            <div class="mt-4 grid gap-3">
+                <label class="grid gap-1">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.TaskTitle</span>
+                    <input data-testid="submit-task-title"
+                           @bind="_input.Title"
+                           maxlength="200"
+                           class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" />
+                </label>
+
+                <label class="grid gap-1">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.TaskDescription</span>
+                    <textarea data-testid="submit-task-description"
+                              @bind="_input.Description"
+                              rows="4"
+                              maxlength="4000"
+                              class="resize-none rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60"></textarea>
+                </label>
+
+                <label class="grid gap-1">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.TaskAcceptanceCriteria</span>
+                    <textarea data-testid="submit-task-acceptance"
+                              @bind="_input.AcceptanceCriteria"
+                              rows="3"
+                              maxlength="2000"
+                              class="resize-none rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60"></textarea>
+                </label>
+
+                <div class="grid gap-3 sm:grid-cols-3">
+                    <label class="grid gap-1">
+                        <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.TaskRole</span>
+                        <select data-testid="submit-task-role"
+                                @bind="_input.RoleId"
+                                class="rounded-xl border border-[#334155] bg-[#0b1120] px-2 py-2 text-[12px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60">
+                            @foreach (var role in _roles)
+                            {
+                                <option value="@role.RoleId">@UiText.Roles.Display(role.RoleName) · @role.AgentName</option>
+                            }
+                        </select>
+                    </label>
+
+                    <label class="grid gap-1">
+                        <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.TaskPriority</span>
+                        <select data-testid="submit-task-priority"
+                                @bind="_input.Priority"
+                                class="rounded-xl border border-[#334155] bg-[#0b1120] px-2 py-2 text-[12px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60">
+                            @for (var priority = 1; priority <= 5; priority++)
+                            {
+                                <option value="@priority">P@(priority)</option>
+                            }
+                        </select>
+                    </label>
+
+                    <label class="grid gap-1">
+                        <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.TaskBudget</span>
+                        <input data-testid="submit-task-budget"
+                               type="number"
+                               min="0"
+                               step="0.01"
+                               placeholder="@UiText.Board.NoPerTaskCap"
+                               @bind="_input.BudgetUsd"
+                               class="rounded-xl border border-[#334155] bg-[#0b1120] px-2 py-2 font-mono text-[12px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" />
+                    </label>
+                </div>
+
+                <label class="flex cursor-pointer items-start gap-2 rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2" data-testid="submit-task-visual-change-row">
+                    <input data-testid="submit-task-visual-change"
+                           type="checkbox"
+                           @bind="_input.VisualChange"
+                           class="mt-0.5 h-3.5 w-3.5 rounded border-[#475569] bg-[#0b1120] text-[#c084fc] focus:ring-[#c084fc]/40" />
+                    <span class="min-w-0">
+                        <span class="block text-[12px] font-semibold text-[#e2e8f0]">@UiText.Design.VisualChange</span>
+                        <span class="block text-[10px] leading-4 text-[#94a3b8]">@UiText.Design.VisualChangeHint</span>
+                    </span>
+                </label>
+
+                @if (_error is not null)
+                {
+                    <p data-testid="submit-task-error" role="alert" class="rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[12px] text-red-100">@_error</p>
+                }
+
+                <div class="flex items-center justify-end gap-2">
+                    <button type="button"
+                            data-testid="submit-task-cancel"
+                            class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white"
+                            @onclick="CloseAsync">@UiText.Common.Cancel</button>
+                    <button type="button"
+                            data-testid="submit-task-send"
+                            disabled="@_busy"
+                            class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:cursor-not-allowed disabled:opacity-40"
+                            @onclick="SubmitAsync">@UiText.Board.SubmitTaskAction</button>
+                </div>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>The active project from the board. It is a parameter, never a bound form field.</summary>
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<Guid> OnCreated { get; set; }
+
+    private readonly TaskCreateInput _input = new();
+    private IReadOnlyList<TaskRoleOption> _roles = [];
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var form = await Tasks.GetFormAsync(ProjectId);
+            _roles = form.Roles;
+            if (_roles.Count > 0)
+            {
+                _input.RoleId = _roles[0].RoleId;
+            }
+        }
+        catch (Exception)
+        {
+            _error = UiText.Board.TaskFormUnavailable;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    /// <summary>
+    /// Submits through the same <see cref="ITaskService"/> the HTTP surface uses. A member is
+    /// allowed to submit in a project it can read; the service re-checks the server-side
+    /// capability and takes the creator from the authenticated account.
+    /// </summary>
+    public async Task SubmitAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await Tasks.CreateAsync(ProjectId, _input);
+            if (!result.Succeeded || result.TaskId is not { } taskId)
+            {
+                _error = result.Error ?? UiText.Messages.SaveFailed;
+                return;
+            }
+
+            await OnCreated.InvokeAsync(taskId);
+        }
+        catch (Exception)
+        {
+            _error = UiText.Messages.SaveFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+}

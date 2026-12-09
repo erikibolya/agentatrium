@@ -20,7 +20,8 @@ public sealed class ProjectSettingsService(
     SupervisorSignal signal,
     SupervisorEvents events,
     IOptions<SupervisorOptions> supervisorOptions,
-    TimeProvider time)
+    TimeProvider time,
+    IProjectAccess? access = null)
 {
     private const int MaxNameLength = 160;
     private const int MaxRepoPathLength = 1024;
@@ -38,8 +39,15 @@ public sealed class ProjectSettingsService(
         Guid? projectId = null,
         CancellationToken cancellationToken = default)
     {
+        if (projectId is { } requested &&
+            !await access.AllowsAsync(requested, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var project = await LoadProjectAsync(db, projectId, cancellationToken);
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        var project = await LoadProjectAsync(db, projectId, visibleProjectIds, cancellationToken);
         return project is null
             ? null
             : await BuildViewAsync(db, project, supervisorOptions.Value.ReviewerRoleName, cancellationToken);
@@ -52,6 +60,11 @@ public sealed class ProjectSettingsService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(update);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
 
         var name = Clean(update.Name);
         var repoPath = Clean(update.RepoPath);
@@ -162,6 +175,11 @@ public sealed class ProjectSettingsService(
     {
         ArgumentNullException.ThrowIfNull(input);
 
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var project = await db.Projects.SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
         if (project is null)
@@ -208,6 +226,11 @@ public sealed class ProjectSettingsService(
     {
         ArgumentNullException.ThrowIfNull(input);
 
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var project = await db.Projects.SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
         if (project is null)
@@ -236,6 +259,8 @@ public sealed class ProjectSettingsService(
 
         if (await db.Agents.AnyAsync(
                 row => row.ProjectId == projectId &&
+                       row.TemporaryBoostId == null &&
+                       row.TemporaryUntil == null &&
                        row.DisplayName.ToLower() == name.ToLower(),
                 cancellationToken))
         {
@@ -284,6 +309,11 @@ public sealed class ProjectSettingsService(
     {
         ArgumentNullException.ThrowIfNull(input);
 
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var agent = await db.Agents.SingleOrDefaultAsync(
             row => row.Id == agentId && row.ProjectId == projectId,
@@ -317,6 +347,11 @@ public sealed class ProjectSettingsService(
         Guid agentId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var agent = await db.Agents.SingleOrDefaultAsync(
             row => row.Id == agentId && row.ProjectId == projectId,
@@ -331,7 +366,13 @@ public sealed class ProjectSettingsService(
             return Failure(UiText.Messages.AgentHasHistory);
         }
 
-        if (await db.Agents.CountAsync(row => row.ProjectId == projectId, cancellationToken) <= 1)
+        // Only a permanent roster row protects the project's long-lived capacity. A temporary
+        // externalist disappears when its boost ends, so it must never satisfy this guard.
+        if (await db.Agents.CountAsync(
+                row => row.ProjectId == projectId
+                    && row.TemporaryBoostId == null
+                    && row.TemporaryUntil == null,
+                cancellationToken) <= 1)
         {
             return Failure(UiText.Messages.AgentMinimum);
         }
@@ -348,6 +389,11 @@ public sealed class ProjectSettingsService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
 
         var agentName = Clean(input.AgentName);
         var model = Clean(input.Model);
@@ -435,8 +481,12 @@ public sealed class ProjectSettingsService(
             return UiText.Messages.AgentLookInvalid;
         }
 
+        // A temporary externalist name is not a permanent hire collision; the permanent roster is
+        // the only place where a hire must be unique.
         if (await db.Agents.AnyAsync(
                 row => row.ProjectId == projectId &&
+                       row.TemporaryBoostId == null &&
+                       row.TemporaryUntil == null &&
                        row.DisplayName.ToLower() == name.ToLower() &&
                        (!excludeAgentId.HasValue || row.Id != excludeAgentId.Value),
                 cancellationToken))
@@ -479,14 +529,18 @@ public sealed class ProjectSettingsService(
         return null;
     }
 
-    private static async Task<int> NextFreeDeskAsync(
+    private async Task<int> NextFreeDeskAsync(
         AtriumDbContext db,
         Guid projectId,
         CancellationToken cancellationToken)
     {
+        var now = time.GetUtcNow();
         var occupied = (await db.Agents
             .AsNoTracking()
-            .Where(row => row.ProjectId == projectId)
+            .Where(row => row.ProjectId == projectId
+                && (row.TemporaryUntil == null || row.TemporaryUntil > now)
+                && (row.TemporaryBoostId == null
+                    || row.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
             .Select(row => row.DeskIndex)
             .ToListAsync(cancellationToken))
             .ToHashSet();
@@ -530,12 +584,16 @@ public sealed class ProjectSettingsService(
     private static async Task<Project?> LoadProjectAsync(
         AtriumDbContext db,
         Guid? projectId,
+        IReadOnlySet<Guid>? visibleProjectIds,
         CancellationToken cancellationToken) =>
         projectId is { } id
-            ? await db.Projects.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, cancellationToken)
+            ? visibleProjectIds is not null && !visibleProjectIds.Contains(id)
+                ? null
+                : await db.Projects.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, cancellationToken)
             : await db.Projects
                 .AsNoTracking()
                 .Where(row => row.ArchivedAt == null)
+                .Where(row => visibleProjectIds == null || visibleProjectIds.Contains(row.Id))
                 .OrderBy(row => row.CreatedAt)
                 .ThenBy(row => row.Id)
                 .FirstOrDefaultAsync(cancellationToken);
@@ -552,7 +610,9 @@ public sealed class ProjectSettingsService(
             .Include(agent => agent.Role)
             .Include(agent => agent.Worker)
             .Where(agent => agent.ProjectId == project.Id
-                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt))
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt)
+                && (agent.TemporaryBoostId == null
+                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
             .OrderBy(agent => agent.DeskIndex)
             .ThenBy(agent => agent.Id)
             .ToListAsync(cancellationToken);
@@ -580,11 +640,37 @@ public sealed class ProjectSettingsService(
             worker.Name,
             worker.RevokedAt is null &&
             worker.LastSeenAt is { } seen &&
-            now - seen <= TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))).ToArray();
+            now - seen <= WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds))).ToArray();
 
-        var agentCounts = agents
+        // The permanent roster administration, the hiring projection and the role counts are not
+        // inflated by a temporary boost. Temporary externalists are exposed separately and only
+        // rendered read-only beside the roster.
+        var permanentAgents = agents
+            .Where(agent => agent.TemporaryBoostId == null)
+            .ToArray();
+        var temporaryAgents = agents
+            .Where(agent => agent.TemporaryBoostId != null)
+            .ToArray();
+        var agentCounts = permanentAgents
             .GroupBy(agent => agent.RoleId)
             .ToDictionary(group => group.Key, group => group.Count());
+
+        AgentSettingsView ToSettingsAgent(AgentInstance agent) => new(
+            agent.Id,
+            agent.DisplayName,
+            agent.Initials,
+            agent.Color,
+            agent.Avatar,
+            agent.DeskIndex,
+            agent.RoleId,
+            agent.Role.Name,
+            agent.Model,
+            string.IsNullOrWhiteSpace(agent.Model) ? agent.Role.Model ?? string.Empty : agent.Model,
+            runCounts.GetValueOrDefault(agent.Id),
+            agent.WorkerId,
+            agent.Worker?.Name,
+            agent.TemporaryBoostId != null,
+            agent.TemporaryBoostId);
 
         return new ProjectSettingsView(
             project.Id,
@@ -600,20 +686,7 @@ public sealed class ProjectSettingsService(
             string.IsNullOrWhiteSpace(project.ReviewerRoleName)
                 ? defaultReviewerRole
                 : project.ReviewerRoleName,
-            agents.Select(agent => new AgentSettingsView(
-                agent.Id,
-                agent.DisplayName,
-                agent.Initials,
-                agent.Color,
-                agent.Avatar,
-                agent.DeskIndex,
-                agent.RoleId,
-                agent.Role.Name,
-                agent.Model,
-                string.IsNullOrWhiteSpace(agent.Model) ? agent.Role.Model ?? string.Empty : agent.Model,
-                runCounts.GetValueOrDefault(agent.Id),
-                agent.WorkerId,
-                agent.Worker?.Name)).ToArray(),
+            permanentAgents.Select(ToSettingsAgent).ToArray(),
             roles.Select(role => new RoleSettingsView(
                 role.Id,
                 role.Name,
@@ -624,7 +697,8 @@ public sealed class ProjectSettingsService(
                 agentCounts.GetValueOrDefault(role.Id))).ToArray(),
             project.DefaultWorkerId,
             workerOptions,
-            project.ArchivedAt);
+            project.ArchivedAt,
+            temporaryAgents.Select(ToSettingsAgent).ToArray());
     }
 
     private static ProjectSettingsResult Failure(string message) => new(null, message);

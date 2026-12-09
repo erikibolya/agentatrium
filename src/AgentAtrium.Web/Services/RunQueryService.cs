@@ -1,6 +1,7 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -22,15 +23,33 @@ public sealed record RunListQuery(
 
 public sealed class RunQueryService(
     IDbContextFactory<AtriumDbContext> factory,
-    IReviewEvidenceStore? evidence = null) : IRunQueryService
+    IReviewEvidenceStore? evidence = null,
+    IProjectAccess? access = null) : IRunQueryService
 {
     public async Task<IReadOnlyList<RunListItem>> ListAsync(
         Guid? projectId,
         CancellationToken cancellationToken = default)
     {
+        if (projectId is { } selected &&
+            !await access.AllowsAsync(selected, ProjectCapability.Read, cancellationToken))
+        {
+            return [];
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var query = db.Runs.AsNoTracking();
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        if (visibleProjectIds is { Count: 0 })
+        {
+            return [];
+        }
+
+        if (visibleProjectIds is not null)
+        {
+            query = query.Where(run => visibleProjectIds.Contains(run.Task.ProjectId));
+        }
+
         if (projectId is { } selectedProject)
         {
             query = query.Where(run => run.Task.ProjectId == selectedProject);
@@ -55,9 +74,25 @@ public sealed class RunQueryService(
         var (limit, offset) = ReadPaging.Normalize(query.Limit, query.Offset);
         var status = ParseStatus(query.Status);
 
+        if (query.ProjectId is { } selected &&
+            !await access.AllowsAsync(selected, ProjectCapability.Read, cancellationToken))
+        {
+            return new PageResult<RunListItem>([], 0, limit, offset);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var runs = db.Runs.AsNoTracking();
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        if (visibleProjectIds is { Count: 0 })
+        {
+            return new PageResult<RunListItem>([], 0, limit, offset);
+        }
+
+        if (visibleProjectIds is not null)
+        {
+            runs = runs.Where(run => visibleProjectIds.Contains(run.Task.ProjectId));
+        }
 
         if (query.ProjectId is { } projectId)
         {
@@ -126,6 +161,11 @@ public sealed class RunQueryService(
     {
         var (normalizedLimit, normalizedOffset) = ReadPaging.Normalize(limit, offset);
 
+        if (!await access.AllowsRunAsync(runId, ProjectCapability.Read, cancellationToken))
+        {
+            throw new AtriumReadException($"Run '{runId}' was not found.");
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         if (!await db.Runs.AsNoTracking().AnyAsync(run => run.Id == runId, cancellationToken))
@@ -177,6 +217,7 @@ public sealed class RunQueryService(
                 run.StartedAt,
                 run.EndedAt,
                 run.CostUsd,
+                run.ReviewCostUsd,
                 run.Tokens,
                 run.FailureReason,
                 run.CommitSha,
@@ -271,7 +312,7 @@ public sealed class RunQueryService(
                 run.StartedAt,
                 run.EndedAt,
                 run.EndedAt is { } ended ? ended - run.StartedAt : null,
-                run.CostUsd,
+                run.CostUsd + run.ReviewCostUsd,
                 run.FailureReason,
                 review,
                 decision,
@@ -314,6 +355,11 @@ public sealed class RunQueryService(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         return await db.Projects
@@ -325,6 +371,14 @@ public sealed class RunQueryService(
 
     public async Task<RunDetail?> GetAsync(Guid runId, CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsRunAsync(runId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
+        var canReview = access is null ||
+            (await access.CheckRunAsync(runId, ProjectCapability.ReviewDecision, cancellationToken)).Allowed;
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var run = await db.Runs
@@ -417,6 +471,19 @@ public sealed class RunQueryService(
             }
         }
 
+        var knowledgeCitations = await db.KnowledgeCitations
+            .AsNoTracking()
+            .Where(citation => citation.RunId == runId)
+            .OrderBy(citation => citation.CreatedAt)
+            .ThenBy(citation => citation.Id)
+            .Select(citation => new KnowledgeCitationView(
+                citation.DocumentId,
+                citation.Scope,
+                citation.Title,
+                citation.Excerpt,
+                citation.CreatedAt))
+            .ToListAsync(cancellationToken);
+
         return new RunDetail(
             run.Id,
             RunDisplay.Text(task?.Title),
@@ -445,7 +512,7 @@ public sealed class RunQueryService(
             run.StartedAt,
             run.EndedAt,
             run.EndedAt is { } ended ? ended - run.StartedAt : null,
-            run.CostUsd,
+            run.CostUsd + run.ReviewCostUsd,
             run.Tokens,
             events,
             task?.Status,
@@ -457,6 +524,9 @@ public sealed class RunQueryService(
             workerName,
             run.TaskId,
             run.AgentInstanceId,
-            task?.ProjectId ?? Guid.Empty);
+            task?.ProjectId ?? Guid.Empty,
+            task?.AutonomySessionId,
+            canReview,
+            knowledgeCitations);
     }
 }

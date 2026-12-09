@@ -19,7 +19,9 @@ public sealed class DashboardService(
     IOpenCodeClient openCode,
     SupervisorState supervisor,
     IOpenCodeLiveState? liveState = null,
-    IWorkerOpenCodeLiveService? workerLive = null) : IDashboardService
+    IWorkerOpenCodeLiveService? workerLive = null,
+    IProjectAccess? access = null,
+    ProjectSyncStateStore? syncState = null) : IDashboardService
 {
     public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
         GetSnapshotAsync(null, cancellationToken);
@@ -196,16 +198,32 @@ public sealed class DashboardService(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        if (visibleProjectIds is { Count: 0 })
+        {
+            return (null, []);
+        }
+
         // The board default is always an active project. An archived project may still be the
         // oldest row, but it is read-only history and must not become the visible board. An
         // explicit selection may still open an archived project as read-only history.
+        // The active boosts ride along with the project row (one command), so a board refresh
+        // does not add a sixth read just to show temporary capacity.
         var project = projectId is { } selectedProjectId
-            ? await db.Projects.AsNoTracking().SingleOrDefaultAsync(
-                p => p.Id == selectedProjectId,
-                cancellationToken)
+            ? await db.Projects
+                .AsNoTracking()
+                .Include(p => p.TemporaryBoosts.Where(boost =>
+                    boost.Status == TemporaryBoostStatus.Active))
+                .SingleOrDefaultAsync(
+                    p => p.Id == selectedProjectId &&
+                         (visibleProjectIds == null || visibleProjectIds.Contains(p.Id)),
+                    cancellationToken)
             : await db.Projects
                 .AsNoTracking()
+                .Include(p => p.TemporaryBoosts.Where(boost =>
+                    boost.Status == TemporaryBoostStatus.Active))
                 .Where(p => p.ArchivedAt == null)
+                .Where(p => visibleProjectIds == null || visibleProjectIds.Contains(p.Id))
                 .OrderBy(p => p.CreatedAt)
                 .ThenBy(p => p.Id)
                 .FirstOrDefaultAsync(cancellationToken);
@@ -217,6 +235,7 @@ public sealed class DashboardService(
 
         var projects = await db.Projects
             .AsNoTracking()
+            .Where(p => visibleProjectIds == null || visibleProjectIds.Contains(p.Id))
             .OrderBy(p => p.CreatedAt)
             .ThenBy(p => p.Id)
             .Select(p => new ProjectSummary(p.Id, p.Name))
@@ -227,7 +246,9 @@ public sealed class DashboardService(
             .AsNoTracking()
             .Include(a => a.Role)
             .Where(a => a.ProjectId == project.Id
-                && (a.TemporaryUntil == null || a.TemporaryUntil > activeAt))
+                && (a.TemporaryUntil == null || a.TemporaryUntil > activeAt)
+                && (a.TemporaryBoostId == null
+                    || a.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
             .OrderBy(a => a.DeskIndex)
             .ToListAsync(cancellationToken);
 
@@ -256,6 +277,20 @@ public sealed class DashboardService(
                 t.RetryGuidancePending,
                 t.RetryGuidanceUpdatedAt,
                 t.RetryGuidanceAppliedAt,
+                t.Attempts,
+                t.AgentAttempts,
+                t.MaxAttempts,
+                t.Kind,
+                t.SourceDesignStudyId,
+                DesignStudyId = t.Kind == TaskKind.DesignStudy
+                    ? (t.DesignStudy != null ? t.DesignStudy.Id : (Guid?)null)
+                    : t.SourceDesignStudyId,
+                DesignStudyTitle = t.Kind == TaskKind.DesignStudy
+                    ? (t.DesignStudy != null ? t.DesignStudy.Title : null)
+                    : (t.SourceDesignStudy != null ? t.SourceDesignStudy.Title : null),
+                DesignStudyStatus = t.Kind == TaskKind.DesignStudy
+                    ? (t.DesignStudy != null ? t.DesignStudy.Status : (DesignStudyStatus?)null)
+                    : (t.SourceDesignStudy != null ? t.SourceDesignStudy.Status : (DesignStudyStatus?)null),
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
@@ -269,7 +304,7 @@ public sealed class DashboardService(
                         r.VerifyExitCode,
                         r.CommitSha,
                         r.BranchName,
-                        r.CostUsd,
+                        r.CostUsd + r.ReviewCostUsd,
                         r.StartedAt,
                         r.EndedAt,
                         r.Agent.DisplayName,
@@ -292,6 +327,30 @@ public sealed class DashboardService(
                     .FirstOrDefault()
             })
             .ToListAsync(cancellationToken);
+
+        // Active boosts are first-class capacity evidence. The rows came with the project and the
+        // per-task statuses came with the board read, so this projection adds no command.
+        var taskStatuses = tasks.ToDictionary(task => task.Id, task => task.Status);
+        var boostSummaries = project.TemporaryBoosts
+            .Where(boost => boost.Status == TemporaryBoostStatus.Active
+                && (boost.ExpiresAt == null || boost.ExpiresAt > activeAt))
+            .OrderBy(boost => boost.CreatedAt)
+            .ThenBy(boost => boost.Id)
+            .Select(boost => new TemporaryBoostSummary(
+                boost.Id,
+                boost.Mode,
+                boost.GrantedAgents,
+                boost.ExpiresAt,
+                boost.Mode == TemporaryBoostMode.TaskSet
+                    ? boost.TaskSetTaskIds.Count(id =>
+                        !taskStatuses.TryGetValue(id, out var status)
+                        || status is not (WorkItemStatus.Done
+                            or WorkItemStatus.Blocked
+                            or WorkItemStatus.Cancelled))
+                    : null,
+                boost.Warning,
+                boost.Mode == TemporaryBoostMode.TaskSet ? boost.TaskSetTaskIds.Count : 0))
+            .ToArray();
 
         // Child progress is a separate grouped read so the board card can say "2/3 done" and
         // show that a collapsed goal has a step running, without shipping every child row or
@@ -325,7 +384,9 @@ public sealed class DashboardService(
                 a.StateChangedAt,
                 a.CostToday,
                 a.Avatar,
-                AgentAvatars.RowFor(a.Avatar)))
+                AgentAvatars.RowFor(a.Avatar),
+                a.TemporaryBoostId != null,
+                a.TemporaryBoostId))
             .ToList();
 
         var taskCards = BoardOrdering.Sort(
@@ -378,7 +439,14 @@ public sealed class DashboardService(
                 t.RetryGuidanceActor,
                 t.RetryGuidancePending,
                 t.RetryGuidanceUpdatedAt,
-                t.RetryGuidanceAppliedAt)));
+                t.RetryGuidanceAppliedAt,
+                t.Attempts,
+                t.AgentAttempts,
+                t.MaxAttempts,
+                t.Kind,
+                t.DesignStudyId,
+                t.DesignStudyTitle,
+                t.DesignStudyStatus)));
 
         var activeWorkers = tasks
             .Where(t => t.LatestRun is { } run &&
@@ -392,6 +460,14 @@ public sealed class DashboardService(
                     ?? "worker"))
             .ToArray();
 
+        var projectAccess = access is null
+            ? null
+            : await access.CheckAsync(project.Id, ProjectCapability.Read, cancellationToken);
+        var canManage = projectAccess?.IsAdmin ?? true;
+        var canReview = projectAccess?.CanReview ?? true;
+        var canSubmitTask = access is null ||
+            (await access.CheckAsync(project.Id, ProjectCapability.SubmitTask, cancellationToken)).Allowed;
+
         return (new DashboardSnapshot(
             project.Id,
             project.Name,
@@ -402,7 +478,12 @@ public sealed class DashboardService(
             new OpenCodeHealth(false, null, UiText.ProjectPanel.OpenCodeNotQueried),
             0,
             supervisor.Snapshot(),
-            projects),
+            projects,
+            TemporaryBoosts: boostSummaries,
+            CanManage: canManage,
+            CanReview: canReview,
+            ProjectSync: syncState?.Get(project.Id),
+            CanSubmitTask: canSubmitTask),
             activeWorkers);
     }
 

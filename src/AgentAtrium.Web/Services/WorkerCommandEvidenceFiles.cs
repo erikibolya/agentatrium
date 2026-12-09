@@ -10,7 +10,12 @@ namespace AgentAtrium.Web.Services;
 /// </summary>
 public sealed class WorkerCommandEvidenceFiles(WorkerCommandService commands) : IWorkerEvidenceFiles
 {
-    private static readonly TimeSpan Timeout = WorkerCommandTimeouts.Evidence;
+    private static readonly TimeSpan PrepareTimeout = WorkerCommandTimeouts.Evidence;
+
+    // The capture result can be ~33 MiB of base64 JSON. The worker keeps its five-minute
+    // execution deadline; the server waits two extra minutes so the post can finish.
+    private static readonly TimeSpan CaptureTimeout = WorkerCommandTimeouts.EvidenceWaiter;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task PrepareAsync(
@@ -22,7 +27,7 @@ public sealed class WorkerCommandEvidenceFiles(WorkerCommandService commands) : 
             workerId,
             WorkerCommandKinds.FilePrepareEvidence,
             new WorkerEvidencePathRequest(evidencePath),
-            Timeout,
+            PrepareTimeout,
             cancellationToken);
     }
 
@@ -35,7 +40,7 @@ public sealed class WorkerCommandEvidenceFiles(WorkerCommandService commands) : 
             workerId,
             WorkerCommandKinds.FileCaptureEvidence,
             new WorkerEvidencePathRequest(evidencePath),
-            Timeout,
+            CaptureTimeout,
             cancellationToken);
 
         return JsonSerializer.Deserialize<WorkerEvidenceSnapshot>(json, JsonOptions);

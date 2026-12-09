@@ -2,7 +2,9 @@ using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Autonomy;
@@ -10,8 +12,11 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Knowledge;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
+using AgentAtrium.Infrastructure.Security;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -55,14 +60,22 @@ public static class DependencyInjection
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
             TimeSpan.FromHours(maxLoopHours > 0 ? maxLoopHours : ProjectLoopStore.DefaultMaxLoopDuration.TotalHours)));
+        // Fail closed when no worker/OpenCode bridge is registered: recovery cannot prove an
+        // orphaned session stopped, so it marks the checkout unsafe instead of letting the next
+        // attempt reuse it. The web host replaces this with the routing interrupter.
+        services.TryAddSingleton<IRecoveredRunSessionInterrupter, UnavailableRecoveredRunSessionInterrupter>();
         services.AddSingleton<ITaskQueue>(provider => new DapperTaskQueue(
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
-            maxInfrastructureFailures));
+            maxInfrastructureFailures,
+            provider.GetService<IRecoveredRunSessionInterrupter>()));
         services.AddSingleton<MaintenanceDrainStore>();
+        services.AddSingleton<PlatformMaintenanceAuditStore>();
         services.AddSingleton<LanguageSettingStore>();
         services.TryAddSingleton<AgentAtrium.Core.Localization.ILanguageSettingSource>(
             provider => provider.GetRequiredService<LanguageSettingStore>());
+        services.TryAddSingleton(provider => new ProjectCheckoutMutationGate(
+            provider.GetService<IWorktreeMutationAuthority>()));
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
 
@@ -74,6 +87,10 @@ public static class DependencyInjection
         services.TryAddSingleton<IWorkerEvidenceFiles, NullWorkerEvidenceFiles>();
         services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();
         services.AddScoped<IAutonomyReportService, AutonomyReportService>();
+
+        // Knowledge curation is scoped: every operation reads the project scope from the caller
+        // and never caches another project's rows.
+        services.AddScoped<IKnowledgeCurationService, KnowledgeCurationService>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>
@@ -113,6 +130,24 @@ public static class DependencyInjection
 
         services.AddHostedService<DatabaseInitializer>();
 
+        // First-party accounts. The password hasher is ASP.NET Core Identity's PBKDF2 hasher; only
+        // the hash is persisted. Bootstrap runs after the migration/seed and creates the first
+        // admin only while the account table is empty.
+        services.AddOptions<AtriumSecurityOptions>()
+            .Bind(configuration.GetSection(AtriumSecurityOptions.SectionName))
+            .Validate(
+                options => options.SessionHours > 0 && options.RememberMeDays > 0,
+                "AgentAtrium:Security session and remember-me lifetimes must be positive.")
+            .Validate(
+                options => (!options.BootstrapAdmin.Enabled && !options.BootstrapAdmin.RecoveryEnabled)
+                    || (!string.IsNullOrWhiteSpace(options.BootstrapAdmin.Email)
+                        && !string.IsNullOrWhiteSpace(options.BootstrapAdmin.Password)),
+                "AgentAtrium:Security:BootstrapAdmin email and password are required when bootstrap or recovery is enabled.")
+            .ValidateOnStart();
+        services.TryAddSingleton<IPasswordHasher<Account>, PasswordHasher<Account>>();
+        services.AddSingleton<AccountManager>();
+        services.AddHostedService<AdminBootstrapService>();
+
         // Ends every autonomy session window in a durable report even when no caller reads it.
         // The sweep is idempotent, so a manual read or a future runner generating the same report
         // does not create a duplicate version.
@@ -120,6 +155,28 @@ public static class DependencyInjection
 
         services.AddSingleton(new CommandRunnerOptions());
         services.AddSingleton<ICommandRunner, ProcessCommandRunner>();
+
+        // Project knowledge is a durable, project-scoped store. Prompt construction is bounded and
+        // deterministic; embeddings are optional and a disabled/unreachable provider degrades to
+        // full-text instead of failing a run.
+        services.Configure<KnowledgeOptions>(configuration.GetSection(KnowledgeOptions.SectionName));
+        services.Configure<KnowledgeEmbeddingOptions>(
+            configuration.GetSection(KnowledgeEmbeddingOptions.SectionName));
+        services.AddHttpClient<IEmbeddingProvider, HttpEmbeddingProvider>((sp, client) =>
+        {
+            var embeddingOptions = sp.GetRequiredService<IOptions<KnowledgeEmbeddingOptions>>().Value;
+            if (Uri.TryCreate(embeddingOptions.Endpoint, UriKind.Absolute, out var endpoint))
+            {
+                client.BaseAddress = new Uri(endpoint.GetLeftPart(UriPartial.Authority));
+            }
+
+            client.Timeout = TimeSpan.FromSeconds(Math.Max(1, embeddingOptions.TimeoutSeconds));
+        });
+        // The service is stateless apart from the singleton factory, clock, options and logger, so
+        // it is a singleton. That keeps the singleton supervisor loop able to resolve the transient
+        // executor without a scoped-service validation failure.
+        services.AddSingleton<KnowledgeService>();
+        services.AddSingleton<IKnowledgeService>(provider => provider.GetRequiredService<KnowledgeService>());
 
         return services;
     }

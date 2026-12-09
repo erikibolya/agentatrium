@@ -57,6 +57,7 @@ public static class TaskPromptRenderer
         Add(lines, OrPlaceholder(input.AcceptanceCriteria, "(not provided)"));
         Add(lines);
 
+        AddKnowledge(lines, input.KnowledgeContext);
         AddOutputLanguage(lines, input.OutputLanguage);
         AddHumanGuidance(lines, input);
 
@@ -76,9 +77,20 @@ public static class TaskPromptRenderer
         return string.Join("\n", lines);
     }
 
-    private static void AddOutputLanguage(List<string> lines, string? language)
+    private static void AddKnowledge(List<string> lines, string? knowledge)
     {
-        var directive = PromptOutputLanguage.Directive(language);
+        var cleaned = Clean(knowledge);
+        if (cleaned.Length == 0)
+        {
+            return;
+        }
+
+        Add(lines, cleaned);
+        Add(lines);
+    }
+
+    private static void AddOutputLanguage(List<string> lines, string? language)
+    {        var directive = PromptOutputLanguage.Directive(language);
         if (directive.Length == 0)
         {
             return;

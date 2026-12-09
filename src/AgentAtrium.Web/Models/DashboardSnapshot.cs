@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Supervisor;
 
 namespace AgentAtrium.Web.Models;
@@ -20,7 +21,26 @@ public sealed record DashboardSnapshot(
     Guid? OpenCodeWorkerId = null,
     string? OpenCodeWorkerName = null,
     DateTimeOffset? OpenCodeWorkerFetchedAt = null,
-    bool OpenCodeWorkerStale = false);
+    bool OpenCodeWorkerStale = false,
+    IReadOnlyList<TemporaryBoostSummary>? TemporaryBoosts = null,
+    bool CanManage = true,
+    bool CanReview = true,
+    ProjectSyncReport? ProjectSync = null,
+    bool CanSubmitTask = true);
+
+/// <summary>Active temporary capacity shown beside the permanent roster.</summary>
+/// <param name="TaskSetSize">
+/// The immutable task-set size for a task-set boost, so the board/office badge can show progress
+/// without a second read. Zero for duration and auto boosts.
+/// </param>
+public sealed record TemporaryBoostSummary(
+    Guid Id,
+    TemporaryBoostMode Mode,
+    int GrantedAgents,
+    DateTimeOffset? ExpiresAt,
+    int? RemainingTaskSetTasks,
+    string? Warning,
+    int TaskSetSize = 0);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);
@@ -37,7 +57,9 @@ public sealed record AgentCard(
     DateTimeOffset? StateChangedAt,
     decimal CostToday,
     string Avatar = AgentAvatars.DefaultId,
-    int CharacterRow = 0);
+    int CharacterRow = 0,
+    bool IsTemporary = false,
+    Guid? TemporaryBoostId = null);
 
 public sealed record TaskCard(
     Guid Id,
@@ -64,7 +86,21 @@ public sealed record TaskCard(
     string? RetryGuidanceActor = null,
     bool RetryGuidancePending = false,
     DateTimeOffset? RetryGuidanceUpdatedAt = null,
-    DateTimeOffset? RetryGuidanceAppliedAt = null);
+    DateTimeOffset? RetryGuidanceAppliedAt = null,
+    int Attempts = 0,
+    int AgentAttempts = 0,
+    int MaxAttempts = 0,
+    TaskKind Kind = TaskKind.Implementation,
+    Guid? DesignStudyId = null,
+    string? DesignStudyTitle = null,
+    DesignStudyStatus? DesignStudyStatus = null)
+{
+    /// <summary>A design task belongs to the Design Studio, not the implementation lane.</summary>
+    public bool IsDesignTask => Kind == TaskKind.DesignStudy;
+
+    /// <summary>An implementation task created from an approved design study.</summary>
+    public bool IsFromDesign => Kind == TaskKind.Implementation && DesignStudyId is not null;
+}
 
 /// <summary>
 /// The newest persisted run of a task, projected for the board card. It carries only columns

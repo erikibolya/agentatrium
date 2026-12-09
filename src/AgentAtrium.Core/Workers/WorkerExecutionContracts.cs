@@ -37,12 +37,22 @@ public sealed record WorkerCommitRequest(
     WorktreeHandle Handle,
     string Message);
 
+/// <summary>Reads one local branch tip from the worker's shared project checkout.</summary>
+public sealed record WorkerBranchHeadRequest(WorkerProjectRef Project, string Branch);
+
+/// <summary>
+/// The worker checkout's branch tip. <see cref="Sha"/> is null when the branch does not exist; a
+/// missing repository or a git failure is a typed worker command failure instead.
+/// </summary>
+public sealed record WorkerBranchHeadResult(string? Sha);
+
 /// <summary>Merge request for a worker-owned repository.</summary>
 public sealed record WorkerMergeRequest(
     WorkerProjectRef Project,
     string SourceBranch,
     string ExpectedCommitSha,
-    string? Message);
+    string? Message,
+    string? IntegrationCommitSha = null);
 
 /// <summary>Asks the worker to integrate its default branch into the run worktree.</summary>
 public sealed record WorkerIntegrationRequest(
@@ -61,6 +71,49 @@ public sealed record WorkerDeleteBranchRequest(
     WorkerProjectRef Project,
     string Branch,
     bool Force);
+
+/// <summary>Inspect or repair the worker-local project checkout.</summary>
+public sealed record WorkerCheckoutRequest(
+    WorkerProjectRef Project,
+    bool ReplaceStaleAutoSyncBranches = true);
+
+/// <summary>
+/// Push one auto-sync branch from the worker and open its pull request with the worker's
+/// authenticated <c>gh</c>. The body is written to a temporary file so newlines and quotes never
+/// become shell syntax.
+/// </summary>
+public sealed record WorkerAutoSyncPublishRequest(
+    WorkerProjectRef Project,
+    string Branch,
+    string BaseBranch,
+    string CommitSha,
+    string Title,
+    string Body);
+
+/// <summary>The forge accepted the branch and an open pull request exists for it.</summary>
+public sealed record WorkerAutoSyncPublishResult(
+    string Branch,
+    string? PullRequestUrl,
+    int? PullRequestNumber,
+    bool CreatedPullRequest,
+    bool Pushed);
+
+/// <summary>
+/// Supersede stale remote auto-sync branches. Every branch is backed up locally and pushed as an
+/// <c>atrium-backup/*</c> ref before the old pull request is closed and the old remote branch is
+/// deleted. No operation force-pushes.
+/// </summary>
+public sealed record WorkerAutoSyncSupersedeRequest(
+    WorkerProjectRef Project,
+    string DefaultBranch,
+    IReadOnlyList<string> RemoteBranches,
+    string Reason);
+
+/// <summary>Evidence that every stale branch was backed up before it was superseded.</summary>
+public sealed record WorkerAutoSyncSupersedeResult(
+    IReadOnlyList<string> BackupBranches,
+    IReadOnlyList<string> ClosedPullRequests,
+    IReadOnlyList<string> DeletedBranches);
 
 /// <summary>Verify/setup command request executed by the worker.</summary>
 public sealed record WorkerProcessRequest(
