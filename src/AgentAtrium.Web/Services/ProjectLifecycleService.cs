@@ -563,8 +563,9 @@ public sealed class ProjectLifecycleService(
             counts = await CountArtifactsAsync(db, project, cancellationToken);
         }
 
-        // Validate every recorded path before any filesystem change. A foreign or escaping path is
-        // a typed refusal, never a best-effort delete.
+        // Validate every server-owned path before any filesystem change. A foreign or escaping path
+        // is a typed refusal, never a best-effort delete. Worker-owned paths are validated by the
+        // worker's own git.remove because their paths are local to that worker.
         if (!TryValidateWorktreePaths(project, runs, out var pathError))
         {
             return ProjectDeleteResult.Failure(ProjectLifecycleError.InvalidWorktreePath, pathError!);
@@ -1310,6 +1311,18 @@ public sealed class ProjectLifecycleService(
     {
         error = null;
 
+        // A worker-owned worktree path is local to that worker and may be a Windows or UNC path.
+        // Resolving it with the server's OS rules would corrupt it, so only server-owned paths are
+        // checked here; the worker's git.remove validates its own path.
+        var serverRuns = runs
+            .Where(run => run.WorkerId is null && !string.IsNullOrWhiteSpace(run.WorktreePath))
+            .ToList();
+
+        if (serverRuns.Count == 0)
+        {
+            return true;
+        }
+
         string repositoryPath;
         string worktreeRoot;
         try
@@ -1323,17 +1336,12 @@ public sealed class ProjectLifecycleService(
             return false;
         }
 
-        foreach (var run in runs)
+        foreach (var run in serverRuns)
         {
-            if (string.IsNullOrWhiteSpace(run.WorktreePath))
-            {
-                continue;
-            }
-
             string path;
             try
             {
-                path = Path.GetFullPath(run.WorktreePath);
+                path = Path.GetFullPath(run.WorktreePath!);
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
             {
