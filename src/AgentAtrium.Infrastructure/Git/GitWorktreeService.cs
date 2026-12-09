@@ -33,14 +33,31 @@ public sealed class GitWorktreeService : IWorktreeService
 
     private readonly ILogger<GitWorktreeService> _logger;
     private readonly TimeSpan _commandTimeout;
+    private readonly ProjectCheckoutMutationGate _checkoutGate;
 
     public GitWorktreeService(ILogger<GitWorktreeService> logger)
-        : this(logger, DefaultCommandTimeout)
+        : this(logger, DefaultCommandTimeout, ProjectCheckoutMutationGate.Shared)
+    {
+    }
+
+    /// <summary>Production constructor: the DI-provided gate carries the supervisor lease authority.</summary>
+    public GitWorktreeService(
+        ILogger<GitWorktreeService> logger,
+        ProjectCheckoutMutationGate checkoutGate)
+        : this(logger, DefaultCommandTimeout, checkoutGate)
     {
     }
 
     /// <summary>Test seam for a bounded merge that leaves a partially applied checkout.</summary>
     internal GitWorktreeService(ILogger<GitWorktreeService> logger, TimeSpan commandTimeout)
+        : this(logger, commandTimeout, ProjectCheckoutMutationGate.Shared)
+    {
+    }
+
+    internal GitWorktreeService(
+        ILogger<GitWorktreeService> logger,
+        TimeSpan commandTimeout,
+        ProjectCheckoutMutationGate checkoutGate)
     {
         if (commandTimeout <= TimeSpan.Zero)
         {
@@ -49,6 +66,7 @@ public sealed class GitWorktreeService : IWorktreeService
 
         _logger = logger;
         _commandTimeout = commandTimeout;
+        _checkoutGate = checkoutGate;
     }
 
     public async Task<WorktreeHandle> ResolveHandleAsync(
@@ -1207,8 +1225,9 @@ public sealed class GitWorktreeService : IWorktreeService
         ArgumentNullException.ThrowIfNull(project);
 
         // The sync repair and the review merge both write the shared checkout. Serialize them so a
-        // human sync cannot race an autonomous merge into the same working tree.
-        using var lease = await ProjectCheckoutMutationGate.AcquireAsync(cancellationToken);
+        // human sync cannot race an autonomous merge into the same working tree. The gate also
+        // refuses a passive app instance that does not own the durable supervisor lease.
+        using var lease = await _checkoutGate.AcquireAsync(cancellationToken);
 
         var before = await InspectCheckoutAsync(project, cancellationToken);
         if (before.State is ProjectCheckoutState.RepositoryMissing or

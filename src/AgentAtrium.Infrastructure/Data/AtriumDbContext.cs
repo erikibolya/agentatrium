@@ -35,6 +35,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AutonomyReport> AutonomyReports => Set<AutonomyReport>();
     public DbSet<AutonomyDecision> AutonomyDecisions => Set<AutonomyDecision>();
     public DbSet<MaintenanceDrain> MaintenanceDrains => Set<MaintenanceDrain>();
+    public DbSet<SupervisorLease> SupervisorLeases => Set<SupervisorLease>();
     public DbSet<LanguageSetting> LanguageSettings => Set<LanguageSetting>();
     public DbSet<TemporaryBoost> TemporaryBoosts => Set<TemporaryBoost>();
     public DbSet<TemporaryBoostEvent> TemporaryBoostEvents => Set<TemporaryBoostEvent>();
@@ -891,6 +892,30 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .HasConversion(pausedProjectIds, pausedProjectIdsComparer)
                 .IsRequired()
                 .HasDefaultValueSql("'[]'::jsonb");
+        });
+
+        modelBuilder.Entity<SupervisorLease>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+
+            // A singleton row: the id is never generated, and the database rejects a second row.
+            // The conditional acquire/renew updates address exactly this key, so two app processes
+            // cannot both believe they own the supervisor.
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.ToTable(table => table.HasCheckConstraint(
+                "ck_supervisor_leases_singleton",
+                $"\"Id\" = {SupervisorLease.SingletonId}"));
+            entity.Property(x => x.OwnerId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.WorkerId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.LeaseExpiresAt).IsRequired();
+            entity.Property(x => x.AcquiredAt).IsRequired();
+            entity.Property(x => x.RenewedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // The heartbeat/status paths read the singleton by key. The expiry index keeps a future
+            // lease takeover or diagnostic query cheap without a table scan.
+            entity.HasIndex(x => x.LeaseExpiresAt)
+                .HasDatabaseName("ix_supervisor_leases_expires");
         });
 
         modelBuilder.Entity<KnowledgeDocument>(entity =>

@@ -72,7 +72,8 @@ public sealed class SupervisorLoop(
     ILogger<SupervisorLoop> logger,
     SupervisorRunCoordinator? coordinator = null,
     MaintenanceGate? maintenanceGate = null,
-    BudgetReservationStore? budgets = null)
+    BudgetReservationStore? budgets = null,
+    SupervisorLeaseService? lease = null)
 {
     /// <summary>
     /// The shared claim/in-flight coordinator. The worker starts several
@@ -215,6 +216,15 @@ public sealed class SupervisorLoop(
         RunOutcome runOutcome,
         CancellationToken cancellationToken = default)
     {
+        if (lease is { IsOwner: false })
+        {
+            logger.LogDebug(
+                "This app instance is passive; the queued reviewer for run {RunId} was not started.",
+                runOutcome.RunId);
+            return LoopOutcome.WaitingForReview(
+                "This app instance is passive; the review waits for the active supervisor.");
+        }
+
         // The pending reviewer may run after another lane already moved the task: a human cancel,
         // an automatic retry or a lease recovery. The durable Review row is the source of truth;
         // do not start a reviewer session for a task that has left Review. A missing row falls
@@ -356,6 +366,17 @@ public sealed class SupervisorLoop(
         CancellationToken cancellationToken,
         bool claimWork = true)
     {
+        // A passive app instance never schedules. The worker also checks this before its pool pass,
+        // but a long pass that started as owner may lose the lease; this second check keeps a stale
+        // pipeline from claiming, stopping or reviewing after the takeover.
+        if (lease is { IsOwner: false })
+        {
+            logger.LogDebug(
+                "This app instance is passive; project {ProjectId} will not claim or review work.",
+                projectId);
+            return LoopOutcome.Idle;
+        }
+
         // A deployment drain closes this gate before it pauses the durable rows. Returning Idle
         // here is not a stop: the row stays Running and the next process resumes the loop.
         if (maintenanceGate?.ClaimsBlocked == true)
@@ -410,6 +431,17 @@ public sealed class SupervisorLoop(
             {
                 logger.LogDebug(
                     "Deployment drain became active; project {ProjectId} will not claim or review work.",
+                    projectId);
+                return LoopOutcome.Idle;
+            }
+
+            // The lease can expire while this tick waited on the claim gate. Re-check here, before
+            // the stop gates and the claim, so the old owner cannot write a QueueEmpty stop or take
+            // work the new owner is now allowed to claim.
+            if (lease is { IsOwner: false })
+            {
+                logger.LogDebug(
+                    "The supervisor lease was lost while project {ProjectId} waited on the claim gate; no claim or stop was written.",
                     projectId);
                 return LoopOutcome.Idle;
             }

@@ -28,7 +28,8 @@ public sealed class SupervisorRecoveryTimer(
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<SupervisorRecoveryTimer> logger,
-    AttemptBudgetWatchdog? attemptWatchdog = null) : BackgroundService
+    AttemptBudgetWatchdog? attemptWatchdog = null,
+    SupervisorLeaseService? lease = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -61,6 +62,15 @@ public sealed class SupervisorRecoveryTimer(
     /// </summary>
     public async Task RunOnceAsync(CancellationToken cancellationToken = default)
     {
+        // Recovery and the attempt-budget sweep are scheduling work. Only the process that owns the
+        // durable supervisor lease may run them; a passive instance waits for the lease timer.
+        if (lease is { IsOwner: false })
+        {
+            logger.LogDebug(
+                "Supervisor recovery timer skipped because this app instance is passive.");
+            return;
+        }
+
         try
         {
             await recovery.RecoverAsync(cancellationToken);
