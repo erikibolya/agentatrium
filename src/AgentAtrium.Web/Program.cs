@@ -226,6 +226,24 @@ builder.Services.AddSingleton<ProcessCommandRunner>();
 builder.Services.AddSingleton<WorkerCommandRunner>();
 builder.Services.AddSingleton<ICommandRunner>(services => services.GetRequiredService<WorkerCommandRunner>());
 
+// Platform-owned checkout sync. It inspects and repairs each worker's integration checkout,
+// pushes a fresh auto-sync branch and opens (or supersedes) its pull request through the worker's
+// forge credentials. No local watchdog script participates in this path.
+builder.Services.AddOptions<ProjectSyncOptions>()
+    .Bind(builder.Configuration.GetSection(ProjectSyncOptions.SectionName))
+    .Validate(
+        options => options.PollIntervalSeconds > 0,
+        "ProjectSync:PollIntervalSeconds must be positive.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<WorkerProjectCheckoutService>();
+builder.Services.AddSingleton<IProjectCheckoutSyncService>(
+    services => services.GetRequiredService<WorkerProjectCheckoutService>());
+builder.Services.AddSingleton<IAutoSyncForge, WorkerAutoSyncForge>();
+builder.Services.AddSingleton<ProjectSyncStateStore>();
+builder.Services.AddSingleton<ProjectSyncService>();
+builder.Services.AddHostedService(
+    services => services.GetRequiredService<ProjectSyncService>());
+
 var app = builder.Build();
 
 // Capture the raw peer address before forwarded headers rewrite it. The MCP loopback boundary

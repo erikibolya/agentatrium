@@ -1,11 +1,14 @@
 using System.Net;
 using System.Net.Http.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Workers;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Api;
+using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -99,6 +102,114 @@ public sealed class ProjectSyncApiTests(PostgresFixture fixture) : DatabaseTestB
                 .StandardOutput);
     }
 
+    [Fact]
+    public async Task SyncState_ExposesThePlatformsTypedLastResult()
+    {
+        var worker = new WorkerNode
+        {
+            Name = "sync-state-worker",
+            TokenHash = WorkerTokens.Hash(Guid.NewGuid().ToString("N")),
+            LastSeenAt = DateTimeOffset.UtcNow
+        };
+        var project = new Project
+        {
+            Name = "checkout-sync-state",
+            RepoPath = "/tmp/agentatrium-sync-state",
+            DefaultBranch = "dev",
+            DefaultWorkerId = worker.Id,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Workers.Add(worker);
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+        }
+
+        var store = new ProjectSyncStateStore();
+        store.Record(new ProjectSyncReport(
+            project.Id,
+            worker.Id,
+            ProjectSyncState.Published,
+            "Pushed 'chore/auto-sync-202601010101' and opened its auto-sync pull request.",
+            DateTimeOffset.UtcNow,
+            new ProjectCheckoutStatus(
+                ProjectCheckoutState.Ready,
+                "dev",
+                "dev",
+                "1111111111111111111111111111111111111111",
+                "refs/remotes/origin/dev",
+                "2222222222222222222222222222222222222222",
+                1,
+                0,
+                null),
+            "chore/auto-sync-202601010101",
+            "1111111111111111111111111111111111111111",
+            "https://example.test/pr/7"));
+
+        await using var host = await ProjectSyncApiHost.StartAsync(Database, store);
+
+        var response = await host.Client.GetFromJsonAsync<ProjectSyncStateResponse>(
+            $"/api/projects/{project.Id}/sync-state");
+
+        Assert.NotNull(response);
+        Assert.Equal(project.Id, response.ProjectId);
+        Assert.Equal(worker.Id, response.WorkerId);
+        Assert.Equal("Published", response.State);
+        Assert.Equal("chore/auto-sync-202601010101", response.Branch);
+        Assert.Equal("https://example.test/pr/7", response.PullRequestUrl);
+        Assert.Equal("Ready", response.Checkout?.State);
+        Assert.Equal(1, response.Checkout?.Ahead);
+    }
+
+    [Fact]
+    public async Task SyncState_ReportsNoWorkerAndIdleWithoutInventingAResult()
+    {
+        var noWorker = new Project
+        {
+            Name = "checkout-sync-no-worker",
+            RepoPath = "/tmp/agentatrium-sync-none",
+            DefaultBranch = "dev",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        var worker = new WorkerNode
+        {
+            Name = "sync-state-idle-worker",
+            TokenHash = WorkerTokens.Hash(Guid.NewGuid().ToString("N")),
+            LastSeenAt = DateTimeOffset.UtcNow
+        };
+        var idle = new Project
+        {
+            Name = "checkout-sync-idle",
+            RepoPath = "/tmp/agentatrium-sync-idle",
+            DefaultBranch = "dev",
+            DefaultWorkerId = worker.Id,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Workers.Add(worker);
+            db.Projects.AddRange(noWorker, idle);
+            await db.SaveChangesAsync();
+        }
+
+        await using var host = await ProjectSyncApiHost.StartAsync(Database);
+
+        var noWorkerState = await host.Client.GetFromJsonAsync<ProjectSyncStateResponse>(
+            $"/api/projects/{noWorker.Id}/sync-state");
+        Assert.NotNull(noWorkerState);
+        Assert.Equal("NoWorker", noWorkerState.State);
+        Assert.Null(noWorkerState.OccurredAt);
+
+        var idleState = await host.Client.GetFromJsonAsync<ProjectSyncStateResponse>(
+            $"/api/projects/{idle.Id}/sync-state");
+        Assert.NotNull(idleState);
+        Assert.Equal("Idle", idleState.State);
+        Assert.Null(idleState.OccurredAt);
+    }
+
     private sealed class ProjectSyncApiHost : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -112,7 +223,9 @@ public sealed class ProjectSyncApiTests(PostgresFixture fixture) : DatabaseTestB
 
         public HttpClient Client => _client;
 
-        public static async Task<ProjectSyncApiHost> StartAsync(DatabaseHarness database)
+        public static async Task<ProjectSyncApiHost> StartAsync(
+            DatabaseHarness database,
+            ProjectSyncStateStore? syncState = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -126,6 +239,7 @@ public sealed class ProjectSyncApiTests(PostgresFixture fixture) : DatabaseTestB
             builder.Services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
             builder.Services.AddSingleton(
                 new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
+            builder.Services.AddSingleton(syncState ?? new ProjectSyncStateStore());
 
             var app = builder.Build();
             app.MapProjectSyncApi();

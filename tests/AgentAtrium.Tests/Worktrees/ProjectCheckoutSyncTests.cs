@@ -149,6 +149,85 @@ public sealed class ProjectCheckoutSyncTests
     }
 
     [Fact]
+    public async Task Sync_WhenTheCheckoutIsOnlyBehind_MergesAndCreatesAFreshAutoSyncBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+
+        var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        repo.WriteFile("remote-only.txt", "remote\n");
+        Assert.True(repo.Commit("chore: remote change").Succeeded);
+        var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
+        ConfigureRemote(repo, remoteSha);
+
+        var result = await service.SyncCheckoutAsync(project);
+
+        Assert.True(result.Succeeded, result.Message);
+        // The sync uses --no-ff, so a behind checkout becomes one merge commit ahead and gets a
+        // fresh auto-sync branch for the forge PR.
+        Assert.Equal(ProjectSyncOutcome.AutoSyncBranchReplaced, result.Outcome);
+        Assert.Equal(ProjectCheckoutState.BehindRemote, result.Before.State);
+        Assert.Equal(ProjectCheckoutState.Ready, result.After.State);
+        Assert.Equal(1, result.After.Ahead);
+        Assert.Equal(0, result.After.Behind);
+        Assert.True(File.Exists(Path.Combine(repo.Path, "remote-only.txt")));
+        var branch = Assert.Single(result.CreatedBranches);
+        Assert.Contains(branch, result.ActiveLocalBranches);
+    }
+
+    [Fact]
+    public async Task Sync_WhenTheCheckoutIsAhead_CreatesOneFreshBranchAndReusesItOnTheNextTick()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+
+        var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        repo.WriteFile("local-only.txt", "local\n");
+        Assert.True(repo.Commit("chore: local integration work").Succeeded);
+        ConfigureRemote(repo, baseSha);
+
+        var result = await service.SyncCheckoutAsync(project);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(ProjectSyncOutcome.AutoSyncBranchReplaced, result.Outcome);
+        Assert.Equal(ProjectCheckoutState.Ready, result.Before.State);
+        Assert.Equal(1, result.Before.Ahead);
+        var branch = Assert.Single(result.CreatedBranches);
+        Assert.Contains(branch, result.ActiveLocalBranches);
+        Assert.Equal(
+            repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim(),
+            repo.RunGit("rev-parse", branch).StandardOutput.Trim());
+
+        // A second tick must reuse the branch at the current head instead of creating another.
+        var again = await service.SyncCheckoutAsync(project);
+
+        Assert.True(again.Succeeded, again.Message);
+        Assert.Empty(again.CreatedBranches);
+        Assert.Single(again.ActiveLocalBranches);
+        Assert.Equal(branch, again.ActiveLocalBranches[0]);
+        Assert.Single(ListBranches(repo, "chore/auto-sync-*"));
+    }
+
+    [Fact]
+    public async Task Sync_WhenTheCheckoutHasNoRemote_ReportsNoRemoteWithoutABranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+
+        var result = await service.SyncCheckoutAsync(project);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(ProjectSyncOutcome.NoRemote, result.Outcome);
+        Assert.Empty(result.CreatedBranches);
+        Assert.Empty(result.ActiveLocalBranches);
+        Assert.Empty(ListBranches(repo, "chore/auto-sync-*"));
+    }
+
+    [Fact]
     public async Task Sync_WhenTheCheckoutIsDirty_BlocksWithoutTouchingBranches()
     {
         using var repo = new ToyRepoFixture();

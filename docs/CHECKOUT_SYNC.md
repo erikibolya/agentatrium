@@ -6,12 +6,14 @@ deployment sees. A stale or diverged checkout is therefore not a cosmetic proble
 would integrate reviewed work into the wrong base, the build would fail, and the same branch
 would be retried until the board stops moving.
 
-This runbook covers four related parts:
+This runbook covers five related parts:
 
 1. the review preflight that refuses a stale merge target,
 2. the explicit sync/repair action for the shared checkout and auto-sync branches,
 3. stale auto-sync pull requests that must not silently keep the forge dirty,
-4. the no-progress guard that stops retry churn until the cause is repaired.
+4. the no-progress guard that stops retry churn until the cause is repaired,
+5. the hosted platform service that inspects, repairs, pushes and opens the auto-sync PR without a
+   local watchdog script.
 
 ## 1. Review preflight
 
@@ -78,7 +80,8 @@ in the same working tree.
    active auto-sync branch and is not reported.
 4. If the local default is ahead of its remote and no current auto-sync branch exists and no
    stale remote counterpart was found, create one fresh `chore/auto-sync-<utc timestamp>` branch
-   at the current local head. The external sync can open a new PR from it.
+   at the current local head. The hosted platform service pushes it and opens the PR; the explicit
+   API action only repairs the checkout.
 5. Inspect again and report `Before`, `After`, `ReplacedBranches`, `CreatedBranches`,
    `BackupBranches`, `OpenPullRequestBranches` and `Conflicts`.
 
@@ -127,15 +130,18 @@ remote-tracking auto-sync branch, it returns `Outcome = AutoSyncPullRequestOpen`
 `OpenPullRequestBranches`. It deliberately does **not** create a second local auto-sync branch
 while the old PR can still be open, so the forge does not get a duplicate PR.
 
-Recovery:
+The hosted platform service now performs this recovery automatically: it backs up and closes the
+stale PR, deletes the remote branch only after the backup exists, syncs again and publishes a fresh
+branch. The manual path remains for an operator when the platform service is disabled:
 
 1. Read `OpenPullRequestBranches` from the sync response (or `GET .../checkout` for the local
    state).
-2. Close or supersede the named PR in the forge UI. The stale local branch is already backed up
-   as `atrium-backup/*`; nothing was lost.
+2. Back up the stale branch, close or supersede the named PR in the forge UI, then delete the
+   remote branch. The stale local branch is already backed up as `atrium-backup/*`; nothing was
+   lost.
 3. Run `POST .../sync` again. With no remote counterpart left, it creates one fresh
-   `chore/auto-sync-*` branch from the current local default for the external sync to open a new
-   PR.
+   `chore/auto-sync-*` branch from the current local default; the platform service pushes it and
+   opens the new PR.
 
 If the replacement itself cannot be done (dirty checkout, merge conflict, timeout), the sync
 returns `Blocked` with a typed reason and changes nothing without a backup. The local default
@@ -188,9 +194,56 @@ This is deliberately not an automatic retry. The loop stays `Stopped`; a human r
 (usually a stale checkout, a failing verify command or an unresolved merge) and presses Start.
 The keep-alive path only restarts `QueueEmpty`, never `NoProgress`.
 
+## 6. Platform auto-sync service
+
+The platform, not a local Python watchdog, keeps each worker's integration checkout in sync.
+`ProjectSyncService` is a hosted background service (`ProjectSync` configuration section, default
+poll 60 seconds). On every pass it:
+
+1. Loads every active project that has a `DefaultWorkerId`.
+2. Skips a project while one of its runs is `Starting`, `Running` or `WaitingForApproval`, while
+   the supervisor holds an in-flight claim for it, or while the deployment drain is active. It never
+   restarts the app and never kills a run.
+3. Inspects the checkout **through the worker** (`git.inspectCheckout`). A missing repository, a
+   wrong branch or a dirty checkout is a typed `Blocked` result; nothing is touched.
+4. Runs the worker-side `git.syncCheckout`: merges the remote-tracking default into the local
+   default, backs up any stale local auto-sync branch, and creates one fresh
+   `chore/auto-sync-<utc timestamp>` branch when the local default is ahead.
+5. When the local default is ahead, pushes the branch (`git.push`, never `--force`) and asks the
+   worker's authenticated `gh` to create the pull request (`forge.publishAutoSync`). The PR body
+   states that the branch is reviewer-approved local dev and that CI is the gate.
+6. When the sync reports a stale `origin/chore/auto-sync-*` branch, the platform supersedes it:
+   the worker creates and pushes an `atrium-backup/*` ref (`forge.supersedeAutoSync`), closes the old
+   PR, deletes the old remote branch only after the backup exists, then syncs again and publishes a
+   fresh branch. A failure at any step is a typed `Failed` result; the backup and the old branch are
+   retained for inspection.
+7. Reuses the active branch and its open PR for the same head, so repeated ticks are idempotent and
+   do not create a new branch or a duplicate PR.
+
+The worker needs normal git push credentials for the repository and an authenticated `gh` in its
+`PATH`/profile. A missing `gh`, a rejected push or an unauthenticated forge fails the typed report
+with the command's message; it never reports a clean sync. No local Python or server-side checkout
+path is involved for a worker-owned project.
+
+The last typed result is exposed at:
+
+```bash
+curl -s http://localhost:5000/api/projects/<projectId>/sync-state
+```
+
+`state` is a `ProjectSyncState` name (`UpToDate`, `Synchronized`, `Published`, `Superseded`,
+`Busy`, `Disabled`, `NoWorker`, `NoRemote`, `Blocked`, `Failed`), together with the real checkout
+snapshot, branch, commit, PR URL, superseded branches, backups and any error. The same state is kept
+in process memory; a restart re-observes the checkout on the next tick.
+
+The explicit `POST /api/projects/{id}/sync` action remains available for an operator and repairs
+the checkout in place, but it does not push or open a PR. When the platform service is disabled,
+use the manual recovery steps below.
+
 ## Recovery checklist
 
-1. `GET /api/projects/{id}/checkout` — read the typed state.
+1. `GET /api/projects/{id}/checkout` — read the typed state. `GET /api/projects/{id}/sync-state`
+   shows the platform's last run.
 2. Dirty or wrong branch: clean it or check out the default branch. The sync refuses to touch a
    dirty checkout.
 3. Behind/diverged: `POST /api/projects/{id}/sync`; confirm `After.state = Ready` and inspect the

@@ -136,6 +136,29 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                     payload.Force,
                     cancellationToken));
             }
+            case WorkerCommandKinds.GitInspectCheckout:
+            {
+                var payload = Deserialize<WorkerCheckoutRequest>(payloadJson);
+                return Serialize(await _worktrees.InspectCheckoutAsync(
+                    ToProject(payload.Project),
+                    cancellationToken));
+            }
+            case WorkerCommandKinds.GitSyncCheckout:
+            {
+                var payload = Deserialize<WorkerCheckoutRequest>(payloadJson);
+                return Serialize(await _worktrees.SyncCheckoutAsync(
+                    ToProject(payload.Project),
+                    payload.ReplaceStaleAutoSyncBranches,
+                    cancellationToken));
+            }
+            case WorkerCommandKinds.ForgePublishAutoSync:
+                return Serialize(await PublishAutoSyncAsync(
+                    Deserialize<WorkerAutoSyncPublishRequest>(payloadJson),
+                    cancellationToken));
+            case WorkerCommandKinds.ForgeSupersedeAutoSync:
+                return Serialize(await SupersedeAutoSyncAsync(
+                    Deserialize<WorkerAutoSyncSupersedeRequest>(payloadJson),
+                    cancellationToken));
             case WorkerCommandKinds.FileWrite:
             {
                 var payload = Deserialize<WorkerFileWriteRequest>(payloadJson);
@@ -228,6 +251,267 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
 
     private WorktreeHandle ToHandle(WorktreeHandle handle) =>
         handle with { Path = _paths.Map(handle.Path) };
+
+    /// <summary>
+    /// Pushes the auto-sync branch with the worker's normal git credentials and opens or reuses its
+    /// pull request with the worker's authenticated <c>gh</c>. The body travels in a temporary file
+    /// so multi-line text never becomes shell syntax.
+    /// </summary>
+    private async Task<WorkerAutoSyncPublishResult> PublishAutoSyncAsync(
+        WorkerAutoSyncPublishRequest request,
+        CancellationToken cancellationToken)
+    {
+        var project = ToProject(request.Project);
+        var repositoryPath = _paths.Map(request.Project.RepoPath);
+
+        await _worktrees.PushBranchAsync(
+            project,
+            request.Branch,
+            request.CommitSha,
+            cancellationToken);
+
+        var existing = await FindOpenPullRequestsAsync(
+            repositoryPath,
+            request.Branch,
+            cancellationToken);
+
+        if (existing.Count > 0)
+        {
+            // A tick is idempotent: the same branch/head reuses its open pull request instead of
+            // opening a duplicate. Pushing again is a no-op when the remote is already there.
+            return new WorkerAutoSyncPublishResult(
+                request.Branch,
+                existing[0].Url,
+                existing[0].Number,
+                CreatedPullRequest: false,
+                Pushed: true);
+        }
+
+        var bodyPath = Path.Combine(
+            Path.GetTempPath(),
+            $"agentatrium-autosync-{Guid.NewGuid():N}.md");
+        await File.WriteAllTextAsync(bodyPath, request.Body, cancellationToken);
+
+        try
+        {
+            var create = await RunGhAsync(
+                repositoryPath,
+                [
+                    "pr", "create",
+                    "--base", request.BaseBranch,
+                    "--head", request.Branch,
+                    "--title", request.Title,
+                    "--body-file", bodyPath
+                ],
+                cancellationToken);
+
+            if (create.ExitCode != 0)
+            {
+                throw new InvalidOperationException(
+                    $"gh pr create failed for '{request.Branch}': {TrimDiagnostic(create.Stderr)}");
+            }
+
+            var url = create.Stdout
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .FirstOrDefault(line => line.StartsWith("http", StringComparison.OrdinalIgnoreCase));
+
+            // The URL is the durable PR id; a missing URL is a failed publish, not a success with
+            // an empty link that would look open on the board.
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                throw new InvalidOperationException(
+                    $"gh pr create reported success but returned no pull-request URL: {TrimDiagnostic(create.Stdout)}");
+            }
+
+            return new WorkerAutoSyncPublishResult(
+                request.Branch,
+                url,
+                NumberFromUrl(url),
+                CreatedPullRequest: true,
+                Pushed: true);
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(bodyPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A temporary file left behind is harmless; the publish result is the evidence.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Supersedes stale auto-sync branches. For each one: create and push an
+    /// <c>atrium-backup/*</c> ref, close its open pull requests, then delete the remote branch.
+    /// The backup push happens before any close or delete, so no branch is lost.
+    /// </summary>
+    private async Task<WorkerAutoSyncSupersedeResult> SupersedeAutoSyncAsync(
+        WorkerAutoSyncSupersedeRequest request,
+        CancellationToken cancellationToken)
+    {
+        var project = ToProject(request.Project);
+        var repositoryPath = _paths.Map(request.Project.RepoPath);
+        var backups = new List<string>();
+        var closed = new List<string>();
+        var deleted = new List<string>();
+
+        foreach (var raw in request.RemoteBranches)
+        {
+            var branch = NormalizeRemoteBranch(raw);
+            if (string.IsNullOrWhiteSpace(branch))
+            {
+                continue;
+            }
+
+            var sha = await _worktrees.ResolveRemoteBranchShaAsync(
+                project,
+                branch,
+                cancellationToken);
+            if (sha is null)
+            {
+                // The branch is already gone; its pull request cannot be opened from it.
+                continue;
+            }
+
+            var backup = await _worktrees.CreateBackupBranchAsync(
+                project,
+                sha,
+                branch,
+                cancellationToken);
+            await _worktrees.PushBranchAsync(project, backup, sha, cancellationToken);
+            backups.Add(backup);
+
+            // Close the pull request before deleting its head branch. If gh fails, the branch and
+            // the backup are both still present, so a human can retry without losing the ref.
+            foreach (var pullRequest in await FindOpenPullRequestsAsync(
+                         repositoryPath,
+                         branch,
+                         cancellationToken))
+            {
+                var close = await RunGhAsync(
+                    repositoryPath,
+                    [
+                        "pr", "close",
+                        pullRequest.Number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        "--comment", request.Reason
+                    ],
+                    cancellationToken);
+                if (close.ExitCode != 0)
+                {
+                    throw new InvalidOperationException(
+                        $"gh pr close failed for '{branch}' (#{pullRequest.Number}): {TrimDiagnostic(close.Stderr)}");
+                }
+
+                if (pullRequest.Url is { Length: > 0 } url)
+                {
+                    closed.Add(url);
+                }
+            }
+
+            await _worktrees.DeleteRemoteBranchAsync(project, branch, backup, cancellationToken);
+            deleted.Add(branch);
+        }
+
+        return new WorkerAutoSyncSupersedeResult(backups, closed, deleted);
+    }
+
+    private async Task<IReadOnlyList<OpenPullRequest>> FindOpenPullRequestsAsync(
+        string repositoryPath,
+        string branch,
+        CancellationToken cancellationToken)
+    {
+        var list = await RunGhAsync(
+            repositoryPath,
+            ["pr", "list", "--head", branch, "--state", "open", "--json", "number,url"],
+            cancellationToken);
+        if (list.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                $"gh pr list failed for '{branch}': {TrimDiagnostic(list.Stderr)}");
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(list.Stdout);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            var result = new List<OpenPullRequest>();
+            foreach (var item in document.RootElement.EnumerateArray())
+            {
+                if (item.TryGetProperty("number", out var number) &&
+                    number.TryGetInt32(out var value))
+                {
+                    var url = item.TryGetProperty("url", out var urlElement) &&
+                              urlElement.ValueKind == JsonValueKind.String
+                        ? urlElement.GetString()
+                        : null;
+                    result.Add(new OpenPullRequest(value, url));
+                }
+            }
+
+            return result;
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException(
+                $"gh pr list returned malformed JSON: {ex.Message}",
+                ex);
+        }
+    }
+
+    private async Task<CommandResult> RunGhAsync(
+        string workingDirectory,
+        IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken)
+    {
+        var commandLine = "gh " + string.Join(' ', arguments.Select(Quote));
+        var result = await _commands.RunAsync(
+            commandLine,
+            workingDirectory,
+            TimeSpan.FromMinutes(5),
+            null,
+            cancellationToken);
+
+        if (result.TimedOut)
+        {
+            throw new InvalidOperationException($"gh timed out: {commandLine}");
+        }
+
+        return result;
+    }
+
+    private static string NormalizeRemoteBranch(string value)
+    {
+        var trimmed = value.Trim();
+        return trimmed.StartsWith("origin/", StringComparison.Ordinal)
+            ? trimmed["origin/".Length..]
+            : trimmed;
+    }
+
+    private static int? NumberFromUrl(string url)
+    {
+        var leaf = url.TrimEnd('/').Split('/').LastOrDefault();
+        return int.TryParse(leaf, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var number)
+            ? number
+            : null;
+    }
+
+    private static string Quote(string value) =>
+        OperatingSystem.IsWindows()
+            ? "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
+            : "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+
+    private static string TrimDiagnostic(string value) =>
+        value.Trim() is { Length: > 2000 } trimmed ? trimmed[..2000] + "…" : value.Trim();
+
+    private readonly record struct OpenPullRequest(int Number, string? Url);
 
     /// <summary>
     /// Reads the builder's evidence folder into one upload payload. A missing folder is an empty
