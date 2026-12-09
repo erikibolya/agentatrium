@@ -30,13 +30,16 @@ public sealed record MaintenanceDrainRequest(
 /// The drain waits for five kinds of live work: a supervisor claim registered in memory before its
 /// <see cref="Run"/> row exists, a run in <see cref="RunStatus.Starting"/>,
 /// <see cref="RunStatus.Running"/> or <see cref="RunStatus.WaitingForApproval"/>, a reviewer
-/// session, defined as a <see cref="WorkItemStatus.Review"/> task whose latest run succeeded and
-/// has neither a reviewer verdict nor a decision, a live
+/// session, defined as a <see cref="WorkItemStatus.Review"/> task whose latest run succeeded,
+/// has neither a reviewer verdict nor a decision, and either belongs to a Running project loop or
+/// holds a live durable <see cref="ReviewAttempt"/>, a live
 /// <see cref="TaskItem.DecisionClaimToken"/> held by an in-flight review decision/merge/prune, and
 /// a non-terminal <see cref="WorkerCommand"/> a worker can still claim or execute. The reviewer
 /// verdict is written only after the reviewer OpenCode session ends, so a missing verdict is the
 /// live reviewer gate. A run waiting for a human decision is durable and is not counted, but the
-/// decision itself is once it acquires the task claim.
+/// decision itself is once it acquires the task claim. A Review row in a stopped or paused loop is
+/// durable work for the next run, not live work for this deploy: no scheduler will pick it up, so
+/// it must not keep the drain waiting until the timeout.
 /// </para>
 /// <para>
 /// A timeout is not a ready signal. It records <see cref="MaintenanceDrainState.TimedOut"/> with
@@ -758,7 +761,22 @@ public sealed class MaintenanceCoordinator(
 
         // Mirrors the reviewer gap: the latest run succeeded, no verdict is recorded yet and no
         // decision exists. A verdict already recorded means the reviewer session ended; a run
-        // waiting for the human decision is durable and does not hold the deploy.
+        // waiting for the human decision is durable and does not hold the deploy. The Review row
+        // itself is durable too: it only holds this deploy while a scheduler can still advance it.
+        // The drain pauses every Running loop, so only a loop that is still Running or a reviewer
+        // attempt a process still owns counts. A residual Review row in a stopped/paused project
+        // would otherwise keep the drain waiting until the full timeout (S22) even though the next
+        // app process resumes it and no current pipeline can.
+        var liveAttemptRunIds = (await db.ReviewAttempts
+                .AsNoTracking()
+                .Where(attempt =>
+                    (attempt.Status == ReviewAttemptStatus.Pending ||
+                     attempt.Status == ReviewAttemptStatus.Prompted) &&
+                    attempt.LeaseExpiresAt > now)
+                .Select(attempt => attempt.RunId)
+                .ToListAsync(cancellationToken))
+            .ToHashSet();
+
         var reviewRows = await db.TaskItems
             .AsNoTracking()
             .Where(task => task.Status == WorkItemStatus.Review)
@@ -768,6 +786,9 @@ public sealed class MaintenanceCoordinator(
                 task.Title,
                 task.ProjectId,
                 ProjectName = task.Project.Name,
+                LoopStatus = task.Project.Loop == null
+                    ? LoopStatus.Stopped
+                    : task.Project.Loop.Status,
                 LatestRun = task.Runs
                     .OrderByDescending(run => run.Attempt)
                     .ThenByDescending(run => run.StartedAt)
@@ -785,13 +806,18 @@ public sealed class MaintenanceCoordinator(
             })
             .ToListAsync(cancellationToken);
 
-        var reviewerSessions = reviewRows
+        var owedReviews = reviewRows
             .Where(row => row.LatestRun is
             {
                 Status: RunStatus.Succeeded,
                 HasDecision: false,
                 HasReview: false
             })
+            .ToList();
+
+        var reviewerSessions = owedReviews
+            .Where(row => row.LoopStatus == LoopStatus.Running ||
+                          liveAttemptRunIds.Contains(row.LatestRun!.Id))
             .OrderBy(row => row.Title)
             .ThenBy(row => row.Id)
             .Select(row => new MaintenanceReviewSession(
