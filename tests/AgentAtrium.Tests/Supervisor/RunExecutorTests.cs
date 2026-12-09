@@ -2832,6 +2832,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<int> CountReadyAsync(Guid projectId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<bool> HasClaimableWorkAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<DateTimeOffset?> GetNextReadyAtAsync(
             Guid projectId,
             CancellationToken cancellationToken = default) =>

@@ -1,6 +1,8 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
@@ -29,7 +31,8 @@ public sealed class PlatformMaintenanceCoordinator(
     SupervisorEvents events,
     TimeProvider time,
     IOptions<SupervisorOptions> supervisorOptions,
-    ILogger<PlatformMaintenanceCoordinator> logger)
+    ILogger<PlatformMaintenanceCoordinator> logger,
+    ITaskQueue? queue = null)
 {
     private static readonly RunStatus[] TerminalRunStatuses =
     [
@@ -39,6 +42,7 @@ public sealed class PlatformMaintenanceCoordinator(
         RunStatus.Cancelled
     ];
 
+    private readonly ITaskQueue _queue = queue ?? new DapperTaskQueue(factory, time);
     private readonly SemaphoreSlim _mutex = new(1, 1);
 
     /// <summary>
@@ -180,19 +184,50 @@ public sealed class PlatformMaintenanceCoordinator(
         Guid projectId,
         CancellationToken cancellationToken)
     {
+        // Running and paused loops have a fixed disposition; the availability reading is not used
+        // and the board reads this on every render, so do not pay for the claim/review queries.
+        if (loop.Status is LoopStatus.Running or LoopStatus.Paused)
+        {
+            return LoopMaintenancePolicy.Classify(loop.Status, loop.StopReason, false, false, false);
+        }
+
+        // The post-restart tick can progress only with claimable builder work or an actionable
+        // review. Counting every Ready/Review row would restart a loop on work the claimant skips
+        // (dependency, scope, backoff, hire, full worker) and reset StartedAt/DeadlineAt for no
+        // progress. An archived project never qualifies.
+        var hasProgressableWork = await ProjectWorkAvailability.HasProgressableWorkAsync(
+            factory,
+            _queue,
+            projectId,
+            time.GetUtcNow(),
+            cancellationToken);
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var hasClaimableWork = await HasClaimableWorkAsync(db, projectId, cancellationToken);
         var lastTerminalRunsAreInfrastructure =
             await LastTerminalRunsAreInfrastructureAsync(db, projectId, cancellationToken);
         var hasBlockedReviewMergeFailure =
             await HasBlockedReviewMergeFailureAsync(db, projectId, cancellationToken);
 
-        return LoopMaintenancePolicy.Classify(
+        var decision = LoopMaintenancePolicy.Classify(
             loop.Status,
             loop.StopReason,
-            hasClaimableWork,
+            hasProgressableWork,
             lastTerminalRunsAreInfrastructure,
             hasBlockedReviewMergeFailure);
+
+        // The infrastructure disposition restarts on run evidence alone. With no claimable work
+        // and no actionable review there is nothing for the restarted tick to do, so keep the loop
+        // idle instead of resetting its safety clocks.
+        if (decision.Disposition == LoopMaintenanceDisposition.RestartInfrastructure &&
+            !hasProgressableWork)
+        {
+            return new LoopMaintenanceDecision(
+                LoopMaintenanceDisposition.AwaitingWork,
+                loop.StopReason?.ToString(),
+                "The loop stopped on an infrastructure reason, but no claimable work or actionable review exists yet; it will restart when work appears.");
+        }
+
+        return decision;
     }
 
     private async Task<IReadOnlyList<Guid>> LoadActiveWorkerProjectIdsAsync(
@@ -215,18 +250,6 @@ public sealed class PlatformMaintenanceCoordinator(
             .Select(project => project.Id)
             .ToListAsync(cancellationToken);
     }
-
-    private static Task<bool> HasClaimableWorkAsync(
-        AtriumDbContext db,
-        Guid projectId,
-        CancellationToken cancellationToken) =>
-        db.TaskItems
-            .AsNoTracking()
-            .AnyAsync(
-                task => task.ProjectId == projectId &&
-                    ((task.Status == WorkItemStatus.Ready && task.AgentAttempts < task.MaxAttempts) ||
-                     task.Status == WorkItemStatus.Review),
-                cancellationToken);
 
     private async Task<bool> LastTerminalRunsAreInfrastructureAsync(
         AtriumDbContext db,

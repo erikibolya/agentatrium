@@ -837,6 +837,11 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         CancellationToken cancellationToken = default) =>
         inner.CountReadyAsync(projectId, cancellationToken);
 
+    public Task<bool> HasClaimableWorkAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        inner.HasClaimableWorkAsync(projectId, cancellationToken);
+
     public Task<DateTimeOffset?> GetNextReadyAtAsync(
         Guid projectId,
         CancellationToken cancellationToken = default) =>

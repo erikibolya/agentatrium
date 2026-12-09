@@ -683,7 +683,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock,
             Options.Create(new SupervisorOptions()),
-            NullLogger<PlatformMaintenanceCoordinator>.Instance);
+            NullLogger<PlatformMaintenanceCoordinator>.Instance,
+            new DapperTaskQueue(factory, clock));
 
         await using var host = await LoopPanelHost.StartAsync(
             Database,
@@ -915,7 +916,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock,
             Options.Create(new SupervisorOptions()),
-            NullLogger<PlatformMaintenanceCoordinator>.Instance);
+            NullLogger<PlatformMaintenanceCoordinator>.Instance,
+            new DapperTaskQueue(factory, clock));
     }
 
     private async Task<TaskGraph> SeedLoopAsync(
@@ -968,8 +970,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
                 Description = "test",
                 AcceptanceCriteria = "test",
                 Status = WorkItemStatus.Ready,
-                AvailableAt = DateTimeOffset.UtcNow.AddMinutes(-5),
-                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-5)
+                AvailableAt = Now.AddMinutes(-5),
+                CreatedAt = Now.AddMinutes(-5)
             });
         }
 
@@ -997,8 +999,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
                 Description = "test",
                 AcceptanceCriteria = "test",
                 Status = WorkItemStatus.Running,
-                AvailableAt = DateTimeOffset.UtcNow.AddMinutes(-10),
-                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10)
+                AvailableAt = Now.AddMinutes(-10),
+                CreatedAt = Now.AddMinutes(-10)
             };
             db.TaskItems.Add(activeTask);
             await db.SaveChangesAsync();
