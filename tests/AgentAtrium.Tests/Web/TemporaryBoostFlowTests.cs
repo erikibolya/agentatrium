@@ -205,6 +205,15 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
 
         await host.ClickAsync("temporary-boost-start");
         await host.WaitForAsync(html => html.Contains("data-testid=\"boost-success\"", StringComparison.Ordinal));
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-active-roles\"", StringComparison.Ordinal));
+
+        // The active card shows the composition the scheduler actually staffed and the physical
+        // work lanes in use, not the request. The default worker width is 8 with one reviewer lane
+        // reserved, so two externalists leave five free work lanes.
+        Assert.Contains($"{role.Name} × 2", host.Html);
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-active-capacity\"", StringComparison.Ordinal));
+        Assert.Contains("2 of 7 work lane(s) used", host.Html);
+        Assert.Contains("5 free", host.Html);
 
         await using var verify = Database.CreateDbContext();
         var boost = await verify.TemporaryBoosts.AsNoTracking().SingleAsync(row => row.ProjectId == project.Id);

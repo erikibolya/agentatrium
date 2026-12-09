@@ -394,6 +394,154 @@ public sealed class TemporaryBoostAutoTests(PostgresFixture fixture) : DatabaseT
         }
     }
 
+    [Fact]
+    public async Task AutoStart_WithOnlyTheReviewerLane_StartsEmptyAndStaffsOnALaterWake()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        // One lane: the reviewer/live reserve, so no work lane exists yet.
+        var graph = await SeedAutoGraphAsync(
+            now,
+            workerLaneCapacity: 1,
+            roles: [("Build", 1)]);
+        var service = NewService(clock);
+
+        var preview = await service.PreviewAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Auto(minutes: 30, ceiling: 4));
+        Assert.True(preview.CanStart, preview.Error);
+        Assert.Equal(0, preview.GrantedAgents);
+        Assert.NotNull(preview.Warning);
+
+        // The elastic boost is allowed to start empty and wait: refusing it would force a human to
+        // sit by the dialog until a lane frees.
+        var started = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Auto(minutes: 30, ceiling: 4));
+        Assert.True(started.Succeeded, started.Error);
+        Assert.Equal(0, started.Boost!.GrantedAgents);
+        Assert.Equal(TemporaryBoostStatus.Active, started.Boost.Status);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.False(await db.Agents.AnyAsync(agent => agent.ProjectId == graph.Project.Id));
+        }
+
+        // The worker later reports a wider session limit; the next wake staffs the waiting role.
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.Workers.ExecuteUpdateAsync(setters =>
+                setters.SetProperty(worker => worker.OpenCodeLaneCapacity, 3));
+        }
+
+        await NewService(clock).ReconcileAutoAsync(TemporaryBoostActors.Supervisor);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var agents = await db.Agents.AsNoTracking()
+                .Where(agent => agent.ProjectId == graph.Project.Id && agent.TemporaryBoostId != null)
+                .ToListAsync();
+            Assert.Single(agents);
+            Assert.Equal(graph.Roles["Build"].Id, agents[0].RoleId);
+            var boost = await db.TemporaryBoosts.AsNoTracking().SingleAsync();
+            Assert.Equal(TemporaryBoostStatus.Active, boost.Status);
+            Assert.Equal(1, boost.GrantedAgents);
+        }
+    }
+
+    [Fact]
+    public async Task AutoReconcile_DoesNotCountATaskSetExternalistForWorkOutsideItsSnapshot()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedAutoGraphAsync(
+            now,
+            workerLaneCapacity: 6,
+            roles: [("Build", 1)]);
+
+        // Snapshot the one Ready task; this creates an idle TaskSet externalist that may only claim
+        // that snapshot task.
+        var taskSet = await NewService(clock).StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.TaskSet(graph.Roles["Build"].Id, count: 1));
+        Assert.True(taskSet.Succeeded, taskSet.Error);
+        Assert.Equal(1, taskSet.Boost!.GrantedAgents);
+
+        // The snapshotted task is held back by its retry backoff, so it is not claimable now. A new
+        // Ready task outside the snapshot is the only claimable work.
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.TaskItems.ExecuteUpdateAsync(setters => setters
+                .SetProperty(task => task.AvailableAt, now.AddHours(1)));
+        }
+
+        await SeedReadyTaskAsync(graph.Project.Id, graph.Roles["Build"].Id, "Outside the snapshot", now);
+
+        // The idle TaskSet externalist cannot claim the new task, so the auto boost must still add a
+        // general externalist. Counting it as available would leave the role with waiting work and
+        // no agent that can take it.
+        var auto = await NewService(clock).StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Auto(minutes: 30, ceiling: 4));
+
+        Assert.True(auto.Succeeded, auto.Error);
+        Assert.Equal(1, auto.Boost!.GrantedAgents);
+        var role = Assert.Single(auto.Boost.Roles);
+        Assert.Equal("Build", role.Role);
+        Assert.Equal(1, role.Agents);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                2,
+                await db.Agents.CountAsync(agent =>
+                    agent.ProjectId == graph.Project.Id
+                    && agent.RoleId == graph.Roles["Build"].Id
+                    && agent.TemporaryBoostId != null));
+            Assert.Equal(
+                1,
+                await db.Agents.CountAsync(agent =>
+                    agent.ProjectId == graph.Project.Id
+                    && agent.TemporaryBoostId == auto.Boost.Id));
+        }
+    }
+
+    [Fact]
+    public async Task DurationStart_RacingAnAutoPassAcrossProjectsSharingAWorker_NeverOversubscribes()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        // Three physical lanes, one reviewer reserved: two work lanes shared by both projects.
+        // Project A asks a human duration boost for one externalist while project B's auto pass
+        // wants two for its waiting tasks. Reading the same free lanes without a shared lock would
+        // let both write and open three temporary sessions on a two-lane worker.
+        var durationProject = await SeedAutoGraphAsync(
+            now,
+            workerLaneCapacity: 3,
+            roles: [("Duration", 0)]);
+        var workerId = durationProject.Project.DefaultWorkerId!.Value;
+        var autoProject = await SeedSharedProjectAsync(
+            workerId,
+            now,
+            roleName: "AutoBuild",
+            readyTasks: 2);
+        await SeedActiveAutoBoostAsync(autoProject.Project.Id, ceiling: 4, minutes: 60, now);
+
+        await Task.WhenAll(
+            NewService(clock).StartAsync(
+                durationProject.Project.Id,
+                TemporaryBoostStartRequest.Duration(durationProject.Roles["Duration"].Id, 1, 30)),
+            NewService(clock).ReconcileAutoAsync(
+                autoProject.Project.Id,
+                TemporaryBoostActors.Supervisor));
+
+        await using var db = Database.CreateDbContext();
+        var live = await db.Agents.CountAsync(agent =>
+            (agent.ProjectId == durationProject.Project.Id || agent.ProjectId == autoProject.Project.Id)
+            && agent.TemporaryBoostId != null);
+        Assert.Equal(2, live);
+    }
+
     private TemporaryBoostService NewService(TimeProvider clock) =>
         new(
             Database.CreateFactory(),
@@ -586,6 +734,56 @@ public sealed class TemporaryBoostAutoTests(PostgresFixture fixture) : DatabaseT
         }
 
         await db.SaveChangesAsync();
+    }
+
+    private async Task<AutoGraph> SeedSharedProjectAsync(
+        Guid workerId,
+        DateTimeOffset now,
+        string roleName,
+        int readyTasks)
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = new Project
+        {
+            Name = "shared-auto-" + suffix,
+            RepoPath = "/tmp/shared-auto-" + suffix,
+            DefaultBranch = "dev",
+            DefaultWorkerId = workerId,
+            CreatedAt = now.AddSeconds(-1)
+        };
+        var role = new Role
+        {
+            Name = roleName,
+            AgentName = roleName.ToLowerInvariant(),
+            Model = "fake/fake-model",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        db.Add(project);
+        db.Add(role);
+        await db.SaveChangesAsync();
+
+        for (var index = 0; index < readyTasks; index++)
+        {
+            db.TaskItems.Add(new TaskItem
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                Title = $"{roleName} task {index + 1}",
+                Description = "Do the work.",
+                AcceptanceCriteria = "It is done.",
+                Status = WorkItemStatus.Ready,
+                Priority = 1,
+                CreatedAt = now.AddSeconds(index),
+                AvailableAt = now
+            });
+        }
+
+        await db.SaveChangesAsync();
+        return new AutoGraph(
+            project,
+            new Dictionary<string, Role>(StringComparer.Ordinal) { [roleName] = role });
     }
 
     private async Task SeedOtherReadyProjectAsync(DateTimeOffset now)

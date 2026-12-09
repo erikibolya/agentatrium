@@ -113,6 +113,27 @@ public sealed class TemporaryBoostApiTests(PostgresFixture fixture) : DatabaseTe
     }
 
     [Fact]
+    public async Task AutoPreviewAndStart_WithoutACeiling_AreRejectedAndCreateNothing()
+    {
+        var time = TimeProvider.System;
+        var (project, _) = await SeedAsync(time, readyTasks: 1);
+        await using var host = await BoostApiHost.StartAsync(Database);
+
+        var preview = await host.Client.GetAsync(
+            $"/api/boost/{project.Id}/preview?mode=auto&minutes=30");
+        Assert.Equal(HttpStatusCode.BadRequest, preview.StatusCode);
+
+        var started = await host.Client.PostAsJsonAsync(
+            $"/api/boost/{project.Id}",
+            new TemporaryBoostApiRequest("auto", Roles: null, Minutes: 30, Ceiling: null));
+        Assert.Equal(HttpStatusCode.BadRequest, started.StatusCode);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.TemporaryBoosts.AnyAsync(row => row.ProjectId == project.Id));
+        Assert.False(await db.Agents.AnyAsync(agent => agent.TemporaryBoostId != null));
+    }
+
+    [Fact]
     public async Task AutoStart_WithoutTheHireCapability_IsRefusedAndCreatesNothing()
     {
         var time = TimeProvider.System;

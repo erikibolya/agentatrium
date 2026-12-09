@@ -72,23 +72,39 @@ The pure `TemporaryBoostPlanner` is the single source of the decision:
 
 The same plan feeds the preview/estimate API and the start path, so the visible constraints and the
 created rows cannot disagree. The start path runs the preview and the insert in one transaction
-under a transaction-scoped advisory lock, so two concurrent requests cannot both spend the same
-remaining lane; the second sees the first commit and is capped or refused honestly.
+under the same transaction-scoped advisory lock (`temporary-boost-auto`) that the auto scheduler,
+the stop path and the reaper take, so two concurrent requests — or a start and an auto pass in two
+projects sharing a worker — cannot both spend the same remaining lane; the second sees the first
+commit and is capped or refused honestly.
 
 ### Auto capacity
 
 Auto mode does not invent a second capacity system: it feeds the same planner with a different
 "requested" value. It reads the claimable Ready work grouped by role with the exact queue claim
-predicate, subtracts the agents of that role that are idle right now (no `Running` claim and no
-active run), and turns the remainder into per-role demand. `DistributeDemand` grants the plan's
-total round-robin across the roles in highest-priority order, never above a role's own deficit.
+predicate, subtracts the agents of that role that could actually claim the waiting work and are idle
+right now (no `Running` claim and no active run), and turns the remainder into per-role demand.
+`DistributeDemand` grants the plan's total round-robin across the roles in highest-priority order,
+never above a role's own deficit.
+
+An agent is only "available" when the claim predicate would let it take the work. Permanent and
+duration/auto externalists can claim any task of their role, but a task-set externalist can claim
+only a task in its own immutable snapshot. The scheduler therefore counts idle task-set agents only
+while their snapshot still contains claimable work of the same role, capped by the distinct tasks
+they can consume. An idle task-set externalist no longer masks demand for a Ready task outside its
+snapshot, and an unstaffed role cannot be left waiting behind an agent that is unable to claim it.
+
+An auto boost may also start with zero granted externalists when all work lanes are already taken
+(e.g. only the reviewer/live lane is left). It stays `Active` and the next supervisor/reaper pass
+staffs the waiting role as soon as capacity appears; starting it empty is honest, whereas refusing
+it would force the human to watch the dialog for a free lane.
 
 The planner then applies the unchanged rules: the reviewer/live lane is reserved, permanent and
 active temporary agents are deducted from the work lanes, the ceiling and the per-project temporary
 limit cap the boost, and another ready project keeps its fair share. The scheduler runs in a
-transaction under `pg_advisory_xact_lock('temporary-boost-auto')`, so the supervisor wake, the
-reaper and a human stop are serial. It re-reads the persisted boost and its deadline inside that
-lock; an expired or stopped boost can never gain an agent.
+transaction under `pg_advisory_xact_lock('temporary-boost-auto')`, the same lock every other
+capacity writer takes, so a duration/task-set start, the supervisor wake, the reaper and a human
+stop are serial. It re-reads the persisted boost and its deadline inside that lock; an expired or
+stopped boost can never gain an agent.
 
 Several auto boosts may be active in one project. A pass reads that project's claimable demand once,
 then hands the deficit to the active boosts in creation order, capped by each boost's remaining
@@ -181,17 +197,22 @@ Verified on 2026-12-09 after merging the current `dev` (auth model, worker hardw
 into the boost branch:
 
 - `dotnet build AgentAtrium.slnx` — exit 0, 0 errors.
-- `dotnet test AgentAtrium.slnx` — 2073 passed, 0 failed, 0 skipped (5 m 31 s). This includes
+- `dotnet test AgentAtrium.slnx` — 2079 passed, 0 failed, 0 skipped (5 m 28 s). This includes
   the duration, task-set, worker-cap, fair-share, reviewer-lane, restart-recovery, stop-now,
   cleanup, multi-boost accounting and audit tests listed in `docs/TESTING.md`.
 - Auto mode was verified with the focused suite
   `TemporaryBoostAutoTests` / `TemporaryBoostPlannerTests` / `TemporaryBoostFlowTests` /
-  `TemporaryBoostApiTests` / `PixelOfficeViewRenderingTests`: two-role demand creates only the
-  needed externalists and reuses them, no work creates none and completes, the worker cap prevents
-  oversubscription, fair share and the reviewer lane stay intact, deadline/stop cleanup removes the
-  agents, restart resumes from persisted rows, and the permanent roster is unchanged. Two active
-  auto boosts in one project were verified to staff the same two work lanes once, across a restart,
-  instead of each planning against the same pre-pass snapshot.
+  `TemporaryBoostApiTests` / `TemporaryBoostServiceTests` / `SupervisorWorkerTests` /
+  `PixelOfficeViewRenderingTests`: two-role demand creates only the needed externalists and reuses
+  them, no work creates none and completes, the worker cap prevents oversubscription, fair share and
+  the reviewer lane stay intact, deadline/stop cleanup removes the agents, restart resumes from
+  persisted rows, and the permanent roster is unchanged. Two active auto boosts in one project were
+  verified to staff the same two work lanes once, across a restart, instead of each planning against
+  the same pre-pass snapshot. A zero-work-lane auto boost was verified to start empty and staff on a
+  later wake; an idle task-set externalist was verified not to mask demand outside its snapshot; and
+  a duration start racing an auto pass across two projects sharing a worker was verified to
+  serialize on the same capacity lock. Both supervisor wake paths (pool pass and one-shot tick) were
+  verified to run the scheduler before the roster is read.
 - Manual restart check: an active task-set boost was started in the running app, the process was
   stopped and started again against the same database, and the boost was still active and visible
   with its externalist and remaining snapshot task. Stopping it removed the externalist, restored

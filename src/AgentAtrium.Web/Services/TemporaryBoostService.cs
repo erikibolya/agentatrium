@@ -49,9 +49,10 @@ public sealed class TemporaryBoostService(
     public const int ReviewerReservedLanes = 1;
 
     /// <summary>
-    /// Transaction-scoped advisory lock shared by the auto scheduler, a human stop and the reaper.
-    /// It serialises "read capacity then create/remove externalists" so two wakes cannot both spend
-    /// the same free lane and a stop cannot race a creation.
+    /// Transaction-scoped advisory lock shared by every writer that reads worker capacity and then
+    /// creates or removes externalists: a duration/task-set start, the auto scheduler, a human stop
+    /// and the reaper. It serialises "read capacity then create/remove externalists" so two wakes or
+    /// a start and a pass cannot both spend the same free lane, and a stop cannot race a creation.
     /// </summary>
     private const string AutoLockSql =
         "SELECT pg_advisory_xact_lock(hashtextextended('temporary-boost-auto', 0))";
@@ -96,9 +97,10 @@ public sealed class TemporaryBoostService(
         await EvaluateProjectAsync(projectId, TemporaryBoostActors.Human, cancellationToken);
 
         // The remaining worker lanes are a shared resource across projects. Serialize the whole
-        // preview-and-create decision on a transaction-scoped advisory lock, otherwise two
-        // concurrent starts can both see the same free lane and together open more temporary
-        // sessions than the worker can serve. The lock is released by commit or rollback.
+        // preview-and-create decision on the same transaction-scoped advisory lock the auto
+        // scheduler, the stop path and the reaper take, otherwise a concurrent start and an auto
+        // pass can both see the same free lane and together open more temporary sessions than the
+        // worker can serve. The lock is released by commit or rollback.
         await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
         var strategy = strategyDb.Database.CreateExecutionStrategy();
         var outcome = await strategy.ExecuteAsync(async () =>
@@ -106,9 +108,7 @@ public sealed class TemporaryBoostService(
             await using var db = await factory.CreateDbContextAsync(cancellationToken);
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"SELECT pg_advisory_xact_lock(hashtextextended('temporary-boost-start', 0))",
-                cancellationToken);
+            await db.Database.ExecuteSqlRawAsync(AutoLockSql, cancellationToken);
 
             var now = time.GetUtcNow();
             var preview = await BuildPreviewAsync(db, projectId, request, now, cancellationToken);
@@ -1166,14 +1166,13 @@ public sealed class TemporaryBoostService(
             ? now.AddMinutes(request.DurationMinutes)
             : null;
 
-        // An auto boost may start with no waiting work: it then holds zero externalists and the
-        // next supervisor/reaper pass either staffs a new role or completes it because no work is
-        // left. Any other mode must grant at least one externalist to be meaningful.
+        // An auto boost may start with no waiting work or with work it cannot staff right now: it
+        // holds zero externalists and the next supervisor/reaper pass either staffs a waiting role
+        // once a lane frees or completes it because no work is left. An explicit mode must grant at
+        // least one externalist to be meaningful.
         var error = plan.GrantedAgents == 0 && request.Mode != TemporaryBoostMode.Auto
             ? plan.Warning ?? "No worker capacity is available for a temporary boost."
-            : plan.GrantedAgents == 0 && requested > 0
-                ? plan.Warning ?? "No worker capacity is available for a temporary boost right now."
-                : null;
+            : null;
 
         return new TemporaryBoostPreviewResult(
             Error: error,
@@ -1204,10 +1203,13 @@ public sealed class TemporaryBoostService(
     }
 
     /// <summary>
-    /// Reads the auto scheduler's per-role demand: claimable Ready work per role minus the agents of
-    /// that role that are idle right now. An agent already holding a run or a claimed task is not
-    /// available, so a second waiting task still needs another externalist. The result is ordered by
-    /// the highest-priority waiting task so a tightly capped boost staffs the urgent role first.
+    /// Reads the auto scheduler's per-role demand: claimable Ready work per role minus the agents
+    /// that could actually claim that work and are idle right now. An agent already holding a run or
+    /// a claimed task is not available, so a second waiting task still needs another externalist.
+    /// A task-set externalist may claim only a task in its own immutable snapshot, so it is counted
+    /// as available only while that snapshot still holds claimable work of the same role; it must
+    /// never mask demand for a Ready task outside the snapshot. The result is ordered by the
+    /// highest-priority waiting task so a tightly capped boost staffs the urgent role first.
     /// </summary>
     private async Task<IReadOnlyList<TemporaryBoostRoleAllocation>> ReadAutoDemandAsync(
         AtriumDbContext db,
@@ -1226,13 +1228,16 @@ public sealed class TemporaryBoostService(
             return [];
         }
 
+        var claimableTaskIds = (await queue.GetClaimableReadyTaskIdsAsync(projectId, cancellationToken))
+            .ToHashSet();
+
         var agents = await db.Agents
             .AsNoTracking()
             .Where(agent => agent.ProjectId == projectId
                 && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
                 && (agent.TemporaryBoostId == null
                     || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
-            .Select(agent => new { agent.Id, agent.RoleId })
+            .Select(agent => new { agent.Id, agent.RoleId, agent.TemporaryBoostId })
             .ToListAsync(cancellationToken);
 
         var agentIds = agents.Select(agent => agent.Id).ToArray();
@@ -1259,15 +1264,109 @@ public sealed class TemporaryBoostService(
             busy.UnionWith(running);
         }
 
-        var idleByRole = agents
-            .Where(agent => !busy.Contains(agent.Id))
-            .GroupBy(agent => agent.RoleId)
-            .ToDictionary(group => group.Key, group => group.Count());
+        // The live task-set snapshots. A task-set externalist can only claim inside its own
+        // snapshot, so those agents are counted separately from the unrestricted duration/auto and
+        // permanent agents. A task-set boost past its own boundary can claim nothing and must not
+        // be mistaken for an unrestricted agent either.
+        var projectBoosts = await db.TemporaryBoosts
+            .AsNoTracking()
+            .Where(boost => boost.ProjectId == projectId
+                && boost.Status == TemporaryBoostStatus.Active)
+            .ToListAsync(cancellationToken);
+        var snapshots = projectBoosts
+            .Where(boost => boost.Mode == TemporaryBoostMode.TaskSet
+                && (boost.ExpiresAt == null || boost.ExpiresAt > now))
+            .ToDictionary(boost => boost.Id, boost => boost.TaskSetTaskIds);
+        var unavailableTaskSetBoosts = projectBoosts
+            .Where(boost => boost.Mode == TemporaryBoostMode.TaskSet
+                && !snapshots.ContainsKey(boost.Id))
+            .Select(boost => boost.Id)
+            .ToHashSet();
+
+        var unrestrictedIdleByRole = new Dictionary<Guid, int>();
+        var taskSetIdleByBoostRole = new Dictionary<(Guid BoostId, Guid RoleId), int>();
+        foreach (var agent in agents)
+        {
+            if (busy.Contains(agent.Id))
+            {
+                continue;
+            }
+
+            if (agent.TemporaryBoostId is { } boostId)
+            {
+                if (unavailableTaskSetBoosts.Contains(boostId))
+                {
+                    continue;
+                }
+
+                if (snapshots.ContainsKey(boostId))
+                {
+                    var key = (boostId, agent.RoleId);
+                    taskSetIdleByBoostRole[key] = taskSetIdleByBoostRole.GetValueOrDefault(key) + 1;
+                    continue;
+                }
+            }
+
+            unrestrictedIdleByRole[agent.RoleId] =
+                unrestrictedIdleByRole.GetValueOrDefault(agent.RoleId) + 1;
+        }
+
+        var snapshotTaskIds = snapshots.Values.SelectMany(ids => ids).Distinct().ToArray();
+        var snapshotTaskRoles = snapshotTaskIds.Length == 0
+            ? new Dictionary<Guid, Guid?>()
+            : await db.TaskItems
+                .AsNoTracking()
+                .Where(task => snapshotTaskIds.Contains(task.Id))
+                .Select(task => new { task.Id, task.RoleId })
+                .ToDictionaryAsync(task => task.Id, task => task.RoleId, cancellationToken);
+
+        // The claimable tasks inside each snapshot per role. A snapshot may contain several tasks
+        // for one role but only one idle externalist can claim one task at a time, so the capacity
+        // is the smaller of the idle agents and the claimable snapshot tasks.
+        var taskSetAvailableByRole = new Dictionary<Guid, int>();
+        var distinctSnapshotTasksByRole = new Dictionary<Guid, HashSet<Guid>>();
+        foreach (var snapshot in snapshots)
+        {
+            var claimableByRole = snapshot.Value
+                .Where(claimableTaskIds.Contains)
+                .Select(id => snapshotTaskRoles.TryGetValue(id, out var roleId) ? roleId : null)
+                .Where(roleId => roleId.HasValue)
+                .Select(roleId => roleId!.Value)
+                .GroupBy(roleId => roleId)
+                .ToDictionary(group => group.Key, group => group.ToArray());
+
+            foreach (var (roleId, taskIds) in claimableByRole)
+            {
+                var idle = taskSetIdleByBoostRole.GetValueOrDefault((snapshot.Key, roleId));
+                var capacity = Math.Min(idle, taskIds.Length);
+                if (capacity > 0)
+                {
+                    taskSetAvailableByRole[roleId] =
+                        taskSetAvailableByRole.GetValueOrDefault(roleId) + capacity;
+                }
+
+                if (!distinctSnapshotTasksByRole.TryGetValue(roleId, out var distinct))
+                {
+                    distinct = [];
+                    distinctSnapshotTasksByRole[roleId] = distinct;
+                }
+
+                distinct.UnionWith(taskIds);
+            }
+        }
 
         var deficits = new List<TemporaryBoostRoleAllocation>();
         foreach (var role in demand)
         {
-            var deficit = Math.Max(0, role.ReadyCount - idleByRole.GetValueOrDefault(role.RoleId));
+            // Several boosts can snapshot the same task; cap the summed per-boost capacity by the
+            // distinct tasks they can actually consume, so one waiting task is never subtracted
+            // twice and no role goes unstaffed while claimable work remains.
+            var taskSetAvailable = Math.Min(
+                taskSetAvailableByRole.GetValueOrDefault(role.RoleId),
+                distinctSnapshotTasksByRole.TryGetValue(role.RoleId, out var tasks) ? tasks.Count : 0);
+            var deficit = Math.Max(
+                0,
+                role.ReadyCount - unrestrictedIdleByRole.GetValueOrDefault(role.RoleId) - taskSetAvailable);
             if (deficit > 0)
             {
                 deficits.Add(new TemporaryBoostRoleAllocation(role.RoleId, role.Role, deficit));

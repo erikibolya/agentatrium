@@ -164,6 +164,16 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Returns the ids of the tasks that are claimable right now under the exact claim predicate.
+    /// The auto scheduler uses this to decide whether an idle task-set externalist is actually
+    /// available for the waiting work: a task-set agent may claim only a snapshot task, so it must
+    /// not mask demand for a Ready task outside its snapshot.
+    /// </summary>
+    Task<IReadOnlyList<Guid>> GetClaimableReadyTaskIdsAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Reclaims tasks whose lease expired before <paramref name="now"/>. Only tasks that are still
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked

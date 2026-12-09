@@ -436,6 +436,21 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// The ids behind <see cref="ClaimableReadyByRoleSql"/>. The auto scheduler needs task identity
+    /// (not only counts) to know whether an idle task-set externalist can actually claim one of the
+    /// waiting tasks in its snapshot.
+    /// </summary>
+    private static readonly string ClaimableReadyTaskIdsSql = $"""
+        SELECT t."Id"
+        FROM "TaskItems" AS t
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND {ActiveProjectPredicateSql}
+        ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC;
+        """;
+
+    /// <summary>
     /// Finds otherwise-claimable work that is waiting only because its worker is at capacity. The
     /// caller reports the worker name and cap so the board can show a precise wait instead of a
     /// generic claim race.
@@ -820,6 +835,22 @@ public sealed class DapperTaskQueue(
         return rows
             .Select(row => new RoleReadyWork(row.RoleId, row.Role, row.ReadyCount))
             .ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<Guid>> GetClaimableReadyTaskIdsAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var rows = await db.Database.GetDbConnection().QueryAsync<Guid>(
+            new CommandDefinition(
+                ClaimableReadyTaskIdsSql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+
+        return rows.ToArray();
     }
 
     /// <inheritdoc />
