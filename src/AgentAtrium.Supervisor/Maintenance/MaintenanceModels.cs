@@ -68,7 +68,12 @@ public sealed record MaintenanceWorkerCommand(
     DateTimeOffset? ExpiresAt,
     DateTimeOffset? LeaseUntil);
 
-/// <summary>The live drain report returned by the status and drain endpoints.</summary>
+/// <summary>
+/// The live drain report returned by the status and drain endpoints. <see cref="PausedProjectIds"/>
+/// is a fresh read of the loops that are paused for a deploy right now, so it no longer lists a
+/// project after a resume/abort resumed it. <see cref="InitialPausedProjectIds"/> keeps what the
+/// drain row recorded when it paused the loops, for the deploy history.
+/// </summary>
 public sealed record MaintenanceStatusView(
     string State,
     Guid? DrainId,
@@ -93,7 +98,8 @@ public sealed record MaintenanceStatusView(
     IReadOnlyList<MaintenanceDecisionClaim> DecisionClaims,
     IReadOnlyList<MaintenanceWorkerCommand> WorkerCommands,
     IReadOnlyList<Guid> PausedProjectIds,
-    IReadOnlyList<string> RemainingWork)
+    IReadOnlyList<string> RemainingWork,
+    IReadOnlyList<Guid> InitialPausedProjectIds)
 {
     public bool IsIdle => State == "Idle";
 
@@ -147,7 +153,8 @@ public sealed record MaintenanceStatusView(
             decisionClaims,
             workerCommands,
             [],
-            BuildRemainingWork(activeRuns, reviewerSessions, decisionClaims, workerCommands));
+            BuildRemainingWork(activeRuns, reviewerSessions, decisionClaims, workerCommands),
+            []);
 
     internal static IReadOnlyList<string> BuildRemainingWork(
         IReadOnlyList<MaintenanceActiveRun> activeRuns,

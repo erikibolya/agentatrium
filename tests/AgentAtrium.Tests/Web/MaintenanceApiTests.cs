@@ -42,6 +42,7 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(0, status.ReviewerSessionCount);
         Assert.True(status.ClaimsBlocked);
         Assert.Contains(graph.Project.Id, status.PausedProjectIds);
+        Assert.Equal([graph.Project.Id], status.InitialPausedProjectIds);
         Assert.NotNull(status.InstanceId);
 
         await using var db = Database.CreateDbContext();
@@ -53,6 +54,8 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
             "/api/maintenance/status");
         Assert.NotNull(statusResponse);
         Assert.Equal("Ready", statusResponse.State);
+        Assert.True(statusResponse.ClaimsBlocked);
+        Assert.Equal([graph.Project.Id], statusResponse.PausedProjectIds);
 
         var resumed = await host.Client.PostAsJsonAsync(
             "/api/maintenance/resume",
@@ -62,6 +65,9 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
         Assert.NotNull(resumedBody);
         Assert.Equal("Resumed", resumedBody.State);
         Assert.False(resumedBody.ClaimsBlocked);
+        // The live set is empty after the loop resumed; the drain row's initial snapshot stays.
+        Assert.Empty(resumedBody.PausedProjectIds);
+        Assert.Equal([graph.Project.Id], resumedBody.InitialPausedProjectIds);
         // The drain row's instanceId is its creator and is not replaced by a resume. The Holly gate
         // must not use it as a restart proof; startup recovery's resumedBy=startup is the marker.
         Assert.Equal(status.InstanceId, resumedBody.InstanceId);
@@ -122,6 +128,7 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
         Assert.NotNull(abortedBody);
         Assert.Equal("Aborted", abortedBody.State);
         Assert.False(abortedBody.ClaimsBlocked);
+        Assert.Empty(abortedBody.PausedProjectIds);
 
         await using var after = Database.CreateDbContext();
         Assert.Equal(

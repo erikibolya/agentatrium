@@ -27,7 +27,14 @@ public enum LoopMaintenanceDisposition
     RestartQueueEmpty,
 
     /// <summary>The loop stopped on an infrastructure-shaped reason and the last runs were infrastructure failures.</summary>
-    RestartInfrastructure
+    RestartInfrastructure,
+
+    /// <summary>
+    /// The loop is recoverable, but an active deployment drain blocks claims. The board reports
+    /// this instead of <see cref="RestartQueueEmpty"/> or <see cref="RestartInfrastructure"/>, so
+    /// it never claims a recovery the scheduler cannot perform until the drain ends.
+    /// </summary>
+    HeldByDrain
 }
 
 /// <summary>The typed result of classifying one project loop for platform maintenance.</summary>

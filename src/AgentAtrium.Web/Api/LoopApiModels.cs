@@ -91,7 +91,8 @@ public sealed record LoopStatusResponse(
                             worker.LastSeenAt,
                             worker.HeartbeatAge))
                         .ToArray(),
-                    health.NeedsAttention)
+                    health.NeedsAttention,
+                    health.ClaimsBlocked)
                 : null);
 }
 
@@ -100,7 +101,8 @@ public sealed record LoopPlatformHealthResponse(
     string? AttentionReason,
     string? Detail,
     IReadOnlyList<LoopWorkerHealthResponse> Workers,
-    bool NeedsAttention = false);
+    bool NeedsAttention = false,
+    bool ClaimsBlocked = false);
 
 /// <summary>One project worker's reported build commit and heartbeat age.</summary>
 public sealed record LoopWorkerHealthResponse(

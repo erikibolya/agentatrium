@@ -483,6 +483,7 @@ public class LoopText
     public virtual string ChangedWhileApplying => "The loop changed while {0} was being applied; it is now {1}. Reload and try again.";
     public virtual string CannotApplyWhile => "Cannot {0} the loop while it is {1}.";
     public virtual string PlatformHealth => "Platform health";
+    public virtual string ClaimsBlocked => "Claims blocked · deployment drain";
     public virtual string NeedsAttention => "Needs attention";
     public virtual string NoAssignedWorker => "No worker is assigned to this project.";
     public virtual string WorkerBuildTitle => "Build commit reported by the worker";
@@ -503,6 +504,7 @@ public class LoopText
         "NeedsAttention" => NeedsAttention,
         "StoppedByHuman" => StoppedByHuman,
         "RestartQueueEmpty" or "RestartInfrastructure" => "Ready to recover",
+        "HeldByDrain" => "Held by deployment drain",
         _ => state
     };
 

@@ -53,13 +53,15 @@ public sealed class LoopWorkerShareResponseTests
                         "abc1234",
                         Now,
                         TimeSpan.FromSeconds(100))
-                ]));
+                ],
+                ClaimsBlocked: true));
 
         var response = LoopStatusResponse.From(view);
 
         Assert.NotNull(response.PlatformHealth);
         Assert.Equal(nameof(LoopMaintenanceDisposition.NeedsAttention), response.PlatformHealth!.State);
         Assert.True(response.PlatformHealth.NeedsAttention);
+        Assert.True(response.PlatformHealth.ClaimsBlocked);
         Assert.Equal(LoopStopReason.RepeatedFailure.ToString(), response.PlatformHealth.AttentionReason);
         var worker = Assert.Single(response.PlatformHealth.Workers);
         Assert.Equal(workerId, worker.WorkerId);

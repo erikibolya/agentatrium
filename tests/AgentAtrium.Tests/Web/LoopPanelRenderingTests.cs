@@ -782,8 +782,38 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         // No tick is in progress on a read; the disposition means the next maintenance pass will
         // recover the loop, so the label must not claim a recovery is already happening.
         Assert.Contains("data-platform-state=\"RestartQueueEmpty\"", host.Html);
+        Assert.Contains("data-claims-blocked=\"false\"", host.Html);
         Assert.Contains("Ready to recover", host.Html);
         Assert.DoesNotContain("Recovering", host.Html);
+        Assert.DoesNotContain("loop-claims-blocked", host.Html);
+    }
+
+    [Fact]
+    public async Task DeploymentDrain_ShowsClaimsBlockedAndNeverClaimReadyToRecover()
+    {
+        // A4: with a drain active the loop must not read as Ready to recover, because the
+        // maintenance tick now refuses to start it until claims are open again.
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            "The queue drained.",
+            readyTasks: 1);
+        var clock = new ManualTimeProvider(Now);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: CreateCoordinator(clock, gate));
+
+        Assert.Contains("data-claims-blocked=\"true\"", host.Html);
+        Assert.Contains("data-testid=\"loop-claims-blocked\"", host.Html);
+        Assert.Contains("Claims blocked · deployment drain", host.Html);
+        Assert.Contains("data-platform-state=\"HeldByDrain\"", host.Html);
+        Assert.Contains("Held by deployment drain", host.Html);
+        Assert.DoesNotContain("Ready to recover", host.Html);
     }
 
     [Fact]
@@ -922,7 +952,9 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.DoesNotContain("data-loop-action=", host.Html);
     }
 
-    private PlatformMaintenanceCoordinator CreateCoordinator(TimeProvider clock)
+    private PlatformMaintenanceCoordinator CreateCoordinator(
+        TimeProvider clock,
+        MaintenanceGate? maintenanceGate = null)
     {
         var factory = Database.CreateFactory();
         var audits = new PlatformMaintenanceAuditStore(factory);
@@ -935,7 +967,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             clock,
             Options.Create(new SupervisorOptions()),
             NullLogger<PlatformMaintenanceCoordinator>.Instance,
-            new DapperTaskQueue(factory, clock));
+            new DapperTaskQueue(factory, clock),
+            maintenanceGate);
     }
 
     private async Task<TaskGraph> SeedLoopAsync(

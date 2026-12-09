@@ -592,6 +592,7 @@ public sealed class CzechLoopText : LoopText
     public override string ChangedWhileApplying => "Smyčka se změnila během akce {0}; nyní je {1}. Načtěte znovu a zkuste to.";
     public override string CannotApplyWhile => "Akci {0} nelze provést, dokud je smyčka {1}.";
     public override string PlatformHealth => "Stav platformy";
+    public override string ClaimsBlocked => "Přidělování práce zablokováno · probíhá nasazení";
     public override string NeedsAttention => "Vyžaduje pozornost";
     public override string NoAssignedWorker => "K tomuto projektu není přiřazen žádný worker.";
     public override string WorkerBuildTitle => "Build commit nahlášený workerem";
@@ -611,6 +612,7 @@ public sealed class CzechLoopText : LoopText
         "NeedsAttention" => NeedsAttention,
         "StoppedByHuman" => StoppedByHuman,
         "RestartQueueEmpty" or "RestartInfrastructure" => "Připraveno k obnovení",
+        "HeldByDrain" => "Pozdrženo probíhajícím nasazením",
         _ => state
     };
 

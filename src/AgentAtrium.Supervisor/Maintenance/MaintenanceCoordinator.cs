@@ -704,6 +704,11 @@ public sealed class MaintenanceCoordinator(
                 counts.WorkerCommands);
         }
 
+        // The row records the projects this drain paused when it started. That snapshot stops being
+        // true as soon as a resume/abort restores a loop, so the report reads the live loops and
+        // keeps the durable snapshot separately as history.
+        var livePausedProjectIds = await loops.FindDeployPausedAsync(cancellationToken);
+
         return new MaintenanceStatusView(
             row.State.ToString(),
             row.Id,
@@ -727,12 +732,13 @@ public sealed class MaintenanceCoordinator(
             counts.ReviewerSessions,
             counts.DecisionClaims,
             counts.WorkerCommands,
-            row.PausedProjectIds,
+            livePausedProjectIds,
             MaintenanceStatusView.BuildRemainingWork(
                 counts.ActiveRuns,
                 counts.ReviewerSessions,
                 counts.DecisionClaims,
-                counts.WorkerCommands));
+                counts.WorkerCommands),
+            row.PausedProjectIds);
     }
 
     private async Task<DrainCounts> LoadActiveWorkAsync(CancellationToken cancellationToken)

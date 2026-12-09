@@ -277,6 +277,68 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task ResumeReportsOnlyLiveDeployPausedProjectsAndKeepsTheInitialSnapshotAsHistory()
+    {
+        // A4: PausedProjectIds used to be a one-time snapshot returned forever, so a loop that had
+        // been resumed still read as paused. The report now reads the live loops; the drain row's
+        // initial set stays available as history.
+        var deploy = await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var human = await SeedRunningProjectAsync(WorkItemStatus.Backlog);
+        await SetLoopPausedByHumanAsync(human.Project.Id);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.True(started.ClaimsBlocked);
+        Assert.Equal([deploy.Project.Id], started.PausedProjectIds);
+        Assert.Equal([deploy.Project.Id], started.InitialPausedProjectIds);
+        Assert.DoesNotContain(human.Project.Id, started.PausedProjectIds);
+
+        var ready = await coordinator.WaitForDrainAsync(started.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.True(ready.ClaimsBlocked, "A Ready drain keeps claims blocked until the deploy ends.");
+        Assert.Equal([deploy.Project.Id], ready.PausedProjectIds);
+
+        var resumed = await coordinator.ResumeAsync("ci-deploy");
+
+        Assert.Equal(nameof(MaintenanceDrainState.Resumed), resumed.State);
+        Assert.False(resumed.ClaimsBlocked);
+        Assert.False(gate.ClaimsBlocked);
+        Assert.Empty(resumed.PausedProjectIds);
+        Assert.Equal([deploy.Project.Id], resumed.InitialPausedProjectIds);
+        Assert.Equal(LoopStatus.Running, await PersistedLoopStatusAsync(deploy.Project.Id));
+        Assert.Null(await PersistedLoopReasonAsync(deploy.Project.Id));
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(human.Project.Id));
+        Assert.Equal(LoopStopReason.PausedByHuman, await PersistedLoopReasonAsync(human.Project.Id));
+    }
+
+    [Fact]
+    public async Task AbortReportsNoLiveDeployPausedProjectsAfterItRestoresEveryLoop()
+    {
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        Assert.Equal([graph.Project.Id], started.PausedProjectIds);
+
+        var aborted = await coordinator.AbortAsync("ci-deploy");
+
+        Assert.Equal(nameof(MaintenanceDrainState.Aborted), aborted.State);
+        Assert.False(aborted.ClaimsBlocked);
+        Assert.False(gate.ClaimsBlocked);
+        Assert.Empty(aborted.PausedProjectIds);
+        Assert.Equal([graph.Project.Id], aborted.InitialPausedProjectIds);
+        Assert.Equal(LoopStatus.Running, await PersistedLoopStatusAsync(graph.Project.Id));
+        Assert.Null(await PersistedLoopReasonAsync(graph.Project.Id));
+    }
+
+    [Fact]
     public async Task DrainPausesWithoutClaimingAndResumeLetsTheLoopClaimAgain()
     {
         var graph = await SeedRunningProjectAsync(WorkItemStatus.Ready);

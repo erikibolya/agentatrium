@@ -15,7 +15,8 @@ public sealed record PlatformMaintenanceTickResult(
     int ProjectsChecked,
     int LoopsRecovered,
     int LoopsNeedingAttention,
-    int StaleCommandsFailed);
+    int StaleCommandsFailed,
+    bool SkippedForDrain = false);
 
 /// <summary>
 /// The loop and worker side of platform maintenance. It runs the deterministic recovery policy for
@@ -32,7 +33,8 @@ public sealed class PlatformMaintenanceCoordinator(
     TimeProvider time,
     IOptions<SupervisorOptions> supervisorOptions,
     ILogger<PlatformMaintenanceCoordinator> logger,
-    ITaskQueue? queue = null)
+    ITaskQueue? queue = null,
+    MaintenanceGate? maintenanceGate = null)
 {
     private static readonly RunStatus[] TerminalRunStatuses =
     [
@@ -55,6 +57,16 @@ public sealed class PlatformMaintenanceCoordinator(
         await _mutex.WaitAsync(cancellationToken);
         try
         {
+            // A deployment drain owns loop recovery. Starting a stopped loop while its claims are
+            // blocked would reset the loop to Running and make the board claim work is advancing
+            // even though the scheduler cannot claim anything until the drain ends.
+            if (maintenanceGate?.ClaimsBlocked == true)
+            {
+                logger.LogDebug(
+                    "Platform maintenance skipped this tick because a deployment drain blocks claims.");
+                return new PlatformMaintenanceTickResult(0, 0, 0, 0, SkippedForDrain: true);
+            }
+
             var now = time.GetUtcNow();
             var changed = false;
 
@@ -74,6 +86,17 @@ public sealed class PlatformMaintenanceCoordinator(
                     {
                         case LoopMaintenanceDisposition.RestartQueueEmpty:
                         case LoopMaintenanceDisposition.RestartInfrastructure:
+                            // Classification reads the queue and run history, so a drain can start
+                            // after the tick-wide check. Never start a loop while its claims are
+                            // blocked; the next tick after the drain recovers it.
+                            if (maintenanceGate?.ClaimsBlocked == true)
+                            {
+                                logger.LogDebug(
+                                    "Platform maintenance kept project {ProjectId} stopped because a deployment drain blocks claims.",
+                                    projectId);
+                                break;
+                            }
+
                             var start = await loops.StartWithAuditAsync(
                                 projectId,
                                 ProjectLoopActors.Supervisor,
@@ -157,7 +180,10 @@ public sealed class PlatformMaintenanceCoordinator(
 
     /// <summary>
     /// The read-only health of one project: the loop's maintenance disposition, its typed attention
-    /// reason and every worker assigned to the project. It never writes loop or command state.
+    /// reason and every worker assigned to the project. While a deployment drain blocks claims, a
+    /// recoverable loop is reported as <see cref="LoopMaintenanceDisposition.HeldByDrain"/> and the
+    /// view carries <see cref="ProjectPlatformHealthView.ClaimsBlocked"/>. It never writes loop or
+    /// command state.
     /// </summary>
     public async Task<ProjectPlatformHealthView> GetProjectHealthAsync(
         Guid projectId,
@@ -168,7 +194,19 @@ public sealed class PlatformMaintenanceCoordinator(
         // action create loop state.
         var loop = await loops.GetAsync(projectId, cancellationToken)
             ?? new ProjectLoop { ProjectId = projectId, Status = LoopStatus.Stopped };
+        var claimsBlocked = maintenanceGate?.ClaimsBlocked == true;
         var decision = await ClassifyAsync(loop, projectId, cancellationToken);
+        if (claimsBlocked && decision.ShouldRestart)
+        {
+            // The recovery evidence is real, but a deployment drain owns the loop right now. Saying
+            // "Ready to recover" while claims are blocked is not honest; the next tick after the
+            // drain will classify it again and recover it.
+            decision = new LoopMaintenanceDecision(
+                LoopMaintenanceDisposition.HeldByDrain,
+                decision.TypedReason,
+                "A deployment drain blocks platform claims; the loop will be recovered after the drain ends.");
+        }
+
         var workers = await LoadProjectWorkersAsync(projectId, cancellationToken);
         return new ProjectPlatformHealthView(
             decision.Disposition.ToString(),
@@ -176,7 +214,8 @@ public sealed class PlatformMaintenanceCoordinator(
             // for the safety gates, so a pause, a human stop or an idle wait stays a normal state.
             decision.TypedReason,
             decision.Detail,
-            workers);
+            workers,
+            claimsBlocked);
     }
 
     private async Task<LoopMaintenanceDecision> ClassifyAsync(
