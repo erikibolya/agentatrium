@@ -76,6 +76,14 @@ public sealed class ProjectAuthorizationTests(PostgresFixture fixture) : IAsyncL
             (await memberClient.GetAsync(
                 $"/api/boost/{shared.ProjectId}/preview?mode=duration&roleId={Guid.NewGuid()}&count=1")).StatusCode);
         Assert.Equal(
+            HttpStatusCode.Forbidden,
+            (await memberClient.PostAsJsonAsync(
+                $"/api/boost/{shared.ProjectId}",
+                new TemporaryBoostApiRequest("auto", Roles: null, Minutes: 30, Ceiling: 2))).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.Forbidden,
+            (await memberClient.PostAsync($"/api/boost/{shared.ProjectId}/stop", content: null)).StatusCode);
+        Assert.Equal(
             HttpStatusCode.NotFound,
             (await memberClient.GetAsync($"/api/boost/{hidden.ProjectId}")).StatusCode);
 

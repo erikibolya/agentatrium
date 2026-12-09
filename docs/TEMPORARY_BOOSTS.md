@@ -197,24 +197,86 @@ The HTTP surface is:
 The auth model is enforced on the server, not only in the component:
 
 - reading a boost needs `Read` on the project,
-- previewing, starting and stopping need `HireAgent`, which the auth model reserves for an
-  administrator or a project member the owner deliberately allowed to manage the roster,
+- previewing, starting and stopping need `HireAgent`, which `ProjectAccessService` grants only to
+  an administrator; a regular project member cannot be granted it, even with `CanReview`,
 - the board renders the Boost action only when the same `CanManage` decision allows it.
 
 A refused call returns the standard project-access response (404 for a project the caller may not
 see, 403 for a member without the capability), so a boost cannot be started by a regular member or
 an unauthenticated caller through the API.
 
+## Runbook
+
+### Start a duration boost
+
+1. Open the project board or office and choose **Temporary boost**. The same dialog is available
+   from either surface; both read the same dashboard snapshot.
+2. Keep **Duration**, choose the role, the externalist count and 15/30/60/120 minutes, then read
+   **Preview / estimate**. The preview is the planner's real answer: extra slots, role mix, worker
+   lane total, reviewer reserve, fair share and the cap warning.
+3. Choose **Start boost**. If the request exceeds the work lanes or the project's fair share, the
+   dialog and the board card show the capped count and the reason. The service creates only the
+   granted rows; do not raise a worker cap or the per-boost limit to silence the warning.
+
+Equivalent API:
+
+```bash
+curl -b cookies.txt -H 'Content-Type: application/json' \
+  -X POST "http://127.0.0.1:5188/api/boost/<projectId>" \
+  -d '{"mode":"duration","roles":[{"roleId":"<roleId>","count":4}],"minutes":30}'
+```
+
+### Start a task-set boost
+
+Choose **Task set**, either snapshot every claimable task or select tasks, then start. The ids are
+written once to `TemporaryBoosts.TaskSetTaskIds`; a task created later is never inserted and a
+temporary agent cannot claim outside the snapshot. The boost ends only when every snapshot task is
+`Done`, `Blocked` or `Cancelled`, or when a human stops it.
+
+### Stop now
+
+The card's **Stop now** asks for confirmation, then stops every active boost in the project. The API
+is `POST /api/boost/<projectId>/stop` (optionally `?boostId=<id>`). The status is written before
+cleanup: new claims stop immediately, in-flight runs may finish, unstarted externalists are deleted
+and the desk is released. An externalist with run history is retained, moved to the reserved high
+desk range and marked `TemporaryUntil = now` so it no longer contributes capacity.
+
+### Expiry and restart
+
+- At `ExpiresAt` the queue stops handing new work to the boost even before the reaper writes
+  `Expired`. The reaper runs immediately at startup and every 15 seconds.
+- After a process restart the persisted boost row, its deadline, its snapshot and its temporary
+  agents are the source of truth. The startup pass must not create a second externalist or desk; if
+  it did, that is a blocker, not something to hide by widening the cap.
+- To inspect a running installation:
+
+```sql
+select "Id", "Status", "Mode", "GrantedAgents", "ExpiresAt" from "TemporaryBoosts";
+select "DisplayName", "DeskIndex", "TemporaryBoostId", "TemporaryUntil" from "Agents" order by "DeskIndex";
+select "Type", "Actor", "CreatedAt" from "TemporaryBoostEvents" order by "CreatedAt";
+```
+
+- A live externalist has an active boost and `TemporaryUntil` in the future. A retained one has a
+  terminal boost and `TemporaryUntil` at or before now. No `TemporaryBoostId` may appear on a
+  permanent roster row, and no permanent agent's name, role, desk or cost may change.
+
+### Authorization
+
+`GET /api/boost/{projectId}` needs project `Read`. Preview, start and stop need `HireAgent`, which is
+administrator-only. A member receives 403, a caller outside the project receives 404 and an
+anonymous caller receives 401. The board hides the Boost action from the same decision.
+
 ## Verification
 
 Verified on 2026-12-09 after adding the active badge, stop confirmation and office overlay:
 
 - `dotnet build AgentAtrium.slnx` — exit 0, 0 errors.
-- `dotnet test AgentAtrium.slnx` — 2148 passed, 0 failed, 0 skipped (8 m 59 s). This includes
+- `dotnet test AgentAtrium.slnx` — 2228 passed, 0 failed, 0 skipped (15 m 44 s). This includes
   the duration, task-set, worker-cap, fair-share, reviewer-lane, restart-recovery, stop-now,
   cleanup, multi-boost accounting and audit tests listed in `docs/TESTING.md`, plus the board
   badge, task-set progress, stop confirmation, dialog accessibility, office overlay and
-  non-manager denial tests added with this change.
+  non-manager denial tests, and the independent temporary-claim, active-restart and two-project
+  fair-share tests added in this verification pass.
 - Auto mode was verified with the focused suite
   `TemporaryBoostAutoTests` / `TemporaryBoostPlannerTests` / `TemporaryBoostFlowTests` /
   `TemporaryBoostApiTests` / `TemporaryBoostServiceTests` / `SupervisorWorkerTests` /
@@ -228,11 +290,20 @@ Verified on 2026-12-09 after adding the active badge, stop confirmation and offi
   a duration start racing an auto pass across two projects sharing a worker was verified to
   serialize on the same capacity lock. Both supervisor wake paths (pool pass and one-shot tick) were
   verified to run the scheduler before the roster is read.
-- Manual restart check: an active task-set boost was started in the running app, the process was
-  stopped and started again against the same database, and the boost was still active and visible
-  with its externalist and remaining snapshot task. Stopping it removed the externalist, restored
-  the permanent six-agent roster and released its desk. Evidence images are in
-  `.agentatrium/evidence/`.
+- Manual restart check: an active duration boost was started in the running app, the process was
+  stopped and started again against the same database, and the boost was still `Active` with the
+  same externalist on the same desk. Two reaper passes created no duplicate agent or desk, the
+  persisted deadline later expired it, and the permanent six-agent roster was unchanged. Stopping a
+  separate boost wrote `Stopped`, deleted its externalist, released the desk and audited
+  `boost.stopped` + `boost.cleaned`.
+- Independent end-to-end pass (2026-12-09): duration, task-set, stop, expiry, restart, worker cap,
+  fair share and authorization were exercised against a running app and a fresh PostgreSQL 17
+  database. The cap was read from the preview and start response, never bypassed. A task-set
+  snapshot stayed active when a later priority-0 task appeared, then completed when the snapshot
+  tasks became terminal; the late task stayed `Ready`. A member read the boost (200) but could not
+  preview, start or stop it (403); an unauthenticated start returned 401. Evidence screenshots at
+  1440 x 900 are in `.agentatrium/evidence/`, and the full check list with results is in
+  `docs/TESTING.md` section 11.
 
 ## Consequences
 

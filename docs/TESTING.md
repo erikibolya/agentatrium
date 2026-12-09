@@ -295,6 +295,9 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Fair share keeps capacity for another ready project, a second boost cannot exceed the project's share, the plan is additive, the per-project limit applies and role distribution never exceeds the grant | `TemporaryBoostServiceTests.FairShare_KeepsCapacityForAnotherReadyProject_AndReviewerLaneIsNeverConsumed` / `TemporaryBoostPlannerTests.Plan_KeepsAFairShareForAnotherReadyProject` / `Plan_SecondBoostCannotExceedTheProjectsFairShare` / `Plan_IsAdditiveAndNeverTouchesThePermanentRoster` / `Plan_CapsAtTheProjectTemporaryLimit` / `DistributeRoles_NeverExceedsTheGrantedTotalAndPreservesRequestOrder` | ✅ |
 | Two concurrent starts serialize on the worker capacity, so one free temporary lane cannot be granted to both requests | `TemporaryBoostServiceTests.ConcurrentStarts_CannotSpendTheSameWorkerLaneTwice` | ✅ |
 | A restarted process recovers an active duration boost from persisted state and expires it without memory | `TemporaryBoostServiceTests.RestartRecovery_CompletesAnExpiredDurationBoostFromPersistedState` | ✅ |
+| A restarted process keeps a still-active duration boost and its single externalist on the same desk across repeated reaper passes, then expires it at the persisted boundary; no duplicate agent or desk appears | `TemporaryBoostServiceTests.RestartRecovery_KeepsAnActiveBoostAndDoesNotDuplicateAgentsOrDesks` | ✅ |
+| A duration boost's temporary externalist claims the second Ready task through the real PostgreSQL queue after the permanent agent takes the first, and Stop removes only the temporary rows | `TemporaryBoostServiceTests.DurationBoost_ClaimsWithATemporaryExternalistWhileThePermanentAgentStaysUntouched` | ✅ |
+| Two projects sharing one worker and both holding Ready work each start a duration boost and receive their fair share (two externalists each), leaving the reviewer/live lane and one work lane unused | `TemporaryBoostServiceTests.TwoProjectsWithDurationBoosts_KeepTheirFairSharesAndTheReviewerLane` | ✅ |
 | Stop-now is audited and an in-flight run keeps its temporary agent row (deactivated and moved off the permanent desks) | `TemporaryBoostServiceTests.StopNow_IsAudited_AndAnInFlightRunKeepsItsAgentRow` | ✅ |
 | Stopping several boosts in one pass parks each retained externalist on a distinct high desk, so the unique `(ProjectId, DeskIndex)` index is never violated | `TemporaryBoostServiceTests.StopManyAtOnce_ParksRetainedExternalistsOnDistinctDesks` / `TemporaryBoostServiceTests.ReaperEndingTwoBoostsAtOnce_ParksEachRetainedExternalistSeparately` | ✅ |
 | A boost stopped between the queue claim and run assignment still lets the reserved temporary externalist finish the in-flight run instead of failing the task with `AgentMissing` when the role has no permanent agent | `RunExecutorTests.Execute_WhenTheBoostStopsBetweenClaimAndAssignment_StillRunsTheReservedExternalist` | ✅ |
@@ -309,7 +312,7 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Starting the boost from the dialog creates the temporary externalists and shows the countdown message | `TemporaryBoostFlowTests.StartingTheBoost_FromTheDialog_CreatesTemporaryAgentsAndShowsTheCountdownMessage` | ✅ |
 | The dialog exposes duration/task-set modes, the extra-slot preview, worker cap and reviewer reserve; task-set mode starts a persisted snapshot; Stop-now removes the active temporary agents | `TemporaryBoostFlowTests.TaskSetMode_RevealsTheSnapshotControls_AndStartsASnapshotBoost` / `TemporaryBoostFlowTests.StoppingTheBoostFromTheDialog_RemovesTheTemporaryAgents` | ✅ |
 | With two boosts active the dialog shows the aggregate temporary capacity and one Stop action ends both, leaving no active boost and no temporary agent | `TemporaryBoostFlowTests.StopAllFromTheDialog_EndsEveryActiveBoost` | ✅ |
-| A member may read the boost status but cannot preview or start one (admin-only `HireAgent`), and a project the caller cannot see returns 404 | `ProjectAuthorizationTests.Admin_ReadsEveryProject_WhileAMemberReadsOnlySharedOnes` / `TemporaryBoostApiTests.AutoStart_WithoutTheHireCapability_IsRefusedAndCreatesNothing` | ✅ |
+| A member may read the boost status but cannot preview, start or stop one (admin-only `HireAgent`), and a project the caller cannot see returns 404; an unauthenticated start returns 401 | `ProjectAuthorizationTests.Admin_ReadsEveryProject_WhileAMemberReadsOnlySharedOnes` / `TemporaryBoostApiTests.AutoStart_WithoutTheHireCapability_IsRefusedAndCreatesNothing` | ✅ |
 | Auto mode starts with a duration and a ceiling only, adds exactly the externalists two waiting roles need, and a second pass reuses them instead of creating duplicates | `TemporaryBoostAutoTests.AutoStart_TwoWaitingRoles_CreatesOnlyTheNeededAgentsAndReusesThem` / `TemporaryBoostPlannerTests.DistributeDemand_RoundRobinsAcrossTheWaitingRoles` | ✅ |
 | Auto mode with no claimable work creates no agent and completes the boost, leaving no temporary capacity | `TemporaryBoostAutoTests.AutoStart_WithNoReadyWork_CreatesNoneAndCompletes` | ✅ |
 | The auto scheduler never exceeds the worker's work lanes after the reviewer reserve, even when both roles still have waiting tasks | `TemporaryBoostAutoTests.AutoReconcile_WorkerCapPreventsOversubscription` | ✅ |
@@ -1659,3 +1662,38 @@ it before returning or mutating anything.
 | Repeating an identical proposal is idempotent, while changed content under the same title creates a new revision proposal | `KnowledgeCurationServiceTests.IdenticalProposal_IsIdempotent_ButChangedContentCreatesRevisionProposal` | ✅ |
 | A body with a token or a private URL is rejected and nothing is persisted | `KnowledgeCurationServiceTests.BodyWithTokenOrPrivateUrl_IsRejected` | ✅ |
 | Markdown is sanitized before it reaches the entry and version rows | `KnowledgeCurationServiceTests.Propose_SanitizesMarkdownBeforeStorage` | ✅ |
+
+## 11. Independent temporary-boost verification (2026-12-09)
+
+This pass re-verified the temporary boost against a running application, a fresh PostgreSQL 17
+database and the real HTTP surface, not only against the service tests. It also added the
+regression fences for the parts the normal roster did not exercise: a temporary claim beside a
+permanent agent, an active boost surviving a process restart, and two projects sharing one worker
+while both boost.
+
+| Check | Result |
+|---|---|
+| `dotnet build AgentAtrium.slnx` | 0 errors. |
+| `dotnet test AgentAtrium.slnx` | 2228 passed, 0 failed, 0 skipped (15 m 44 s). |
+| `dotnet test AgentAtrium.slnx --filter "FullyQualifiedName~TemporaryBoost"` | All boost, auto-boost, planner, flow, rendering and service tests pass. |
+| `dotnet test AgentAtrium.slnx --filter "FullyQualifiedName~ProjectAuthorizationTests"` | The member, admin, anonymous and forged-id authorization tests pass, including preview/start/stop 403. |
+| Duration start via `POST /api/boost/{projectId}` on the running app | An 8-lane worker with six permanent agents requested four externalists: the preview and start both granted one, returned the visible cap warning, and created one `Externist` with `TemporaryBoostId`, a temporary desk and the boost deadline. The permanent six-agent roster, role counts and hiring projection were unchanged. |
+| Duration claim through the real queue | The permanent agent claimed the first Ready task and the temporary externalist claimed the second; both rows were Running with distinct `ClaimedAgentId`s. The new automated test pins this path. |
+| Expiry | The persisted boundary was moved into the past; the reaper wrote `Expired`, emitted `boost.expired` and `boost.cleaned`, deleted the externalist and left the six permanent agents unchanged. The board badge disappeared and the office showed no TEMP desk. |
+| Task-set | A snapshot of two Ready tasks stayed `Active` when a newer priority-0 task was created after the start; the new task never entered the jsonb snapshot. Marking both snapshot tasks Done made the boost `Completed`, removed the externalist and left the late task `Ready`. |
+| Stop now | `POST /api/boost/{projectId}/stop?boostId=...` wrote `Stopped` before cleanup, deleted the externalist, released the desk and audited `boost.stopped` plus `boost.cleaned`. |
+| Restart recovery | The app process was stopped while a duration boost was Active and started again against the same database. The boost was still `Active`, the same externalist kept the same desk, two reaper passes created no duplicate agent or desk, and the persisted boundary later expired it. |
+| Authorization | A project member with `Read` received 200 from `GET /api/boost/{projectId}` and 403 from preview, start and stop. A user without membership received 404 and an anonymous start received 401. |
+| Permanent surfaces | No `AgentInstance` with a null `TemporaryBoostId` was inserted, edited or moved; role capacity, hiring projection and the fixed cost baseline were read before and after and stayed identical. |
+
+Evidence screenshots at a 1440 x 900 viewport are in `.agentatrium/evidence/`:
+
+- `board-boost-capped-1440.png` — the board's temporary-capacity card with the worker-cap warning.
+- `office-boost-temporal-1440.png` — the office canvas with the TEMP externalist and the same card.
+- `boost-dialog-cap-1440.png` — the boost dialog showing the used/free work lanes and reserve.
+- `board-after-expiry-1440.png` — the board after expiry, with no temporary-capacity card.
+- `office-after-expiry-1440.png` — the office after expiry, with no TEMP externalist.
+
+No blocking gap was found. The local run did not open a real OpenCode session because no worker was
+online; the claim path and the worker-session cap are covered by the PostgreSQL queue tests and the
+worker-cap integration tests. The worker cap was never raised to hide a timeout.
