@@ -20,6 +20,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<ProjectLoop> ProjectLoops => Set<ProjectLoop>();
     public DbSet<Run> Runs => Set<Run>();
     public DbSet<RunReviewCost> RunReviewCosts => Set<RunReviewCost>();
+    public DbSet<OpenCodeSessionOwner> OpenCodeSessionOwners => Set<OpenCodeSessionOwner>();
     public DbSet<RunEvent> RunEvents => Set<RunEvent>();
     public DbSet<Approval> Approvals => Set<Approval>();
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
@@ -454,6 +455,20 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Runs)
                 .HasForeignKey(x => x.AgentInstanceId)
                 .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.Worker)
+                .WithMany()
+                .HasForeignKey(x => x.WorkerId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<OpenCodeSessionOwner>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.SessionId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.HasIndex(x => x.SessionId).IsUnique();
+            entity.HasIndex(x => x.WorkerId);
 
             entity.HasOne(x => x.Worker)
                 .WithMany()

@@ -36,7 +36,7 @@ The execution slice adds:
 - `Project.DefaultWorkerId` and an optional `AgentInstance.WorkerId` override, editable in `/settings`.
 - `Run.WorkerId`. The server selects `agent.WorkerId ?? project.DefaultWorkerId`; a null value keeps the run on the server-local OpenCode.
 - A durable `WorkerCommands` queue. The server enqueues OpenCode calls; the worker polls `POST /api/worker/commands/next`, executes them against its local OpenCode and posts the result to `/api/worker/commands/{id}/complete`.
-- `WorkerOpenCodeRouter` implements `IOpenCodeRunApi`. For a run with a worker it routes session creation and all session calls through the command queue and caches the `session -> worker` mapping; otherwise it calls the server-local OpenCode.
+- `WorkerOpenCodeRouter` implements `IOpenCodeRunApi`. For a run with a worker it routes session creation and all session calls through the command queue and persists the `session -> worker` owner and session kind in `OpenCodeSessionOwners`, so a restarted app keeps a worker-backed chat or review on its worker and lane instead of falling back to the local OpenCode; otherwise it calls the server-local OpenCode. A chat with no run is routed to `Project.DefaultWorkerId` when the project checkout is the session directory.
 - Path mappings (`server prefix -> local prefix`) are reported by the worker. The server renders the builder and reviewer prompts with the worker-local worktree/repository/evidence paths; the worker maps the session directory before calling its OpenCode.
 - The worker runs a command loop alongside the heartbeat. The server extends command leases from the periodic heartbeat, so a long `wait` stays alive; a dead worker's lease expires and the server request fails.
 
@@ -90,7 +90,7 @@ bounded lane:
   the supervisor; separate agents do not queue behind each other.
 - `opencode.*` reviewer commands — one reserved slot (`OpenCodeReviewConcurrency`). The server
   marks every command of a review session with `reviewer: true` (create-session carries the
-  explicit `OpenCodeSessionKind.Review`, later calls inherit it from the returned session id), so
+  explicit `OpenCodeSessionKind.Review`, later calls read it from the persisted session owner), so
   the reviewer lane never accepts builder work. A completed run's review therefore gets an
   OpenCode slot even when every run lane is busy and cannot hit its create-session deadline.
 - `git.*` — one serial slot; a hung git operation cannot hold the OpenCode or verify lane.

@@ -1012,6 +1012,41 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("MetricsSettings");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.OpenCodeSessionOwner", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("SessionId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId")
+                        .IsUnique();
+
+                    b.HasIndex("WorkerId");
+
+                    b.ToTable("OpenCodeSessionOwners");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.PlatformMaintenanceAction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2301,6 +2336,16 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Entry");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.OpenCodeSessionOwner", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.WorkerNode", "Worker")
+                        .WithMany()
+                        .HasForeignKey("WorkerId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Worker");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
