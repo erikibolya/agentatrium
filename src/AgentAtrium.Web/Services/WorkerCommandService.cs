@@ -14,7 +14,16 @@ public sealed class WorkerUnavailableException(string message) : Exception(messa
 public sealed class WorkerCommandTimeoutException(string message) : Exception(message);
 
 /// <summary>The worker ran the command but reported a failure.</summary>
-public sealed class WorkerCommandFailedException(string message) : Exception(message);
+public class WorkerCommandFailedException(string message) : Exception(message);
+
+/// <summary>
+/// The worker already has the maximum number of unclaimed commands of this kind. The command was
+/// not queued, so its caller fails fast instead of adding a row that would only wait for the
+/// worker's lane to drain (or expire). Existing Pending commands have earlier deadlines, so the
+/// new request is the one shed at the cap.
+/// </summary>
+public sealed class WorkerCommandBackpressureException(string message)
+    : WorkerCommandFailedException(message);
 
 /// <summary>What one heartbeat changed on the worker's running command rows.</summary>
 public sealed record WorkerCommandLeaseResult(int Extended, int Failed);
@@ -50,11 +59,36 @@ public sealed class WorkerCommandService(
     // protects the heartbeat statements from a malformed or hostile list.
     private const int MaxActiveCommandIds = 1024;
 
+    /// <summary>
+    /// The maximum unclaimed commands of one kind a single worker may hold in one lane family. The
+    /// cap bounds the Pending rows a worker that is not polling (or whose lane is full) can
+    /// accumulate. Counting the lane separately keeps the reserved review/chat lanes independent of
+    /// a saturated run lane. At the cap the new command is shed with
+    /// <see cref="WorkerCommandBackpressureException"/>; the existing rows have earlier deadlines,
+    /// so keeping them and rejecting the newest is the deadline-first choice.
+    /// </summary>
+    public const int MaxPendingCommandsPerKind = 16;
+
+    /// <summary>
+    /// The live read is a recurring poll, not durable work: a few unclaimed reads are enough for
+    /// the board's refresh. At the cap the oldest Pending live read is superseded in place of the
+    /// new one, because a newer snapshot is the only one the board can use.
+    /// </summary>
+    public const int MaxPendingLiveCommands = 4;
+
+    // The claim query reads one bounded page of candidate ids. The lane filter is applied to that
+    // page; the live/short-deadline rows sort first, so a full long-running lane cannot hide the
+    // commands that are about to expire.
+    private const int MaxClaimCandidates = 512;
+
     private const string ExpiredCommandError =
         "The worker command expired before a worker claimed it; the waiter that enqueued it is gone.";
 
     private const string LeaseExpiredCommandError =
         "The worker command lease expired before the worker posted a result; the claiming worker no longer owns it.";
+
+    private const string SupersededLiveCommandError =
+        "A newer live read was enqueued before this pending read was claimed; the older poll was superseded.";
 
     // The board asks a worker for its live OpenCode state every few seconds for the whole run.
     // Completed reads are telemetry, not evidence, so keep only a short window: a few minutes of
@@ -65,6 +99,13 @@ public sealed class WorkerCommandService(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _lastLivePrune = new();
+
+    // Serializes the cap decision and insert for one (worker, kind, lane) inside this app instance.
+    // The DB remains the authority for claims; this gate only keeps two concurrent enqueues from
+    // both observing a free slot. A second app instance can add at most its own in-flight batch, so
+    // the total Pending set stays bounded.
+    private readonly ConcurrentDictionary<(Guid WorkerId, string Kind, WorkerCommandLane Lane), SemaphoreSlim>
+        _pendingGates = new();
 
     // The audit sink is the singleton registered in DependencyInjection. It catches a concurrent
     // duplicate idempotency key, so a second app instance recording the same stale command is a
@@ -82,8 +123,13 @@ public sealed class WorkerCommandService(
 
         var commandId = Guid.CreateVersion7();
         DateTimeOffset expiresAt;
-        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        var payloadJson = JsonSerializer.Serialize(payload, JsonOptions);
+        var lane = WorkerCommandLanes.Resolve(kind, payloadJson);
+        var gate = PendingGate(workerId, kind, lane);
+        await gate.WaitAsync(cancellationToken);
+        try
         {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
             var worker = await db.Workers
                 .AsNoTracking()
                 .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
@@ -108,17 +154,23 @@ public sealed class WorkerCommandService(
                 await PruneLiveCommandsAsync(db, workerId, now, cancellationToken);
             }
 
+            await EnforcePendingCapAsync(db, workerId, kind, lane, now, cancellationToken);
+
             db.WorkerCommands.Add(new WorkerCommand
             {
                 Id = commandId,
                 WorkerId = workerId,
                 Kind = kind,
-                PayloadJson = JsonSerializer.Serialize(payload, JsonOptions),
+                PayloadJson = payloadJson,
                 Status = WorkerCommandStatus.Pending,
                 CreatedAt = now,
                 ExpiresAt = expiresAt
             });
             await db.SaveChangesAsync(cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
         }
 
         // The persisted deadline is the one the waiter enforces. A crash or a cancelled waiter can
@@ -169,11 +221,25 @@ public sealed class WorkerCommandService(
         }
     }
 
-    /// <summary>Claims the oldest pending command for a worker, or returns null.</summary>
+    /// <summary>Claims the next pending command for a worker, or returns null.</summary>
+    public Task<WorkerCommandView?> NextAsync(
+        Guid workerId,
+        CancellationToken cancellationToken = default) =>
+        NextAsync(workerId, availableLanes: null, cancellationToken);
+
+    /// <summary>
+    /// Claims the next command whose lane the worker can currently accept. Candidates are ordered
+    /// by the nearest absolute deadline first (live and short commands before long runs), then by
+    /// enqueue order. A Pending command for a lane the worker did not advertise is skipped and left
+    /// Pending, so one full lane cannot starve the others. A null lane list keeps the unconditional
+    /// claim for an older worker; an empty list claims nothing.
+    /// </summary>
     public async Task<WorkerCommandView?> NextAsync(
         Guid workerId,
+        IReadOnlyList<string>? availableLanes,
         CancellationToken cancellationToken = default)
     {
+        var lanes = ParseLaneFilter(availableLanes);
         await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
         var strategy = strategyDb.Database.CreateExecutionStrategy();
 
@@ -223,18 +289,7 @@ public sealed class WorkerCommandService(
                             .SetProperty(command => command.LeaseUntil, (DateTimeOffset?)null),
                         ct);
 
-                var command = await db.WorkerCommands
-                    .FromSqlInterpolated(
-                        $"""
-                        SELECT * FROM "WorkerCommands"
-                        WHERE "WorkerId" = {workerId}
-                          AND "Status" = {"Pending"}
-                          AND ("ExpiresAt" IS NULL OR "ExpiresAt" > {now})
-                        ORDER BY "CreatedAt"
-                        LIMIT 1
-                        FOR UPDATE SKIP LOCKED
-                        """)
-                    .SingleOrDefaultAsync(ct);
+                var command = await ClaimNextCommandAsync(db, workerId, lanes, now, ct);
 
                 if (command is null)
                 {
@@ -265,6 +320,134 @@ public sealed class WorkerCommandService(
                     command.ExpiresAt);
             },
             cancellationToken);
+    }
+
+    /// <summary>
+    /// Selects and locks the next claimable command for the worker. The raw query keeps only ids
+    /// and the lane discriminator, so a large file-write payload never has to be read just to skip
+    /// a command for a full lane. Candidate order is deadline-first; a command for a lane the
+    /// worker did not advertise is skipped and remains Pending. When the SQL discriminator and the
+    /// shared <see cref="WorkerCommandLanes"/> resolver disagree, the resolver wins and nothing is
+    /// claimed.
+    /// </summary>
+    private static async Task<WorkerCommand?> ClaimNextCommandAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        HashSet<string>? lanes,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        // An empty lane set means every lane is full: do not claim at all.
+        if (lanes is { Count: 0 })
+        {
+            return null;
+        }
+
+        var candidates = await db.Database
+            .SqlQuery<ClaimCandidate>(
+                $"""
+                SELECT "Id" AS "Id",
+                       "CreatedAt" AS "CreatedAt",
+                       "ExpiresAt" AS "ExpiresAt",
+                       CASE
+                           WHEN "Kind" = 'opencode.live' THEN 'OpenCodeLive'
+                           WHEN "Kind" LIKE 'opencode.%'
+                                AND ("PayloadJson" ->> 'chat') = 'true' THEN 'OpenCodeChat'
+                           WHEN "Kind" LIKE 'opencode.%'
+                                AND ("PayloadJson" ->> 'reviewer') = 'true' THEN 'OpenCodeReview'
+                           WHEN "Kind" LIKE 'opencode.%' THEN 'OpenCode'
+                           WHEN "Kind" = 'command.run' THEN 'CommandRun'
+                           WHEN "Kind" IN ('files.write', 'files.prepareEvidence', 'files.captureEvidence')
+                                THEN 'FileWrite'
+                           ELSE 'Git'
+                       END AS "Lane"
+                FROM "WorkerCommands"
+                WHERE "WorkerId" = {workerId}
+                  AND "Status" = 'Pending'
+                  AND ("ExpiresAt" IS NULL OR "ExpiresAt" > {now})
+                ORDER BY "ExpiresAt" NULLS LAST, "CreatedAt"
+                LIMIT {MaxClaimCandidates}
+                """)
+            .ToListAsync(cancellationToken);
+
+        var ordered = candidates
+            .Where(candidate => lanes is null || lanes.Contains(candidate.Lane))
+            .OrderBy(candidate => candidate.ExpiresAt is null ? 1 : 0)
+            .ThenBy(candidate => candidate.ExpiresAt)
+            .ThenBy(candidate => candidate.CreatedAt)
+            .ThenBy(candidate => candidate.Id);
+
+        foreach (var candidate in ordered)
+        {
+            // Lock exactly the one row this claim will own. A concurrent claim that selected the
+            // same candidate first holds its row lock, so this query skips it and the loop tries
+            // the next candidate; the transaction never locks the whole candidate page.
+            var command = await db.WorkerCommands
+                .FromSqlInterpolated(
+                    $"""
+                    SELECT * FROM "WorkerCommands"
+                    WHERE "Id" = {candidate.Id}
+                      AND "WorkerId" = {workerId}
+                      AND "Status" = 'Pending'
+                      AND ("ExpiresAt" IS NULL OR "ExpiresAt" > {now})
+                    FOR UPDATE SKIP LOCKED
+                    """)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (command is null)
+            {
+                continue;
+            }
+
+            // The SQL CASE is only a pre-filter. The shared resolver is the authority for the lane;
+            // a disagreement must not hand the worker a command its advertised lanes cannot run.
+            if (lanes is not null &&
+                !lanes.Contains(WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson).ToString()))
+            {
+                continue;
+            }
+
+            return command;
+        }
+
+        return null;
+    }
+
+    private static HashSet<string>? ParseLaneFilter(IReadOnlyList<string>? availableLanes)
+    {
+        if (availableLanes is null)
+        {
+            // An older worker cannot describe lane pressure; keep the unconditional claim.
+            return null;
+        }
+
+        var lanes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var lane in availableLanes)
+        {
+            if (string.IsNullOrWhiteSpace(lane))
+            {
+                continue;
+            }
+
+            if (Enum.TryParse<WorkerCommandLane>(lane, ignoreCase: true, out var parsed) &&
+                Enum.IsDefined(parsed))
+            {
+                lanes.Add(parsed.ToString());
+            }
+        }
+
+        return lanes;
+    }
+
+    /// <summary>One locked claim candidate; only the small lane discriminator crosses the wire.</summary>
+    private sealed class ClaimCandidate
+    {
+        public Guid Id { get; set; }
+
+        public string Lane { get; set; } = string.Empty;
+
+        public DateTimeOffset CreatedAt { get; set; }
+
+        public DateTimeOffset? ExpiresAt { get; set; }
     }
 
     /// <summary>
@@ -598,6 +781,104 @@ public sealed class WorkerCommandService(
             cancellationToken);
 
         return new WorkerCommandLeaseResult(extended, failed);
+    }
+
+    private SemaphoreSlim PendingGate(Guid workerId, string kind, WorkerCommandLane lane) =>
+        _pendingGates.GetOrAdd((workerId, kind, lane), _ => new SemaphoreSlim(1, 1));
+
+    /// <summary>
+    /// Bounds the Pending rows one worker can hold for one kind in one lane family. Counting the
+    /// lane separately keeps the reserved review/chat lanes independent: a saturated run lane can
+    /// backpressure more run commands without also rejecting a reviewer or chat command of the same
+    /// kind. A live poll at its cap supersedes the oldest unclaimed poll because only the newest
+    /// snapshot is useful; other lanes are backpressured to their caller instead of growing the
+    /// queue. Only claimable rows (unexpired) are counted, so a backlog left by a stopped worker
+    /// cannot reject new work after its deadline passes.
+    /// </summary>
+    private async Task EnforcePendingCapAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        string kind,
+        WorkerCommandLane lane,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        // Settle expired rows for this kind first. A worker whose lane is full (or that stopped
+        // polling entirely) may never reach the claim-side sweep; without this, its expired
+        // Pending backlog would count against the cap and reject live work. The predicate is
+        // conditional, so a concurrent claim or result is never overwritten.
+        await db.WorkerCommands
+            .Where(command =>
+                command.WorkerId == workerId &&
+                command.Kind == kind &&
+                command.Status == WorkerCommandStatus.Pending &&
+                command.ExpiresAt != null &&
+                command.ExpiresAt <= now)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(command => command.Status, WorkerCommandStatus.Failed)
+                    .SetProperty(command => command.Error, ExpiredCommandError)
+                    .SetProperty(
+                        command => command.FailureReason,
+                        (WorkerCommandFailureReason?)WorkerCommandFailureReason.WorkerCommandExpired)
+                    .SetProperty(command => command.CompletedAt, now)
+                    .SetProperty(command => command.LeaseUntil, (DateTimeOffset?)null),
+                cancellationToken);
+
+        var pending = await db.WorkerCommands
+            .Where(command =>
+                command.WorkerId == workerId &&
+                command.Kind == kind &&
+                command.Status == WorkerCommandStatus.Pending &&
+                (command.ExpiresAt == null || command.ExpiresAt > now))
+            .OrderBy(command => command.CreatedAt)
+            .Select(command => new { command.Id, command.PayloadJson })
+            .ToListAsync(cancellationToken);
+
+        // The lane split matters only for opencode.* kinds. Git/CommandRun/FileWrite commands have
+        // a single lane, so their payload (which can be a large attachment) is never read here.
+        var pendingIds = pending
+            .Where(command =>
+                lane == WorkerCommandLane.OpenCodeLive ||
+                !kind.StartsWith("opencode.", StringComparison.Ordinal) ||
+                WorkerCommandLanes.Resolve(kind, command.PayloadJson) == lane)
+            .Select(command => command.Id)
+            .ToList();
+
+        var cap = lane == WorkerCommandLane.OpenCodeLive
+            ? MaxPendingLiveCommands
+            : MaxPendingCommandsPerKind;
+        if (pendingIds.Count < cap)
+        {
+            return;
+        }
+
+        if (lane != WorkerCommandLane.OpenCodeLive)
+        {
+            throw new WorkerCommandBackpressureException(
+                $"The worker already has {pendingIds.Count} pending '{kind}' command(s) for the {lane} lane (cap {cap}); the command was not queued.");
+        }
+
+        // Keep the newest cap-1 polls and settle the rest. The update repeats the Pending predicate:
+        // a command the worker claimed in the meantime is left Running and is never overwritten.
+        var superseded = pendingIds.Take(pendingIds.Count - cap + 1).ToArray();
+        if (superseded.Length == 0)
+        {
+            return;
+        }
+
+        await db.WorkerCommands
+            .Where(command => superseded.Contains(command.Id) && command.Status == WorkerCommandStatus.Pending)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(command => command.Status, WorkerCommandStatus.Failed)
+                    .SetProperty(command => command.Error, Cap(SupersededLiveCommandError))
+                    .SetProperty(
+                        command => command.FailureReason,
+                        (WorkerCommandFailureReason?)WorkerCommandFailureReason.WorkerCommandSuperseded)
+                    .SetProperty(command => command.CompletedAt, now)
+                    .SetProperty(command => command.LeaseUntil, (DateTimeOffset?)null),
+                cancellationToken);
     }
 
     /// <summary>

@@ -92,7 +92,11 @@ public sealed class WorkerCommandRuntimeOptions
 
     public int FileWriteConcurrency { get; init; } = 1;
 
-    /// <summary>Maximum commands queued ahead of a lane's execution slots.</summary>
+    /// <summary>
+    /// Maximum commands queued ahead of a lane's execution slots. A claim is made only while the
+    /// lane's queue has a free slot; a full lane is not offered to the server, so its backlog stays
+    /// Pending and cannot block claims for the other lanes.
+    /// </summary>
     public int LaneQueueCapacity { get; init; } = 16;
 
     /// <summary>

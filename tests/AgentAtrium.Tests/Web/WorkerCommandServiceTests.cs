@@ -47,6 +47,361 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task NextAsync_WithLaneCapacity_SkipsAFullLaneAndClaimsTheNextAvailableLane()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        // The oldest command belongs to the OpenCode lane, which the worker does not advertise
+        // because its queue is full. The Git command is newer and has the nearest deadline, so it
+        // must be claimed while the OpenCode commands stay Pending.
+        var openCodeLong = await InsertPendingCommandAsync(
+            workerId,
+            start,
+            start.AddMinutes(10),
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"long"}""");
+        var git = await InsertPendingCommandAsync(
+            workerId,
+            start.AddSeconds(1),
+            start.AddMinutes(1),
+            WorkerCommandKinds.GitResolveHandle);
+        var openCodeNext = await InsertPendingCommandAsync(
+            workerId,
+            start.AddSeconds(2),
+            start.AddMinutes(12),
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"next"}""");
+
+        var claimed = await commands.NextAsync(workerId, ["Git"]);
+
+        Assert.NotNull(claimed);
+        Assert.Equal(git, claimed!.Id);
+        await using (var db = Database.CreateDbContext())
+        {
+            var rows = await db.WorkerCommands.AsNoTracking().ToDictionaryAsync(command => command.Id);
+            Assert.Equal(WorkerCommandStatus.Running, rows[git].Status);
+            Assert.Equal(WorkerCommandStatus.Pending, rows[openCodeLong].Status);
+            Assert.Equal(WorkerCommandStatus.Pending, rows[openCodeNext].Status);
+        }
+
+        // A worker with no free lane claims nothing, and the unclaimable rows are not failed.
+        Assert.Null(await commands.NextAsync(workerId, []));
+        await using (var afterEmptyClaim = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                2,
+                await afterEmptyClaim.WorkerCommands.CountAsync(command =>
+                    command.Status == WorkerCommandStatus.Pending));
+        }
+
+        // Once the OpenCode lane has room, deadline-first order claims the 10-minute command
+        // before the 12-minute one even though both were enqueued earlier.
+        var firstOpenCode = await commands.NextAsync(workerId, ["OpenCode"]);
+        Assert.NotNull(firstOpenCode);
+        Assert.Equal(openCodeLong, firstOpenCode!.Id);
+
+        var secondOpenCode = await commands.NextAsync(workerId, ["OpenCode"]);
+        Assert.NotNull(secondOpenCode);
+        Assert.Equal(openCodeNext, secondOpenCode!.Id);
+    }
+
+    [Fact]
+    public async Task NextAsync_ResolvesReviewerAndChatPayloadsIntoTheirReservedLanes()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var run = await InsertPendingCommandAsync(
+            workerId,
+            start,
+            start.AddMinutes(10),
+            WorkerCommandKinds.OpenCodeWait,
+            """{"sessionId":"ses_run","deadline":"2026-12-09T12:10:00+00:00"}""");
+        var review = await InsertPendingCommandAsync(
+            workerId,
+            start.AddSeconds(1),
+            start.AddMinutes(10),
+            WorkerCommandKinds.OpenCodeWait,
+            """{"sessionId":"ses_review","reviewer":true,"deadline":"2026-12-09T12:10:00+00:00"}""");
+        var chat = await InsertPendingCommandAsync(
+            workerId,
+            start.AddSeconds(2),
+            start.AddMinutes(10),
+            WorkerCommandKinds.OpenCodeWait,
+            """{"sessionId":"ses_chat","chat":true,"deadline":"2026-12-09T12:10:00+00:00"}""");
+
+        // The SQL lane discriminator must agree with WorkerCommandLanes.Resolve: a run claim may
+        // not take the reserved reviewer or chat commands.
+        var runClaim = await commands.NextAsync(workerId, ["OpenCode"]);
+        Assert.NotNull(runClaim);
+        Assert.Equal(run, runClaim!.Id);
+
+        var reviewClaim = await commands.NextAsync(workerId, ["OpenCodeReview"]);
+        Assert.NotNull(reviewClaim);
+        Assert.Equal(review, reviewClaim!.Id);
+
+        var chatClaim = await commands.NextAsync(workerId, ["OpenCodeChat"]);
+        Assert.NotNull(chatClaim);
+        Assert.Equal(chat, chatClaim!.Id);
+    }
+
+    [Fact]
+    public async Task ConcurrentClaims_ReturnDistinctCommands()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var first = await InsertPendingCommandAsync(workerId, start, start.AddMinutes(5));
+        var second = await InsertPendingCommandAsync(workerId, start.AddSeconds(1), start.AddMinutes(5));
+
+        var claimed = await Task.WhenAll(
+            commands.NextAsync(workerId, ["Git"]),
+            commands.NextAsync(workerId, ["Git"]));
+
+        Assert.NotNull(claimed[0]);
+        Assert.NotNull(claimed[1]);
+        Assert.NotEqual(claimed[0]!.Id, claimed[1]!.Id);
+        Assert.Equal(
+            new[] { first, second }.OrderBy(id => id),
+            new[] { claimed[0].Id, claimed[1].Id }.OrderBy(id => id));
+    }
+
+    [Fact]
+    public async Task EnqueueAndWait_AtThePerKindPendingCap_ThrowsBackpressureWithoutInserting()
+    {
+        var clock = TimeProvider.System;
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var now = clock.GetUtcNow();
+
+        for (var index = 0; index < WorkerCommandService.MaxPendingCommandsPerKind; index++)
+        {
+            await InsertPendingCommandAsync(
+                workerId,
+                now.AddSeconds(index),
+                now.AddMinutes(5),
+                "test.echo");
+        }
+
+        var error = await Assert.ThrowsAsync<WorkerCommandBackpressureException>(() =>
+            commands.EnqueueAndWaitAsync(
+                workerId,
+                "test.echo",
+                new { value = 1 },
+                TimeSpan.FromSeconds(5)));
+
+        Assert.Contains("cap", error.Message, StringComparison.OrdinalIgnoreCase);
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkerCommandService.MaxPendingCommandsPerKind,
+            await db.WorkerCommands.CountAsync(command => command.Kind == "test.echo"));
+    }
+
+    [Fact]
+    public async Task PendingCap_OnTheRunLane_DoesNotBackpressureTheReviewerLane()
+    {
+        var clock = TimeProvider.System;
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var now = clock.GetUtcNow();
+        const string runWait = """{"sessionId":"ses_run","deadline":"2026-12-09T12:10:00+00:00"}""";
+
+        for (var index = 0; index < WorkerCommandService.MaxPendingCommandsPerKind; index++)
+        {
+            await InsertPendingCommandAsync(
+                workerId,
+                now.AddSeconds(-index - 1),
+                now.AddMinutes(10),
+                WorkerCommandKinds.OpenCodeWait,
+                runWait);
+        }
+
+        // The run lane is at its cap, so another run wait is backpressured...
+        await Assert.ThrowsAsync<WorkerCommandBackpressureException>(() =>
+            commands.EnqueueAndWaitAsync(
+                workerId,
+                WorkerCommandKinds.OpenCodeWait,
+                new { sessionId = "ses_run_2", deadline = "2026-12-09T12:10:00+00:00" },
+                TimeSpan.FromSeconds(5)));
+
+        // ...but the reserved reviewer lane has its own share and accepts the same kind.
+        var wait = commands.EnqueueAndWaitAsync(
+            workerId,
+            WorkerCommandKinds.OpenCodeWait,
+            new
+            {
+                sessionId = "ses_review",
+                reviewer = true,
+                deadline = "2026-12-09T12:10:00+00:00"
+            },
+            TimeSpan.FromSeconds(10));
+
+        WorkerCommandView? claimed = null;
+        for (var attempt = 0; attempt < 50 && claimed is null; attempt++)
+        {
+            claimed = await commands.NextAsync(workerId, ["OpenCodeReview"]);
+            if (claimed is null)
+            {
+                await Task.Delay(10);
+            }
+        }
+
+        Assert.NotNull(claimed);
+        Assert.NotNull(await commands.CompleteAsync(
+            workerId,
+            claimed!.Id,
+            new WorkerCommandResultRequest(true, """{"ok":true}""", null)));
+        Assert.Equal("""{"ok": true}""", await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task EnqueueLiveCommand_AtTheLiveCap_SupersedesTheOldestPendingPoll()
+    {
+        var clock = TimeProvider.System;
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var now = clock.GetUtcNow();
+
+        var oldestId = await InsertPendingCommandAsync(
+            workerId,
+            now.AddSeconds(-10),
+            now.AddHours(1),
+            WorkerCommandKinds.OpenCodeLive);
+        for (var index = 1; index < WorkerCommandService.MaxPendingLiveCommands; index++)
+        {
+            await InsertPendingCommandAsync(
+                workerId,
+                now.AddSeconds(-10 + index),
+                now.AddHours(1),
+                WorkerCommandKinds.OpenCodeLive);
+        }
+
+        var wait = commands.EnqueueAndWaitAsync(
+            workerId,
+            WorkerCommandKinds.OpenCodeLive,
+            new { timeoutMilliseconds = 100 },
+            TimeSpan.FromSeconds(10));
+
+        // The live cap keeps the queue bounded by settling the oldest poll before the new row is
+        // inserted; the other pending polls are untouched.
+        Guid newestId = Guid.Empty;
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && newestId == Guid.Empty)
+        {
+            await using var db = Database.CreateDbContext();
+            var live = await db.WorkerCommands
+                .AsNoTracking()
+                .Where(command => command.Kind == WorkerCommandKinds.OpenCodeLive)
+                .ToListAsync();
+            if (live.Count == WorkerCommandService.MaxPendingLiveCommands + 1)
+            {
+                newestId = live.OrderByDescending(command => command.CreatedAt).First().Id;
+            }
+            else
+            {
+                await Task.Delay(10);
+            }
+        }
+
+        Assert.NotEqual(Guid.Empty, newestId);
+
+        // The new poll's short deadline makes it the first claim even though the old polls were
+        // enqueued earlier; completing it releases the waiting caller.
+        var claimed = await commands.NextAsync(workerId, ["OpenCodeLive"]);
+        Assert.NotNull(claimed);
+        Assert.Equal(newestId, claimed!.Id);
+        Assert.NotNull(await commands.CompleteAsync(
+            workerId,
+            newestId,
+            new WorkerCommandResultRequest(true, """{"ok":true}""", null)));
+        Assert.Equal("""{"ok": true}""", await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        await using var after = Database.CreateDbContext();
+        var rows = await after.WorkerCommands.AsNoTracking().ToListAsync();
+        var superseded = rows.Single(command => command.Id == oldestId);
+        Assert.Equal(WorkerCommandStatus.Failed, superseded.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerCommandSuperseded, superseded.FailureReason);
+        Assert.Contains("superseded", superseded.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(
+            WorkerCommandService.MaxPendingLiveCommands,
+            rows.Count(command =>
+                command.Kind == WorkerCommandKinds.OpenCodeLive &&
+                command.Status != WorkerCommandStatus.Failed));
+    }
+
+    [Fact]
+    public async Task EnqueueAndWait_AtThePerKindPendingCap_DoesNotCountExpiredRows()
+    {
+        var clock = TimeProvider.System;
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var now = clock.GetUtcNow();
+
+        for (var index = 0; index < WorkerCommandService.MaxPendingCommandsPerKind; index++)
+        {
+            await InsertPendingCommandAsync(
+                workerId,
+                now.AddSeconds(index),
+                now.AddSeconds(-1),
+                "test.echo");
+        }
+
+        // The expired backlog must not occupy the cap once a new command arrives; the enqueue
+        // settles those rows itself and the new command is still accepted.
+        var wait = commands.EnqueueAndWaitAsync(
+            workerId,
+            "test.echo",
+            new { value = 2 },
+            TimeSpan.FromSeconds(10));
+        WorkerCommandView? claimed = null;
+        for (var attempt = 0; attempt < 50 && claimed is null; attempt++)
+        {
+            claimed = await commands.NextAsync(workerId);
+            if (claimed is null)
+            {
+                await Task.Delay(10);
+            }
+        }
+
+        Assert.NotNull(claimed);
+        Assert.NotNull(await commands.CompleteAsync(
+            workerId,
+            claimed.Id,
+            new WorkerCommandResultRequest(true, """{"value":2}""", null)));
+        Assert.Equal("""{"value": 2}""", await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        // The enqueue settled the expired backlog itself; those rows can no longer occupy the cap
+        // even if the worker never polls.
+        await using var after = Database.CreateDbContext();
+        Assert.Equal(
+            WorkerCommandService.MaxPendingCommandsPerKind,
+            await after.WorkerCommands.CountAsync(command =>
+                command.Kind == "test.echo" &&
+                command.Status == WorkerCommandStatus.Failed &&
+                command.FailureReason == WorkerCommandFailureReason.WorkerCommandExpired));
+    }
+
+    [Fact]
     public async Task EnqueueAndWait_TimesOutAndMarksTheCommandFailed()
     {
         var clock = TimeProvider.System;
@@ -827,7 +1182,9 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     private async Task<Guid> InsertPendingCommandAsync(
         Guid workerId,
         DateTimeOffset createdAt,
-        DateTimeOffset? expiresAt = null)
+        DateTimeOffset? expiresAt = null,
+        string kind = "test.echo",
+        string payloadJson = "{}")
     {
         var commandId = Guid.CreateVersion7();
         await using var db = Database.CreateDbContext();
@@ -835,8 +1192,8 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         {
             Id = commandId,
             WorkerId = workerId,
-            Kind = "test.echo",
-            PayloadJson = "{}",
+            Kind = kind,
+            PayloadJson = payloadJson,
             Status = WorkerCommandStatus.Pending,
             CreatedAt = createdAt,
             ExpiresAt = expiresAt
