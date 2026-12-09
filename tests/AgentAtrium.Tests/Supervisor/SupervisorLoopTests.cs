@@ -2834,6 +2834,79 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ExecuteOnce_WhenShutdownCancelsTheExecutor_AppliesTheTerminalLifecycleWithANonCancelledWriteToken()
+    {
+        // R10: the executor classifies its own shutdown cancellation as infrastructure, and the
+        // loop must still apply that terminal outcome even though the caller token is cancelled.
+        // Otherwise the run is terminal while the task stays Running until lease recovery and the
+        // S23 reservation stays held.
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            attempts: 1,
+            budgetUsd: 1m);
+        await SetClaimLeaseAsync(graph.Task);
+        var claim = TestClaim.For(graph.Task);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim)
+        };
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = new ShutdownSimulatingExecutor(
+            Database.CreateFactory(),
+            graph.Agent.Id,
+            1m,
+            started);
+        var time = new ManualTimeProvider(Now);
+        var realLifecycle = CreateRealLifecycle(time);
+        CancellationToken? lifecycleToken = null;
+        var lifecycle = new RecordingRunLifecycle
+        {
+            Handler = (runOutcome, taskClaim, token) =>
+            {
+                lifecycleToken = token;
+                return realLifecycle.ApplyAsync(runOutcome, taskClaim, token);
+            }
+        };
+        var loop = CreateLoop(source, time, executor, lifecycle);
+
+        var tick = loop.ExecuteBuilderOnceAsync(graph.Project.Id, cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cancellation.Cancel();
+        var outcome = await tick.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(RunFailureReason.Infrastructure, outcome.RunOutcome!.FailureReason);
+        Assert.NotEqual(RunFailureReason.Unexpected, outcome.RunOutcome.FailureReason);
+        Assert.Equal(RunLifecycleAction.Retried, outcome.LifecycleResult!.Action);
+
+        // The terminal lifecycle write must not inherit the cancelled caller token.
+        Assert.NotNull(lifecycleToken);
+        Assert.Equal(CancellationToken.None, lifecycleToken.Value);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Equal(0, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
+        Assert.False(await db.BudgetReservations.AnyAsync());
+
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunOutcome.RunId);
+        Assert.Equal(RunStatus.Failed, run.Status);
+        Assert.Equal(RunFailureReason.Infrastructure.ToString(), run.FailureReason);
+        Assert.Equal(1m, run.CostUsd);
+
+        Assert.Equal(LoopStatus.Running, (await db.ProjectLoops.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
     public async Task ExecuteOnce_WhenATaskCapBlocksTheClaim_ReleasesTheBuilderReservation()
     {
         var graph = await SeedProjectWithLoopAsync(
@@ -2954,6 +3027,53 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             };
             db.Runs.Add(run);
             await db.SaveChangesAsync(cancellationToken);
+
+            return RunOutcome.FromRun(run);
+        }
+    }
+
+    /// <summary>
+    /// Simulates the fixed executor during a graceful shutdown: it observes the caller
+    /// cancellation, persists the terminal infrastructure run with None, and returns that outcome
+    /// instead of throwing. The loop must then apply the lifecycle with a non-cancelled token.
+    /// </summary>
+    private sealed class ShutdownSimulatingExecutor(
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid agentId,
+        decimal costUsd,
+        TaskCompletionSource started) : IRunExecutor
+    {
+        public async Task<RunOutcome> ExecuteAsync(
+            TaskClaim claim,
+            CancellationToken cancellationToken = default)
+        {
+            started.TrySetResult();
+
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Graceful shutdown: the real executor now terminalizes on this path.
+            }
+
+            await using var db = await factory.CreateDbContextAsync(CancellationToken.None);
+            var endedAt = DateTimeOffset.UtcNow;
+            var run = new Run
+            {
+                TaskId = claim.TaskId,
+                AgentInstanceId = agentId,
+                Status = RunStatus.Failed,
+                FailureReason = RunFailureReason.Infrastructure.ToString(),
+                Feedback = RunExecutor.ShutdownFeedback,
+                Attempt = claim.Attempt,
+                StartedAt = endedAt.AddMinutes(-1),
+                EndedAt = endedAt,
+                CostUsd = costUsd
+            };
+            db.Runs.Add(run);
+            await db.SaveChangesAsync(CancellationToken.None);
 
             return RunOutcome.FromRun(run);
         }

@@ -83,6 +83,15 @@ public sealed class RunExecutor(
     internal const int DiffStatCap = 4000;
     internal const int CurrentTaskCap = 500;
 
+    /// <summary>
+    /// The feedback recorded when the host stops gracefully. A graceful shutdown is an
+    /// infrastructure event, not an agent failure: the lifecycle gives the agent attempt back and
+    /// requeues the task on the separate infrastructure budget, exactly like a crashed worker's
+    /// lease expiry.
+    /// </summary>
+    internal const string ShutdownFeedback =
+        "The supervisor shut down gracefully while the run was in flight; the run is recorded as an infrastructure failure and the task is requeued without spending an agent attempt. The worktree is kept.";
+
     private static readonly TimeSpan EvidenceTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan InterruptTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -114,7 +123,24 @@ public sealed class RunExecutor(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        var resolution = await ResolveAsync(claim, cancellationToken);
+        Resolution resolution;
+        try
+        {
+            resolution = await ResolveAsync(claim, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A shutdown before the run row exists has no terminal run to write. Return a typed
+            // infrastructure outcome so the lifecycle requeues the claimed task instead of leaving
+            // it Running for lease recovery or spending an agent attempt.
+            logger.LogInformation(
+                "Task {TaskId} attempt {Attempt} was cancelled by supervisor shutdown before a run row existed; the task is requeued on the infrastructure budget.",
+                claim.TaskId,
+                claim.Attempt);
+
+            return RunOutcome.NotStarted(RunFailureReason.Infrastructure, ShutdownFeedback);
+        }
+
         if (resolution.Failure is not null)
         {
             return resolution.Failure;
@@ -153,6 +179,18 @@ public sealed class RunExecutor(
                 run,
                 execution,
                 cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Graceful shutdown is infrastructure-shaped like lease expiry, not an unexpected
+            // executor bug. The terminal write uses CancellationToken.None inside FailAsync, so a
+            // cancelled caller token cannot leave the run Starting/Running with no outcome.
+            logger.LogInformation(
+                "Run {RunId} for task {TaskId} was cancelled by supervisor shutdown; recording it as infrastructure for the lifecycle.",
+                run.Id,
+                claim.TaskId);
+
+            return await FailShutdownAsync(execution);
         }
         catch (Exception ex) when (!IsDatabaseUnavailable(ex))
         {
@@ -351,7 +389,14 @@ public sealed class RunExecutor(
         // (or lease recovery for an orphaned run) remains the terminal-state writer.
         await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
-        var wait = await WaitForIdleAsync(claim, execution, created.Id, handle, heartbeat, settings);
+        var wait = await WaitForIdleAsync(
+            claim,
+            execution,
+            created.Id,
+            handle,
+            heartbeat,
+            settings,
+            cancellationToken);
         if (wait is not null)
         {
             return wait;
@@ -825,7 +870,14 @@ public sealed class RunExecutor(
 
         await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
-        var wait = await WaitForIdleAsync(claim, execution, created.Id, handle, heartbeat, settings);
+        var wait = await WaitForIdleAsync(
+            claim,
+            execution,
+            created.Id,
+            handle,
+            heartbeat,
+            settings,
+            cancellationToken);
         if (wait is not null)
         {
             return wait;
@@ -2158,7 +2210,8 @@ public sealed class RunExecutor(
         string sessionId,
         WorktreeHandle handle,
         LeaseHeartbeat heartbeat,
-        SupervisorOptions settings)
+        SupervisorOptions settings,
+        CancellationToken callerToken)
     {
         var timeout = TimeSpan.FromSeconds(settings.RunTimeoutSeconds);
         using var waitTimeout = new CancellationTokenSource(timeout);
@@ -2258,6 +2311,13 @@ public sealed class RunExecutor(
         catch (OpenCodeException ex)
         {
             failure = ex;
+        }
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+        {
+            // A graceful shutdown cancels the caller token. It is infrastructure/recovery shaped:
+            // classify it like a lost lease instead of a genuine executor failure, and write the
+            // terminal run with None so the task can be requeued.
+            return await FailShutdownAsync(execution);
         }
         catch (OperationCanceledException)
         {
@@ -2856,6 +2916,14 @@ public sealed class RunExecutor(
             execution,
             RunFailureReason.Unexpected,
             $"{error.GetType().Name}: {error.Message}");
+
+    /// <summary>
+    /// Ends a run interrupted by graceful host shutdown. The run is persisted as an infrastructure
+    /// failure with <see cref="CancellationToken.None"/>; the lifecycle then requeues it on the
+    /// separate infrastructure budget, giving the agent attempt back exactly like lease recovery.
+    /// </summary>
+    private async Task<RunOutcome> FailShutdownAsync(ExecutionState execution) =>
+        await FailAsync(execution, RunFailureReason.Infrastructure, ShutdownFeedback);
 
     private async Task<TerminalUpdate> TrySetFailedAsync(
         Guid runId,

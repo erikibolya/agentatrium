@@ -1103,11 +1103,27 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
-    public async Task Execute_CallerCancellation_InterruptsOnceAndKeepsTheWorktree()
+    public async Task Execute_CallerCancellation_RecordsInfrastructureAndTheLifecycleRequeuesWithoutAnAgentAttempt()
     {
         using var repo = new ToyRepoFixture();
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
         var seeded = await SeedAsync(repo);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            // The supervisor admission holds a reservation for this exact claim while it runs.
+            db.BudgetReservations.Add(new BudgetReservation
+            {
+                ProjectId = seeded.Project.Id,
+                TaskId = seeded.Task.Id,
+                Attempt = seeded.Claim.Attempt,
+                LeaseOwner = seeded.Claim.LeaseOwner,
+                AmountUsd = 0.01m,
+                StartedAt = DateTimeOffset.UtcNow,
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
 
         using var client = CreateClient(server);
         var executor = CreateExecutor(
@@ -1125,14 +1141,95 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
         var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
 
+        // Graceful shutdown is infrastructure-shaped like lease expiry, never a genuine agent
+        // failure. The worktree stays as the inspection artifact.
         Assert.Equal(RunStatus.Failed, outcome.Status);
-        Assert.Equal(RunFailureReason.Unexpected, outcome.FailureReason);
+        Assert.Equal(RunFailureReason.Infrastructure, outcome.FailureReason);
+        Assert.NotEqual(RunFailureReason.Unexpected, outcome.FailureReason);
+        Assert.Contains("shut down gracefully", outcome.Feedback, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(1, InterruptRequests(server));
 
         var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("Infrastructure", stored.Run.FailureReason);
         Assert.True(Directory.Exists(stored.Run.WorktreePath));
         Assert.Contains("session.interrupt", stored.Events);
         Assert.Contains("run.failed", stored.Events);
+
+        // R10: the lifecycle is applied with the already-cancelled caller token, yet it must still
+        // perform its terminal write with None. The task leaves Running and is requeued on the
+        // infrastructure budget without spending the agent attempt; the S23 reservation is released.
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, cancellation.Token);
+
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+        Assert.Equal(WorkItemStatus.Ready, applied.ToStatus);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Equal(0, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
+        Assert.False(await verify.BudgetReservations.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Execute_InternalCancellationWithoutCallerCancellation_StillRecordsUnexpected()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var seeded = await SeedAsync(repo);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new InternallyCancelledWaitRunApi(new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance)));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        // A cancellation the caller did not request is a genuine executor failure. Do not let the
+        // shutdown classification swallow it.
+        Assert.False(timeout.IsCancellationRequested);
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.Unexpected, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("Unexpected", stored.Run.FailureReason);
+        Assert.Equal(1, InterruptRequests(server));
+        Assert.Contains("run.failed", stored.Events);
+    }
+
+    [Fact]
+    public async Task Execute_CompletedRun_IsNotReclassifiedWhenShutdownCancelsAfterTheSuccessWrite()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+
+        using var cancellation = new CancellationTokenSource(TestTimeout);
+        using var client = CreateClient(server);
+        var sink = new CancellingRunEventSink(
+            new RunEventStore(Database.CreateFactory(), TimeProvider.System),
+            cancellation);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            events: sink);
+
+        var outcome = await executor.ExecuteAsync(seeded.Claim, cancellation.Token);
+
+        // The success transaction already committed. A shutdown cancelling the token while the
+        // completion evidence is written must not turn the stored success into infrastructure.
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.Equal(RunFailureReason.None, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+        Assert.Null(stored.Run.FailureReason);
+        Assert.Contains("run.succeeded", stored.Events);
+        Assert.DoesNotContain("run.failed", stored.Events);
     }
 
     [Fact]
@@ -3199,6 +3296,87 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             string sessionId,
             CancellationToken cancellationToken = default) =>
             inner.InterruptAsync(sessionId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Faults the wait with an <see cref="OperationCanceledException"/> even though the caller token
+    /// is still live. This is the genuine inner-lane cancellation that must stay
+    /// <see cref="RunFailureReason.Unexpected"/>, not a graceful shutdown.
+    /// </summary>
+    private sealed class InternallyCancelledWaitRunApi(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default) =>
+            inner.PromptAsync(sessionId, text, cancellationToken);
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException(new OperationCanceledException(
+                "The wait was cancelled by an internal lane deadline, not by the caller."));
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Cancels the caller token when the success event is emitted, after the success transaction
+    /// committed. The stored run must stay Succeeded.
+    /// </summary>
+    private sealed class CancellingRunEventSink(
+        IRunEventSink inner,
+        CancellationTokenSource cancellation) : IRunEventSink
+    {
+        public Task EmitAsync(
+            Guid runId,
+            string type,
+            object? payload,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.Equals(type, "run.succeeded", StringComparison.Ordinal))
+            {
+                cancellation.Cancel();
+            }
+
+            return inner.EmitAsync(runId, type, payload, cancellationToken);
+        }
+
+        public RunEvent CreateEvent(Guid runId, string type, object? payload) =>
+            inner.CreateEvent(runId, type, payload);
     }
 
     private sealed class RecoveringRunApi(

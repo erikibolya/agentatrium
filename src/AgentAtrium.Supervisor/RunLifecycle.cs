@@ -83,6 +83,21 @@ public sealed class RunLifecycle(
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentNullException.ThrowIfNull(claim);
 
+        // A terminal run's task transition and the S23 reservation release are not optional. A
+        // graceful shutdown cancels the caller token at the moment this method is entered, so a
+        // cancelled token must never skip the requeue/block that keeps the task from staying
+        // Running until lease recovery. Run-less failures are terminal decisions too. Only a
+        // non-terminal live outcome (Starting/Running/WaitingForApproval) is a no-op and keeps the
+        // caller token.
+        var writeToken =
+            outcome.Status is null
+                or RunStatus.Succeeded
+                or RunStatus.Failed
+                or RunStatus.TimedOut
+                or RunStatus.Cancelled
+                ? CancellationToken.None
+                : cancellationToken;
+
         // The executor persists the terminal status and cost before it returns. Releasing the
         // builder reservation here - before any task transition - means a concurrent gate can
         // never double count the estimate and the terminal cost. A run-less budget block has no
@@ -93,19 +108,19 @@ public sealed class RunLifecycle(
             or RunStatus.TimedOut
             or RunStatus.Cancelled)
         {
-            await ReleaseBudgetReservationAsync(claim, cancellationToken);
+            await ReleaseBudgetReservationAsync(claim, writeToken);
         }
 
         if (outcome.Succeeded)
         {
             return outcome.CompletesTask
-                ? await CompleteDelegationAsync(outcome, claim, cancellationToken)
-                : await ApplySuccessAsync(outcome, claim, cancellationToken);
+                ? await CompleteDelegationAsync(outcome, claim, writeToken)
+                : await ApplySuccessAsync(outcome, claim, writeToken);
         }
 
         if (outcome.Status is RunStatus.Failed or RunStatus.TimedOut or RunStatus.Cancelled)
         {
-            return await ApplyFailureAsync(outcome, claim, cancellationToken);
+            return await ApplyFailureAsync(outcome, claim, writeToken);
         }
 
         if (outcome.Status is not null)
@@ -125,22 +140,27 @@ public sealed class RunLifecycle(
 
         return outcome.FailureReason switch
         {
-            RunFailureReason.ActiveRunExists => await ApplyActiveRunExistsAsync(outcome, claim, cancellationToken),
+            RunFailureReason.ActiveRunExists => await ApplyActiveRunExistsAsync(outcome, claim, writeToken),
             RunFailureReason.AgentMissing or
                 RunFailureReason.ProjectMissing or
-                RunFailureReason.PromptFailed => await ApplyFailureAsync(outcome, claim, cancellationToken),
+                RunFailureReason.PromptFailed => await ApplyFailureAsync(outcome, claim, writeToken),
             RunFailureReason.LeaseLost or RunFailureReason.LeaseExpired =>
                 // A run-less lease failure is still a normal failure decision. The queue guard
                 // decides whether this claim may still move the task; recovery usually won.
-                await ApplyFailureAsync(outcome, claim, cancellationToken),
+                await ApplyFailureAsync(outcome, claim, writeToken),
+            RunFailureReason.Infrastructure =>
+                // A shutdown before the run row existed has no terminal row to fail; the task is
+                // still ours and is requeued on the infrastructure budget. A normal run-less
+                // infrastructure outcome is treated the same way for the same reason.
+                await ApplyInfrastructureFailureAsync(outcome, claim, writeToken),
             RunFailureReason.VerifyFailed =>
                 // The executor returns VerifyFailed without a run when Project.VerifyCommand is
                 // missing. Retrying is bounded by the attempt budget; a human fixes the setting.
-                await ApplyFailureAsync(outcome, claim, cancellationToken),
+                await ApplyFailureAsync(outcome, claim, writeToken),
             RunFailureReason.BudgetExhausted =>
                 // A budget stop may arrive without a run (the supervisor blocks before starting
                 // one) or from a run the executor failed mid-flight. Both block the task.
-                await ApplyFailureAsync(outcome, claim, cancellationToken),
+                await ApplyFailureAsync(outcome, claim, writeToken),
             _ => NoOpWithLog(
                 claim,
                 outcome,
