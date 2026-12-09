@@ -401,7 +401,14 @@ public sealed class WorkerCommandService(
             cancellationToken);
     }
 
-    public async Task<bool> CompleteAsync(
+    /// <summary>
+    /// Applies a worker result exactly once. A live <c>Running</c> row is updated with a conditional
+    /// statement, so two duplicate posts cannot both win. A terminal row is never rewritten: the
+    /// caller gets a typed outcome (idempotent ack for the same completed result, or the retained
+    /// failure/different result) instead of a 404 that the worker would mistake for a lost response.
+    /// Returns null only when the command does not exist for this worker.
+    /// </summary>
+    public async Task<WorkerCommandCompletionResult?> CompleteAsync(
         Guid workerId,
         Guid commandId,
         WorkerCommandResultRequest result,
@@ -409,27 +416,82 @@ public sealed class WorkerCommandService(
     {
         ArgumentNullException.ThrowIfNull(result);
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var command = await db.WorkerCommands.SingleOrDefaultAsync(
-            row => row.Id == commandId &&
-                   row.WorkerId == workerId &&
-                   row.Status == WorkerCommandStatus.Running,
-            cancellationToken);
-        if (command is null)
-        {
-            return false;
-        }
-
-        command.Status = result.Success
+        var now = time.GetUtcNow();
+        var status = result.Success
             ? WorkerCommandStatus.Completed
             : WorkerCommandStatus.Failed;
-        command.ResultJson = result.Success ? result.ResultJson : null;
-        command.Error = result.Success ? null : Cap(result.Error ?? "The worker command failed.");
-        command.FailureReason = null;
-        command.CompletedAt = time.GetUtcNow();
-        command.LeaseUntil = null;
-        await db.SaveChangesAsync(cancellationToken);
-        return true;
+        var resultJson = result.Success ? result.ResultJson : null;
+        var error = result.Success ? null : Cap(result.Error ?? "The worker command failed.");
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        // A single conditional UPDATE is the concurrency fence: only a row that is still Running is
+        // settled, so a stale duplicate can never overwrite a terminal result written by another
+        // completion or by the stale-command sweep.
+        var applied = await db.WorkerCommands
+            .Where(command =>
+                command.Id == commandId &&
+                command.WorkerId == workerId &&
+                command.Status == WorkerCommandStatus.Running)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(command => command.Status, status)
+                    .SetProperty(command => command.ResultJson, resultJson)
+                    .SetProperty(command => command.Error, error)
+                    .SetProperty(command => command.FailureReason, (WorkerCommandFailureReason?)null)
+                    .SetProperty(command => command.CompletedAt, now)
+                    .SetProperty(command => command.LeaseUntil, (DateTimeOffset?)null),
+                cancellationToken);
+        if (applied > 0)
+        {
+            return new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.Applied,
+                status,
+                null);
+        }
+
+        var command = await db.WorkerCommands
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                row => row.Id == commandId && row.WorkerId == workerId,
+                cancellationToken);
+        if (command is null)
+        {
+            return null;
+        }
+
+        return command.Status switch
+        {
+            WorkerCommandStatus.Completed when result.Success &&
+                SameResult(command.ResultJson, result.ResultJson) =>
+                new WorkerCommandCompletionResult(
+                    commandId,
+                    WorkerCommandCompletionOutcome.AlreadyCompleted,
+                    WorkerCommandStatus.Completed,
+                    null),
+            WorkerCommandStatus.Completed => new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.CompletedMismatch,
+                WorkerCommandStatus.Completed,
+                "The server already recorded a different completed result for this command."),
+            WorkerCommandStatus.Failed => new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.AlreadyFailed,
+                WorkerCommandStatus.Failed,
+                command.Error),
+            WorkerCommandStatus.Pending when command.ExpiresAt is { } expires && expires <= now =>
+                new WorkerCommandCompletionResult(
+                    commandId,
+                    WorkerCommandCompletionOutcome.NotRunning,
+                    WorkerCommandStatus.Pending,
+                    "The command expired before a worker claimed it, so the result was not applied."),
+            _ => new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.NotRunning,
+                command.Status,
+                "The command was not Running, so the result was not applied.")
+        };
     }
 
     /// <summary>
@@ -546,25 +608,53 @@ public sealed class WorkerCommandService(
         try
         {
             await using var db = await factory.CreateDbContextAsync(cancellationToken);
-            var command = await db.WorkerCommands.SingleOrDefaultAsync(
-                row => row.Id == commandId &&
-                       (row.Status == WorkerCommandStatus.Pending ||
-                        row.Status == WorkerCommandStatus.Running),
-                cancellationToken);
-            if (command is null)
-            {
-                return;
-            }
-
-            command.Status = WorkerCommandStatus.Failed;
-            command.Error = Cap(error);
-            command.CompletedAt = time.GetUtcNow();
-            command.LeaseUntil = null;
-            await db.SaveChangesAsync(cancellationToken);
+            // Conditional, like the maintenance sweep: a result the worker posted concurrently is
+            // terminal and must not be overwritten by the waiter's own timeout.
+            await db.WorkerCommands
+                .Where(row =>
+                    row.Id == commandId &&
+                    (row.Status == WorkerCommandStatus.Pending ||
+                     row.Status == WorkerCommandStatus.Running))
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(row => row.Status, WorkerCommandStatus.Failed)
+                        .SetProperty(row => row.Error, Cap(error))
+                        .SetProperty(row => row.CompletedAt, time.GetUtcNow())
+                        .SetProperty(row => row.LeaseUntil, (DateTimeOffset?)null),
+                    cancellationToken);
         }
         catch (Exception)
         {
             // The server waiter is already failing; a cleanup write must not mask it.
+        }
+    }
+
+    /// <summary>
+    /// Compares a stored result with a duplicate post. PostgreSQL stores the result as JSON and
+    /// normalizes whitespace (and property order), so a byte comparison would turn an idempotent
+    /// retry into a mismatch. The fast path handles identical text; the fallback compares values.
+    /// </summary>
+    private static bool SameResult(string? stored, string? posted)
+    {
+        if (string.Equals(stored, posted, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (stored is null || posted is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var storedDocument = JsonDocument.Parse(stored);
+            using var postedDocument = JsonDocument.Parse(posted);
+            return JsonElement.DeepEquals(storedDocument.RootElement, postedDocument.RootElement);
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

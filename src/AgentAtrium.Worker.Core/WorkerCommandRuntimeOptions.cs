@@ -23,6 +23,18 @@ public sealed class WorkerCommandRuntimeOptions
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// Total attempts (including the first) for posting a finished command's result. Transient
+    /// transport failures are retried; a real 4xx rejection or a terminal server outcome is not.
+    /// </summary>
+    public int CompletionAttempts { get; init; } = 4;
+
+    /// <summary>The first delay before retrying a transient result-post failure.</summary>
+    public TimeSpan CompletionRetryBaseDelay { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The cap for the exponential result-post retry delay.</summary>
+    public TimeSpan CompletionRetryMaxDelay { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
     /// How often the worker refreshes its hardware profile. The probe is a few OS counters and a
     /// time-bounded vendor GPU query, not a benchmark; a slow poll keeps a hot-plugged GPU or a
     /// changed container memory limit visible without measuring every heartbeat.

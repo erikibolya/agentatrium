@@ -112,7 +112,11 @@ public static class WorkerApi
             }
 
             var applied = await commands.CompleteAsync(worker.Id, commandId, request, cancellationToken);
-            return applied ? Results.NoContent() : Results.NotFound();
+            return applied is null
+                ? Results.NotFound(new WorkerErrorResponse(
+                    "not_found",
+                    "The worker command does not exist for this worker."))
+                : Results.Ok(applied);
         });
 
         return app;

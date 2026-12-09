@@ -113,6 +113,49 @@ public sealed class WorkerCoreTests
     }
 
     [Fact]
+    public async Task WorkerApiClient_MapsACompletionThatLostItsRowToATerminalOutcome()
+    {
+        var handler = new RecordingHandler { StatusCode = HttpStatusCode.NotFound };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://atrium.test/") };
+        using var client = new WorkerApiClient(http);
+
+        var result = await client.CompleteCommandAsync(
+            Guid.NewGuid(),
+            new WorkerCommandResultRequest(true, "null", null));
+
+        Assert.Equal(WorkerCommandCompletionOutcome.NotFound, result.Outcome);
+        Assert.Null(result.Status);
+        Assert.Equal("POST", handler.Method);
+        Assert.Contains("/complete", handler.Uri, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WorkerApiClient_ParsesAnIdempotentCompletionAck()
+    {
+        var commandId = Guid.CreateVersion7();
+        var handler = new RecordingHandler
+        {
+            ResponseBody = JsonSerializer.Serialize(
+                new WorkerCommandCompletionResult(
+                    commandId,
+                    WorkerCommandCompletionOutcome.AlreadyCompleted,
+                    AgentAtrium.Core.Domain.WorkerCommandStatus.Completed,
+                    null),
+                new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://atrium.test/") };
+        using var client = new WorkerApiClient(http);
+
+        var result = await client.CompleteCommandAsync(
+            commandId,
+            new WorkerCommandResultRequest(true, """{"value":42}""", null));
+
+        Assert.Equal(WorkerCommandCompletionOutcome.AlreadyCompleted, result.Outcome);
+        Assert.Equal(AgentAtrium.Core.Domain.WorkerCommandStatus.Completed, result.Status);
+        Assert.Null(result.Error);
+    }
+
+    [Fact]
     public async Task WorkerOpenCodeExecutor_MapsTheSharedDirectoryAndRunsASession()
     {
         await using var server = await AgentAtrium.Tests.Fixtures.FakeOpenCodeServer.StartAsync(
@@ -245,6 +288,7 @@ public sealed class WorkerCoreTests
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public HttpStatusCode StatusCode { get; set; } = HttpStatusCode.OK;
+        public string? ResponseBody { get; set; }
         public string? Method { get; private set; }
         public string? Uri { get; private set; }
         public string? Authorization { get; private set; }
@@ -265,7 +309,7 @@ public sealed class WorkerCoreTests
             if (StatusCode == HttpStatusCode.OK)
             {
                 response.Content = new StringContent(
-                    JsonSerializer.Serialize(new WorkerHeartbeatResponse(
+                    ResponseBody ?? JsonSerializer.Serialize(new WorkerHeartbeatResponse(
                         Guid.NewGuid(),
                         "erik-pc",
                         DateTimeOffset.UtcNow,
@@ -317,11 +361,17 @@ public sealed class WorkerCoreTests
         public Task<WorkerCommandView?> NextCommandAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<WorkerCommandView?>(null);
 
-        public Task CompleteCommandAsync(
+        public Task<WorkerCommandCompletionResult> CompleteCommandAsync(
             Guid commandId,
             WorkerCommandResultRequest result,
             CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
+            Task.FromResult(new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.Applied,
+                result.Success
+                    ? AgentAtrium.Core.Domain.WorkerCommandStatus.Completed
+                    : AgentAtrium.Core.Domain.WorkerCommandStatus.Failed,
+                result.Success ? null : result.Error));
 
         public void Dispose()
         {

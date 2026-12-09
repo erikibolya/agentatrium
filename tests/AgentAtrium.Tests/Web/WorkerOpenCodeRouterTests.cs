@@ -62,7 +62,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
                 payload.RootElement.GetProperty("timeoutMilliseconds").GetInt32());
         }
 
-        Assert.True(await commands.CompleteAsync(
+        Assert.NotNull(await commands.CompleteAsync(
             created.Worker.Id,
             createCommand.Id,
             new WorkerCommandResultRequest(
@@ -79,7 +79,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
         var setAgent = router.SetAgentAsync("ses_remote", "build", null);
         var agentCommand = await NextAsync(commands, created.Worker.Id);
         Assert.Equal(WorkerCommandKinds.OpenCodeSetAgent, agentCommand.Kind);
-        Assert.True(await commands.CompleteAsync(
+        Assert.NotNull(await commands.CompleteAsync(
             created.Worker.Id,
             agentCommand.Id,
             new WorkerCommandResultRequest(true, "null", null)));
@@ -130,7 +130,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
             Assert.True(payload.RootElement.GetProperty("reviewer").GetBoolean());
         }
 
-        Assert.True(await commands.CompleteAsync(
+        Assert.NotNull(await commands.CompleteAsync(
             created.Worker.Id,
             createCommand.Id,
             new WorkerCommandResultRequest(
@@ -150,7 +150,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
             Assert.True(payload.RootElement.GetProperty("reviewer").GetBoolean());
         }
 
-        Assert.True(await commands.CompleteAsync(
+        Assert.NotNull(await commands.CompleteAsync(
             created.Worker.Id,
             agentCommand.Id,
             new WorkerCommandResultRequest(true, "null", null)));
@@ -202,7 +202,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
             Assert.False(payload.RootElement.GetProperty("reviewer").GetBoolean());
         }
 
-        Assert.True(await commands.CompleteAsync(
+        Assert.NotNull(await commands.CompleteAsync(
             created.Worker.Id,
             createCommand.Id,
             new WorkerCommandResultRequest(
@@ -223,7 +223,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
             Assert.False(payload.RootElement.TryGetProperty("reviewer", out _));
         }
 
-        Assert.True(await commands.CompleteAsync(
+        Assert.NotNull(await commands.CompleteAsync(
             created.Worker.Id,
             promptCommand.Id,
             new WorkerCommandResultRequest(true, "null", null)));

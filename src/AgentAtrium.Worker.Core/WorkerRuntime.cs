@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading.Channels;
 using AgentAtrium.Core.Workers;
 
@@ -571,75 +573,171 @@ public sealed class WorkerRuntime : IAsyncDisposable
         }
     }
 
-    private async Task CompleteSuccessAsync(
+    private Task CompleteSuccessAsync(
         IWorkerApiClient client,
         WorkerCommandView command,
-        string result)
-    {
-        try
-        {
-            await client.CompleteCommandAsync(
-                command.Id,
-                new WorkerCommandResultRequest(true, result, null),
-                CancellationToken.None);
-            EndCommand(command.Kind, "Command completed.", null);
-        }
-        catch (Exception ex)
-        {
-            // Never let a result-post failure stop the worker or hide the completed command.
-            EndCommand(
-                command.Kind,
-                "Command completed but the result could not be posted.",
-                ex.Message);
-        }
-    }
+        string result) =>
+        CompleteAndReportAsync(
+            client,
+            command,
+            new WorkerCommandResultRequest(true, result, null),
+            "completed",
+            "Command completed.",
+            null);
 
-    private async Task CompleteFailureAsync(
+    private Task CompleteFailureAsync(
         IWorkerApiClient client,
         WorkerCommandView command,
-        string error)
-    {
-        try
-        {
-            await client.CompleteCommandAsync(
-                command.Id,
-                new WorkerCommandResultRequest(false, null, error),
-                CancellationToken.None);
-            EndCommand(command.Kind, "Command failed; heartbeat continues.", error);
-        }
-        catch (Exception ex)
-        {
-            EndCommand(
-                command.Kind,
-                "Command failed and the result could not be posted.",
-                ex.Message);
-        }
-    }
+        string error) =>
+        CompleteAndReportAsync(
+            client,
+            command,
+            new WorkerCommandResultRequest(false, null, error),
+            "failed",
+            "Command failed; heartbeat continues.",
+            error);
 
-    private async Task CompleteTimeoutAsync(
+    private Task CompleteTimeoutAsync(
         IWorkerApiClient client,
         WorkerCommandView command,
         TimeSpan deadline)
     {
         var message =
             $"The worker command '{command.Kind}' timed out after {FormatDeadline(deadline)}.";
+        return CompleteAndReportAsync(
+            client,
+            command,
+            new WorkerCommandResultRequest(false, null, message),
+            "timed out",
+            "Command timed out; heartbeat continues.",
+            message);
+    }
+
+    /// <summary>
+    /// Posts one result with a bounded, exponential retry for transport failures and 5xx/429. A
+    /// terminal answer (applied, idempotent ack, retained failure or a different completed result)
+    /// ends the attempt without a retry. The command stays in the heartbeat's active set while the
+    /// retries run, so its lease cannot expire mid-post.
+    /// </summary>
+    private async Task CompleteAndReportAsync(
+        IWorkerApiClient client,
+        WorkerCommandView command,
+        WorkerCommandResultRequest request,
+        string localOutcome,
+        string acceptedMessage,
+        string? acceptedError)
+    {
         try
         {
-            // The runtime token is deliberately not used: the server must see the timeout even
-            // while the worker is shutting down or the executor ignored cancellation.
-            await client.CompleteCommandAsync(
-                command.Id,
-                new WorkerCommandResultRequest(false, null, message),
-                CancellationToken.None);
-            EndCommand(command.Kind, "Command timed out; heartbeat continues.", message);
-        }
-        catch (Exception ex)
-        {
+            var completion = await PostCompletionAsync(client, command, request);
+            if (IsAcceptedCompletion(completion, request.Success))
+            {
+                EndCommand(command.Kind, acceptedMessage, acceptedError);
+                return;
+            }
+
+            // The server already settled this command differently. Retrying cannot change a
+            // terminal row, and showing the local success as posted would hide the discrepancy.
             EndCommand(
                 command.Kind,
-                "Command timed out and the result could not be posted.",
-                ex.Message);
+                completion.Outcome == WorkerCommandCompletionOutcome.NotFound
+                    ? $"Command {localOutcome} locally, but the server no longer has a live command row."
+                    : $"Command {localOutcome} locally, but the server did not accept the result.",
+                completion.Error ?? $"The server returned {completion.Outcome}.");
         }
+        catch (CompletionPostException ex)
+        {
+            // This is the final, operator-visible log for a result that could not be delivered.
+            // If it never arrives, the server settles the row from its own waiter/lease; the
+            // command is not silently reported as successful.
+            EndCommand(
+                command.Kind,
+                $"Command {localOutcome}, but the result could not be posted after {ex.Attempts} attempt(s).",
+                ex.InnerException?.Message ?? ex.Message);
+        }
+    }
+
+    private async Task<WorkerCommandCompletionResult> PostCompletionAsync(
+        IWorkerApiClient client,
+        WorkerCommandView command,
+        WorkerCommandResultRequest request)
+    {
+        var attempts = Math.Max(1, _options.CompletionAttempts);
+        var delay = NormalizeDelay(_options.CompletionRetryBaseDelay);
+        var maxDelay = NormalizeDelay(_options.CompletionRetryMaxDelay);
+        if (maxDelay < delay)
+        {
+            maxDelay = delay;
+        }
+
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                // CancellationToken.None is deliberate: a worker shutdown or a cancelled executor
+                // must not swallow the result the server is waiting for.
+                return await client.CompleteCommandAsync(command.Id, request, CancellationToken.None);
+            }
+            catch (Exception ex) when (attempt < attempts && IsTransientCompletionFailure(ex))
+            {
+                SetStatus(Status with
+                {
+                    LastError =
+                        $"Posting the '{command.Kind}' result failed on attempt {attempt}/{attempts}; retrying in {delay.TotalMilliseconds:0} ms: {ex.Message}"
+                });
+                if (delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(delay, CancellationToken.None);
+                }
+
+                delay = NextDelay(delay, maxDelay);
+            }
+            catch (Exception ex)
+            {
+                throw new CompletionPostException(attempt, ex);
+            }
+        }
+    }
+
+    private static bool IsAcceptedCompletion(
+        WorkerCommandCompletionResult completion,
+        bool success) =>
+        completion.Outcome == WorkerCommandCompletionOutcome.Applied ||
+        (completion.Outcome == WorkerCommandCompletionOutcome.AlreadyCompleted && success) ||
+        (completion.Outcome == WorkerCommandCompletionOutcome.AlreadyFailed && !success);
+
+    private static bool IsTransientCompletionFailure(Exception exception) =>
+        exception switch
+        {
+            WorkerApiException api =>
+                api.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+                (int)api.StatusCode >= 500,
+            OperationCanceledException => true,
+            HttpRequestException => true,
+            IOException => true,
+            JsonException => true,
+            _ => false
+        };
+
+    private static TimeSpan NormalizeDelay(TimeSpan delay) =>
+        delay < TimeSpan.Zero ? TimeSpan.Zero : delay;
+
+    private static TimeSpan NextDelay(TimeSpan delay, TimeSpan maxDelay)
+    {
+        if (delay <= TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var next = delay * 2;
+        return next > maxDelay ? maxDelay : next;
+    }
+
+    /// <summary>A bounded result-post failure; <see cref="Attempts"/> is the final visible count.</summary>
+    private sealed class CompletionPostException(int attempts, Exception inner)
+        : Exception($"The result could not be posted after {attempts} attempt(s): {inner.Message}", inner)
+    {
+        public int Attempts { get; } = attempts;
     }
 
     private static async Task<bool> WaitForCancellationAsync(Task execution, TimeSpan grace)
