@@ -32,11 +32,12 @@ namespace AgentAtrium.Supervisor;
 /// restart.
 /// </para>
 /// <para>
-/// Lease recovery is independent of the loop. It runs once before the first claim and then on the
-/// <see cref="SupervisorOptions.RecoveryIntervalSeconds"/> timer, even while the durable loop is
-/// Paused or Stopped, so an expired lease from a crashed worker is reclaimed without a human
-/// restarting the loop. Its failure is isolated from the tick path: the worker logs it, reports it
-/// in <see cref="SupervisorState"/> and retries on the next interval.
+/// Lease recovery is independent of the loop. The worker runs it once before the first claim, so a
+/// crashed worker's expired lease is reclaimed before this process claims anything. The periodic
+/// reclaim and the attempt-budget sweep belong to <see cref="SupervisorRecoveryTimer"/>, a separate
+/// hosted timer, so a pool pass that holds a 30-minute run cannot delay them. The startup failure is
+/// isolated from the tick path: the worker logs it, reports it in <see cref="SupervisorState"/> and
+/// the hosted timer retries on its next interval.
 /// </para>
 /// <para>
 /// Agent-state reconciliation runs once at startup and on every tick. It clears a stale
@@ -111,36 +112,32 @@ public sealed class SupervisorWorker(
         var workerId = options.Value.WorkerId;
         state.MarkAlive(workerId);
         logger.LogInformation(
-            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, pooling one pipeline per roster agent, recovering leases every {RecoveryIntervalSeconds}s and waking on control signals.",
+            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, pooling one pipeline per roster agent and waking on control signals. Lease recovery runs on its own hosted timer.",
             workerId,
-            options.Value.PollIntervalSeconds,
-            options.Value.RecoveryIntervalSeconds);
+            options.Value.PollIntervalSeconds);
 
         // Validation rejects a non-positive value, but a direct Options.Create (tests, host-only
         // wiring) can bypass it. A PeriodicTimer needs a positive period, so clamp the same way
         // the poll interval already is.
         var pollInterval = TimeSpan.FromSeconds(Math.Max(1, options.Value.PollIntervalSeconds));
-        var recoveryInterval = TimeSpan.FromSeconds(Math.Max(1, options.Value.RecoveryIntervalSeconds));
 
         try
         {
             // Startup recovery happens before the first claim. A transient database failure is
-            // logged and left to the periodic recovery timer instead of failing host startup.
+            // logged and left to the hosted recovery timer instead of failing host startup.
             await RunStartupAsync(stoppingToken);
 
-            // Both periodic timers stay armed across signal wake-ups. Re-arming a one-shot
-            // timeout after every tick would let a manual clock advance between the tick and the
-            // next wait, which makes the worker miss a poll for a whole interval.
+            // The periodic timer stays armed across signal wake-ups. Re-arming a one-shot timeout
+            // after every tick would let a manual clock advance between the tick and the next wait,
+            // which makes the worker miss a poll for a whole interval.
             using var timer = new PeriodicTimer(pollInterval, time);
-            using var recoveryTimer = new PeriodicTimer(recoveryInterval, time);
             var pollTask = timer.WaitForNextTickAsync(stoppingToken).AsTask();
-            var recoveryTask = recoveryTimer.WaitForNextTickAsync(stoppingToken).AsTask();
 
             while (!stoppingToken.IsCancellationRequested)
             {
                 using var wakeCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 var wakeTask = signal.WaitAsync(wakeCts.Token);
-                var completed = await Task.WhenAny(pollTask, recoveryTask, wakeTask);
+                var completed = await Task.WhenAny(pollTask, wakeTask);
 
                 if (completed == pollTask)
                 {
@@ -152,20 +149,9 @@ public sealed class SupervisorWorker(
                     pollTask = timer.WaitForNextTickAsync(stoppingToken).AsTask();
                     await RunPoolAsync(stoppingToken);
                 }
-                else if (completed == recoveryTask)
-                {
-                    // Lease recovery does not depend on the loop status. The signal waiter is
-                    // released exactly as on a poll, and the recovery timer is re-armed before the
-                    // attempt so a slow database call does not shorten the next interval.
-                    wakeCts.Cancel();
-                    await SupervisorSignal.ObserveCancellationAsync(wakeTask);
-                    await recoveryTask;
-                    recoveryTask = recoveryTimer.WaitForNextTickAsync(stoppingToken).AsTask();
-                    await RunRecoveryAsync(stoppingToken);
-                }
                 else
                 {
-                    // A control action woke us; both timers remain armed for the next interval.
+                    // A control action woke us; the poll timer remains armed for the next interval.
                     await wakeTask;
                     await RunPoolAsync(stoppingToken);
                 }
@@ -173,7 +159,7 @@ public sealed class SupervisorWorker(
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // Normal shutdown while waiting for the next tick or recovery.
+            // Normal shutdown while waiting for the next tick.
         }
         finally
         {
@@ -653,10 +639,11 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// Runs one lease-recovery attempt, then sweeps the attempt budget. Recovery can turn an
+    /// Runs one startup lease-recovery attempt, then sweeps the attempt budget. Recovery can turn an
     /// expired lease into an infrastructure requeue (which gives the agent attempt back) or into an
     /// infrastructure block; the watchdog then applies the separate agent-budget invariant to every
-    /// remaining Ready or stale Running row. Neither failure stops the worker.
+    /// remaining Ready or stale Running row. Neither failure stops the worker; the hosted
+    /// <see cref="SupervisorRecoveryTimer"/> retries the pair on its next interval.
     /// </summary>
     private async Task RunRecoveryAsync(CancellationToken stoppingToken)
     {

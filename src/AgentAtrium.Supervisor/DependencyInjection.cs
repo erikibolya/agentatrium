@@ -149,6 +149,12 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorWorker>();
         services.AddHostedService(provider => provider.GetRequiredService<SupervisorWorker>());
 
+        // Lease recovery and the attempt-budget watchdog run on their own hosted timer, not on the
+        // worker's sequential pass. Registered after the worker so the host stops the timer first,
+        // before the worker clears the in-memory state.
+        services.AddSingleton<SupervisorRecoveryTimer>();
+        services.AddHostedService(provider => provider.GetRequiredService<SupervisorRecoveryTimer>());
+
         return services;
     }
 }

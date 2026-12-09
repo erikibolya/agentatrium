@@ -270,8 +270,11 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         var realQueue = new DapperTaskQueue(factory, time);
         var queue = new CountingTaskQueue(realQueue);
         var source = new ScriptedWorkSource(_ => null);
-        var worker = CreateWorker(state, time, source, queue, options, events);
+        var recovery = CreateRecovery(time, state, events, queue);
+        var timer = CreateRecoveryTimer(recovery, options, time);
+        var worker = CreateWorker(state, time, source, queue, options, events, recovery: recovery);
 
+        await timer.StartAsync(CancellationToken.None);
         await worker.StartAsync(CancellationToken.None);
         try
         {
@@ -304,6 +307,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         finally
         {
             await worker.StopAsync(CancellationToken.None);
+            await timer.StopAsync(CancellationToken.None);
         }
     }
 
@@ -332,8 +336,11 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         var queue = new CountingTaskQueue(realQueue);
         var source = new ScriptedWorkSource(_ => throw new InvalidOperationException(
             "A stopped loop must not ask for work."));
-        var worker = CreateWorker(state, time, source, queue, options, events);
+        var recovery = CreateRecovery(time, state, events, queue);
+        var timer = CreateRecoveryTimer(recovery, options, time);
+        var worker = CreateWorker(state, time, source, queue, options, events, recovery: recovery);
 
+        await timer.StartAsync(CancellationToken.None);
         await worker.StartAsync(CancellationToken.None);
         try
         {
@@ -342,7 +349,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
             await time.WaitForTimersAsync(2).WaitAsync(WaitTimeout);
             Assert.Equal(0, state.Snapshot().LastRecoveredCount);
 
-            // The lease expires after startup while the loop is Stopped. The periodic recovery
+            // The lease expires after startup while the loop is Stopped. The hosted recovery
             // timer still reclaims it; the status row does not gate recovery.
             await ExpireLeaseAsync(taskId, Now.AddSeconds(-1));
             time.Advance(TimeSpan.FromSeconds(10));
@@ -366,6 +373,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         finally
         {
             await worker.StopAsync(CancellationToken.None);
+            await timer.StopAsync(CancellationToken.None);
         }
     }
 
@@ -392,8 +400,11 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         var factory = Database.CreateFactory();
         var realQueue = new DapperTaskQueue(factory, time);
         var queue = new CountingTaskQueue(realQueue) { FailuresRemaining = 1 };
-        var worker = CreateWorker(state, time, new ScriptedWorkSource(_ => null), queue, options, events);
+        var recovery = CreateRecovery(time, state, events, queue);
+        var timer = CreateRecoveryTimer(recovery, options, time);
+        var worker = CreateWorker(state, time, new ScriptedWorkSource(_ => null), queue, options, events, recovery: recovery);
 
+        await timer.StartAsync(CancellationToken.None);
         await worker.StartAsync(CancellationToken.None);
         try
         {
@@ -424,20 +435,106 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         finally
         {
             await worker.StopAsync(CancellationToken.None);
+            await timer.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task RecoveryTimer_RunsWhileAPoolPassIsStillWaitingForAGatedRun()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running);
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+            task.Status = WorkItemStatus.Ready;
+            task.AvailableAt = Now.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var options = Options.Create(new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            PollIntervalSeconds = 3600,
+            RecoveryIntervalSeconds = 10
+        });
+        var factory = Database.CreateFactory();
+        var queue = new CountingTaskQueue(new DapperTaskQueue(factory, time));
+        var executor = new GatedRunExecutor();
+        var signal = new SupervisorSignal(time);
+        var recovery = CreateRecovery(time, state, events, queue);
+        var timer = CreateRecoveryTimer(recovery, options, time);
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, options),
+            queue,
+            options,
+            events,
+            executor,
+            recovery,
+            signal: signal);
+
+        await timer.StartAsync(CancellationToken.None);
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            // No clock advance spawns a pool pass: the control signal wakes the worker immediately
+            // and the gated executor then holds the only run inside that pass.
+            signal.Signal();
+            await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+
+            // Startup recovery ran before the claim and the gated executor now holds the only run.
+            Assert.Equal(1, queue.RecoveryCalls);
+            Assert.Equal(Now, state.Snapshot().LastRecoveryAt);
+            Assert.Equal(1, state.Snapshot().ActiveCount);
+
+            // The worker is still inside RunPoolOnceAsync waiting for the gated run, so its own
+            // loop cannot process a recovery timer. The independent hosted timer must fire anyway.
+            time.Advance(TimeSpan.FromSeconds(10));
+            var snapshot = await WaitForSnapshotAsync(events, state, candidate =>
+                candidate.LastRecoveryAt == Now.AddSeconds(10));
+
+            Assert.Equal(2, queue.RecoveryCalls);
+            Assert.Equal(1, executor.StartedCount);
+            Assert.Equal(1, snapshot.ActiveCount);
+            Assert.Contains(graph.Task.Id, snapshot.ActiveTasks);
+
+            executor.ReleaseAll();
+            await WaitForSnapshotAsync(events, state, candidate => candidate.ActiveCount == 0);
+        }
+        finally
+        {
+            executor.ReleaseAll();
+            await worker.StopAsync(CancellationToken.None);
+            await timer.StopAsync(CancellationToken.None);
         }
     }
 
     private SupervisorRecovery CreateRecovery(
         TimeProvider time,
         SupervisorState state,
-        SupervisorEvents? events = null) =>
+        SupervisorEvents? events = null,
+        ITaskQueue? queue = null) =>
         new(
             Database.CreateFactory(),
-            new DapperTaskQueue(Database.CreateFactory(), time),
+            queue ?? new DapperTaskQueue(Database.CreateFactory(), time),
             state,
             events ?? new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             time,
             NullLogger<SupervisorRecovery>.Instance);
+
+    private static SupervisorRecoveryTimer CreateRecoveryTimer(
+        SupervisorRecovery recovery,
+        IOptions<SupervisorOptions> options,
+        TimeProvider time) =>
+        new(
+            recovery,
+            options,
+            time,
+            NullLogger<SupervisorRecoveryTimer>.Instance);
 
     private SupervisorWorker CreateWorker(
         SupervisorState state,
@@ -446,7 +543,10 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         ITaskQueue queue,
         IOptions<SupervisorOptions> options,
         SupervisorEvents events,
-        RecordingRunExecutor? executor = null)
+        IRunExecutor? executor = null,
+        SupervisorRecovery? recovery = null,
+        int capacity = 1,
+        SupervisorSignal? signal = null)
     {
         var factory = Database.CreateFactory();
         var loopStore = new ProjectLoopStore(factory, time);
@@ -462,7 +562,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
             options,
             time,
             NullLogger<SupervisorLoop>.Instance);
-        var recovery = new SupervisorRecovery(
+        var recoveryService = recovery ?? new SupervisorRecovery(
             factory,
             queue,
             state,
@@ -472,16 +572,17 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
 
         return new SupervisorWorker(
             loop,
-            recovery,
+            recoveryService,
             new SupervisorKeepAlive(factory, loopStore, time, NullLogger<SupervisorKeepAlive>.Instance),
             state,
-            new SupervisorSignal(time),
+            signal ?? new SupervisorSignal(time),
             events,
             factory,
             new AgentStateReconciler(factory, time, NullLogger<AgentStateReconciler>.Instance),
             options,
             time,
-            NullLogger<SupervisorWorker>.Instance);
+            NullLogger<SupervisorWorker>.Instance,
+            new FixedSupervisorCapacity(capacity));
     }
 
     private async Task<TaskGraph> SeedGraphAsync(LoopStatus status)
