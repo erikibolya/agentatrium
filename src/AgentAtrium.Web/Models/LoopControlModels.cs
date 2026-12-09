@@ -32,7 +32,11 @@ public enum LoopControlError
     Forbidden
 }
 
-/// <summary>The durable loop row together with the runtime evidence the board shows.</summary>
+/// <summary>
+/// The durable loop row together with the runtime evidence the board shows. <see cref="UpdatedAt"/>
+/// and <see cref="UpdatedBy"/> are null when the project has no persisted loop row yet; the board
+/// says so explicitly instead of inventing a timestamp or an actor that never wrote the row.
+/// </summary>
 public sealed record LoopStatusView(
     Guid ProjectId,
     string ProjectName,
@@ -42,8 +46,8 @@ public sealed record LoopStatusView(
     string? StopDetail,
     DateTimeOffset? StartedAt,
     DateTimeOffset? DeadlineAt,
-    DateTimeOffset UpdatedAt,
-    string UpdatedBy,
+    DateTimeOffset? UpdatedAt,
+    string? UpdatedBy,
     DateTimeOffset? LastHeartbeatAt,
     int ReadyCount,
     int ActiveRunCount,
@@ -55,7 +59,8 @@ public sealed record LoopStatusView(
     decimal? DailyBudgetUsd = null,
     decimal ProjectSpentUsd = 0m,
     decimal SpentTodayUsd = 0m,
-    IReadOnlyList<ProjectShareView>? ProjectShares = null)
+    IReadOnlyList<ProjectShareView>? ProjectShares = null,
+    ProjectPlatformHealthView? PlatformHealth = null)
 {
     /// <summary>
     /// The fair-share plan from the last scheduling decision with human-readable project names. A
@@ -63,6 +68,9 @@ public sealed record LoopStatusView(
     /// and the panel hides the section rather than inventing one.
     /// </summary>
     public IReadOnlyList<ProjectShareView> Shares => ProjectShares ?? [];
+
+    /// <summary>The project's assigned worker health; empty when the caller has no maintenance view.</summary>
+    public IReadOnlyList<ProjectWorkerHealthView> WorkerHealth => PlatformHealth?.Workers ?? [];
 }
 
 /// <summary>

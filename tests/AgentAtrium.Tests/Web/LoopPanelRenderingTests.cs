@@ -1,6 +1,8 @@
+﻿using System.Globalization;
 #pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
@@ -12,6 +14,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -47,6 +50,22 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.DoesNotContain("data-loop-action=\"resume\"", host.Html);
         Assert.DoesNotContain("data-loop-action=\"stop\"", host.Html);
         Assert.Contains("Supervisor worker is not running", host.Html);
+    }
+
+    [Fact]
+    public async Task ProjectWithoutALoopRow_RendersExplicitNoRowStateInsteadOfAFakeTimestamp()
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        await db.SaveChangesAsync();
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains(">Stopped<", host.Html);
+        Assert.Contains("data-testid=\"loop-no-row\"", host.Html);
+        Assert.Contains("No loop row recorded yet", host.Html);
+        // The read must not fabricate the actor or the timestamp of a write that never happened.
+        Assert.DoesNotContain("by supervisor", host.Html);
     }
 
     [Fact]
@@ -629,12 +648,274 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RunningLoop_RendersWorkerHealthWithBuildCommitAndStaleState()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+        var clock = new ManualTimeProvider(Now);
+        Guid workerId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = new WorkerNode
+            {
+                Name = "stale-pc",
+                TokenHash = Guid.NewGuid().ToString("N"),
+                MachineName = "STALE-PC",
+                OperatingSystem = "Windows",
+                AppVersion = "1.0.0",
+                BuildCommit = "abc1234",
+                LastSeenAt = Now.AddSeconds(-100),
+                CreatedAt = Now.AddHours(-1)
+            };
+            db.Workers.Add(worker);
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+            project.DefaultWorkerId = worker.Id;
+            await db.SaveChangesAsync();
+            workerId = worker.Id;
+        }
+
+        var factory = Database.CreateFactory();
+        var audits = new PlatformMaintenanceAuditStore(factory);
+        var coordinator = new PlatformMaintenanceCoordinator(
+            factory,
+            new ProjectLoopStore(factory, clock),
+            new WorkerCommandService(factory, clock, audits),
+            audits,
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            clock,
+            Options.Create(new SupervisorOptions()),
+            NullLogger<PlatformMaintenanceCoordinator>.Instance);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-testid=\"loop-worker-health\"", host.Html);
+        Assert.Contains("data-testid=\"loop-worker-health-row\"", host.Html);
+        Assert.Contains($"data-worker-id=\"{workerId}\"", host.Html);
+        Assert.Contains("data-health=\"Stale\"", host.Html);
+        Assert.Contains("abc1234", host.Html);
+        Assert.Contains("stale-pc", host.Html);
+    }
+
+    [Fact]
+    public async Task RunningLoop_RendersCzechWorkerHealthAndHeartbeatAgeFromTheCatalog()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+        var clock = new ManualTimeProvider(Now);
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = new WorkerNode
+            {
+                Name = "stale-pc",
+                TokenHash = Guid.NewGuid().ToString("N"),
+                MachineName = "STALE-PC",
+                OperatingSystem = "Windows",
+                AppVersion = "1.0.0",
+                BuildCommit = "abc1234",
+                LastSeenAt = Now.AddSeconds(-100),
+                CreatedAt = Now.AddHours(-1)
+            };
+            db.Workers.Add(worker);
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+            project.DefaultWorkerId = worker.Id;
+            await db.SaveChangesAsync();
+        }
+
+        var previous = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = new CultureInfo("cs");
+        try
+        {
+            await using var host = await LoopPanelHost.StartAsync(
+                Database,
+                graph.Project.Id,
+                time: clock,
+                maintenance: CreateCoordinator(clock));
+
+            Assert.Contains("Stav platformy", host.Html);
+            Assert.Contains("Zpožděný · před 2 min", host.Html);
+            Assert.DoesNotContain("Stale ·", host.Html);
+            Assert.DoesNotContain("1m ago", host.Html);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
+    }
+
+    [Fact]
+    public async Task QueueEmptyLoopWithClaimableWork_RendersReadyToRecover()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            "The queue drained.",
+            readyTasks: 1);
+        var clock = new ManualTimeProvider(Now);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: CreateCoordinator(clock));
+
+        // No tick is in progress on a read; the disposition means the next maintenance pass will
+        // recover the loop, so the label must not claim a recovery is already happening.
+        Assert.Contains("data-platform-state=\"RestartQueueEmpty\"", host.Html);
+        Assert.Contains("Ready to recover", host.Html);
+        Assert.DoesNotContain("Recovering", host.Html);
+    }
+
+    [Fact]
+    public async Task IdleQueueEmptyLoop_RendersAwaitingWorkWithoutAnAttentionBanner()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            "No ready task and no active run.");
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-testid=\"loop-platform-health\"", host.Html);
+        Assert.Contains("data-platform-state=\"AwaitingWork\"", host.Html);
+        Assert.Contains("Awaiting work", host.Html);
+        Assert.Contains("data-attention-reason=\"\"", host.Html);
+        Assert.DoesNotContain("loop-platform-attention", host.Html);
+        Assert.DoesNotContain("Needs attention", host.Html);
+        Assert.DoesNotContain("AWAITINGWORK", host.Html);
+    }
+
+    [Fact]
+    public async Task IdleQueueEmptyLoop_RendersCzechPlatformHealthFromTheCatalog()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            "No ready task and no active run.");
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        var previous = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = new CultureInfo("cs");
+        try
+        {
+            await using var host = await LoopPanelHost.StartAsync(
+                Database,
+                graph.Project.Id,
+                time: clock,
+                maintenance: coordinator);
+
+            Assert.Contains("Stav platformy", host.Html);
+            Assert.Contains("Čeká na práci", host.Html);
+            Assert.DoesNotContain("Platform health", host.Html);
+            Assert.DoesNotContain("Awaiting work", host.Html);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
+    }
+
+    [Theory]
+    [InlineData(LoopStopReason.PausedByHuman, "Paused by human.")]
+    [InlineData(LoopStopReason.PausedForDeploy, "Paused for an app deploy by ci-deploy.")]
+    public async Task PausedLoop_RendersPausedWithoutAnAttentionBanner(
+        LoopStopReason reason,
+        string detail)
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Paused, reason, detail);
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-platform-state=\"Paused\"", host.Html);
+        Assert.Contains(">Paused<", host.Html);
+        Assert.Contains("data-attention-reason=\"\"", host.Html);
+        Assert.DoesNotContain("loop-platform-attention", host.Html);
+        Assert.DoesNotContain("Needs attention", host.Html);
+    }
+
+    [Fact]
+    public async Task HumanStoppedLoop_RendersTheNeutralStateWithoutAnAttentionBanner()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.StoppedByHuman,
+            "Stopped by human from the board.");
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-platform-state=\"StoppedByHuman\"", host.Html);
+        Assert.Contains(">Stopped by human<", host.Html);
+        Assert.Contains("data-attention-reason=\"\"", host.Html);
+        Assert.DoesNotContain("loop-platform-attention", host.Html);
+        Assert.DoesNotContain("Needs attention", host.Html);
+    }
+
+    [Fact]
+    public async Task RepeatedFailureLoop_RendersTheAttentionBannerWithHumanLabels()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.RepeatedFailure,
+            "The last 3 terminal runs for the project all failed.");
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-platform-state=\"NeedsAttention\"", host.Html);
+        Assert.Contains("data-attention-reason=\"RepeatedFailure\"", host.Html);
+        Assert.Contains("loop-platform-attention", host.Html);
+        Assert.Contains("Needs attention · Repeated failure", host.Html);
+        Assert.DoesNotContain("Needs attention · RepeatedFailure", host.Html);
+        Assert.DoesNotContain("NEEDSATTENTION", host.Html);
+    }
+
+    [Fact]
     public async Task MissingProject_RendersNoLoopControlsAndSaysWhy()
     {
         await using var host = await LoopPanelHost.StartAsync(Database, projectId: null);
 
         Assert.Contains("Loop controls need a persisted project", host.Html);
         Assert.DoesNotContain("data-loop-action=", host.Html);
+    }
+
+    private PlatformMaintenanceCoordinator CreateCoordinator(TimeProvider clock)
+    {
+        var factory = Database.CreateFactory();
+        var audits = new PlatformMaintenanceAuditStore(factory);
+        return new PlatformMaintenanceCoordinator(
+            factory,
+            new ProjectLoopStore(factory, clock),
+            new WorkerCommandService(factory, clock, audits),
+            audits,
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            clock,
+            Options.Create(new SupervisorOptions()),
+            NullLogger<PlatformMaintenanceCoordinator>.Instance);
     }
 
     private async Task<TaskGraph> SeedLoopAsync(
@@ -762,7 +1043,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             DatabaseHarness database,
             Guid? projectId,
             SupervisorState? supervisorState = null,
-            TimeProvider? time = null)
+            TimeProvider? time = null,
+            PlatformMaintenanceCoordinator? maintenance = null)
         {
             time ??= TimeProvider.System;
             var factory = database.CreateFactory();
@@ -777,6 +1059,11 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             services.AddSingleton(state);
             services.AddSingleton(new SupervisorSignal(time));
             services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            if (maintenance is not null)
+            {
+                services.AddSingleton(maintenance);
+            }
+
             services.AddSingleton<LoopControlService>();
 
             var provider = services.BuildServiceProvider();

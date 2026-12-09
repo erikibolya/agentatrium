@@ -174,6 +174,16 @@ than the worker can serve. The PostgreSQL claim and `RunExecutor` both reject a 
 task outside its task-set snapshot, and the claim also checks the boost status/`ExpiresAt`, so a
 stopped or expired boost stops new claims immediately while in-flight runs finish.
 
+The durable auto scheduler (`TemporaryBoostAutoScheduler`, backed by
+`TemporaryBoostService.ReconcileAutoAsync`) runs on every supervisor/worker wake and on the reaper's
+bounded interval under `pg_advisory_xact_lock('temporary-boost-auto')`. It reads the project's
+claimable demand once per pass, subtracts the idle agents of each role, and hands that deficit to the
+active auto boosts in creation order, capped by each boost's remaining `Ceiling`. The worker lane,
+per-project temporary and fair-share counters are updated in memory after every creation, so two
+active boosts in one project can never spend the same free lane. An auto boost stops creating at its
+deadline or human stop; in-flight runs may finish, and cleanup removes the expired/stopped
+externalists from capacity and the office.
+
 `TemporaryBoostReaper` evaluates persisted rows at startup and every 15 seconds. Ending a boost
 writes its status and audit events, deletes temporary agents with no run history (releasing desks),
 and retains agents with run history by deactivating them and moving them to a reserved high desk

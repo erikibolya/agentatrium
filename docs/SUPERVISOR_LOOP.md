@@ -182,6 +182,64 @@ Source: `src/AgentAtrium.Supervisor/SupervisorWorker.cs`, `SupervisorRunCoordina
 `src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs`,
 `src/AgentAtrium.Supervisor/DependencyInjection.cs`.
 
+### 1.4 In-process platform maintenance
+
+The app owns the three duties a local watchdog used to perform. `PlatformMaintenanceService`
+(`src/AgentAtrium.Web/Services/PlatformMaintenanceService.cs`) is a hosted `BackgroundService` on a
+bounded timer (`PlatformMaintenance:IntervalSeconds`, default 60 s, with a short startup delay).
+`PlatformMaintenanceCoordinator` runs one pass over every non-archived project that has a default
+worker or a non-expired agent-level worker override; a project with no worker is left untouched.
+The policy is the pure `LoopMaintenancePolicy` in the supervisor assembly.
+
+| Loop state | Maintenance action |
+|---|---|
+| `Running` | nothing |
+| `Paused`, `PausedByHuman`, `PausedForDeploy` | never resumed; a human/deploy owns the pause |
+| `Stopped` with `QueueEmpty` (or no reason) and claimable Ready/Review work | restart with the supervisor actor |
+| `Stopped` with `OpenCodeUnavailable`, `UnexpectedError`, `MaxAttempts` or another infrastructure-shaped reason, and the project's last terminal runs (up to `MaxConsecutiveFailures`) are all `Failed`/`TimedOut` with `LeaseExpired`/`Infrastructure` | restart with the supervisor actor |
+| `Stopped` with `RepeatedFailure`, `NoProgress`, `BudgetExhausted` or `Deadline` | stays stopped; reported as Needs Attention with the typed reason |
+| `Stopped` with `StoppedByHuman` | stays stopped; reported as the neutral `Stopped by human` state with the typed reason, no attention banner and no audit row |
+| `Stopped` with a blocked `ReviewMergeFailed` task and no other claimable work | stays stopped; reported as `ReviewMergeFailed` |
+| `Stopped` with any other reason, or an infrastructure-shaped reason whose last terminal runs include a success or a non-infrastructure failure | stays stopped; reported with the typed reason |
+
+Every restart is a normal `ProjectLoopStore.StartWithAuditAsync` transition: it runs the same
+conditional `Stopped → Running` UPDATE and inserts the `loop.recovered` audit row in one database
+transaction, so a crash can never leave a Running loop without its recovery evidence and a failed
+audit insert rolls the start back. A human start, budget/deadline/failure gate or a concurrent
+actor wins and the maintenance write is skipped. The
+queue-empty branch is the same rule the supervisor's keep-alive uses; the maintenance timer covers
+it for worker-owned projects even when the supervisor poll is idle.
+
+The coordinator also fails stale worker commands through `WorkerCommandService`: a pending command
+whose worker has not heartbeated for `WorkerCommandTimeouts.WorkerOfflineAfter` (180 s) is failed
+with `WorkerCommandFailureReason.WorkerOffline`, and a running command whose lease is older than
+`WorkerCommandTimeouts.CommandLease` (10 min) is failed with `CommandLeaseExpired`. The command row
+keeps the typed reason and error, and the server waiter sees a normal failed command instead of
+blocking the queue. The audit row is written through `PlatformMaintenanceAuditStore`, whose unique
+idempotency key makes a second app instance recording the same stale command a no-op instead of a
+unique violation that would abort the tick.
+
+Every action writes a `PlatformMaintenanceActions` audit row (`loop.recovered`,
+`loop.needs-attention` or `worker-command.stale`) with a deterministic idempotency key. The unique
+key and the durable loop/command status make a repeated or overlapping tick a no-op. The same
+coordinator exposes the read-only `GetProjectHealthAsync`: the loop disposition, the typed reason
+and each assigned worker's build commit, heartbeat age and
+`Online`/`Stale`/`Offline`/`NeverSeen`/`Revoked` state. Only
+`LoopMaintenanceDisposition.NeedsAttention` is an attention state: a human/deploy pause, a
+deliberate human stop and an idle `QueueEmpty` wait keep their typed reason internally but are not
+surfaced as attention and carry no API attention reason. Both the health read and the board status
+read (`LoopControlService.GetStatusAsync`) use `ProjectLoopStore.GetAsync` and treat a missing loop
+row as `Stopped`, so rendering the board never inserts loop state; only the supervisor, the
+maintenance tick or a human action creates it. A missing row leaves the update timestamp and actor
+null, and the loop panel says no row is recorded instead of showing a write that never happened. The loop API
+(`GET /api/loop/{projectId}`) and the loop panel render that view, so an offline or stale worker is
+visible instead of being restarted by a hidden script. The panel labels the health state, the typed
+reason and the heartbeat age from the UI catalog, so the Czech board never falls back to English
+chrome. No local watchdog is a prerequisite for these three duties.
+
+Source: `PlatformMaintenanceService.cs`, `PlatformMaintenanceCoordinator.cs`,
+`LoopMaintenancePolicy.cs`, `PlatformMaintenanceAuditStore.cs`, `WorkerHealth.cs`.
+
 ## 2. State machines
 
 The task and run enums have explicit state machines in `src/AgentAtrium.Core/Domain`. The project

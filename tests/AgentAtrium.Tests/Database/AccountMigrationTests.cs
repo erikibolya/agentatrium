@@ -48,12 +48,14 @@ public sealed class AccountMigrationTests(PostgresFixture fixture) : DatabaseTes
             Assert.Equal("Existing task", task.Title);
             Assert.Null(project.OwnerAccountId);
             Assert.Null(task.OwnerAccountId);
+            Assert.Null(task.CreatedByAccountId);
             Assert.Equal(0, await db.Accounts.CountAsync());
         }
 
         Assert.True(await SchemaCatalog.TableExistsAsync(temp.ConnectionString, "Accounts"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "Projects", "OwnerAccountId"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "TaskItems", "OwnerAccountId"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "TaskItems", "CreatedByAccountId"));
         Assert.True(await SchemaCatalog.TableExistsAsync(temp.ConnectionString, "ProjectMemberships"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "ProjectMemberships", "CanReview"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "ProjectMemberships", "CreatedAt"));

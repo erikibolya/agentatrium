@@ -6,6 +6,7 @@ using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Security;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
+using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Infrastructure.Security;
@@ -94,10 +95,13 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
                 }
 
                 var account = await accounts.FindByIdAsync(accountId, context.HttpContext.RequestAborted);
-                if (account is null || !string.Equals(account.SecurityStamp, stamp, StringComparison.Ordinal))
+                if (account is null
+                    || account.DeactivatedAt is not null
+                    || !string.Equals(account.SecurityStamp, stamp, StringComparison.Ordinal))
                 {
-                    // Password changes and sign-out-everywhere rotate the stamp, so every old
-                    // cookie stops working on its next request.
+                    // Password changes, deactivation and sign-out-everywhere rotate the stamp or
+                    // set the deactivation marker, so every old cookie stops working on its next
+                    // request.
                     context.RejectPrincipal();
                     await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
                 }
@@ -172,6 +176,7 @@ builder.Services.AddAtriumLocalization();
 builder.Services.AddScoped<ICurrentAccount, AtriumCurrentAccount>();
 builder.Services.AddScoped<IProjectAccess, ProjectAccessService>();
 builder.Services.AddScoped<ProjectMembershipService>();
+builder.Services.AddScoped<AdminUserService>();
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<IDashboardService>(services => services.GetRequiredService<DashboardService>());
 builder.Services.AddScoped<ProjectLifecycleService>();
@@ -192,6 +197,9 @@ builder.Services.AddScoped<IAutonomySessionReviewService>(
     services => services.GetRequiredService<AutonomySessionReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<TemporaryBoostService>();
+builder.Services.AddSingleton<TemporaryBoostAutoScheduler>();
+builder.Services.AddSingleton<AgentAtrium.Supervisor.IAutoBoostScheduler>(
+    services => services.GetRequiredService<TemporaryBoostAutoScheduler>());
 builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
@@ -214,6 +222,21 @@ builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveServ
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
+
+// In-process platform maintenance replaces the single-developer watchdog for loop recovery,
+// stale worker-command cleanup and worker health. The coordinator is a normal singleton so the
+// board can read the same health view; the hosted service only supplies the bounded timer.
+builder.Services.AddOptions<PlatformMaintenanceOptions>()
+    .Bind(builder.Configuration.GetSection(PlatformMaintenanceOptions.SectionName))
+    .Validate(
+        options => options.IntervalSeconds > 0,
+        "PlatformMaintenance:IntervalSeconds must be positive.")
+    .Validate(
+        options => options.InitialDelaySeconds >= 0,
+        "PlatformMaintenance:InitialDelaySeconds must not be negative.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<PlatformMaintenanceCoordinator>();
+builder.Services.AddHostedService<PlatformMaintenanceService>();
 
 // Read-only MCP surface for external AI clients. It reuses the dashboard, run, task, queue and
 // metrics read services and is guarded by the bearer-token/loopback middleware below.
@@ -353,10 +376,16 @@ app.MapProjectSyncApi();
 // Administrator-only project sharing and revocation. The group re-checks the admin role on every
 // call; the project page only renders the same controls after the same check.
 app.MapProjectMembershipApi();
+app.MapTaskApi();
+
+// Administrator-only account administration: paginated users, global role changes and
+// deactivation. A regular user is refused by the same server-side check on every call.
+app.MapAdminUserApi();
 
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
 app.MapAutonomyReportApi();
+app.MapKnowledgeApi();
 
 // The autonomy session review page is the only human decision surface: it reads the persisted
 // report and posts approve / request changes / reject for one feature at a time. It sits behind

@@ -235,6 +235,14 @@ public sealed class WorkerRegistryService(
         worker.MachineName = Cap(request.MachineName, 200);
         worker.OperatingSystem = Cap(request.OperatingSystem, 100);
         worker.AppVersion = Cap(request.AppVersion, 40);
+        worker.BuildCommit = Cap(request.BuildCommit, 64);
+        // An older worker does not report its interval; keep the last known value instead of
+        // clearing it. The value feeds the stale warning window, not presence itself.
+        if (request.HeartbeatSeconds is { } heartbeatSeconds && heartbeatSeconds > 0)
+        {
+            worker.HeartbeatSeconds = Math.Clamp(heartbeatSeconds, 1, 3600);
+        }
+
         worker.RepositoriesJson = JsonSerializer.Serialize(NormalizeRepositories(request.Repositories));
         worker.PathMappingsJson = JsonSerializer.Serialize(NormalizePathMappings(request.PathMappings));
         worker.CapabilitiesJson = """["worker"]""";
@@ -314,7 +322,7 @@ public sealed class WorkerRegistryService(
             ParseCapabilities(worker.CapabilitiesJson),
             worker.RevokedAt is null &&
             worker.LastSeenAt is { } lastSeen &&
-            now - lastSeen <= TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds),
+            now - lastSeen <= WorkerHealthPolicy.OnlineWindow,
             worker.LastSeenAt,
             worker.CreatedAt,
             worker.RevokedAt,
@@ -322,7 +330,14 @@ public sealed class WorkerRegistryService(
             ParseHardware(worker.HardwareProfileJson),
             worker.RecommendedSessionCapacity,
             worker.SessionCapacityOverride,
-            worker.EffectiveSessionCapacity);
+            worker.EffectiveSessionCapacity,
+            worker.BuildCommit,
+            WorkerHealthPolicy.Age(worker.LastSeenAt, now),
+            WorkerHealthPolicy.Classify(
+                worker.LastSeenAt,
+                now,
+                worker.RevokedAt is not null,
+                worker.HeartbeatSeconds).ToString());
 
     /// <summary>
     /// Validates and bounds a reported profile. A value the host did not report stays null; the

@@ -21,7 +21,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
     public async Task CreateSessionAndSetAgent_RouteThroughTheWorkerCommandQueue()
     {
         var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
-        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
         var created = await registry.CreateAsync("erik-pc");
         Assert.True(created.Succeeded);
         Assert.NotNull(await registry.HeartbeatAsync(
@@ -90,7 +90,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
     public async Task ReviewSession_IsMarkedForTheReservedReviewerLane()
     {
         var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
-        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
         var created = await registry.CreateAsync("review-lane-worker");
         Assert.True(created.Succeeded);
         Assert.NotNull(await registry.HeartbeatAsync(
@@ -161,7 +161,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
     public async Task ChatSession_IsMarkedForTheChatLane_AndNeverTheReviewerLane()
     {
         var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
-        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
         var created = await registry.CreateAsync("chat-lane-worker");
         Assert.True(created.Succeeded);
         Assert.NotNull(await registry.HeartbeatAsync(
@@ -235,7 +235,7 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
     {
         await using var server = await AgentAtrium.Tests.Fixtures.FakeOpenCodeServer.StartAsync(
             AgentAtrium.Tests.Fixtures.FakeOpenCodeMode.Succeed);
-        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
         var router = new WorkerOpenCodeRouter(
             Database.CreateFactory(),
             commands,

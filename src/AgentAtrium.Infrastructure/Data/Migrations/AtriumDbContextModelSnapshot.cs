@@ -34,6 +34,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("DeactivatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DeactivatedByAccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("DisplayName")
                         .IsRequired()
                         .HasMaxLength(120)
@@ -73,6 +79,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<DateTimeOffset?>("RoleChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RoleChangedByAccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("SecurityStamp")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -80,8 +92,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("DeactivatedByAccountId");
+
                     b.HasIndex("NormalizedEmail")
                         .IsUnique();
+
+                    b.HasIndex("RoleChangedByAccountId");
 
                     b.ToTable("Accounts");
                 });
@@ -512,6 +528,377 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("AutonomySessions");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeCitation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Excerpt")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId");
+
+                    b.HasIndex("RunId", "CreatedAt")
+                        .HasDatabaseName("ix_knowledge_citations_run_created");
+
+                    b.HasIndex("RunId", "DocumentId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_knowledge_citations_run_document");
+
+                    b.ToTable("KnowledgeCitations");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeDocument", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ActivatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ApprovedBy")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset?>("EmbeddedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EmbeddingContentHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("EmbeddingJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("EmbeddingStatus")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("ReviewAfter")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RoleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid?>("SupersededByDocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SupersedesDocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RoleId");
+
+                    b.HasIndex("SupersededByDocumentId");
+
+                    b.HasIndex("SupersedesDocumentId");
+
+                    b.HasIndex("ProjectId", "Status", "UpdatedAt")
+                        .HasDatabaseName("ix_knowledge_documents_project_status");
+
+                    b.HasIndex("ProjectId", "Scope", "RoleId", "Key")
+                        .HasDatabaseName("ix_knowledge_documents_scope_key");
+
+                    b.ToTable("KnowledgeDocuments");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ApprovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ApprovedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Author")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid?>("AuthorAccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasMaxLength(20000)
+                        .HasColumnType("character varying(20000)");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("NormalizedTitle")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<bool>("Pinned")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ReviewAfter")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RevisionOfEntryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RoleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("SourceKind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid?>("SourceRunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SourceTaskId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid?>("SupersededById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Tags")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RevisionOfEntryId");
+
+                    b.HasIndex("RoleId");
+
+                    b.HasIndex("SupersededById");
+
+                    b.HasIndex("ProjectId", "NormalizedTitle")
+                        .IsUnique()
+                        .HasDatabaseName("ux_knowledge_entries_active_title")
+                        .HasFilter("\"Scope\" = 'Project' AND \"Status\" = 'Active'");
+
+                    b.HasIndex("ProjectId", "RoleId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_knowledge_entries_project_role_active")
+                        .HasFilter("\"Scope\" = 'Role' AND \"Status\" = 'Active'");
+
+                    b.HasIndex("ProjectId", "Scope", "Status")
+                        .HasDatabaseName("ix_knowledge_entries_project_scope_status");
+
+                    b.HasIndex("ProjectId", "Status", "UpdatedAt")
+                        .HasDatabaseName("ix_knowledge_entries_project_status_updated");
+
+                    b.ToTable("KnowledgeEntries", t =>
+                        {
+                            t.HasCheckConstraint("ck_knowledge_entries_scope_role", "(\"Scope\" = 'Role' AND \"RoleId\" IS NOT NULL) OR (\"Scope\" = 'Project' AND \"RoleId\" IS NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeEntryAudit", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("KnowledgeEntryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RelatedEntryId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("KnowledgeEntryId", "CreatedAt")
+                        .HasDatabaseName("ix_knowledge_audits_entry_created");
+
+                    b.ToTable("KnowledgeEntryAudits");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeEntryVersion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Author")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasMaxLength(20000)
+                        .HasColumnType("character varying(20000)");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<Guid>("KnowledgeEntryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("NormalizedTitle")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Tags")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("KnowledgeEntryId", "Version")
+                        .IsUnique()
+                        .HasDatabaseName("ux_knowledge_versions_entry_version");
+
+                    b.ToTable("KnowledgeEntryVersions");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.MaintenanceDrain", b =>
                 {
                     b.Property<Guid>("Id")
@@ -618,6 +1005,54 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("MetricsSettings");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.PlatformMaintenanceAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid?>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("WorkerCommandId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique();
+
+                    b.HasIndex("ProjectId", "CreatedAt");
+
+                    b.HasIndex("WorkerId", "CreatedAt");
+
+                    b.ToTable("PlatformMaintenanceActions");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
@@ -1105,6 +1540,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("CreatedByAccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("DependsOnTaskIds")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -1177,6 +1615,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("ClaimedAgentId");
 
+                    b.HasIndex("CreatedByAccountId");
+
                     b.HasIndex("OwnerAccountId");
 
                     b.HasIndex("ParentTaskId");
@@ -1200,6 +1640,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<int?>("Ceiling")
+                        .HasColumnType("integer");
 
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
@@ -1321,6 +1764,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)");
 
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(80)
@@ -1364,6 +1811,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
 
+                    b.Property<string>("BuildCommit")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("CapabilitiesJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
@@ -1379,6 +1830,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.Property<string>("HardwareProfileJson")
                         .HasColumnType("jsonb");
+
+                    b.Property<int?>("HeartbeatSeconds")
+                        .HasColumnType("integer");
 
                     b.Property<DateTimeOffset?>("LastSeenAt")
                         .HasColumnType("timestamp with time zone");
@@ -1450,6 +1904,23 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("LanguageSettings");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.Account", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "DeactivatedByAccount")
+                        .WithMany()
+                        .HasForeignKey("DeactivatedByAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "RoleChangedByAccount")
+                        .WithMany()
+                        .HasForeignKey("RoleChangedByAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("DeactivatedByAccount");
+
+                    b.Navigation("RoleChangedByAccount");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.AgentInstance", b =>
@@ -1563,6 +2034,111 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Project");
 
                     b.Navigation("Schedule");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeCitation", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.KnowledgeDocument", "Document")
+                        .WithMany("Citations")
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AgentAtrium.Core.Domain.Run", "Run")
+                        .WithMany("KnowledgeCitations")
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+
+                    b.Navigation("Run");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeDocument", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AgentAtrium.Core.Domain.Role", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AgentAtrium.Core.Domain.KnowledgeDocument", "SupersededBy")
+                        .WithMany()
+                        .HasForeignKey("SupersededByDocumentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AgentAtrium.Core.Domain.KnowledgeDocument", "Supersedes")
+                        .WithMany()
+                        .HasForeignKey("SupersedesDocumentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Project");
+
+                    b.Navigation("Role");
+
+                    b.Navigation("SupersededBy");
+
+                    b.Navigation("Supersedes");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeEntry", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AgentAtrium.Core.Domain.KnowledgeEntry", "RevisionOf")
+                        .WithMany()
+                        .HasForeignKey("RevisionOfEntryId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AgentAtrium.Core.Domain.Role", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("AgentAtrium.Core.Domain.KnowledgeEntry", "SupersededBy")
+                        .WithMany()
+                        .HasForeignKey("SupersededById")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Project");
+
+                    b.Navigation("RevisionOf");
+
+                    b.Navigation("Role");
+
+                    b.Navigation("SupersededBy");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeEntryAudit", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.KnowledgeEntry", "Entry")
+                        .WithMany("Audits")
+                        .HasForeignKey("KnowledgeEntryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Entry");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeEntryVersion", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.KnowledgeEntry", "Entry")
+                        .WithMany("Versions")
+                        .HasForeignKey("KnowledgeEntryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Entry");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
@@ -1712,6 +2288,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasForeignKey("AutonomySessionId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "CreatedByAccount")
+                        .WithMany()
+                        .HasForeignKey("CreatedByAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("AgentAtrium.Core.Domain.Account", "OwnerAccount")
                         .WithMany()
                         .HasForeignKey("OwnerAccountId")
@@ -1737,6 +2318,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.Navigation("AutonomySession");
 
+                    b.Navigation("CreatedByAccount");
+
                     b.Navigation("OwnerAccount");
 
                     b.Navigation("ParentTask");
@@ -1749,7 +2332,7 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
             modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
-                        .WithMany()
+                        .WithMany("TemporaryBoosts")
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
@@ -1812,6 +2395,18 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Tasks");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeDocument", b =>
+                {
+                    b.Navigation("Citations");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeEntry", b =>
+                {
+                    b.Navigation("Audits");
+
+                    b.Navigation("Versions");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
                 {
                     b.Navigation("Agents");
@@ -1821,6 +2416,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Memberships");
 
                     b.Navigation("Tasks");
+
+                    b.Navigation("TemporaryBoosts");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.RemediationChat", b =>
@@ -1838,6 +2435,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Approvals");
 
                     b.Navigation("Events");
+
+                    b.Navigation("KnowledgeCitations");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>

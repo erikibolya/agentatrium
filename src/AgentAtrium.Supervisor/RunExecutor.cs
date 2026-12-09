@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Localization;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
@@ -67,7 +68,8 @@ public sealed class RunExecutor(
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<RunExecutor> logger,
-    ILanguageSettingSource? language = null) : IRunExecutor
+    ILanguageSettingSource? language = null,
+    IKnowledgeService? knowledge = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
@@ -214,6 +216,8 @@ public sealed class RunExecutor(
                 RunFailureReason.PromptFailed,
                 "The task prompt could not be rendered: " + prompt.Error);
         }
+
+        await PersistCitationsAsync(run.Id, project.Id, prompt.Knowledge, cancellationToken);
 
         await UpdateRunAsync(run.Id, row => row.PromptText = prompt.Text, cancellationToken);
         await EmitSafeAsync(
@@ -621,6 +625,7 @@ public sealed class RunExecutor(
         var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
         var outputLanguage = await ResolveOutputLanguageAsync("orchestrator", cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(project.Id, role.Id, cancellationToken);
 
         string prompt;
         try
@@ -637,6 +642,7 @@ public sealed class RunExecutor(
                     .Select(candidate => new OrchestratorRoleOption(candidate.Name, candidate.Purpose))
                     .ToArray(),
                 ExistingTasks = existingTasks,
+                KnowledgeContext = knowledge?.Text,
                 OutputLanguage = outputLanguage
             });
         }
@@ -648,6 +654,7 @@ public sealed class RunExecutor(
                 "The orchestrator prompt could not be rendered: " + ex.Message);
         }
 
+        await PersistCitationsAsync(run.Id, project.Id, knowledge, cancellationToken);
         await UpdateRunAsync(run.Id, row => row.PromptText = prompt, cancellationToken);
         await EmitSafeAsync(
             run.Id,
@@ -1107,7 +1114,7 @@ public sealed class RunExecutor(
             && boost.Id == boostId
             && boost.Status == TemporaryBoostStatus.Active
             && (boost.ExpiresAt is null || boost.ExpiresAt > now)
-            && (boost.Mode == TemporaryBoostMode.Duration
+            && (boost.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto
                 || boost.TaskSetTaskIds.Contains(taskId));
     }
 
@@ -1638,6 +1645,7 @@ public sealed class RunExecutor(
         CancellationToken cancellationToken)
     {
         var outputLanguage = await ResolveOutputLanguageAsync("builder", cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(project.Id, task.RoleId, cancellationToken);
 
         try
         {
@@ -1660,14 +1668,67 @@ public sealed class RunExecutor(
                 AutonomyRules = task.AutonomySessionId is null
                     ? null
                     : AutonomyPrompt.Rules,
+                KnowledgeContext = knowledge?.Text,
                 OutputLanguage = outputLanguage
             });
 
-            return new PromptResult(text, null);
+            return new PromptResult(text, null, knowledge);
         }
         catch (ArgumentException ex)
         {
-            return new PromptResult(null, ex.Message);
+            return new PromptResult(null, ex.Message, knowledge);
+        }
+    }
+
+    /// <summary>
+    /// Loads the bounded knowledge block for one prompt. Knowledge is evidence, not a prerequisite:
+    /// a read failure is logged and the run continues without it instead of failing the task.
+    /// </summary>
+    private async Task<KnowledgePromptContext?> BuildKnowledgeAsync(
+        Guid projectId,
+        Guid? roleId,
+        CancellationToken cancellationToken)
+    {
+        if (knowledge is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var context = await knowledge.BuildPromptContextAsync(projectId, roleId, cancellationToken);
+            return context.HasContent ? context : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex,
+                "Knowledge for project {ProjectId} could not be read; the prompt continues without it.",
+                projectId);
+            return null;
+        }
+    }
+
+    /// <summary>Persists the citation evidence for a run; a citation failure never fails the run.</summary>
+    private async Task PersistCitationsAsync(
+        Guid runId,
+        Guid projectId,
+        KnowledgePromptContext? context,
+        CancellationToken cancellationToken)
+    {
+        if (knowledge is null || context is null || context.Citations.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledge.RecordCitationsAsync(runId, projectId, context, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex,
+                "Knowledge citations for run {RunId} could not be persisted; the run continues.",
+                runId);
         }
     }
 
@@ -2925,7 +2986,10 @@ public sealed class RunExecutor(
         public string? Error { get; set; }
     }
 
-    private sealed record PromptResult(string? Text, string? Error);
+    private sealed record PromptResult(
+        string? Text,
+        string? Error,
+        KnowledgePromptContext? Knowledge = null);
 
     private sealed record SessionResult(OpenCodeCreatedSession? Session, RunOutcome? Outcome);
 

@@ -66,6 +66,7 @@ public sealed class AtriumRevalidatingAuthenticationStateProvider : Revalidating
 
         var account = await _accounts.FindByIdAsync(accountId, cancellationToken);
         return account is not null
+            && account.DeactivatedAt is null
             && string.Equals(account.SecurityStamp, stamp, StringComparison.Ordinal)
             && string.Equals(
                 account.Role.ToString(),

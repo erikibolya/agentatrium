@@ -255,10 +255,18 @@ public sealed class TaskItem
 
     /// <summary>
     /// The account that owns this task. It is backfilled together with its project to the
-    /// bootstrap admin; per-project permissions arrive in a later slice.
+    /// bootstrap admin; a task submitted by a project member records that member here as well.
     /// </summary>
     public Guid? OwnerAccountId { get; set; }
     public Account? OwnerAccount { get; set; }
+
+    /// <summary>
+    /// The human account that created this task, when it came from a board submission or the
+    /// chat intake. Null for supervisor/orchestrator-created work. This is the audit trail that
+    /// survives a later ownership change; the project is always the task's <see cref="ProjectId"/>.
+    /// </summary>
+    public Guid? CreatedByAccountId { get; set; }
+    public Account? CreatedByAccount { get; set; }
 
     /// <summary>
     /// The autonomy session that created this task, when it came from an autonomy proposal. The
@@ -310,6 +318,7 @@ public sealed class Run
     public string? Summary { get; set; }
     public List<RunEvent> Events { get; set; } = [];
     public List<Approval> Approvals { get; set; } = [];
+    public List<KnowledgeCitation> KnowledgeCitations { get; set; } = [];
 }
 
 public sealed class RunEvent
@@ -336,6 +345,17 @@ public sealed class WorkerNode
     public string? MachineName { get; set; }
     public string? OperatingSystem { get; set; }
     public string? AppVersion { get; set; }
+
+    /// <summary>The git commit the worker binary was built from, reported on each heartbeat.</summary>
+    public string? BuildCommit { get; set; }
+
+    /// <summary>
+    /// The heartbeat interval the worker actually runs, in seconds, reported on each heartbeat. The
+    /// server derives the stale warning window from it so a slower heartbeat is not called stale
+    /// between every pair of beats.
+    /// </summary>
+    public int? HeartbeatSeconds { get; set; }
+
     public string RepositoriesJson { get; set; } = "[]";
     public string CapabilitiesJson { get; set; } = "[]";
     public string PathMappingsJson { get; set; } = "[]";
@@ -376,6 +396,13 @@ public sealed class WorkerCommand
     public WorkerCommandStatus Status { get; set; } = WorkerCommandStatus.Pending;
     public string? ResultJson { get; set; }
     public string? Error { get; set; }
+
+    /// <summary>
+    /// Set when platform maintenance failed the command without a worker result. Null for a command
+    /// the worker itself completed or failed.
+    /// </summary>
+    public WorkerCommandFailureReason? FailureReason { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }

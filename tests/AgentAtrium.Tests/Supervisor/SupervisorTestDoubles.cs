@@ -852,6 +852,16 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         CancellationToken cancellationToken = default) =>
         inner.GetWorkerCapacityBlockedReadyAsync(projectId, cancellationToken);
 
+    public Task<IReadOnlyList<RoleReadyWork>> GetClaimableReadyByRoleAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        inner.GetClaimableReadyByRoleAsync(projectId, cancellationToken);
+
+    public Task<IReadOnlyList<Guid>> GetClaimableReadyTaskIdsAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        inner.GetClaimableReadyTaskIdsAsync(projectId, cancellationToken);
+
     public Task<int> RecoverExpiredAsync(
         Guid projectId,
         DateTimeOffset now,

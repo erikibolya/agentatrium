@@ -44,9 +44,14 @@
                         data-state="@desk.State"
                         data-at-desk="@(desk.AtDesk ? "true" : "false")"
                         data-pose="@desk.Pose"
+                        data-temporary="@(desk.Temporary ? "true" : "false")"
                         data-idle-actions="@IdleActions(desk)">
                         <span data-desk-name>@desk.Name</span>
                         <span data-desk-role>@UiText.Roles.Display(desk.Role)</span>
+                        @if (desk.Temporary)
+                        {
+                            <span data-desk-temporary>Temporary externalist</span>
+                        }
                         <span data-desk-tag>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.DeskTag, desk.DeskIndex + 1)</span>
                         <span data-desk-state>@OfficeDisplay.StateLabel(desk.State)</span>
                         <span data-desk-task>@(desk.Task ?? UiText.Office.NoCurrentTask)</span>
@@ -554,6 +559,7 @@
                 avatar = agent.Avatar,
                 characterRow = agent.CharacterRow,
                 initials = agent.Initials,
+                temporary = agent.IsTemporary,
                 stateChangedAt = agent.StateChangedAt?.ToUniversalTime().ToString("O")
             }).ToArray(),
             desks = OfficeFloor.BuildDesks(snapshot.Agents).Select(desk => new
@@ -571,6 +577,7 @@
                 atDesk = desk.AtDesk,
                 pose = desk.Pose,
                 task = desk.Task,
+                temporary = desk.Temporary,
                 idle = BuildIdle(desk.Idle)
             }).ToArray(),
             approval = new

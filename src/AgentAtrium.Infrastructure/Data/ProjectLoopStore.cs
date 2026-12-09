@@ -138,24 +138,105 @@ public sealed class ProjectLoopStore
             async _ =>
             {
                 await using var db = await _factory.CreateDbContextAsync(cancellationToken);
-                return await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"""
-                    UPDATE "ProjectLoops"
-                    SET "Status" = {LoopStatus.Running.ToString()},
-                        "StartedAt" = {now},
-                        "DeadlineAt" = {deadline},
-                        "StopReason" = NULL,
-                        "StopDetail" = NULL,
-                        "LastHeartbeatAt" = NULL,
-                        "UpdatedAt" = {now},
-                        "UpdatedBy" = {actor}
-                    WHERE "ProjectId" = {projectId}
-                      AND "Status" = {LoopStatus.Stopped.ToString()}
-                    """,
-                    cancellationToken);
+                return await StartLoopAsync(db, projectId, actor, now, deadline, cancellationToken);
             },
             cancellationToken);
     }
+
+    /// <summary>
+    /// Starts a <see cref="LoopStatus.Stopped"/> loop and records the platform-maintenance recovery
+    /// audit row in the same database transaction. A crash can therefore never leave a Running loop
+    /// without its recovery evidence, and a failed audit insert rolls the transition back.
+    /// </summary>
+    /// <remarks>
+    /// The audit key is expected to be derived from the pre-start loop state. A key that already
+    /// exists is a no-op for the audit insert (another app instance recorded it) but the loop still
+    /// starts, so a retried tick stays idempotent.
+    /// </remarks>
+    public Task<ProjectLoopTransitionResult> StartWithAuditAsync(
+        Guid projectId,
+        string actor,
+        DateTimeOffset now,
+        PlatformMaintenanceAction audit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(audit);
+        ArgumentException.ThrowIfNullOrWhiteSpace(audit.Kind);
+        ArgumentException.ThrowIfNullOrWhiteSpace(audit.Reason);
+        ArgumentException.ThrowIfNullOrWhiteSpace(audit.IdempotencyKey);
+        if (audit.ProjectId != projectId)
+        {
+            throw new ArgumentException(
+                "The audit row must belong to the loop's project.",
+                nameof(audit));
+        }
+
+        actor = ValidateActor(actor);
+        var deadline = now + _maxLoopDuration;
+
+        return ApplyAsync(
+            projectId,
+            [LoopStatus.Stopped],
+            async _ =>
+            {
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+                // Production enables Npgsql transient-failure retries, so a user-initiated
+                // transaction must run through the execution strategy. The conditional UPDATE and
+                // the ON CONFLICT audit insert are both safe to replay.
+                var strategy = db.Database.CreateExecutionStrategy();
+                return await strategy.ExecuteAsync(async () =>
+                {
+                    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+                    var affected = await StartLoopAsync(db, projectId, actor, now, deadline, cancellationToken);
+                    if (affected == 1)
+                    {
+                        await RecordRecoveryAuditAsync(db, audit, cancellationToken);
+                    }
+
+                    await transaction.CommitAsync(cancellationToken);
+                    return affected;
+                });
+            },
+            cancellationToken);
+    }
+
+    private static Task<int> StartLoopAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        string actor,
+        DateTimeOffset now,
+        DateTimeOffset deadline,
+        CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "ProjectLoops"
+            SET "Status" = {LoopStatus.Running.ToString()},
+                "StartedAt" = {now},
+                "DeadlineAt" = {deadline},
+                "StopReason" = NULL,
+                "StopDetail" = NULL,
+                "LastHeartbeatAt" = NULL,
+                "UpdatedAt" = {now},
+                "UpdatedBy" = {actor}
+            WHERE "ProjectId" = {projectId}
+              AND "Status" = {LoopStatus.Stopped.ToString()}
+            """,
+            cancellationToken);
+
+    private static Task RecordRecoveryAuditAsync(
+        AtriumDbContext db,
+        PlatformMaintenanceAction audit,
+        CancellationToken cancellationToken) =>
+        // One statement under the same transaction as the loop UPDATE. ON CONFLICT keeps a
+        // duplicate key from a concurrent instance from aborting the transition.
+        db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO "PlatformMaintenanceActions"
+                ("Id", "Kind", "ProjectId", "WorkerId", "WorkerCommandId", "Reason", "Detail", "IdempotencyKey", "CreatedAt")
+            VALUES ({audit.Id}, {audit.Kind}, {audit.ProjectId}, NULL, NULL, {audit.Reason}, {audit.Detail}, {audit.IdempotencyKey}, {audit.CreatedAt})
+            ON CONFLICT ("IdempotencyKey") DO NOTHING
+            """,
+            cancellationToken);
 
     /// <summary>
     /// Pauses a <see cref="LoopStatus.Running"/> loop. The deadline is kept so a later resume can
