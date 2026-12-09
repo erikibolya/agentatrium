@@ -10,7 +10,9 @@
 #   0. on EVERY pass, disable and verify the Komodo Global Auto Update schedule (the second
 #      deployer); no drain and no deploy unless that state is verified;
 #   1. poll GHCR for the digest of ATRIUM_GATE_IMAGE;
-#   2. compare it with the last successfully deployed digest recorded in the state file;
+#   2. compare it with the last successfully deployed digest recorded in the state file; if the
+#      desired digest is already the running container (a manual rollout, or a stale state file),
+#      record it as deployed without draining or restarting anything;
 #   3. when it is new, call POST /api/maintenance/drain with wait;
 #   4. run the deploy command ONLY on a Ready drain (a denial/timed-out drain runs nothing);
 #   5. verify the new process for the whole verify window: a normal `docker compose up -d app`
@@ -485,6 +487,19 @@ running_digests() {
   return 0
 }
 
+# Returns 0 when a configured running-image check reports the target digest. A missing or
+# unreadable check returns 1 and leaves the decision to the normal drain/verify path: this
+# shortcut must never turn a degraded host into a false "deployed".
+desired_already_running() {
+  local target="$1"
+  if [ -z "${ATRIUM_GATE_CONTAINER:-}" ] && [ -z "${ATRIUM_GATE_RUNNING_DIGEST_COMMAND:-}" ]; then
+    return 1
+  fi
+  local digests
+  digests="$(running_digests 2>/dev/null)" || return 1
+  [ -n "$digests" ] && printf '%s\n' "$digests" | grep -qx "$target"
+}
+
 # ---------------------------------------------------------------------------
 # Atrium maintenance primitives
 # ---------------------------------------------------------------------------
@@ -817,6 +832,19 @@ gate_pass() {
     return 0
   fi
 
+  # The registry digest can be new to the state file but already running: a manual rollout, or a
+  # state file written before the image was deployed. Draining and running a no-op compose would
+  # leave the old process running and fail verification, because compose does not restart an
+  # unchanged container. Reconcile the state instead; the desired revision already serves.
+  if [ "$force" -ne 1 ] && desired_already_running "$desired"; then
+    log "the desired digest is already running; recording it as deployed without a drain."
+    if ! record_deployed "$desired" "" "the desired digest was already running; no restart was needed."; then
+      fail "the desired digest is already running but the deployed state could not be recorded."
+      return 73
+    fi
+    return 0
+  fi
+
   if [ "${#deploy_args[@]}" -eq 0 ] && [ -z "$deploy_command" ]; then
     fail "a new digest ($desired) is available but no deploy command is configured."
     fail "pass the deploy command after -- or set ATRIUM_GATE_DEPLOY_COMMAND."
@@ -980,6 +1008,25 @@ self_test() {
     failures=$((failures + 1))
   fi
   image="$saved_image"
+
+  # A desired digest that already runs is reconciled, not drained. An unconfigured or unreadable
+  # running-digest source must not be mistaken for "already running".
+  local self_test_digest="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  if ! ATRIUM_GATE_CONTAINER="" ATRIUM_GATE_RUNNING_DIGEST_COMMAND="printf '%s\n' $self_test_digest" \
+       desired_already_running "$self_test_digest"; then
+    fail "self-test: an already-running digest was not recognized."
+    failures=$((failures + 1))
+  fi
+  if ATRIUM_GATE_CONTAINER="" ATRIUM_GATE_RUNNING_DIGEST_COMMAND="printf '%s\n' sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" \
+       desired_already_running "$self_test_digest"; then
+    fail "self-test: a different running digest was accepted as already running."
+    failures=$((failures + 1))
+  fi
+  if ATRIUM_GATE_CONTAINER="" ATRIUM_GATE_RUNNING_DIGEST_COMMAND="" \
+       desired_already_running "$self_test_digest"; then
+    fail "self-test: an unconfigured running-digest source was treated as already running."
+    failures=$((failures + 1))
+  fi
 
   state_deployed_digest="sha256:old"
   state_desired_digest="sha256:new"
