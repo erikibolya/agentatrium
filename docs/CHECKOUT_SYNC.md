@@ -168,6 +168,15 @@ A merge conflict, a failed integration verify (build failure) and an unexpected 
 this guard. Repairing the default branch changes its head, so the key changes and one deliberate
 retry is allowed. A watchdog that simply reopens the same run cannot replay the stale base.
 
+Before that guard is allowed to block a merge/verify failure, `AutoRepairPolicy` returns the task
+to `Ready` with bounded merge guidance while `Supervisor:AutoRepairSameFailureLimit` (default 2)
+for the same deterministic failure signature and `Supervisor:AutoRepairMaxAttempts` (default 8) for
+the task remain. The signature hashes the error code, default head and branch, verify exit code,
+normalized verify errors and conflict file set from the latest durable merge events, so a new
+default head, conflict or verify error is a new key and may repair again. Each repair writes one
+`review.auto_repair` event and keeps the same branch/worktree for the next builder run. Only an
+exhausted signature/backstop or a non-repairable failure blocks.
+
 The default head is read from the checkout that owns the project: a worker-backed project reads it
 with `git.resolveBranchHead` on its worker, never from a server-local clone. If the worker cannot
 return the head, the decision fails closed with `DefaultBranchHeadUnavailable` and a
@@ -178,18 +187,22 @@ checking out the default branch repairs the merge target without moving its head
 preflight events would permanently refuse the recovered checkout. The preflight failure already
 blocks the task; it does not requeue work.
 
-They are never requeued as infrastructure failures; only reviewer infrastructure failures
-(worker/OpenCode lane, timeout, evidence) are retried on the infrastructure budget.
+A preflight failure is never requeued as an infrastructure failure. Only reviewer infrastructure
+failures (worker/OpenCode lane, timeout, evidence) use the infrastructure budget, and merge/verify
+failures use the separate bounded auto-repair budget.
 
 ### Retrying a Blocked task
 
-A merge/build/preflight failure leaves the task `Blocked`, not `Ready`. The only legal next
-transition is `Blocked -> Ready` through the board's **Retry** action (a new run). There is no
-"reopen the same run into Review" transition. Before retrying:
+A preflight failure leaves the task `Blocked` immediately. A merge/verify failure is first returned
+to `Ready` by the auto-repair policy; it blocks only after the same-signature or per-task limit is
+reached. For a blocked task the only legal next transition is `Blocked -> Ready` through the
+board's **Retry** action (a new run). There is no "reopen the same run into Review" transition.
+Before retrying:
 
 - repair the checkout (`POST .../sync`, or clean/check out by hand), and
-- if the branch conflicts with the repaired default, rebase or recreate the task branch onto the
-  current default (the existing worktree/branch is kept after a failed merge).
+- if the branch conflicts with the repaired default, the retry's guidance asks the builder to merge
+  the current default and keep both sides; the existing worktree/branch is kept after a failed
+  merge.
 
 In **Human** review mode a preflight failure leaves the task in `Review` (nothing is blocked),
 so after the repair the human approves the same reviewed run again.

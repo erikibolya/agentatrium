@@ -1161,10 +1161,26 @@ builder and reviewer sessions return different answers.
   `review.merged`. A content conflict is integrated first: the default branch is merged into the
   run branch, the reviewed side wins the first attempt, the verify command runs and the merge is
   retried; the task lands in `Done` with `review.integration_succeeded` and the run attempt counter
-  unchanged. A modify/delete conflict the automatic resolver refuses blocks only after
-  `Supervisor:IntegrationAttempts` (`review.integration_attempt` x budget,
-  `review.integration_exhausted`) with `ReviewMergeFailed` and `AutoMergeFailed`, keeping the
-  worktree and branch. Human mode returns the same typed `MergeFailed` and stays in `Review`.
+  unchanged. When the integration budget is exhausted (a modify/delete conflict the resolver
+  refuses, or a verify command that always fails), the deterministic auto-repair policy returns
+  the task to `Ready` with a bounded `Supervisor auto-repair guidance:` description section, a
+  `review.auto_repair` event and the same branch/worktree while the signature/backstop limits
+  allow. Only after the same signature repeats beyond `Supervisor:AutoRepairSameFailureLimit`, or
+  the per-task `Supervisor:AutoRepairMaxAttempts` backstop is reached, does the task block with
+  `ReviewMergeFailed` and `AutoMergeFailed`; `StopDetail` names the repeat/backstop. A
+  preflight/configuration/protected-branch failure still blocks immediately. Human mode returns
+  the same typed `MergeFailed` and stays in `Review`.
+- `AutoRepairPolicy` unit tests pin the signature: identical error/head/conflicts/verify keep one
+  key; a new default head, a new conflict file and a new verify error each produce a different
+  key; normalized worktree prefixes/timestamps are not part of the key. The decision tests pin
+  under-limit repair, at/over-limit block, the global backstop and zero-disabled repair.
+- `ReviewAutoRepairTests` drives the real coordinator: the first automatic verify failure produces
+  `Ready`, the guidance, `AgentAttempts=0`, a cleared decision claim and one `review.auto_repair`
+  event with no decision row/`review.auto_merge_failed`; a second run with the same signature at
+  the limit blocks with `ReviewMergeFailed` and the repeated-signature detail; a changed
+  default-branch head repairs again with a different `repairKey`; preflight, reviewer
+  configuration and protected-branch failures never create `review.auto_repair`; a live foreign
+  decision claim prevents the requeue.
 - A human cannot approve or reject a reviewer-rejected/errored run; the API returns `InvalidState`
   and the panel hides the controls.
 - A human decision while the reviewer session is still running is `ReviewPending` and writes
@@ -1292,9 +1308,12 @@ change, a Succeeded run and a persisted reviewer verdict:
   unchanged, the checkout is clean, `MERGE_HEAD` is absent and exactly
   `Supervisor:IntegrationAttempts` `review.integration_attempt` events plus
   `review.integration_exhausted` are recorded.
-- Autonomous unresolved conflict: after the same budget the task is `Blocked` with
-  `ReviewMergeFailed`, `AutoMergeFailed`, the integration attempt count and the worktree/branch
-  intact; `TaskItem.Attempts` is unchanged.
+- Autonomous unresolved conflict: after the same budget the deterministic auto-repair policy first
+  returns the task to `Ready` with `Supervisor auto-repair guidance:` and a `review.auto_repair`
+  event; with `AutoRepairSameFailureLimit=0` (the block-only test configuration) the task is
+  `Blocked` with `ReviewMergeFailed`, `AutoMergeFailed`, the integration attempt count and the
+  worktree/branch intact; `TaskItem.Attempts` is unchanged. The auto-repair limits and the
+  repeated-signature detail are covered by `ReviewAutoRepairTests`.
 - Prune failure: a decorator dirties the worktree after the merge; the task is `Done` and merged,
   the decision payload has `worktreePruned=false` and `DirtyWorktree`, the branch is kept and
   `review.prune_failed` is emitted. A repeated approve deletes the blocker and completes the prune
@@ -1557,14 +1576,19 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Platform sync board | The shared board/office `ProjectPanel` and `DashboardService` read the last `ProjectSyncStateStore` report | The panel renders the typed `Repository sync` state, message, branch and PR link, and a failed report keeps its message without inventing a PR link; the dashboard snapshot carries the same report (`ProjectPanelOpenCodeRenderingTests`, `DashboardServiceTests.GetSnapshot_ProjectsTheLastPlatformSyncResultOntoTheBoard`) |
 | No-progress guard | A running loop with Ready work, five hours since Start and no `Done` inside the 60-minute window | `ExecuteOnceAsync` stops with `NoProgress`, the persisted detail names the waiting counts and last-Done/StartedAt, the work source is not called and the loop is not auto-restarted; a recent `Done` or a disabled window claims normally; `MaxConsecutiveFailures = 0` disables only the repeated-failure gate, not the no-progress stop (`SupervisorLoopTests`) |
 | No-progress rendering | Render the loop panel with a persisted `NoProgress` stop | The panel shows the `No progress` label and the persisted detail instead of the raw enum (`LoopPanelRenderingTests`) |
-| Review merge retry guard | A reviewer-approved run whose integration verify (build) always fails, then the same run is reopened without repairing the default branch | First automatic approve blocks with `ReviewMergeFailed`/`AutoMergeFailed` after one integration attempt `verifyExitCode=1`; the reopened retry is refused with `RepeatedMergeFailure` and runs no second integration; the branch and worktree are kept (`ReviewCheckoutPreflightTests`) |
+| Review merge retry guard | A reviewer-approved run whose integration verify (build) always fails, then the same run is reopened without repairing the default branch, with `AutoRepairSameFailureLimit=0` to pin the block-only path | First automatic approve blocks with `ReviewMergeFailed`/`AutoMergeFailed` after one integration attempt `verifyExitCode=1`; the reopened retry is refused with `RepeatedMergeFailure` and runs no second integration; the branch and worktree are kept (`ReviewCheckoutPreflightTests`) |
+| Auto-repair signature and limits | Pure `AutoRepairPolicy` evidence: same/different head, conflict file, verify error, normalized prefixes/timestamps; decision counts below/at/over the same-key limit, the global backstop and zero limits | Identical evidence keeps one key; each changed component changes the key; under-limit repairs, at/over-limit and backstop block, zero disables (`AutoRepairPolicyTests`) |
+| Review auto-repair requeue | First automatic merge+verify failure of an approved run (conflicting file, verify exit 1, real toy git) | Task `Ready` with `AgentAttempts=0`, normalized `MaxAttempts`, `AvailableAt=now`, cleared lease/stop/claim and a bounded `Supervisor auto-repair guidance:` description naming the conflict and verify error; one `review.auto_repair` payload names the repair key, same/global attempt and limits, error code, branch/head, conflict files and verify exit code; no decision row and no `review.auto_merge_failed`; branch/worktree kept (`ReviewAutoRepairTests`) |
+| Review auto-repair exhausted signature | The next builder run produces the same conflict/verify failure after `AutoRepairSameFailureLimit=1` | The second failure blocks with `ReviewMergeFailed`, a `StopDetail` naming the repeated signature and the kept branch/worktree; the last `review.auto_repair` count is not exceeded (`ReviewAutoRepairTests`) |
+| Review auto-repair new signature | After one repair, another commit lands on the default branch and the next builder run fails again | The new default head produces a different `repairKey`; the task returns to `Ready` and a second `review.auto_repair` is written (`ReviewAutoRepairTests`) |
+| Review auto-repair non-repairable failures | Preflight/behind checkout, missing reviewer role and a protected `main` default branch | Each blocks immediately (typed stop) and creates no `review.auto_repair`; a live foreign decision claim leaves the task in `Review` with a `Conflict` (`ReviewAutoRepairTests`) |
 | Worker review merge retry guard | A worker-backed project with an earlier `review.auto_merge_failed` event at the same worker default head, then an automatic approve through a real worker command pump | `git.resolveBranchHead` runs on the worker and the guard blocks with `RepeatedMergeFailure`; no `git.merge` command is sent and the worktree/branch are kept; a moved worker head allows exactly one retry and the reviewed work lands (`ReviewDecisionServiceTests`) |
 | Worker review merge guard failure | A worker-backed project whose assigned worker is offline when the guard reads the default head | The task blocks with `ReviewCheckoutNotReady`/`DefaultBranchHeadUnavailable` and a `review.preflight_failed` event; no merge runs and no merge-failure event is counted, so a later repair can retry (`ReviewDecisionServiceTests`) |
 | Server-local review merge guard | A server-local project with the same prior merge failure | The local checkout head still drives the guard and blocks with `RepeatedMergeFailure`; no worker command rows are created (`ReviewDecisionServiceTests`) |
 | Worker project checkout command | A `command.run` whose working directory is a worker-backed project's `RepoPath`; an unowned directory | The project path is routed to the project's worker and the worker executes it; the unowned directory still runs on the server (`WorkerCommandRunnerTests`) |
 | Worker branch head command | `git.resolveBranchHead` for an existing and a missing branch in the worker checkout | The worker returns its actual tip for the branch and null for a missing branch, proving the server did not read a local clone (`WorkerGitWorktreeServiceTests`) |
 | Review merge safety | A merge timeout/cancellation or a move of the source branch after the tip check | Non-cancellable merge/abort, clean checkout and no `MERGE_HEAD`; the verified commit SHA is merged; typed timeout/merge failure keeps the task in Review |
-| Integration verify evidence | A reviewer-approved run whose integration verify exits 1 | The `review.integration_attempt` event stores the exit code and both verify streams; stdout carries the MSBuild/test error even when stderr is empty (`ReviewCheckoutPreflightTests`); the task blocks instead of looping the same base |
+| Integration verify evidence | A reviewer-approved run whose integration verify exits 1 | The `review.integration_attempt` event stores the exit code and both verify streams; stdout carries the MSBuild/test error even when stderr is empty (`ReviewCheckoutPreflightTests`); the failure is auto-repaired with that evidence (or blocks when the block-only configuration is used) instead of blindly replaying the same base |
 | Review prune retry | A prune failed after a successful merge | Decision payload shows `worktreePruned=false`/`pruneError`; Retry prune (panel) or repeated approve retries with `CancellationToken.None`, emits `review.pruned` and keeps one decision row |
 | Review UI interaction | Approve / Request changes / Reject / failed merge / pending / prune failure on the panel | Click-equivalent handlers persist the rows, a fresh render shows the decision/no controls, a failed merge shows the typed error and keeps the controls, pending hides them, prune failure shows Retry prune; the history Review column badge renders |
 | Review HTTP | GET/POST review endpoints | Persisted review/decision response, 404 unknown run, 409 invalid/stale/conflict/merge, 400 invalid decision, cookie boundary (anonymous request redirects on a page and returns 401 on `/api`) |

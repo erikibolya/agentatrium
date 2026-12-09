@@ -152,7 +152,9 @@ public sealed class SupervisorDependencyInjectionTests
             ["Supervisor:ReviewTimeoutSeconds"] = "31",
             ["Supervisor:OpenCodeCommandTimeoutSeconds"] = "37",
             ["Supervisor:MaxInfrastructureFailures"] = "41",
-            ["Supervisor:ReviewerRoleName"] = "Gate Reviewer"
+            ["Supervisor:ReviewerRoleName"] = "Gate Reviewer",
+            ["Supervisor:AutoRepairSameFailureLimit"] = "43",
+            ["Supervisor:AutoRepairMaxAttempts"] = "47"
         });
 
         using var provider = BuildProvider(configuration);
@@ -175,6 +177,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(37, options.OpenCodeCommandTimeoutSeconds);
         Assert.Equal(41, options.MaxInfrastructureFailures);
         Assert.Equal("Gate Reviewer", options.ReviewerRoleName);
+        Assert.Equal(43, options.AutoRepairSameFailureLimit);
+        Assert.Equal(47, options.AutoRepairMaxAttempts);
     }
 
     [Fact]
@@ -201,6 +205,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(600, options.OpenCodeCommandTimeoutSeconds);
         Assert.Equal(5, options.MaxInfrastructureFailures);
         Assert.Equal("Reviewer", options.ReviewerRoleName);
+        Assert.Equal(2, options.AutoRepairSameFailureLimit);
+        Assert.Equal(8, options.AutoRepairMaxAttempts);
     }
 
     [Theory]
@@ -227,6 +233,8 @@ public sealed class SupervisorDependencyInjectionTests
     [InlineData("Supervisor:MaxInfrastructureFailures", "0")]
     [InlineData("Supervisor:ReviewerRoleName", "")]
     [InlineData("Supervisor:ReviewerRoleName", "   ")]
+    [InlineData("Supervisor:AutoRepairSameFailureLimit", "-1")]
+    [InlineData("Supervisor:AutoRepairMaxAttempts", "-1")]
     public void AddAtriumSupervisor_RejectsInvalidOptions(string key, string value)
     {
         var configuration = BuildConfiguration(new Dictionary<string, string?> { [key] = value });
