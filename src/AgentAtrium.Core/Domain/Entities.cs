@@ -245,10 +245,18 @@ public sealed class TaskItem
 
     /// <summary>
     /// The account that owns this task. It is backfilled together with its project to the
-    /// bootstrap admin; per-project permissions arrive in a later slice.
+    /// bootstrap admin; a task submitted by a project member records that member here as well.
     /// </summary>
     public Guid? OwnerAccountId { get; set; }
     public Account? OwnerAccount { get; set; }
+
+    /// <summary>
+    /// The human account that created this task, when it came from a board submission or the
+    /// chat intake. Null for supervisor/orchestrator-created work. This is the audit trail that
+    /// survives a later ownership change; the project is always the task's <see cref="ProjectId"/>.
+    /// </summary>
+    public Guid? CreatedByAccountId { get; set; }
+    public Account? CreatedByAccount { get; set; }
 
     /// <summary>
     /// The autonomy session that created this task, when it came from an autonomy proposal. The

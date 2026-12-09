@@ -243,6 +243,12 @@ internal sealed class StubTaskService : AgentAtrium.Web.Services.ITaskService
         Task.FromResult(AgentAtrium.Web.Services.TaskCreateResult.Failed(
             "The task service is not exercised by this rendering test."));
 
+    public Task<AgentAtrium.Web.Services.TaskReadResult?> GetAsync(
+        Guid projectId,
+        Guid taskId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<AgentAtrium.Web.Services.TaskReadResult?>(null);
+
     public Task<AgentAtrium.Web.Services.TaskPriorityResult> UpdatePriorityAsync(
         Guid projectId,
         Guid taskId,

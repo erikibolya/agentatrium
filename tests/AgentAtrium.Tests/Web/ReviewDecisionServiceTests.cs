@@ -287,6 +287,80 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task RequestChanges_RequeuesWithFeedbackAndRecordsTheDecisionKind()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.RequestChanges,
+            ReviewService.HumanActor,
+            "Add the missing regression test.");
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Ready, result.Review!.TaskStatus);
+        Assert.Equal(ReviewDecisionKind.RequestChanges, result.Review.Decision!.Decision);
+        Assert.Equal(ReviewService.HumanActor, result.Review.Decision.Actor);
+        Assert.Equal("Add the missing regression test.", result.Review.Decision.Feedback);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Contains("Add the missing regression test.", task.StopDetail);
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        Assert.Equal(ApprovalStatus.Rejected, decision.Status);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal(ReviewDecisionKind.RequestChanges, payload.Decision);
+        Assert.Equal("Add the missing regression test.", payload.Feedback);
+
+        Assert.Contains(
+            await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .Select(row => row.Type)
+                .ToListAsync(),
+            type => type == "review.changes_requested");
+    }
+
+    [Fact]
+    public async Task RequestChanges_WithoutFeedback_IsValidationAndChangesNothing()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.RequestChanges,
+            ReviewService.HumanActor,
+            feedback: null);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionError.Validation, result.Error);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
     public async Task AutonomousApprove_WithAMergeConflict_IntegratesAndLandsInTheDefaultBranch()
     {
         using var repo = new ToyRepoFixture();

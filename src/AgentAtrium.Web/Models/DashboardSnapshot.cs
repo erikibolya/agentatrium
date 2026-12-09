@@ -24,7 +24,8 @@ public sealed record DashboardSnapshot(
     bool OpenCodeWorkerStale = false,
     bool CanManage = true,
     bool CanReview = true,
-    ProjectSyncReport? ProjectSync = null);
+    ProjectSyncReport? ProjectSync = null,
+    bool CanSubmitTask = true);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);

@@ -117,12 +117,21 @@ else
                                     <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> @UiText.Board.Search
                                     <span class="hidden rounded border border-[#334155] px-1 py-0.5 font-mono text-[9px] text-[#64748b] sm:inline">Ctrl K</span>
                                 </button>
-                                <button type="button"
-                                        data-testid="new-task-button"
-                                        class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
-                                        @onclick="OpenNewTaskAsync">
-                                    <span class="text-[15px] leading-none">+</span> @UiText.Board.NewTask
-                                </button>
+                                @if (CanSubmitTask)
+                                {
+                                    <button type="button"
+                                            data-testid="submit-task-button"
+                                            class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-semibold text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
+                                            @onclick="OpenSubmitTaskAsync">
+                                        <span class="text-[15px] leading-none">+</span> @UiText.Board.SubmitTask
+                                    </button>
+                                    <button type="button"
+                                            data-testid="new-task-button"
+                                            class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
+                                            @onclick="OpenNewTaskAsync">
+                                        <span class="text-[15px] leading-none">+</span> @UiText.Board.NewTask
+                                    </button>
+                                }
                             </div>
                         </div>
                     </section>
@@ -579,6 +588,13 @@ else
             </div>
         }
 
+        @if (_showSubmitTask && Snapshot.ProjectId is { } submitProjectId)
+        {
+            <SubmitTaskDialog ProjectId="submitProjectId"
+                              OnClose="CloseSubmitTaskAsync"
+                              OnCreated="OnTaskSubmittedAsync" />
+        }
+
         @if (_showHire && _hireSettings is not null)
         {
             <HireAgentDialog ProjectName="@Snapshot.ProjectName"
@@ -700,6 +716,7 @@ else
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
     private bool _showNewTask;
+    private bool _showSubmitTask;
     private bool _showSearch;
     private TaskSearchDialog? _searchDialog;
     private bool _showHire;
@@ -745,6 +762,9 @@ else
 
     /// <summary>Only an administrator may hire, boost or change the loop from the board.</summary>
     private bool CanManage => _snapshot?.CanManage == true;
+
+    /// <summary>A member may submit a task to a project it can read; the server re-checks it.</summary>
+    private bool CanSubmitTask => _snapshot?.CanSubmitTask == true;
 
     private string PageTitleText => _view switch
     {
@@ -1854,6 +1874,40 @@ else
         }
         catch (InvalidOperationException)
         {
+        }
+    }
+
+    /// <summary>
+    /// Opens the direct task form. The form always uses the board's active project; it has no
+    /// project field for a browser to forge.
+    /// </summary>
+    public void OpenSubmitTaskAsync()
+    {
+        _taskError = null;
+        _taskMessage = null;
+        _boardError = null;
+        _showSubmitTask = true;
+    }
+
+    public Task CloseSubmitTaskAsync()
+    {
+        _showSubmitTask = false;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Closes the form, re-reads the board and reports the persisted task.</summary>
+    public async Task OnTaskSubmittedAsync(Guid taskId)
+    {
+        _showSubmitTask = false;
+        _taskMessage = UiText.Board.TaskSubmitted;
+        await RefreshAsync();
+
+        if (_snapshot?.Tasks.FirstOrDefault(task => task.Id == taskId && task.ParentTaskId is null) is { } created)
+        {
+            _boardTab = TabOf(created);
+            _selectedTaskId = created.Id;
+            StateHasChanged();
+            _pendingScrollTaskId = created.Id;
         }
     }
 
