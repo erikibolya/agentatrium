@@ -470,7 +470,9 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         {
             RetryBackoffSeconds = 0,
             ReviewerRoleName = "Reviewer",
-            IntegrationAttempts = 2
+            IntegrationAttempts = 2,
+            // This test pins the block-only path; the auto-repair policy is covered separately.
+            AutoRepairSameFailureLimit = 0
         };
         var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
         var review = new ReviewGateResult(
@@ -551,7 +553,9 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         {
             RetryBackoffSeconds = 0,
             ReviewerRoleName = "Reviewer",
-            IntegrationAttempts = 2
+            IntegrationAttempts = 2,
+            // This test pins the block-only path; the auto-repair policy is covered separately.
+            AutoRepairSameFailureLimit = 0
         };
         var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
         var review = new ReviewGateResult(
@@ -2024,7 +2028,17 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             var worktrees = new WorkerGitWorktreeService(
                 new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
                 commands);
-            var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, worktrees);
+            var coordinator = ReviewScenarioFactory.CreateCoordinator(
+                Database,
+                clock,
+                worktrees,
+                new SupervisorOptions
+                {
+                    RetryBackoffSeconds = 0,
+                    ReviewerRoleName = "Reviewer",
+                    // This test pins the repeated-merge block path; auto-repair is covered separately.
+                    AutoRepairSameFailureLimit = 0
+                });
 
             var result = await coordinator.ApplyGateResultAsync(
                 scenario.Run.Id,
@@ -2268,7 +2282,16 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
                 reason = "AutoMergeFailed"
             });
 
-        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock);
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(
+            Database,
+            clock,
+            options: new SupervisorOptions
+            {
+                RetryBackoffSeconds = 0,
+                ReviewerRoleName = "Reviewer",
+                // This test pins the repeated-merge block path; auto-repair is covered separately.
+                AutoRepairSameFailureLimit = 0
+            });
         var result = await coordinator.ApplyGateResultAsync(
             scenario.Run.Id,
             scenario.Task.Id,

@@ -104,6 +104,9 @@ public sealed class ReviewDecisionCoordinator(
     private const int StopDetailCapBytes = 4 * 1024;
     private const int ErrorCapBytes = 2000;
     private const int IntegrationDetailCapBytes = 2 * 1024;
+    private const string UnexpectedMergeFailureErrorCode = "UnexpectedMergeFailure";
+
+    private static readonly JsonSerializerOptions AutoRepairJsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly ProjectCheckoutMutationGate _checkoutGate =
         checkoutGate ?? ProjectCheckoutMutationGate.Shared;
@@ -869,7 +872,8 @@ public sealed class ReviewDecisionCoordinator(
                     errorCode: "RepeatedMergeFailure",
                     stopReason: TaskStopReason.ReviewMergeFailed,
                     reasonCode: "RepeatedMergeFailure",
-                    attemptKey: attemptKey);
+                    attemptKey: attemptKey,
+                    defaultHead: defaultHead);
             }
         }
 
@@ -906,6 +910,7 @@ public sealed class ReviewDecisionCoordinator(
                     reason = ex.Reason.ToString(),
                     error = ex.Message,
                     gitStderr = ex.GitStderr,
+                    gitStdout = ex.GitStdout,
                     branch = run.BranchName,
                     commitSha = run.CommitSha,
                     defaultBranch = project.DefaultBranch,
@@ -942,7 +947,8 @@ public sealed class ReviewDecisionCoordinator(
                         recovery,
                         cancellationToken: cancellationToken,
                         decisionClaimToken: decisionClaimToken,
-                        attemptKey: attemptKey);
+                        attemptKey: attemptKey,
+                        defaultHead: defaultHead);
                 }
 
                 return ReviewDecisionOutcome.Failed(
@@ -971,7 +977,8 @@ public sealed class ReviewDecisionCoordinator(
                     errorCode: preflightReason,
                     stopReason: TaskStopReason.ReviewCheckoutNotReady,
                     reasonCode: "ReviewCheckoutNotReady",
-                    attemptKey: attemptKey);
+                    attemptKey: attemptKey,
+                    defaultHead: defaultHead);
             }
 
             await EmitSafeAsync(
@@ -985,6 +992,7 @@ public sealed class ReviewDecisionCoordinator(
                     reason = preflightReason,
                     error = ex.Message,
                     gitStderr = ex.GitStderr,
+                    gitStdout = ex.GitStdout,
                     branch = run.BranchName,
                     commitSha = run.CommitSha,
                     defaultBranch = project.DefaultBranch,
@@ -1011,6 +1019,7 @@ public sealed class ReviewDecisionCoordinator(
                     reason = ex.Reason.ToString(),
                     error = ex.Message,
                     gitStderr = ex.GitStderr,
+                    gitStdout = ex.GitStdout,
                     branch = run.BranchName,
                     commitSha = run.CommitSha,
                     defaultBranch = project.DefaultBranch,
@@ -1020,6 +1029,9 @@ public sealed class ReviewDecisionCoordinator(
 
             if (automatic)
             {
+                // Only a merge/verify exhaustion is repairable by the builder. A protected branch,
+                // missing/stale branch or another non-conflict git refusal needs a human, so it
+                // carries its typed reason instead of the generic AutoMergeFailed code.
                 return await BlockAfterAutoMergeFailureAsync(
                     context,
                     reviewerPayload,
@@ -1028,7 +1040,9 @@ public sealed class ReviewDecisionCoordinator(
                     recovery: null,
                     cancellationToken: cancellationToken,
                     decisionClaimToken: decisionClaimToken,
-                    attemptKey: attemptKey);
+                    errorCode: ex.Reason.ToString(),
+                    attemptKey: attemptKey,
+                    defaultHead: defaultHead);
             }
 
             return ReviewDecisionOutcome.Failed(
@@ -1068,7 +1082,9 @@ public sealed class ReviewDecisionCoordinator(
                     recovery: null,
                     cancellationToken: cancellationToken,
                     decisionClaimToken: decisionClaimToken,
-                    attemptKey: attemptKey);
+                    errorCode: UnexpectedMergeFailureErrorCode,
+                    attemptKey: attemptKey,
+                    defaultHead: defaultHead);
             }
 
             return ReviewDecisionOutcome.Failed(
@@ -1954,14 +1970,36 @@ public sealed class ReviewDecisionCoordinator(
         string errorCode = "AutoMergeFailed",
         TaskStopReason stopReason = TaskStopReason.ReviewMergeFailed,
         string reasonCode = "ReviewMergeFailed",
-        string? attemptKey = null)
+        string? attemptKey = null,
+        string? defaultHead = null)
     {
         var now = time.GetUtcNow();
         var attempts = recovery?.Attempts ?? 0;
+        string? repairNote = null;
+
+        if (AutoRepairPolicy.IsRepairableErrorCode(errorCode))
+        {
+            var repair = await TryAutoRepairAsync(
+                context,
+                errorCode,
+                defaultHead,
+                error,
+                attemptKey,
+                decisionClaimToken,
+                cancellationToken);
+            if (repair.Outcome is not null)
+            {
+                return repair.Outcome;
+            }
+
+            repairNote = repair.BlockDetail;
+        }
+
         var detail = Cap(
             $"Autonomous review could not merge run {context.Run.Id} " +
             (attempts > 0 ? $"after {attempts} automatic integration attempt(s); " : string.Empty) +
-            $"the task is blocked for a human. The branch and worktree were kept. {errorCode}: {error}",
+            $"the task is blocked for a human. The branch and worktree were kept. {errorCode}: {error}" +
+            (string.IsNullOrWhiteSpace(repairNote) ? string.Empty : " " + repairNote),
             StopDetailCapBytes);
         var payload = BuildDecisionPayload(
             context,
@@ -2102,6 +2140,271 @@ public sealed class ReviewDecisionCoordinator(
                 : ReviewDecisionFailure.MergeFailed,
             detail,
             applied: true);
+    }
+
+    /// <summary>
+    /// Applies the deterministic auto-repair policy to an automatic merge/verify failure. When a
+    /// repair is allowed the task is CAS-returned from <see cref="WorkItemStatus.Review"/> to
+    /// <see cref="WorkItemStatus.Ready"/> with fresh agent budget and bounded builder guidance, and
+    /// the <c>review.auto_repair</c> evidence row is inserted in the same transaction. The branch,
+    /// worktree and reviewed commit are kept, so the next builder run repairs the conflict in the
+    /// normal deterministic checkout. When a limit is reached the caller blocks as before and the
+    /// returned note explains why automatic repair stopped.
+    /// </summary>
+    private async Task<AutoRepairExecution> TryAutoRepairAsync(
+        ReviewContext context,
+        string errorCode,
+        string? defaultHead,
+        string error,
+        string? attemptKey,
+        Guid decisionClaimToken,
+        CancellationToken cancellationToken)
+    {
+        var run = context.Run;
+        var task = context.Task;
+
+        // A stopped autonomy session must not create a new run. The reject path refuses this
+        // requeue for the same reason; auto-repair must not be a back door around it.
+        if (context.AutonomySession is { } session &&
+            !AutonomySessionStateMachine.AcceptsNewWork(session.Status))
+        {
+            return AutoRepairExecution.Blocked(
+                $"Automatic repair was not applied because autonomy session {session.Id} is {session.Status}; the stopped session must not create a new run.");
+        }
+
+        var now = time.GetUtcNow();
+        var evidence = await LoadAutoRepairEvidenceAsync(run.Id, cancellationToken);
+        var signature = AutoRepairPolicy.ComputeSignature(
+            errorCode,
+            context.Project.DefaultBranch,
+            defaultHead,
+            error,
+            evidence,
+            new string?[] { run.WorktreePath, context.Project.RepoPath });
+        var counts = await CountAutoRepairAttemptsAsync(task.Id, signature.Key, cancellationToken);
+        var decision = AutoRepairPolicy.Decide(
+            counts.SameKey,
+            counts.Global,
+            options.Value.AutoRepairSameFailureLimit,
+            options.Value.AutoRepairMaxAttempts);
+
+        if (!decision.Repair)
+        {
+            return AutoRepairExecution.Blocked(decision.Reason);
+        }
+
+        var guidance = AutoRepairPolicy.BuildGuidance(signature, decision);
+        var description = AppendAutoRepairGuidance(task.Description, guidance);
+        var payloadJson = JsonSerializer.Serialize(
+            new
+            {
+                taskId = task.Id,
+                runId = run.Id,
+                repairKey = signature.Key,
+                sameKeyAttempt = decision.SameKeyAttempt,
+                sameKeyLimit = decision.SameKeyLimit,
+                globalAttempt = decision.GlobalAttempt,
+                globalLimit = decision.GlobalLimit,
+                errorCode,
+                errorSummary = signature.Summary,
+                branch = run.BranchName,
+                defaultBranch = signature.DefaultBranch,
+                defaultHead = signature.DefaultBranchHead,
+                conflictFiles = signature.ConflictFiles,
+                verifyExitCode = signature.VerifyExitCode,
+                strategy = signature.Strategy,
+                attemptKey = signature.AttemptKey ?? attemptKey
+            },
+            AutoRepairJsonOptions);
+
+        var applied = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {"Ready"},
+                        "AvailableAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "AgentAttempts" = 0,
+                        "InfrastructureAttempts" = 0,
+                        "MaxAttempts" = {TaskAttemptBudget.NormalizeMaxAttempts(task.MaxAttempts)},
+                        "Description" = {description},
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL,
+                        "DecisionClaimToken" = NULL,
+                        "DecisionClaimUntil" = NULL,
+                        "ClaimedAgentId" = NULL
+                    WHERE "Id" = {task.Id}
+                      AND "Status" = {"Review"}
+                      AND "Attempts" = {run.Attempt}
+                      AND "DecisionClaimToken" = {decisionClaimToken}
+                      AND EXISTS (
+                          SELECT 1 FROM "Runs"
+                          WHERE "Runs"."Id" = {run.Id}
+                            AND "Runs"."TaskId" = {task.Id}
+                            AND "Runs"."Attempt" = {run.Attempt})
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<bool>(false, false);
+                }
+
+                db.RunEvents.Add(new RunEvent
+                {
+                    Id = Guid.CreateVersion7(),
+                    RunId = run.Id,
+                    Type = AutoRepairPolicy.EventType,
+                    PayloadJson = payloadJson,
+                    CreatedAt = now
+                });
+
+                await db.SaveChangesAsync(ct);
+                return new TransactionStep<bool>(true, true);
+            },
+            cancellationToken);
+
+        if (!applied)
+        {
+            return new AutoRepairExecution(
+                ReviewDecisionOutcome.Failed(
+                    ReviewDecisionFailure.Conflict,
+                    "The task changed while the automatic repair was being queued; the task was not moved."),
+                BlockDetail: null);
+        }
+
+        var detail = Cap(
+            $"Automatic review repair {decision.SameKeyAttempt} of {decision.SameKeyLimit} queued after " +
+            $"{errorCode}; the task returns to Ready with merge guidance. The branch and worktree were kept. " +
+            $"{signature.Summary}",
+            StopDetailCapBytes);
+
+        await EmitSafeAsync(
+            run.Id,
+            TransitionedEventType,
+            new
+            {
+                taskId = task.Id,
+                from = "Review",
+                to = "Ready",
+                actor = ReviewActors.Supervisor,
+                reason = AutoRepairPolicy.EventType,
+                automatic = true,
+                detail,
+                runId = run.Id,
+                repairKey = signature.Key,
+                sameKeyAttempt = decision.SameKeyAttempt,
+                sameKeyLimit = decision.SameKeyLimit,
+                globalAttempt = decision.GlobalAttempt,
+                globalLimit = decision.GlobalLimit,
+                errorCode,
+                conflictFiles = signature.ConflictFiles,
+                verifyExitCode = signature.VerifyExitCode,
+                branch = run.BranchName,
+                defaultBranch = signature.DefaultBranch,
+                defaultHead = signature.DefaultBranchHead,
+                availableAt = now
+            },
+            CancellationToken.None);
+
+        signal.Signal();
+        supervisorEvents.NotifyChanged();
+
+        logger.LogWarning(
+            "Automatic merge failure for run {RunId} task {TaskId} was requeued for repair {Attempt} of {Limit} (global {Global} of {GlobalLimit}): {ErrorCode} {Summary}",
+            run.Id,
+            task.Id,
+            decision.SameKeyAttempt,
+            decision.SameKeyLimit,
+            decision.GlobalAttempt,
+            decision.GlobalLimit,
+            errorCode,
+            signature.Summary);
+
+        return new AutoRepairExecution(
+            ReviewDecisionOutcome.Success(detail, applied: true),
+            BlockDetail: null);
+    }
+
+    /// <summary>
+    /// The latest durable merge/verify evidence for one run. Only the reviewed failure signatures
+    /// are read: merge conflict git output, integration verify output and the automatic-merge
+    /// failure summary. The query is bounded to the newest rows.
+    /// </summary>
+    private async Task<IReadOnlyList<AutoRepairEvidenceEvent>> LoadAutoRepairEvidenceAsync(
+        Guid runId,
+        CancellationToken cancellationToken)
+    {
+        string[] types =
+        [
+            "review.merge_failed",
+            "review.integration_attempt",
+            "review.auto_merge_failed"
+        ];
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.RunId == runId && types.Contains(row.Type))
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .Take(32)
+            .Select(row => new { row.Type, row.PayloadJson, row.CreatedAt })
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .Select(row => new AutoRepairEvidenceEvent(row.Type, row.PayloadJson, row.CreatedAt))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Counts the prior <c>review.auto_repair</c> events for this task. The global backstop is an
+    /// exact task-wide count; the same-signature count parses the newest 64 payloads, which is far
+    /// beyond any configured per-signature limit.
+    /// </summary>
+    private async Task<(int SameKey, int Global)> CountAutoRepairAttemptsAsync(
+        Guid taskId,
+        string repairKey,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var query = db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.Run.TaskId == taskId && row.Type == AutoRepairPolicy.EventType);
+
+        var global = await query.CountAsync(cancellationToken);
+        var payloads = await query
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .Take(AutoRepairPolicy.EventLookbackLimit)
+            .Select(row => row.PayloadJson)
+            .ToListAsync(cancellationToken);
+
+        return (
+            payloads.Count(payload => AutoRepairPolicy.PayloadHasRepairKey(payload, repairKey)),
+            global);
+    }
+
+    /// <summary>
+    /// Appends one current guidance section to the task description. A previous auto-repair section
+    /// is replaced instead of accumulating, so repeated repairs cannot grow the description without
+    /// bound. The guidance itself is capped by <see cref="AutoRepairPolicy.GuidanceMaxChars"/>.
+    /// </summary>
+    private static string AppendAutoRepairGuidance(string? description, string guidance)
+    {
+        var existing = description?.TrimEnd() ?? string.Empty;
+        var markerIndex = existing.LastIndexOf(AutoRepairPolicy.GuidanceMarker, StringComparison.Ordinal);
+        if (markerIndex >= 0)
+        {
+            existing = existing[..markerIndex].TrimEnd();
+        }
+
+        return existing.Length == 0 ? guidance : existing + "\n\n" + guidance;
     }
 
     /// <summary>
@@ -2764,6 +3067,17 @@ public sealed class ReviewDecisionCoordinator(
     }
 
     private sealed record PruneOutcome(bool WorktreePruned, bool BranchDeleted, string? Error);
+
+    /// <summary>
+    /// Either an applied repair/rejection outcome or the reason the caller must block. A null
+    /// outcome with a block detail means the limits were reached and the normal block path runs.
+    /// </summary>
+    private sealed record AutoRepairExecution(
+        ReviewDecisionOutcome? Outcome,
+        string? BlockDetail)
+    {
+        public static AutoRepairExecution Blocked(string reason) => new(null, reason);
+    }
 
     private sealed record TransactionStep<T>(bool Commit, T Value);
 }
