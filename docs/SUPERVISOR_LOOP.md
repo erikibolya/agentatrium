@@ -255,7 +255,7 @@ exactly those in `TaskStateMachine`:
 |---|---|---|---|
 | `Backlog` | `Ready`, `Cancelled` | human/task service | `TaskItems.Status` |
 | `Ready` | `Running`, `Backlog`, `Cancelled` | queue claim (`Ready -> Running`); human/task service for the rest | `TaskItems.Status`; claim writes lease/attempts |
-| `Running` | `Review`, `Ready`, `Blocked`, `Cancelled` | executor (`Running -> Review` success CAS); lifecycle (`Running -> Ready` retry, `Running -> Blocked` failure, `Running -> Done` for a multi-task goal); human/task service (`Cancelled`) | task row, run row, `task.transitioned` |
+| `Running` | `Review`, `Ready`, `Blocked`, `Cancelled` | executor (`Running -> Review` success CAS); lifecycle (`Running -> Ready` retry, `Running -> Blocked` failure, `Running -> Backlog` for a multi-task goal's derived parent state); human/task service (`Cancelled`) | task row, run row, `task.transitioned` |
 | `Review` | `Done`, `Ready`, `Blocked`, `Cancelled` | review policy (`Review -> Done` merge/legacy auto-complete, `Review -> Ready` reject/error, `Review -> Blocked` budget/merge failure); human/task service (`Cancelled`) | task row, `review.decision` approval, `task.transitioned` |
 | `Blocked` | `Ready`, `Cancelled` | human/task service | task row |
 | `Done` | — | terminal | task row |
@@ -266,7 +266,7 @@ exactly those in `TaskStateMachine`:
 `Ready` or `Blocked`. After a successful run, `RunLifecycle` leaves the task in `Review` (the
 normal path) and the review policy owns every later transition. The only exceptions are the
 explicit legacy `Supervisor:AutoCompleteReview=true` path (`Review -> Done` without a reviewer)
-and delegation (`Running -> Done` or `Running -> Ready`), both of which are owned by
+and delegation (`Running -> Backlog` or `Running -> Ready`), both of which are owned by
 `RunLifecycle` and are not the review path.
 
 **Review is not terminal.** A task in `Review` is not "done" and is not an empty queue. It either
@@ -294,12 +294,14 @@ priority 1–5, max attempts 1–10, unique titles and no `Reviewer` role. The l
 | Plan shape | Transition | Result |
 |---|---|---|
 | one task | `Running -> Ready` | the goal row itself is reassigned to the specialist: role/title/description/criteria/priority/`MaxAttempts` change, lease is cleared, same worktree/branch is reused; `task.reassigned` |
-| two to eight tasks | `Running -> Done` | the goal is Done and children are inserted as `Ready` with `ParentTaskId = goal`; `task.delegated` |
+| two to eight tasks | `Running -> Backlog` | the goal is open while its children run; children are inserted as `Ready` with `ParentTaskId = goal`; `task.delegated`; the last child Done/Cancelled reconciles the goal to `Done` |
 | invalid plan | no task change | the orchestrator run fails with `DelegationPlanInvalid`; the normal failure path retries or blocks; no task is created |
 
-`Delegated` is **not** a `WorkItemStatus`. It is a board projection: a goal whose own status is
-Done but whose children are not all Done is shown on the Active tab as `Delegated` until every
-child is Done. The goal's planning worktree is retained as evidence and is never merged or
+`Delegated` is **not** a `WorkItemStatus`. It is retired as a board projection. A goal's persisted
+status is derived from its children by `ParentGoalStatusRule` / `IGoalStatusReconciler`: while any
+child is open the goal is `Backlog`, and when the last child is Done or Cancelled the goal is
+`Done` with `CompletedAt`. The board renders that persisted status, and the `Goal n/m` badge still
+shows child progress. The goal's planning worktree is retained as evidence and is never merged or
 reviewed.
 
 Source: `TaskStateMachine.cs`, `RunLifecycle.cs` (`CompleteDelegationAsync`,

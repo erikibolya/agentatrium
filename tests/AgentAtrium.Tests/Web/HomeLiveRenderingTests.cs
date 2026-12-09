@@ -1563,9 +1563,9 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_BoardTabs_TerminalIncompleteGoalIsInProgressAndNeverDone()
+    public async Task Home_BoardTabs_GoalUsesItsPersistedReconciledStatus()
     {
-        var goal = SearchTask(Guid.NewGuid(), "Still delegated", status: WorkItemStatus.Done, childCount: 2, childDone: 1)
+        var goal = SearchTask(Guid.NewGuid(), "Still open", status: WorkItemStatus.Backlog, childCount: 2, childDone: 1)
             with { ChildTasksRunning = 1 };
         var shipped = SearchTask(Guid.NewGuid(), "Shipped normal", status: WorkItemStatus.Done);
         var snapshot = BuildSearchSnapshot(goal, shipped);
@@ -1574,21 +1574,22 @@ public sealed class HomeLiveRenderingTests
             new FakeRunQueryService(),
             TimeSpan.Zero);
 
-        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-queued-count\""));
-        Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-queued-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
         Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
 
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("done"); return Task.CompletedTask; });
         var doneBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
         Assert.Contains("Shipped normal", doneBoard);
-        Assert.DoesNotContain("Still delegated", doneBoard);
+        Assert.DoesNotContain("Still open", doneBoard);
 
-        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
-        var progressBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
-        Assert.Contains("Still delegated", progressBoard);
-        Assert.Contains("Delegated", progressBoard);
-        Assert.Contains("data-testid=\"priority-readonly\"", progressBoard);
-        Assert.DoesNotContain("Shipped normal", progressBoard);
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("queued"); return Task.CompletedTask; });
+        var queuedBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+        Assert.Contains("Still open", queuedBoard);
+        // The row shows the persisted Backlog status; the UI never invents a Delegated status.
+        Assert.Contains("Backlog", queuedBoard);
+        Assert.DoesNotContain("Delegated", queuedBoard);
+        Assert.DoesNotContain("Shipped normal", queuedBoard);
     }
 
     [Fact]
@@ -1631,29 +1632,31 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_BoardTabs_ProgressKeepsARunningIncompleteGoalInTheRunningBand()
+    public async Task Home_BoardTabs_ProgressKeepsTheRunningGoalInTheRunningBandAndDoneGoalOnDone()
     {
         var runningGoal = SearchTask(
                 Guid.NewGuid(), "Running goal", status: WorkItemStatus.Running, priority: 1,
                 createdAt: Now.AddHours(-4), childCount: 2, childDone: 1);
-        var terminalGoal = SearchTask(
-                Guid.NewGuid(), "Terminal goal", status: WorkItemStatus.Done, priority: 3,
-                createdAt: Now.AddHours(-1), childCount: 2, childDone: 1);
+        var doneGoal = SearchTask(
+                Guid.NewGuid(), "Done goal", status: WorkItemStatus.Done, priority: 3,
+                createdAt: Now.AddHours(-1), childCount: 2, childDone: 2);
         var review = SearchTask(
             Guid.NewGuid(), "Review band row", status: WorkItemStatus.Review, priority: 3,
             createdAt: Now.AddHours(-2));
-        var snapshot = BuildSearchSnapshot(runningGoal, terminalGoal, review);
+        var snapshot = BuildSearchSnapshot(runningGoal, doneGoal, review);
         await using var host = await HomeHost.StartAsync(
             new SequenceDashboardService(snapshot),
             new FakeRunQueryService(),
             TimeSpan.Zero);
 
-        Assert.Equal("3", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("2", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
 
-        // The terminal incomplete goal joins Review in band 0; a Running goal stays in band 1
-        // even when its children are unfinished.
-        AssertBoardOrder(host.Html, "Review band row", "Terminal goal", "Running goal");
+        // The persisted status decides the band: Review first, then the Running goal. The Done
+        // goal is finished and belongs only to the Done tab.
+        AssertBoardOrder(host.Html, "Review band row", "Running goal");
+        Assert.DoesNotContain("Done goal", WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
     }
 
     [Fact]

@@ -9,6 +9,7 @@ using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Supervisor;
@@ -89,8 +90,12 @@ public sealed class ReviewDecisionCoordinator(
     SupervisorSignal signal,
     SupervisorEvents supervisorEvents,
     TimeProvider time,
-    ILogger<ReviewDecisionCoordinator> logger) : IReviewDecisionCoordinator
+    ILogger<ReviewDecisionCoordinator> logger,
+    IGoalStatusReconciler? goalStatus = null) : IReviewDecisionCoordinator
 {
+    private readonly IGoalStatusReconciler _goalStatus =
+        goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
+
     private const int FeedbackCapBytes = 4 * 1024;
     private const int StopDetailCapBytes = 4 * 1024;
     private const int ErrorCapBytes = 2000;
@@ -99,6 +104,25 @@ public sealed class ReviewDecisionCoordinator(
     public const string TransitionedEventType = "task.transitioned";
 
     public async Task<ReviewDecisionOutcome> DecideAsync(
+        Guid runId,
+        ReviewDecisionKind decision,
+        string actor,
+        string? feedback = null,
+        CancellationToken cancellationToken = default)
+    {
+        var outcome = await DecideCoreAsync(runId, decision, actor, feedback, cancellationToken);
+
+        // A decision can complete, reopen or block the reviewed child; the goal above it must
+        // reflect that immediately, not only on the next supervisor tick.
+        if (outcome.Applied)
+        {
+            await ReconcileRunGoalSafeAsync(runId);
+        }
+
+        return outcome;
+    }
+
+    private async Task<ReviewDecisionOutcome> DecideCoreAsync(
         Guid runId,
         ReviewDecisionKind decision,
         string actor,
@@ -198,6 +222,21 @@ public sealed class ReviewDecisionCoordinator(
     }
 
     public async Task<ReviewDecisionOutcome> ApplyGateResultAsync(
+        Guid runId,
+        Guid taskId,
+        ReviewGateResult review,
+        CancellationToken cancellationToken = default)
+    {
+        var outcome = await ApplyGateResultCoreAsync(runId, taskId, review, cancellationToken);
+        if (outcome.Applied)
+        {
+            await ReconcileGoalSafeAsync(taskId);
+        }
+
+        return outcome;
+    }
+
+    private async Task<ReviewDecisionOutcome> ApplyGateResultCoreAsync(
         Guid runId,
         Guid taskId,
         ReviewGateResult review,
@@ -1661,6 +1700,46 @@ public sealed class ReviewDecisionCoordinator(
                         ? "Changes were requested; the task returned to Ready with the feedback and the worktree was kept."
                         : "The run was rejected; the task returned to Ready with the feedback and the worktree was kept.",
             applied: true);
+    }
+
+    private async Task ReconcileRunGoalSafeAsync(Guid runId)
+    {
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(CancellationToken.None);
+            var taskId = await db.Runs
+                .AsNoTracking()
+                .Where(run => run.Id == runId)
+                .Select(run => (Guid?)run.TaskId)
+                .SingleOrDefaultAsync(CancellationToken.None);
+
+            if (taskId is { } id)
+            {
+                await ReconcileGoalSafeAsync(id);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Parent-goal reconciliation after the review decision for run {RunId} failed; the supervisor tick retries the same rule.",
+                runId);
+        }
+    }
+
+    private async Task ReconcileGoalSafeAsync(Guid taskId)
+    {
+        try
+        {
+            await _goalStatus.ReconcileForTaskAsync(taskId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Parent-goal reconciliation after review decision on task {TaskId} failed; the supervisor tick retries the same rule.",
+                taskId);
+        }
     }
 
     private async Task<ReviewDecisionOutcome> RepeatDecisionAsync(

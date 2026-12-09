@@ -217,7 +217,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
-    public async Task Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce()
+    public async Task Apply_Delegation_LeavesTheOpenGoalBacklogInsertsChildrenAndAddsCostOnce()
     {
         var graph = await SeedGraphAsync();
         var claim = await ClaimAsync(graph);
@@ -245,13 +245,14 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         Assert.Equal(RunLifecycleAction.Delegated, result.Action);
         Assert.Equal(WorkItemStatus.Running, result.FromStatus);
-        Assert.Equal(WorkItemStatus.Done, result.ToStatus);
+        Assert.Equal(WorkItemStatus.Backlog, result.ToStatus);
         Assert.True(result.AgentUpdated);
         Assert.Equal(0.25m, result.CostAddedUsd);
 
         var goal = await ReadTaskAsync(graph.Task.Id);
-        Assert.Equal(WorkItemStatus.Done, goal.Status);
-        Assert.Equal(Clock, goal.CompletedAt);
+        // Delegated children are Ready, so the goal is open until the last child is Done.
+        Assert.Equal(WorkItemStatus.Backlog, goal.Status);
+        Assert.Null(goal.CompletedAt);
         Assert.Null(goal.LeaseOwner);
         Assert.Null(goal.ClaimedAgentId);
 
@@ -285,6 +286,24 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         await using var verify = Database.CreateDbContext();
         Assert.Equal(2, await verify.TaskItems.CountAsync(task => task.ParentTaskId == goal.Id));
         Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+    }
+
+    [Fact]
+    public async Task Apply_LastChildDone_ClosesItsParentGoal()
+    {
+        var graph = await SeedGraphAsync();
+        var parentId = await SeedParentGoalAsync(graph);
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+
+        var result = await CreateLifecycle().ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Completed, result.Action);
+        Assert.Equal(WorkItemStatus.Done, (await ReadTaskAsync(graph.Task.Id)).Status);
+
+        var parent = await ReadTaskAsync(parentId);
+        Assert.Equal(WorkItemStatus.Done, parent.Status);
+        Assert.Equal(Clock, parent.CompletedAt);
     }
 
     [Fact]
@@ -1189,6 +1208,27 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
             }),
             clock,
             NullLogger<RunLifecycle>.Instance);
+    }
+
+    private async Task<Guid> SeedParentGoalAsync(TaskGraph graph)
+    {
+        await using var db = Database.CreateDbContext();
+        var parent = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "parent goal",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Backlog,
+            CreatedAt = Clock.AddHours(-1),
+            AvailableAt = Clock.AddHours(-1)
+        };
+        db.TaskItems.Add(parent);
+        var child = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+        child.ParentTaskId = parent.Id;
+        await db.SaveChangesAsync();
+        return parent.Id;
     }
 
     private async Task<TaskGraph> SeedGraphAsync(

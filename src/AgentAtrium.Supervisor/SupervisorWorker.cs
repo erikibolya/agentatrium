@@ -2,6 +2,7 @@ using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Supervisor;
@@ -59,8 +60,12 @@ public sealed class SupervisorWorker(
     ISupervisorCapacity? capacity = null,
     MaintenanceGate? maintenanceGate = null,
     AttemptBudgetWatchdog? attemptWatchdog = null,
-    IAutoBoostScheduler? autoBoost = null) : BackgroundService
+    IAutoBoostScheduler? autoBoost = null,
+    IGoalStatusReconciler? goalStatus = null) : BackgroundService
 {
+    private readonly IGoalStatusReconciler _goalStatus =
+        goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
+
     /// <summary>
     /// The minimum number of pipelines one poll or signal may start. The real wake budget is the
     /// roster capacity plus the reviewer slot, so a large floor is never capped; this floor keeps a
@@ -457,6 +462,7 @@ public sealed class SupervisorWorker(
         // task" failure; the watchdog turns it into a visible Needs Attention card first.
         await RunAttemptBudgetWatchdogAsync(cancellationToken);
         await RunReconcileAsync(cancellationToken);
+        await RunGoalStatusReconcileAsync(cancellationToken);
 
         var restarted = await keepAlive.RestartAsync(cancellationToken);
         if (restarted > 0)
@@ -592,6 +598,7 @@ public sealed class SupervisorWorker(
     {
         await RunRecoveryAsync(stoppingToken);
         await RunReconcileAsync(stoppingToken);
+        await RunGoalStatusReconcileAsync(stoppingToken);
     }
 
     /// <summary>
@@ -640,6 +647,35 @@ public sealed class SupervisorWorker(
             logger.LogWarning(
                 ex,
                 "Agent-state reconciliation failed; the worker stays alive and retries on the next tick.");
+        }
+    }
+
+    /// <summary>
+    /// Runs one parent-goal reconciliation sweep. The rule is idempotent, so every tick can call
+    /// it; a failure is logged and retried on the next tick without stopping the worker or
+    /// rolling back a task transition.
+    /// </summary>
+    private async Task RunGoalStatusReconcileAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            var changes = await _goalStatus.ReconcileAllAsync(stoppingToken);
+            if (changes.Count > 0)
+            {
+                logger.LogInformation(
+                    "Parent-goal reconciliation updated {GoalCount} goal row(s) from their children.",
+                    changes.Count);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Parent-goal reconciliation failed; the worker stays alive and retries on the next tick.");
         }
     }
 
@@ -722,6 +758,10 @@ public sealed class SupervisorWorker(
         // A stale Error left by an older build or a crash is repaired on every tick. The task keeps
         // its stop reason; only the agent's availability is corrected.
         await RunReconcileAsync(cancellationToken);
+
+        // A goal's persisted status is derived from its children; the tick repairs any row a
+        // lifecycle writer, a retry or a review decision could not reconcile immediately.
+        await RunGoalStatusReconcileAsync(cancellationToken);
 
         // A loop that stopped only because its queue was empty is restarted as soon as work
         // appears. Human stops and budget/deadline/failure gates are never overridden.

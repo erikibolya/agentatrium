@@ -247,6 +247,50 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RetryBlocked_ReopensAStaleDoneParent()
+    {
+        var graph = await SeedGraphAsync();
+        await AddFailedRunsAsync(graph, 1);
+
+        Guid parentId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var parent = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "parent goal",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Done,
+                CreatedAt = Now.AddHours(-2),
+                AvailableAt = Now.AddHours(-2),
+                CompletedAt = Now.AddHours(-1)
+            };
+            db.TaskItems.Add(parent);
+
+            var child = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+            child.ParentTaskId = parent.Id;
+            child.Status = WorkItemStatus.Blocked;
+            child.Attempts = 1;
+            child.AgentAttempts = 1;
+            child.StopReason = TaskStopReason.VerifyFailed;
+            child.StopDetail = "Seeded blocked child.";
+            await db.SaveChangesAsync();
+            parentId = parent.Id;
+        }
+
+        var result = await CreateService().RetryBlockedAsync(graph.Task.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(graph.Task.Id)).Status);
+
+        var parentAfter = await ReadTaskAsync(parentId);
+        Assert.Equal(WorkItemStatus.Backlog, parentAfter.Status);
+        Assert.Null(parentAfter.CompletedAt);
+    }
+
+    [Fact]
     public async Task RetryBlocked_LeavesTheIdleAgentUntouched()
     {
         var graph = await SeedGraphAsync();

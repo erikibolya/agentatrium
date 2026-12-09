@@ -301,7 +301,7 @@ else
                             <div class="min-w-0">
                                 <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Board.SelectedTask</p>
                                 <h2 class="mt-1.5 truncate text-[15px] font-semibold text-white" title="@selectedTask.Title">@selectedTask.Title</h2>
-                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Roles.Display(selectedTask.Role) · @DisplayStatus(selectedTask)</p>
+                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Roles.Display(selectedTask.Role) · @UiText.Status.TaskLabel(selectedTask.Status)</p>
                                 <div data-testid="sidebar-priority" class="mt-2 flex items-center gap-2">
                                     <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Common.Priority</span>
                                     <TaskPriorityControl Task="selectedTask"
@@ -1342,8 +1342,8 @@ else
 
     /// <summary>
     /// Only a non-terminal task is editable, matching <see cref="ITaskService.UpdatePriorityAsync"/>.
-    /// An incomplete goal whose own status is already Done or Cancelled can stay on the In progress
-    /// tab as Delegated, but its priority is read-only because the write would be rejected.
+    /// A goal's persisted status is reconciled from its children, so a goal with open steps is not
+    /// terminal and its row is editable normally.
     /// </summary>
     private bool IsPriorityEditable(TaskCard task) =>
         task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled;
@@ -1389,8 +1389,8 @@ else
         BoardOrdering.Sort(TopLevelTasks("queued"), _ => 0);
 
     /// <summary>
-    /// Live work: Review and Blocked first, then Running, with a terminal incomplete goal in the
-    /// first band because its steps still carry open work.
+    /// Live work: Review and Blocked first, then Running. A goal's own status is already the
+    /// reconciled projection of its children, so the goal needs no special band.
     /// </summary>
     private IReadOnlyList<TaskCard> ProgressTasks =>
         BoardOrdering.Sort(TopLevelTasks("progress"), ProgressRank);
@@ -1444,18 +1444,13 @@ else
 
     /// <summary>
     /// The single status-to-tab placement function. Children never own a tab; callers pass only
-    /// top-level rows. An incomplete goal whose own status is terminal stays in In progress.
+    /// top-level rows. The goal status is the persisted reconciled value.
     /// </summary>
     private static string TabOf(TaskCard task)
     {
         if (task.ParentTaskId is not null)
         {
             throw new InvalidOperationException("A child row never owns a board tab.");
-        }
-
-        if (IsIncompleteGoal(task) && task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
-        {
-            return "progress";
         }
 
         return task.Status switch
@@ -1474,19 +1469,9 @@ else
                     string.Equals(TabOf(task), tab, StringComparison.Ordinal))
                 .ToArray();
 
-    /// <summary>A goal remains a feature in progress until every child is finished.</summary>
-    private static bool IsIncompleteGoal(TaskCard task) =>
-        task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount;
-
-    private static string DisplayStatus(TaskCard task) =>
-        IsIncompleteGoal(task) ? UiText.Status.Delegated : UiText.Status.TaskLabel(task.Status);
-
     /// <summary>Band 0 is human-attention work; band 1 is a plain Running row.</summary>
     private static int ProgressRank(TaskCard task) =>
-        task.Status is WorkItemStatus.Review or WorkItemStatus.Blocked ||
-        IsIncompleteGoal(task) && task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled
-            ? 0
-            : 1;
+        task.Status is WorkItemStatus.Review or WorkItemStatus.Blocked ? 0 : 1;
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 

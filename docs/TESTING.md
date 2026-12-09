@@ -239,7 +239,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | Two same-role Ready tasks with two idle agents start and overlap; three ready tasks never exceed the roster capacity | `SupervisorPoolTests.TwoSameRoleIdleAgents_ClaimEachTaskOnceBeforeEitherReturns` / `TwoAgents_StartTwoDistinctTasksBeforeEitherReturns` / `ThreeReadyTasks_NeverExceedTheTwoAgentCapacity_AndEachRunsOnce` | ✅ |
 | One agent serialises two ready tasks; the second starts only after the first finishes | `SupervisorPoolTests.SingleAgent_SerialisesTwoReadyTasks` | ✅ |
 | A running reviewer does not consume a builder slot: a due review starts while both builders run, and a freed builder slot refills while the review is still in flight | `SupervisorPoolTests.TwoAgents_WithAReviewCandidate_StartsTheReviewerWhileBothBuildersRun` / `ReviewerInFlight_DoesNotStopAFreedBuilderSlotFromRefilling` | ✅ |
-| A terminal or requeue lifecycle transition clears the claimed agent so the roster shows the agent idle | `RunLifecycleTests.Apply_FailureBelowMaxAttempts_RequeuesWithBackoffAndUpdatesTheAgent` / `Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce` / `Apply_OneTaskPlan_ReassignsTheGoalInsteadOfCreatingAChild` | ✅ |
+| A terminal or requeue lifecycle transition clears the claimed agent so the roster shows the agent idle | `RunLifecycleTests.Apply_FailureBelowMaxAttempts_RequeuesWithBackoffAndUpdatesTheAgent` / `Apply_Delegation_LeavesTheOpenGoalBacklogInsertsChildrenAndAddsCostOnce` / `Apply_OneTaskPlan_ReassignsTheGoalInsteadOfCreatingAChild` | ✅ |
 | No QueueEmpty stop is written while a supervisor pipeline is in flight | `SupervisorPoolTests.NoQueueEmptyStop_WhileAPipelineIsInFlight` | ✅ |
 | Pause/Stop lets an in-flight run finish with the same lease and without a second claim | `SupervisorPoolTests.PauseOrStop_LetsAnInFlightRunFinishWithoutASecondClaim` | ✅ |
 | The pool runs independent tasks concurrently, waits for dependencies and same-scope predecessors to be Done before claiming their successors, and leaves one active run per task | `SupervisorPoolQueueOrderingTests.IndependentRunTogether_DependentAndSameScopeWait_ThenRun_WithOneActiveRunPerTask` | ✅ |
@@ -371,7 +371,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | The orchestrator prompt lists existing project work and documents the no-work dispositions | `OrchestratorPromptRendererTests.Render_IncludesExistingWorkAndTheNoWorkDispositionContract` / `Render_WithoutExistingTasks_StillExplainsTheDuplicateCheck` | ✅ |
 | An orchestrator run produces a plan without a diff, verify or review and leaves the goal for the lifecycle | `RunExecutorTests.Execute_Orchestrator_ReturnsADelegationPlanWithoutAWorktreeOrVerify` | ✅ |
 | An already-done, duplicate or blocked goal is closed with evidence and no child tasks, and the cost is added once | `RunLifecycleTests.Apply_AlreadyDone_ClosesTheGoalWithoutChildren` / `Apply_Duplicate_CancelsTheGoalWithoutChildren` / `Apply_Blocked_BlocksTheGoalWithoutChildren` | ✅ |
-| Delegation completes the goal, inserts Ready children and adds the run cost once | `RunLifecycleTests.Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce` | ✅ |
+| Delegation leaves the goal Backlog, inserts Ready children and adds the run cost once | `RunLifecycleTests.Apply_Delegation_LeavesTheOpenGoalBacklogInsertsChildrenAndAddsCostOnce` | ✅ |
 | A one-task plan reassigns the goal to the specialist without a child task | `RunLifecycleTests.Apply_OneTaskPlan_ReassignsTheGoalInsteadOfCreatingAChild` | ✅ |
 | The chat intake modal explains that Aria owns the request | `HomeLiveRenderingTests.Home_NewTask_ModalExplainsThatAriaOwnsTheIntake` | ✅ |
 | The intake composer shows the Ctrl+V hint, the 0/5 · max 10 MB counter, keeps the textarea binding and registers the paste bridge | `HomeLiveRenderingTests.Home_NewTask_ModalShowsThePasteHintAndTheAttachmentCounter` | ✅ |
@@ -1651,3 +1651,35 @@ it before returning or mutating anything.
 | Repeating an identical proposal is idempotent, while changed content under the same title creates a new revision proposal | `KnowledgeCurationServiceTests.IdenticalProposal_IsIdempotent_ButChangedContentCreatesRevisionProposal` | ✅ |
 | A body with a token or a private URL is rejected and nothing is persisted | `KnowledgeCurationServiceTests.BodyWithTokenOrPrivateUrl_IsRejected` | ✅ |
 | Markdown is sanitized before it reaches the entry and version rows | `KnowledgeCurationServiceTests.Propose_SanitizesMarkdownBeforeStorage` | ✅ |
+
+## 11. Parent-goal status reconciliation
+
+A goal is a top-level `TaskItem` whose children are the delegated steps. Its persisted status is a
+derived projection of those children, not an independently editable field:
+
+- a child is closed when it is `Done` or `Cancelled`; every other status is open;
+- while any child is open the goal must not be `Done` (`Backlog` is the open projection);
+- when every child is closed the goal becomes `Done` with `CompletedAt`;
+- a task with no children is not a goal and is never rewritten;
+- the rule is idempotent and is applied by the supervisor tick, the run lifecycle, review
+  decisions, retries, remediation-child creation and autonomy cancellations.
+
+The board and the API read the persisted status directly. `TaskRowView`, `TaskSearchDialog`,
+`Home` and the MCP read model no longer derive a separate `Delegated` display status or move a
+terminal goal between tabs; the `Goal n/m` badge still shows child progress. A conditional row
+update guarded by the read status makes a racing tick harmless: the first writer wins and a
+repeated tick does not bump the completion timestamp.
+
+| Feature | Test | Status |
+|---|---|---|
+| The pure rule keeps a goal open for every open child status, closes it for Done/Cancelled children, treats cancelled as closed and leaves a childless task alone | `ParentGoalStatusRuleTests.Derive_WithAnyOpenChild_KeepsTheGoalOpen` / `Derive_WhenEveryChildIsDone_CompletesTheGoal` / `Derive_WhenEveryChildIsCancelled_CompletesTheGoal` / `Derive_MixingDoneAndCancelledChildren_CountsBothAsClosed` / `Derive_WithNoChildren_ReturnsNullSoAPlainTaskIsNeverRewritten` | ✅ |
+| `Next` is idempotent, reopens a Done goal with an open child and completes a non-Done goal whose children are all closed | `ParentGoalStatusRuleTests.Next_ReopensADoneGoalWhileAChildIsOpen` / `Next_CompletesANonDoneGoalWhenEveryChildIsClosed` / `Next_IsIdempotentForAGoalThatAlreadyAgrees` / `Next_WithNoChildren_LeavesTheTaskAlone` | ✅ |
+| The last Done child closes the persisted parent with `CompletedAt`; an open child reopens a stale Done parent; only cancelled children close it | `GoalStatusReconcilerTests.ReconcileForTaskAsync_WhenTheLastChildReachesDone_ClosesTheParentWithCompletedAt` / `ReconcileForTaskAsync_WhileAChildIsOpen_ReopensAStaleDoneParent` / `ReconcileGoalAsync_WhenOnlyCancelledChildrenRemain_ClosesTheParent` | ✅ |
+| Reopening a child reopens the parent and completing it again closes the parent | `GoalStatusReconcilerTests.ReconcileForTaskAsync_WhenAChildIsReopened_ReopensTheParentAndClosesItAgain` | ✅ |
+| Repeated sweeps are idempotent and never bump `CompletedAt`; a childless task is untouched | `GoalStatusReconcilerTests.ReconcileAllAsync_RepeatedTicksAreIdempotentAndDoNotBumpCompletedAt` / `ReconcileGoalAsync_WithNoChildren_LeavesTheTaskAlone` | ✅ |
+| The dashboard read model and the task API return the reconciled parent status and the child counts | `GoalStatusReconcilerTests.BoardRead_AfterReconciliation_ShowsThePersistedParentStatusAndChildCounts` | ✅ |
+| The supervisor tick sweeps the rule before it claims work, and a repeated tick is a no-op | `SupervisorWorkerTests.TickAsync_ReconcilesAGoalWhoseLastChildIsDone` | ✅ |
+| A successful child run through the run lifecycle closes its Done parent | `RunLifecycleTests.Apply_LastChildDone_ClosesItsParentGoal` | ✅ |
+| Delegation leaves the goal Backlog while its new Ready children are open | `RunLifecycleTests.Apply_Delegation_LeavesTheOpenGoalBacklogInsertsChildrenAndAddsCostOnce` | ✅ |
+| A human retry of a blocked child reopens a stale Done parent | `TaskRetryServiceTests.RetryBlocked_ReopensAStaleDoneParent` | ✅ |
+| A goal row renders its persisted status instead of a UI-derived `Delegated` label, and a completed goal lives only on Done | `GoalRowViewRenderingTests.CollapsedGoal_HidesTheStepsAndShowsThePersistedOpenStatus` / `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` / `HomeLiveRenderingTests.Home_BoardTabs_GoalUsesItsPersistedReconciledStatus` / `HomeLiveRenderingTests.Home_BoardTabs_ProgressKeepsTheRunningGoalInTheRunningBandAndDoneGoalOnDone` / `TaskPriorityRenderingTests.Home_TerminalGoalStaysReadOnlyOnTheDoneTab` | ✅ |

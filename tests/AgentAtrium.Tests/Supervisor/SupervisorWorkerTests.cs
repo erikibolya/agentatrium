@@ -17,6 +17,55 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
 
     [Fact]
+    public async Task TickAsync_ReconcilesAGoalWhoseLastChildIsDone()
+    {
+        var project = TestData.NewProject($"worker-goal-{Guid.NewGuid():N}");
+        var goal = TestData.NewTask(project, "goal", status: WorkItemStatus.Backlog);
+        var first = TestData.NewTask(project, "first", status: WorkItemStatus.Done);
+        var open = TestData.NewTask(project, "open", status: WorkItemStatus.Ready);
+        first.ParentTaskId = goal.Id;
+        open.ParentTaskId = goal.Id;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            db.TaskItems.AddRange(goal, first, open);
+            await db.SaveChangesAsync();
+        }
+
+        var time = new ManualTimeProvider(Now);
+        var worker = CreateWorker(new SupervisorState(time), time, new RecordingWorkSource());
+
+        // The first tick leaves the parent open because one child is still Ready.
+        await worker.TickAsync();
+        Assert.Equal(WorkItemStatus.Backlog, (await ReadTaskAsync(goal.Id)).Status);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.TaskItems
+                .Where(task => task.Id == open.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.Status, WorkItemStatus.Done));
+        }
+
+        // The second tick sweeps the parent-goal projection before it claims anything.
+        await worker.TickAsync();
+
+        var parent = await ReadTaskAsync(goal.Id);
+        Assert.Equal(WorkItemStatus.Done, parent.Status);
+        Assert.Equal(Now, parent.CompletedAt);
+
+        // A third tick is a no-op: the goal already agrees with its children.
+        await worker.TickAsync();
+        Assert.Equal(WorkItemStatus.Done, (await ReadTaskAsync(goal.Id)).Status);
+    }
+
+    private async Task<TaskItem> ReadTaskAsync(Guid taskId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.TaskItems.AsNoTracking().SingleAsync(task => task.Id == taskId);
+    }
+
+    [Fact]
     public async Task TickAsync_RunsThePipelineAndClearsTheActiveTaskAfterwards()
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);

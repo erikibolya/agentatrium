@@ -6,6 +6,7 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AgentAtrium.Web.Services;
 
@@ -77,8 +78,12 @@ public sealed class TaskRetryService(
     ProjectLoopStore loops,
     TimeProvider time,
     ILogger<TaskRetryService> logger,
-    IProjectAccess? access = null) : ITaskRetryService
+    IProjectAccess? access = null,
+    IGoalStatusReconciler? goalStatus = null) : ITaskRetryService
 {
+    private readonly IGoalStatusReconciler _goalStatus =
+        goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
+
     /// <summary>Run event emitted when a human retries a blocked task.</summary>
     public const string RetriedEventType = "task.retried";
 
@@ -249,6 +254,20 @@ public sealed class TaskRetryService(
                     runId,
                     taskId);
             }
+        }
+
+        // Reopening a child must reopen its goal immediately: a Done goal with a Ready child is
+        // exactly the contradiction this rule forbids. The supervisor tick repeats the same rule.
+        try
+        {
+            await _goalStatus.ReconcileForTaskAsync(taskId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Parent-goal reconciliation after retrying task {TaskId} failed; the supervisor tick retries the same rule.",
+                taskId);
         }
 
         signal.Signal();

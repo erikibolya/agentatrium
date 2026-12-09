@@ -6,6 +6,7 @@ using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Supervisor;
@@ -52,8 +53,16 @@ public sealed class RunLifecycle(
     IRunEventSink events,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
-    ILogger<RunLifecycle> logger) : IRunLifecycle
+    ILogger<RunLifecycle> logger,
+    IGoalStatusReconciler? goalStatus = null) : IRunLifecycle
 {
+    /// <summary>
+    /// The one parent-goal projection. A test that constructs the lifecycle directly still gets
+    /// the real rule; production injects the registered singleton.
+    /// </summary>
+    private readonly IGoalStatusReconciler _goalStatus =
+        goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
+
     /// <summary>Event emitted for every applied task transition.</summary>
     public const string TransitionedEventType = "task.transitioned";
 
@@ -79,6 +88,25 @@ public sealed class RunLifecycle(
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentNullException.ThrowIfNull(claim);
 
+        var result = await ApplyCoreAsync(outcome, claim, cancellationToken);
+
+        // A child that just reached Done, Ready or Blocked can change what its parent goal may
+        // display. The reconciliation runs after the guarded transition and is a no-op when the
+        // parent already agrees (or the task has no parent). A failure here never undoes the task
+        // transition; the supervisor tick repeats the same idempotent rule.
+        if (result.Action != RunLifecycleAction.NoOp)
+        {
+            await ReconcileGoalSafeAsync(claim.TaskId);
+        }
+
+        return result;
+    }
+
+    private async Task<RunLifecycleResult> ApplyCoreAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
         if (outcome.Succeeded)
         {
             return outcome.CompletesTask
@@ -287,9 +315,11 @@ public sealed class RunLifecycle(
     }
 
     /// <summary>
-    /// Completes an orchestrator goal: the goal moves Running -> Done, the validated child tasks
-    /// are inserted as Ready, and the orchestrator's run cost is added to its agent. All three
-    /// writes commit in one lease-guarded transaction, so a stale claim cannot create children.
+    /// Opens a delegated orchestrator goal: the goal moves Running -> Backlog (the derived parent
+    /// status while its new children are open), the validated child tasks are inserted and the
+    /// orchestrator's run cost is added to its agent. All three writes commit in one lease-guarded
+    /// transaction, so a stale claim cannot create children. The last child Done/Cancelled is what
+    /// reconciles the goal to Done with CompletedAt.
     /// </summary>
     private async Task<RunLifecycleResult> CompleteDelegationAsync(
         RunOutcome outcome,
@@ -298,9 +328,12 @@ public sealed class RunLifecycle(
     {
         var now = time.GetUtcNow();
         var from = WorkItemStatus.Running;
-        var to = WorkItemStatus.Done;
+        // Delegated children are created Ready, so the goal is still open. This is the derived
+        // parent projection, not a manual transition, so it bypasses the TaskStateMachine.
+        var to = ParentGoalStatusRule.Derive([WorkItemStatus.Ready]) ?? WorkItemStatus.Backlog;
         var fromName = from.ToString();
         var toName = to.ToString();
+        DateTimeOffset? completedAt = to == WorkItemStatus.Done ? now : null;
         var specs = outcome.DelegatedTasks ?? [];
         if (outcome.DelegationDisposition != DelegationDisposition.Work)
         {
@@ -338,7 +371,7 @@ public sealed class RunLifecycle(
                     $"""
                     UPDATE "TaskItems"
                     SET "Status" = {toName},
-                        "CompletedAt" = {now},
+                        "CompletedAt" = {completedAt},
                         "LeaseOwner" = NULL,
                         "LeaseUntil" = NULL,
                         "ClaimedAgentId" = NULL,
@@ -458,7 +491,7 @@ public sealed class RunLifecycle(
                 detail,
                 attempt = claim.Attempt,
                 runId = outcome.RunId,
-                completedAt = now,
+                completedAt = completedAt,
                 agentId = run?.AgentInstanceId,
                 costUsd = costAdded,
                 delegatedTaskIds = completion.ChildTaskIds
@@ -1635,6 +1668,21 @@ public sealed class RunLifecycle(
             .Where(task => task.Id == taskId)
             .Select(task => (WorkItemStatus?)task.Status)
             .SingleOrDefaultAsync(cancellationToken);
+
+    private async Task ReconcileGoalSafeAsync(Guid taskId)
+    {
+        try
+        {
+            await _goalStatus.ReconcileForTaskAsync(taskId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Parent-goal reconciliation after task {TaskId} changed failed; the supervisor tick retries the same rule.",
+                taskId);
+        }
+    }
 
     private async Task EmitSafeAsync(
         Guid? runId,

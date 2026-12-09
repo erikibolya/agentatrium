@@ -67,6 +67,9 @@ public static class DependencyInjection
         services.AddSingleton<MaintenanceDrainStore>();
         services.AddSingleton<PlatformMaintenanceAuditStore>();
         services.AddSingleton<LanguageSettingStore>();
+        // One rule keeps a goal's persisted status in step with its children for both the
+        // supervisor tick and every task lifecycle writer.
+        services.AddSingleton<IGoalStatusReconciler, GoalStatusReconciler>();
         services.TryAddSingleton<AgentAtrium.Core.Localization.ILanguageSettingSource>(
             provider => provider.GetRequiredService<LanguageSettingStore>());
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
