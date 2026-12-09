@@ -268,42 +268,65 @@ anonymous caller receives 401. The board hides the Boost action from the same de
 
 ## Verification
 
-Verified on 2026-12-09 after adding the active badge, stop confirmation and office overlay:
+Verified on 2026-12-10 against a running ASP.NET Core host, a fresh PostgreSQL 17 database and an
+**authenticated scripted OpenCode v2 HTTP worker**. The worker enforced HTTP Basic auth on every
+request and recorded each request and response. It implements the app's real OpenCode adapter path
+(create session, agent/model, prompt, wait, messages, stats, diff, permissions, interrupt and SSE)
+but is not a model-backed OpenCode server, so provider latency, model quality and token/cost
+variance are not claimed by this pass.
 
-- `dotnet build AgentAtrium.slnx` — exit 0, 0 errors.
-- `dotnet test AgentAtrium.slnx` — 2228 passed, 0 failed, 0 skipped (15 m 44 s). This includes
-  the duration, task-set, worker-cap, fair-share, reviewer-lane, restart-recovery, stop-now,
-  cleanup, multi-boost accounting and audit tests listed in `docs/TESTING.md`, plus the board
-  badge, task-set progress, stop confirmation, dialog accessibility, office overlay and
-  non-manager denial tests, and the independent temporary-claim, active-restart and two-project
-  fair-share tests added in this verification pass.
-- Auto mode was verified with the focused suite
-  `TemporaryBoostAutoTests` / `TemporaryBoostPlannerTests` / `TemporaryBoostFlowTests` /
-  `TemporaryBoostApiTests` / `TemporaryBoostServiceTests` / `SupervisorWorkerTests` /
-  `PixelOfficeViewRenderingTests`: two-role demand creates only the needed externalists and reuses
-  them, no work creates none and completes, the worker cap prevents oversubscription, fair share and
-  the reviewer lane stay intact, deadline/stop cleanup removes the agents, restart resumes from
-  persisted rows, and the permanent roster is unchanged. Two active auto boosts in one project were
-  verified to staff the same two work lanes once, across a restart, instead of each planning against
-  the same pre-pass snapshot. A zero-work-lane auto boost was verified to start empty and staff on a
-  later wake; an idle task-set externalist was verified not to mask demand outside its snapshot; and
-  a duration start racing an auto pass across two projects sharing a worker was verified to
-  serialize on the same capacity lock. Both supervisor wake paths (pool pass and one-shot tick) were
-  verified to run the scheduler before the roster is read.
-- Manual restart check: an active duration boost was started in the running app, the process was
-  stopped and started again against the same database, and the boost was still `Active` with the
-  same externalist on the same desk. Two reaper passes created no duplicate agent or desk, the
-  persisted deadline later expired it, and the permanent six-agent roster was unchanged. Stopping a
-  separate boost wrote `Stopped`, deleted its externalist, released the desk and audited
-  `boost.stopped` + `boost.cleaned`.
-- Independent end-to-end pass (2026-12-09): duration, task-set, stop, expiry, restart, worker cap,
-  fair share and authorization were exercised against a running app and a fresh PostgreSQL 17
-  database. The cap was read from the preview and start response, never bypassed. A task-set
-  snapshot stayed active when a later priority-0 task appeared, then completed when the snapshot
-  tasks became terminal; the late task stayed `Ready`. A member read the boost (200) but could not
-  preview, start or stop it (403); an unauthenticated start returned 401. Evidence screenshots at
-  1440 x 900 are in `.agentatrium/evidence/`, and the full check list with results is in
-  `docs/TESTING.md` section 11.
+- `dotnet build AgentAtrium.slnx` — 0 errors.
+- `dotnet test AgentAtrium.slnx --no-build` — 2228 passed, 0 failed, 0 skipped (8 m 5 s), exit 0,
+  after the final code change; the only later edits are documentation.
+- Duration: an 8-lane worker with six permanent agents granted **1 of 4** requested externalists and
+  returned the visible cap warning. Three Ready tasks were then claimed by Milo, Sol and
+  `Externist 7`; all three runs reached `Succeeded` with verify exit 0 and a real diff, and the
+  temporary run is persisted against the temporary agent id. The authenticated worker recorded one
+  create-session per run, all HTTP 200, with no 401, 429 or timeout. Review sessions also
+  authenticated and completed; the reviewer lane was reserved in every preview.
+- Worker caps: at 8 lanes the preview for a further externalist granted zero; with the 12-lane
+  worker and all 11 work lanes used, the start was refused with `Capped at 0 of 1 ...`; the dialog
+  showed `0 extra slot(s)` and a visible disabled **Start boost** button. The cap was never raised
+  to hide a timeout.
+- Fair share: a one-agent project and a zero-agent project both held Ready work; each requested two
+  externalists and both were granted two, while the six-agent project was capped at zero. The four
+  temporary externalists filled exactly the remaining work lanes, the reviewer/live lane stayed
+  reserved, and a further request in either active project returned zero free lanes. Stopping both
+  boosts restored each project to its permanent roster.
+- Task set: a three-task snapshot stayed `Active` when later tasks appeared; the temporary
+  externalist claimed only snapshot tasks, and an idle temporary externalist did not claim a
+  low-priority task outside its snapshot. Marking the snapshot tasks terminal wrote `Completed` and
+  `Cleaned`, removed the externalist and left the late tasks to permanent agents.
+- Expiry: with a boundary three seconds after four tasks were claimed, the temporary externalist's
+  in-flight run started before the boundary and succeeded after it; the reaper wrote `Expired` and
+  `Cleaned`, retained the temporary agent at a high desk with `TemporaryUntil`, and tasks created at
+  the boundary were claimed only by permanent agents.
+- Stop now: the dialog confirmation and the API both wrote `Stopped` first, audited
+  `boost.stopped` + `boost.cleaned`, released the desks and removed the externalists. An externalist
+  with run history was retained off the permanent desks with `TemporaryUntil`.
+- Restart: killing and restarting the app against the same database kept an active boost and the
+  same two externalist ids on the same desks, created no duplicate agent or desk, and the restarted
+  supervisor claimed work normally; the persisted deadline later expired the boost cleanly.
+- Authorization: a normal member read the boost (200) but received 403 from preview, start and stop;
+  the member's board HTML had no boost action, and anonymous calls returned 401.
+- Permanent surfaces: the six permanent rows kept their ids, names, roles, desks and null
+  `TemporaryBoostId`; roles, models and `Projects.BudgetUsd = 25.00` were unchanged, and the
+  settings page showed only the permanent agents.
+- One cosmetic empty-state defect was found and reported as a follow-up: a task-set preview with no
+  claimable task falls back to the default mode/worker labels (`Duration mode`, `8 lanes (default)`)
+  beside the correct "No claimable task exists to snapshot." message. Start is disabled and no
+  session is opened; no verified boost path is affected.
+- Auto mode remains covered by the focused `TemporaryBoostAutoTests` / `TemporaryBoostPlannerTests`
+  / `TemporaryBoostFlowTests` / `TemporaryBoostApiTests` / `TemporaryBoostServiceTests` /
+  `SupervisorWorkerTests` / `PixelOfficeViewRenderingTests` suites: two-role demand creates only the
+  needed externalists and reuses them, no work creates none and completes, the worker cap prevents
+  oversubscription, fair share and the reviewer lane stay intact, deadline/stop cleanup removes the
+  agents, restart resumes from persisted rows, and the permanent roster is unchanged.
+
+Evidence screenshots at 1440 x 900, with captions, are in `.agentatrium/evidence/manifest.json`;
+the full running-app table and the automated-fence list are in `docs/TESTING.md` section 11.
+The same folder keeps the authenticated worker request log, the persisted claim rows, the boost
+audit ledger and the empty permanent-roster diff as raw evidence.
 
 ## Consequences
 
