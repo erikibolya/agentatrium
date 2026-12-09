@@ -18,6 +18,7 @@ public sealed class CzechText : EnglishText
     public override HeaderText Header { get; } = new CzechHeaderText();
     public override BoardText Board { get; } = new CzechBoardText();
     public override TaskText Task { get; } = new CzechTaskText();
+    public override DesignText Design { get; } = new CzechDesignText();
     public override PriorityText Priority { get; } = new CzechPriorityText();
     public override SearchText Search { get; } = new CzechSearchText();
     public override IntakeText Intake { get; } = new CzechIntakeText();
@@ -433,6 +434,62 @@ public sealed class CzechTaskText : TaskText
     public override string WaitingAt => "Zahájeno {0}; běh čeká na schválení — uplynulo {1} (běh #{2})";
     public override string WorkedFrom => "Odpracováno {0} od {1} do {2} (běh #{3})";
     public override string EndedNoTime => "Běh #{0} skončil, ale čas ukončení nebyl zaznamenán";
+}
+
+public sealed class CzechDesignText : DesignText
+{
+    public override string PanelTitle => "Designový brief";
+    public override string PanelHint => "Brief je designová smlouva. Upravovat ho lze jen když je studie v konceptu.";
+    public override string BriefLabel => "Brief";
+    public override string SaveBrief => "Uložit brief";
+    public override string SavingBrief => "Ukládám…";
+    public override string ApproveBriefAction => "Schválit brief a generovat";
+    public override string ApproveBriefHint => "Schválení přesune designový úkol do Připraveno a Designér může generovat varianty.";
+    public override string BriefApprovedNotice => "Brief je schválený; od teď je jen ke čtení.";
+    public override string ReadOnlyNotice => "Brief je po schválení jen ke čtení.";
+    public override string VisualChange => "Vizuální změna";
+    public override string VisualChangeHint => "Otevře designovou studii místo implementačního úkolu. Zůstane v zásobníku, dokud její brief neschválíte.";
+    public override string DesignBadge => "Designová revize";
+    public override string FromDesignBadge => "Z designu";
+    public override string DesignBadgeTitle => "Designová studie: {0}";
+    public override string Round => "Kolo {0} z {1}";
+    public override string Variants => "{0} varianty";
+    public override string StatusDraft => "Koncept";
+    public override string StatusBriefApproved => "Brief schválen";
+    public override string StatusGenerating => "Generuje se";
+    public override string StatusReview => "Designová revize";
+    public override string StatusRevisionRequested => "Vyžádána revize";
+    public override string StatusApproved => "Schváleno";
+    public override string StatusRejected => "Odmítnuto";
+    public override string StatusCancelled => "Zrušeno";
+    public override string TitleInvalid => "Název studie je povinný a může mít nejvýše 200 znaků.";
+    public override string BriefTooLong => "Brief je příliš dlouhý; zkraťte ho na 20000 znaků.";
+    public override string BriefRequired => "Před schválením napište brief.";
+    public override string BriefLocked => "Brief je po schválení jen ke čtení.";
+    public override string StudyDecided => "O této studii už bylo rozhodnuto.";
+    public override string ReviewRequiredForRevision => "Revizi lze vyžádat jen když je studie v designové revizi.";
+    public override string ReviewRequiredForApproval => "Variantu lze schválit jen když je studie v designové revizi.";
+    public override string RoundLimit => "Studie dosáhla maxima tří kol.";
+    public override string VariantLimit => "Kolo může mít nejvýše tři varianty.";
+    public override string VariantNotFound => "Varianta v aktuálním kole nebyla nalezena.";
+    public override string VariantNotRendered => "Vybrat lze jen vykreslenou variantu.";
+    public override string RevisionNoteRequired => "Napište poznámku k revizi nebo nechte nevyřešený komentář.";
+    public override string VariantNameInvalid => "Název varianty je povinný a může mít nejvýše 200 znaků.";
+    public override string VariantRationaleTooLong => "Odůvodnění varianty může mít nejvýše 2000 znaků.";
+    public override string NoteTooLong => "Poznámka může mít nejvýše 4000 znaků.";
+    public override string DesignerUnavailable => "Projekt nemá agenta Designéra. Před otevřením studie ho najměte.";
+    public override string DefaultAcceptanceCriteria => "Vykreslí se tři varianty v nativním stacku projektu a člověk před implementací jednu schválí.";
+    public override string NotFound => "Designová studie v tomto projektu už neexistuje.";
+    public override string BranchAlreadyApproved => "Schválenou designovou větev nelze odmítnout ani zrušit.";
+    public override string Saved => "Brief byl uložen.";
+    public override string SaveFailed => "Brief se nepodařilo uložit. Zkuste znovu.";
+    public override string Approved => "Brief je schválený; designový úkol je Připraveno.";
+    public override string ApproveFailed => "Brief se nepodařilo schválit. Zkuste znovu.";
+    public override string Loading => "Načítám designový brief…";
+    public override string LoadFailed => "Designový brief se nepodařilo načíst.";
+    public override string NoDesignerNote => "Pro tento úkol neexistuje designová studie.";
+
+    public override string StatusLabel(DesignStudyStatus status) => base.StatusLabel(status);
 }
 
 public sealed class CzechPriorityText : PriorityText

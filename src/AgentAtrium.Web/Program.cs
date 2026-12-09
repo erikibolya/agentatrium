@@ -202,6 +202,7 @@ builder.Services.AddSingleton<AgentAtrium.Supervisor.IAutoBoostScheduler>(
     services => services.GetRequiredService<TemporaryBoostAutoScheduler>());
 builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
+builder.Services.AddScoped<IDesignService, DesignService>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();

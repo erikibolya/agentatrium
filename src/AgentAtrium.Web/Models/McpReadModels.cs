@@ -55,7 +55,12 @@ public sealed record TaskSummaryRead(
     string? StopReason,
     string? StopDetail,
     Guid? LatestRunId,
-    string? LatestRunStatus);
+    string? LatestRunStatus,
+    string Kind = "Implementation",
+    Guid? SourceDesignStudyId = null,
+    Guid? DesignStudyId = null,
+    string? DesignStudyTitle = null,
+    string? DesignStudyStatus = null);
 
 /// <summary>A single task with its acceptance criteria, dependency edges and recent run history.</summary>
 public sealed record TaskDetailRead(
@@ -83,7 +88,12 @@ public sealed record TaskDetailRead(
     string? StopDetail,
     IReadOnlyList<TaskRefRead> DependsOn,
     IReadOnlyList<TaskRefRead> Dependents,
-    IReadOnlyList<RunSummaryRead> Runs);
+    IReadOnlyList<RunSummaryRead> Runs,
+    string Kind = "Implementation",
+    Guid? SourceDesignStudyId = null,
+    Guid? DesignStudyId = null,
+    string? DesignStudyTitle = null,
+    string? DesignStudyStatus = null);
 
 /// <summary>A persisted run without prompts, provider session ids, raw verify output or worktree paths.</summary>
 public sealed record RunSummaryRead(

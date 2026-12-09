@@ -48,6 +48,10 @@ public sealed class DapperTaskQueue(
     /// different queue from the claimant.
     /// </summary>
     /// <remarks>
+    /// Design Studio: a design task is not claimable until its study has an approved brief. The
+    /// study, not the task status alone, is the gate: <c>BriefApproved</c> starts the first design
+    /// run and <c>RevisionRequested</c> starts a later round. A normal task has no study row and is
+    /// unaffected.
     /// Dependencies: every id in the row's jsonb <c>DependsOnTaskIds</c> array must resolve to a
     /// task whose status is <c>Done</c>. A missing id is never treated as satisfied, so a dangling
     /// dependency can only hold a task back.
@@ -59,6 +63,15 @@ public sealed class DapperTaskQueue(
     private const string ClaimablePredicateSql = """
         t."Status" = 'Ready'
           AND t."AgentAttempts" < t."MaxAttempts"
+          AND (
+              t."Kind" <> 'DesignStudy'
+              OR EXISTS (
+                  SELECT 1
+                  FROM "DesignStudies" AS design_study
+                  WHERE design_study."TaskId" = t."Id"
+                    AND design_study."Status" IN ('BriefApproved', 'RevisionRequested')
+              )
+          )
           AND NOT EXISTS (
               SELECT 1
               FROM jsonb_array_elements_text(t."DependsOnTaskIds") AS dependency(id)
@@ -1156,6 +1169,10 @@ public sealed class DapperTaskQueue(
         public Guid Id { get; set; }
         public Guid ProjectId { get; set; }
         public Guid? RoleId { get; set; }
+        public string Kind { get; set; } = nameof(TaskKind.Implementation);
+        public Guid? SourceDesignStudyId { get; set; }
+        public string? BaseBranch { get; set; }
+        public string? BaseCommit { get; set; }
         public string Title { get; set; } = string.Empty;
         public string Description { get; set; } = string.Empty;
         public string AcceptanceCriteria { get; set; } = string.Empty;
@@ -1185,6 +1202,10 @@ public sealed class DapperTaskQueue(
             Id = Id,
             ProjectId = ProjectId,
             RoleId = RoleId,
+            Kind = Enum.Parse<TaskKind>(Kind),
+            SourceDesignStudyId = SourceDesignStudyId,
+            BaseBranch = BaseBranch,
+            BaseCommit = BaseCommit,
             Title = Title,
             Description = Description,
             AcceptanceCriteria = AcceptanceCriteria,

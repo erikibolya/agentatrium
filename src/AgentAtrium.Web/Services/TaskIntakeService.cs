@@ -28,6 +28,7 @@ public interface ITaskIntakeService
         string message,
         IReadOnlyList<IntakeAttachment> attachments,
         decimal? budgetUsd = null,
+        bool visualChange = false,
         CancellationToken cancellationToken = default);
 }
 
@@ -36,7 +37,8 @@ public sealed class TaskIntakeService(
     IDbContextFactory<AtriumDbContext> factory,
     WorkerCommandService commands,
     TimeProvider time,
-    IProjectAccess? access = null) : ITaskIntakeService
+    IProjectAccess? access = null,
+    IDesignService? designs = null) : ITaskIntakeService
 {
     public const int MaxMessageLength = 8000;
     public const int MaxAttachments = 5;
@@ -48,6 +50,7 @@ public sealed class TaskIntakeService(
         string message,
         IReadOnlyList<IntakeAttachment> attachments,
         decimal? budgetUsd = null,
+        bool visualChange = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(attachments);
@@ -91,18 +94,25 @@ public sealed class TaskIntakeService(
             return IntakeResult.Failed(UiText.Messages.ProjectGone);
         }
 
-        var orchestratorRoleId = await db.Agents.AsNoTracking()
-            .Where(agent => agent.ProjectId == projectId &&
-                agent.Role.Name == "Orchestrator")
-            .OrderBy(agent => agent.DeskIndex)
-            .ThenBy(agent => agent.Id)
-            .Select(agent => (Guid?)agent.RoleId)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (orchestratorRoleId is null)
+        // A normal message becomes an Orchestrator goal, so its role must exist before any
+        // attachment is written. A visual change opens a design study instead and never needs an
+        // Orchestrator; requiring one here would block design intake.
+        Guid? orchestratorRoleId = null;
+        if (!visualChange)
         {
-            return IntakeResult.Failed(
-                UiText.Messages.NoOrchestrator);
+            orchestratorRoleId = await db.Agents.AsNoTracking()
+                .Where(agent => agent.ProjectId == projectId &&
+                    agent.Role.Name == "Orchestrator")
+                .OrderBy(agent => agent.DeskIndex)
+                .ThenBy(agent => agent.Id)
+                .Select(agent => (Guid?)agent.RoleId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (orchestratorRoleId is null)
+            {
+                return IntakeResult.Failed(
+                    UiText.Messages.NoOrchestrator);
+            }
         }
 
         var goalId = Guid.CreateVersion7();
@@ -170,6 +180,31 @@ public sealed class TaskIntakeService(
             : text + "\n\n" + UiText.Messages.IntakeAttachmentHeading + "\n" +
                 string.Join("\n", relativePaths.Select(path => "- " + path));
 
+        // A visual request opens a design study with a Backlog design task. The admin still has to
+        // approve the brief before the Designer can run; the intake never claims or runs it.
+        if (visualChange)
+        {
+            if (designs is null)
+            {
+                return IntakeResult.Failed(UiText.Design.LoadFailed);
+            }
+
+            var study = await designs.CreateAsync(
+                projectId,
+                new DesignCreateInput
+                {
+                    Title = title,
+                    Brief = description,
+                    Priority = 2,
+                    BudgetUsd = budgetUsd
+                },
+                cancellationToken: cancellationToken);
+
+            return study.Succeeded && study.Study is { } created
+                ? IntakeResult.Created(created.TaskId)
+                : IntakeResult.Failed(study.Message ?? UiText.Design.SaveFailed);
+        }
+
         // The board's active project and the signed-in account are the only source of the goal's
         // project and creator; a request body can neither choose nor override either.
         var creatorId = access is null ? null : await access.GetAccountIdAsync(cancellationToken);
@@ -178,7 +213,7 @@ public sealed class TaskIntakeService(
         {
             Id = goalId,
             ProjectId = projectId,
-            RoleId = orchestratorRoleId.Value,
+            RoleId = orchestratorRoleId!.Value,
             Title = title,
             Description = description,
             AcceptanceCriteria = UiText.Board.GoalAcceptanceCriteria,

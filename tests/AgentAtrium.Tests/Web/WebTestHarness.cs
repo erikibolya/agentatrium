@@ -285,6 +285,7 @@ internal sealed class StubTaskIntakeService : AgentAtrium.Web.Services.ITaskInta
         string message,
         IReadOnlyList<AgentAtrium.Web.Services.IntakeAttachment> attachments,
         decimal? budgetUsd = null,
+        bool visualChange = false,
         CancellationToken cancellationToken = default) =>
         Task.FromResult(AgentAtrium.Web.Services.IntakeResult.Failed(
             "The intake service is not exercised by this rendering test."));

@@ -18,6 +18,7 @@ public abstract class AtriumText
     public abstract HeaderText Header { get; }
     public abstract BoardText Board { get; }
     public abstract TaskText Task { get; }
+    public abstract DesignText Design { get; }
     public abstract PriorityText Priority { get; }
     public abstract SearchText Search { get; }
     public abstract IntakeText Intake { get; }
@@ -59,6 +60,7 @@ public static class UiText
     public static HeaderText Header => Current.Header;
     public static BoardText Board => Current.Board;
     public static TaskText Task => Current.Task;
+    public static DesignText Design => Current.Design;
     public static PriorityText Priority => Current.Priority;
     public static SearchText Search => Current.Search;
     public static IntakeText Intake => Current.Intake;
@@ -326,6 +328,73 @@ public class TaskText
     public virtual string WaitingAt => "Started {0}; the run is waiting for approval — {1} elapsed (run #{2})";
     public virtual string WorkedFrom => "Worked {0} from {1} to {2} (run #{3})";
     public virtual string EndedNoTime => "Run #{0} ended but no end time was recorded";
+}
+
+public class DesignText
+{
+    public virtual string PanelTitle => "Design brief";
+    public virtual string PanelHint => "The brief is the design contract. It can be edited only while the study is a draft.";
+    public virtual string BriefLabel => "Brief";
+    public virtual string SaveBrief => "Save brief";
+    public virtual string SavingBrief => "Saving…";
+    public virtual string ApproveBriefAction => "Approve brief and generate";
+    public virtual string ApproveBriefHint => "Approval moves the design task to Ready and lets the Designer generate variants.";
+    public virtual string BriefApprovedNotice => "The brief is approved; it is read-only from here on.";
+    public virtual string ReadOnlyNotice => "The brief is read-only after approval.";
+    public virtual string VisualChange => "Visual change";
+    public virtual string VisualChangeHint => "Open a design study instead of an implementation task. It stays in Backlog until its brief is approved.";
+    public virtual string DesignBadge => "Design review";
+    public virtual string FromDesignBadge => "From design";
+    public virtual string DesignBadgeTitle => "Design study: {0}";
+    public virtual string Round => "Round {0} of {1}";
+    public virtual string Variants => "{0} variants";
+    public virtual string StatusDraft => "Draft";
+    public virtual string StatusBriefApproved => "Brief approved";
+    public virtual string StatusGenerating => "Generating";
+    public virtual string StatusReview => "Design review";
+    public virtual string StatusRevisionRequested => "Revision requested";
+    public virtual string StatusApproved => "Approved";
+    public virtual string StatusRejected => "Rejected";
+    public virtual string StatusCancelled => "Cancelled";
+    public virtual string TitleInvalid => "A study title is required and must be at most 200 characters.";
+    public virtual string BriefTooLong => "The brief is too long; shorten it to 20000 characters.";
+    public virtual string BriefRequired => "Write the brief before approving it.";
+    public virtual string BriefLocked => "The brief is read-only after approval.";
+    public virtual string StudyDecided => "This study was already decided.";
+    public virtual string ReviewRequiredForRevision => "A revision can be requested only while the study is in design review.";
+    public virtual string ReviewRequiredForApproval => "A variant can be approved only while the study is in design review.";
+    public virtual string RoundLimit => "The study reached its maximum of three rounds.";
+    public virtual string VariantLimit => "A round can hold at most three variants.";
+    public virtual string VariantNotFound => "The variant was not found in the current round.";
+    public virtual string VariantNotRendered => "Only a rendered variant can be selected.";
+    public virtual string RevisionNoteRequired => "Write a revision note or leave an unresolved comment.";
+    public virtual string VariantNameInvalid => "A variant name is required and must be at most 200 characters.";
+    public virtual string VariantRationaleTooLong => "A variant rationale must be at most 2000 characters.";
+    public virtual string NoteTooLong => "A note must be at most 4000 characters.";
+    public virtual string DesignerUnavailable => "This project has no Designer agent. Hire one before opening a design study.";
+    public virtual string DefaultAcceptanceCriteria => "Three project-native variants are rendered and a human approves one before implementation.";
+    public virtual string NotFound => "The design study no longer exists in this project.";
+    public virtual string BranchAlreadyApproved => "The approved design branch cannot be rejected or cancelled.";
+    public virtual string Saved => "The brief was saved.";
+    public virtual string SaveFailed => "The brief could not be saved. Try again.";
+    public virtual string Approved => "The brief is approved; the design task is Ready.";
+    public virtual string ApproveFailed => "The brief could not be approved. Try again.";
+    public virtual string Loading => "Loading the design brief…";
+    public virtual string LoadFailed => "The design brief could not be read.";
+    public virtual string NoDesignerNote => "No design study exists for this task.";
+
+    public virtual string StatusLabel(DesignStudyStatus status) => status switch
+    {
+        DesignStudyStatus.Draft => StatusDraft,
+        DesignStudyStatus.BriefApproved => StatusBriefApproved,
+        DesignStudyStatus.Generating => StatusGenerating,
+        DesignStudyStatus.Review => StatusReview,
+        DesignStudyStatus.RevisionRequested => StatusRevisionRequested,
+        DesignStudyStatus.Approved => StatusApproved,
+        DesignStudyStatus.Rejected => StatusRejected,
+        DesignStudyStatus.Cancelled => StatusCancelled,
+        _ => status.ToString()
+    };
 }
 
 public class PriorityText
