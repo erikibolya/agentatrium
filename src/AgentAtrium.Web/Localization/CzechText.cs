@@ -187,6 +187,8 @@ public sealed class CzechRemediationChatText : RemediationChatText
     public override string AgentFailed => "Výměnu v konzultaci nešlo dokončit. Zprávy jsou uložené.";
     public override string ReadOnlyViolation =>
         "Pracovní strom se během výměny jen pro čtení změnil, takže se konzultace zastavila a odpověď agenta byla zahozena. Úkol se nezměnil; začněte novou konverzaci.";
+    public override string GuardUnavailable =>
+        "Guard jen pro čtení nedokázal zkontrolovat checkout na workeru, takže výměna nebyla považována za bezpečnou a konverzace se zastavila. Žádná odpověď nebyla přijata; začněte novou konverzaci, až bude worker dosažitelný.";
     public override string Stopped => "Konverzaci ukončil člověk. Úkol se nezměnil.";
     public override string UnassignedRole => "Nepřiřazeno";
 }
