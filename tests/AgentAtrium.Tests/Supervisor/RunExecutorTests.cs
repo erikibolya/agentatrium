@@ -1897,7 +1897,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
-    public async Task Execute_ThroughTheSupervisorLoop_MidRunBudgetStopPersistsRunTaskAgentAndLoop()
+    public async Task Execute_ThroughTheSupervisorLoop_MidRunTaskBudgetStopPersistsRunTaskAndAgentButLeavesTheLoopRunning()
     {
         using var repo = new ToyRepoFixture();
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
@@ -1982,10 +1982,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(0.01m, agent.CostToday);
 
         var projectLoop = await verify.ProjectLoops.AsNoTracking().SingleAsync();
-        Assert.Equal(LoopStatus.Stopped, projectLoop.Status);
-        Assert.Equal(LoopStopReason.BudgetExhausted, projectLoop.StopReason);
-        Assert.Contains("$0.01", projectLoop.StopDetail, StringComparison.Ordinal);
-        Assert.Contains("task budget", projectLoop.StopDetail, StringComparison.Ordinal);
+        // The cap belongs to the task, not the project: the task is blocked but the loop must stay
+        // Running so other tasks in the project can still be claimed (S1).
+        Assert.Equal(LoopStatus.Running, projectLoop.Status);
+        Assert.Null(projectLoop.StopReason);
+        Assert.Null(projectLoop.StopDetail);
         Assert.Equal(1, InterruptRequests(server));
     }
 

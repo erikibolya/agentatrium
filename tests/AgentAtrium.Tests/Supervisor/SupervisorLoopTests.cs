@@ -850,8 +850,11 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task ExecuteOnce_WhenTheLifecycleBlocksForBudget_StopsTheLoopWithTheBudgetDetail()
+    public async Task ExecuteOnce_WhenTheLifecycleBlocksForATaskOnlyBudget_LeavesTheLoopRunning()
     {
+        // The lifecycle reports BudgetExhausted for a task's own cap and for a project/daily
+        // overspend alike, so a post-run block is not by itself a project stop. A scripted block
+        // with an open project gate proves the task-only cap leaves the loop Running (S1).
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
         var claim = TestClaim.For(graph.Task);
         var source = new RecordingWorkSource
@@ -888,13 +891,227 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
 
         Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
         Assert.Equal(RunFailureReason.BudgetExhausted, outcome.RunOutcome!.FailureReason);
+        Assert.Equal(TaskStopReason.BudgetExhausted, outcome.LifecycleResult!.StopReason);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+        Assert.Null(loop.StopDetail);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_AfterAPostRunTaskBudgetBlock_ClaimsTheNextTaskAndKeepsTheLoopRunning()
+    {
+        // Regression for S1: a task that blocks on its own cap after the run must not stop the
+        // project loop. The real lifecycle blocks the task; the project gate stays open, so the
+        // next tick must claim and execute a different task in the same project.
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            budgetUsd: 100m,
+            attempts: 1);
+
+        TaskItem secondTask;
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+            task.BudgetUsd = 2.00m;
+            task.LeaseOwner = WorkerId;
+            task.LeaseUntil = Now.AddMinutes(10);
+
+            secondTask = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                Title = "Second task",
+                Status = WorkItemStatus.Running,
+                Attempts = 1,
+                AgentAttempts = 1,
+                LeaseOwner = WorkerId,
+                LeaseUntil = Now.AddMinutes(10),
+                AvailableAt = Now
+            };
+            db.TaskItems.Add(secondTask);
+            await db.SaveChangesAsync();
+
+            graph.Task.BudgetUsd = 2.00m;
+            graph.Task.LeaseOwner = WorkerId;
+            graph.Task.LeaseUntil = Now.AddMinutes(10);
+        }
+
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(
+                graph.Task.Id,
+                graph.Project.Id,
+                graph.Task.Title,
+                TestClaim.For(graph.Task, attempt: 1))
+        };
+
+        // The executor persists the failed run that reaches the task's own cap; the real lifecycle
+        // then blocks only that task. The project spend ($2.00 of $100.00) stays below the gate.
+        var executor = new RecordingRunExecutor
+        {
+            Handler = async (claim, token) =>
+            {
+                if (claim.TaskId != graph.Task.Id)
+                {
+                    return new RunOutcome
+                    {
+                        RunId = Guid.NewGuid(),
+                        Status = RunStatus.Succeeded
+                    };
+                }
+
+                var runId = Guid.NewGuid();
+                await using (var runDb = Database.CreateDbContext())
+                {
+                    runDb.Runs.Add(new Run
+                    {
+                        Id = runId,
+                        TaskId = graph.Task.Id,
+                        AgentInstanceId = graph.Agent.Id,
+                        Status = RunStatus.Failed,
+                        FailureReason = RunFailureReason.BudgetExhausted.ToString(),
+                        Attempt = 1,
+                        StartedAt = Now.AddMinutes(-1),
+                        EndedAt = Now,
+                        CostUsd = 2.00m
+                    });
+                    await runDb.SaveChangesAsync(token);
+                }
+
+                return new RunOutcome
+                {
+                    RunId = runId,
+                    Status = RunStatus.Failed,
+                    FailureReason = RunFailureReason.BudgetExhausted,
+                    Feedback = "The task budget of $2.00 is exhausted: $2.00 spent by terminal runs."
+                };
+            }
+        };
+
+        var time = new ManualTimeProvider(Now);
+        var realLifecycle = CreateRealLifecycle(time);
+        var lifecycle = new RecordingRunLifecycle
+        {
+            Handler = (runOutcome, taskClaim, token) =>
+                taskClaim.TaskId == graph.Task.Id
+                    ? realLifecycle.ApplyAsync(runOutcome, taskClaim, token)
+                    : Task.FromResult(new RunLifecycleResult
+                    {
+                        Action = RunLifecycleAction.ReviewPending,
+                        FromStatus = WorkItemStatus.Running,
+                        ToStatus = WorkItemStatus.Review
+                    })
+        };
+        var state = new SupervisorState(time);
+        var supervisorLoop = CreateLoop(source, time, executor, lifecycle, state);
+
+        var firstOutcome = await supervisorLoop.ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, firstOutcome.Kind);
+        Assert.Equal(RunLifecycleAction.Blocked, firstOutcome.LifecycleResult!.Action);
+        Assert.Equal(TaskStopReason.BudgetExhausted, firstOutcome.LifecycleResult.StopReason);
+        var firstClaim = Assert.Single(executor.Claims);
+        Assert.Equal(graph.Task.Id, firstClaim.TaskId);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            var blocked = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == graph.Task.Id);
+            Assert.Equal(WorkItemStatus.Blocked, blocked.Status);
+            Assert.Equal(TaskStopReason.BudgetExhausted, blocked.StopReason);
+            Assert.Null(blocked.LeaseOwner);
+
+            var loop = await verify.ProjectLoops.SingleAsync();
+            Assert.Equal(LoopStatus.Running, loop.Status);
+            Assert.Null(loop.StopReason);
+            Assert.Null(loop.StopDetail);
+        }
+
+        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount);
+        Assert.False(supervisorLoop.Coordinator.HasInFlight);
+        Assert.Equal(0, state.Snapshot().ActiveCount);
+
+        source.Next = new WorkItem(
+            secondTask.Id,
+            graph.Project.Id,
+            secondTask.Title,
+            TestClaim.For(secondTask, attempt: 1));
+        var secondOutcome = await supervisorLoop.ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, secondOutcome.Kind);
+        Assert.Equal(RunLifecycleAction.ReviewPending, secondOutcome.LifecycleResult!.Action);
+        Assert.Equal(2, executor.Claims.Count);
+        Assert.Equal(secondTask.Id, executor.Claims[^1].TaskId);
+        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount);
+        Assert.False(supervisorLoop.Coordinator.HasInFlight);
+        Assert.Equal(0, state.Snapshot().ActiveCount);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            var loop = await verify.ProjectLoops.SingleAsync();
+            Assert.Equal(LoopStatus.Running, loop.Status);
+            Assert.Null(loop.StopReason);
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhenTheRunExhaustsTheProjectBudget_StopsTheLoopWithTheProjectDetail()
+    {
+        // The stop gate was open at claim time; the run itself crosses the project cap. The post-run
+        // re-read must still persist the project stop with the calculator detail, not the task's.
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null, budgetUsd: 5m);
+        var claim = TestClaim.For(graph.Task);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim)
+        };
+        var runId = Guid.NewGuid();
+        var executor = new RecordingRunExecutor
+        {
+            Handler = async (_, _) =>
+            {
+                await AddRunAsync(graph, RunStatus.Failed, 5m, Now.AddMinutes(-1), attempt: 1);
+                return new RunOutcome
+                {
+                    RunId = runId,
+                    Status = RunStatus.Failed,
+                    FailureReason = RunFailureReason.BudgetExhausted,
+                    Feedback = "The project budget of $5.00 is exhausted: $5.00 spent by terminal runs."
+                };
+            }
+        };
+        const string lifecycleDetail = "Attempt 1 of 3 ended Failed (BudgetExhausted); the task is blocked and is not retried because a retry would keep spending.";
+        var lifecycle = new RecordingRunLifecycle
+        {
+            Result = new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.Blocked,
+                FromStatus = WorkItemStatus.Running,
+                ToStatus = WorkItemStatus.Blocked,
+                StopReason = TaskStopReason.BudgetExhausted,
+                Detail = lifecycleDetail,
+                RunId = runId
+            }
+        };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now), executor, lifecycle)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(TaskStopReason.BudgetExhausted, outcome.LifecycleResult!.StopReason);
 
         await using var db = Database.CreateDbContext();
         var loop = await db.ProjectLoops.SingleAsync();
         Assert.Equal(LoopStatus.Stopped, loop.Status);
         Assert.Equal(LoopStopReason.BudgetExhausted, loop.StopReason);
-        Assert.Equal(detail, loop.StopDetail);
+        Assert.Contains("project budget", loop.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("$5.00", loop.StopDetail, StringComparison.Ordinal);
         Assert.Equal(ProjectLoopActors.Supervisor, loop.UpdatedBy);
+        Assert.Equal(Now, loop.UpdatedAt);
     }
 
 

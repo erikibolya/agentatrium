@@ -452,53 +452,19 @@ public sealed class SupervisorLoop(
             return new StopDecision(LoopStopReason.Deadline, detail);
         }
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-
-        var budget = await db.Projects
-            .AsNoTracking()
-            .Where(project => project.Id == projectId)
-            .Select(project => new { project.BudgetUsd, project.DailyBudgetUsd })
-            .SingleOrDefaultAsync(cancellationToken);
-
-        decimal totalSpent = 0m;
-        decimal spentToday = 0m;
-
-        if (budget is not null)
+        var budgetGate = await ReadProjectBudgetGateAsync(projectId, now, cancellationToken);
+        if (budgetGate.Decision.Exhausted)
         {
-            var terminalRuns = db.Runs
-                .AsNoTracking()
-                .Where(run => run.Task.ProjectId == projectId
-                    && TerminalRunStatuses.Contains(run.Status));
-
-            totalSpent = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
-
-            if (budget.DailyBudgetUsd is not null)
-            {
-                var dayStart = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
-                var dayEnd = dayStart.AddDays(1);
-
-                spentToday = await terminalRuns
-                    .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
-                    .SumAsync(run => run.CostUsd, cancellationToken);
-            }
-
-            var budgetDecision = LoopBudgetCalculator.Evaluate(
-                totalSpent,
-                budget.BudgetUsd,
-                spentToday,
-                budget.DailyBudgetUsd);
-
-            if (budgetDecision.Exhausted)
-            {
-                logger.LogDebug(
-                    "Stop gate reached for project {ProjectId}: {Gate} budget exhausted ({Spent} of {Limit}).",
-                    projectId,
-                    budgetDecision.Gate,
-                    budgetDecision.SpentUsd,
-                    budgetDecision.LimitUsd);
-                return new StopDecision(LoopStopReason.BudgetExhausted, budgetDecision.Detail);
-            }
+            logger.LogDebug(
+                "Stop gate reached for project {ProjectId}: {Gate} budget exhausted ({Spent} of {Limit}).",
+                projectId,
+                budgetGate.Decision.Gate,
+                budgetGate.Decision.SpentUsd,
+                budgetGate.Decision.LimitUsd);
+            return new StopDecision(LoopStopReason.BudgetExhausted, budgetGate.Decision.Detail);
         }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var maxFailures = options.Value.MaxConsecutiveFailures;
         var recentCount = 0;
@@ -571,12 +537,62 @@ public sealed class SupervisorLoop(
             "Stop gates open for project {ProjectId} at {Now}: spent {TotalSpent}, spent today {SpentToday}, terminal runs considered {TerminalCount}, failures in that streak {FailureCount}.",
             projectId,
             now,
-            totalSpent,
-            spentToday,
+            budgetGate.TotalSpentUsd,
+            budgetGate.SpentTodayUsd,
             recentCount,
             recentFailureCount);
 
         return null;
+    }
+
+    /// <summary>
+    /// Reads the project row and its terminal-run spend and evaluates only the project and daily
+    /// gates. The per-task cap is deliberately excluded: a task-scoped block stops that task, not
+    /// the project loop.
+    /// </summary>
+    private async Task<BudgetGateReading> ReadProjectBudgetGateAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var budget = await db.Projects
+            .AsNoTracking()
+            .Where(project => project.Id == projectId)
+            .Select(project => new { project.BudgetUsd, project.DailyBudgetUsd })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (budget is null)
+        {
+            return new BudgetGateReading(LoopBudgetDecision.None, 0m, 0m);
+        }
+
+        var terminalRuns = db.Runs
+            .AsNoTracking()
+            .Where(run => run.Task.ProjectId == projectId
+                && TerminalRunStatuses.Contains(run.Status));
+
+        var totalSpent = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+
+        var spentToday = 0m;
+        if (budget.DailyBudgetUsd is not null)
+        {
+            var dayStart = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
+            var dayEnd = dayStart.AddDays(1);
+
+            spentToday = await terminalRuns
+                .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
+                .SumAsync(run => run.CostUsd, cancellationToken);
+        }
+
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpent,
+            budget.BudgetUsd,
+            spentToday,
+            budget.DailyBudgetUsd);
+
+        return new BudgetGateReading(decision, totalSpent, spentToday);
     }
 
     /// <summary>
@@ -689,17 +705,35 @@ public sealed class SupervisorLoop(
             var runOutcome = await executor.ExecuteAsync(claim, cancellationToken);
             var lifecycleResult = await lifecycle.ApplyAsync(runOutcome, claim, cancellationToken);
 
-            // A budget stop is terminal for the loop as well: the partial cost is now persisted,
-            // and the next tick would only re-derive the same exhausted gate. Persist the stop with
-            // the calculator detail (which names the spend and limit) deterministically here.
+            // The lifecycle maps both the task's own cap and the project/daily gates to the same
+            // BudgetExhausted stop reason, so a blocked task is not by itself a reason to stop the
+            // project: re-read the project/daily gate after the run, when the partial cost is
+            // persisted. A task-only cap leaves the loop Running for other work in the project; a
+            // project or daily overspend is still persisted here with the calculator detail.
             if (lifecycleResult.Action == RunLifecycleAction.Blocked &&
                 lifecycleResult.StopReason == TaskStopReason.BudgetExhausted)
             {
-                await StopAsync(
+                var budgetNow = time.GetUtcNow();
+                var projectGate = await ReadProjectBudgetGateAsync(
                     claim.ProjectId,
-                    new StopDecision(LoopStopReason.BudgetExhausted, lifecycleResult.Detail),
-                    time.GetUtcNow(),
+                    budgetNow,
                     cancellationToken);
+
+                if (projectGate.Decision.Exhausted)
+                {
+                    await StopAsync(
+                        claim.ProjectId,
+                        new StopDecision(LoopStopReason.BudgetExhausted, projectGate.Decision.Detail),
+                        budgetNow,
+                        cancellationToken);
+                }
+                else
+                {
+                    logger.LogInformation(
+                        "Task {TaskId} is blocked on its task budget, but the project and daily budgets are not exhausted; the loop stays Running: {Detail}",
+                        claim.TaskId,
+                        lifecycleResult.Detail);
+                }
             }
 
             // The temporary auto-complete policy is the only path that skips the reviewer. In the
@@ -1028,6 +1062,14 @@ public sealed class SupervisorLoop(
         bool HasReview,
         bool HasDecision,
         ReviewVerdict? ReviewVerdict);
+
+    /// <summary>
+    /// Project/daily budget decision plus the terminal-run spend the open-gate log reports.
+    /// </summary>
+    private readonly record struct BudgetGateReading(
+        LoopBudgetDecision Decision,
+        decimal TotalSpentUsd,
+        decimal SpentTodayUsd);
 
     /// <summary>Stable UTC text for persisted stop details and logs.</summary>
     private static string FormatUtc(DateTimeOffset value) =>
