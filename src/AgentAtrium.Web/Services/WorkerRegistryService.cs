@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Web.Localization;
@@ -164,6 +165,15 @@ public sealed class WorkerRegistryService(
         return new WorkerMutationResult(ToView(worker, time.GetUtcNow()), null);
     }
 
+    /// <summary>
+    /// Revokes a worker and applies the command kill switch. Setting <see cref="Core.Domain.WorkerNode.RevokedAt"/>
+    /// alone is not enough: the worker-facing endpoints authenticate the token before they claim a
+    /// command, so a command could otherwise be claimed in the auth-to-claim window and keep
+    /// running after the revocation. Every Pending command is therefore terminally failed here,
+    /// while Running commands are abandoned to the lease/maintenance path (the revoked token can
+    /// no longer heartbeat, so their leases stop being renewed and the sweep fails them with the
+    /// same typed reason).
+    /// </summary>
     public async Task<WorkerMutationResult> RevokeAsync(
         Guid workerId,
         CancellationToken cancellationToken = default)
@@ -180,8 +190,63 @@ public sealed class WorkerRegistryService(
             return new WorkerMutationResult(null, UiText.Workers.Gone);
         }
 
-        worker.RevokedAt ??= time.GetUtcNow();
+        var now = time.GetUtcNow();
+        worker.RevokedAt ??= now;
         await db.SaveChangesAsync(cancellationToken);
+
+        // Kill switch for the queued half of the bridge. The Pending predicate is repeated on the
+        // update, so a command claimed concurrently keeps its Running state and is settled by the
+        // revoked branch of the maintenance sweep instead of being overwritten here. Auditing only
+        // after the conditional update changed a row keeps the evidence authoritative (W9).
+        var pending = await db.WorkerCommands
+            .AsNoTracking()
+            .Where(command =>
+                command.WorkerId == workerId &&
+                command.Status == WorkerCommandStatus.Pending)
+            .OrderBy(command => command.CreatedAt)
+            .Select(command => new { command.Id, command.Kind })
+            .ToListAsync(cancellationToken);
+
+        var error =
+            $"The worker '{worker.Name}' was revoked; the pending command was failed without being claimed.";
+        foreach (var command in pending)
+        {
+            var applied = await db.WorkerCommands
+                .Where(row =>
+                    row.Id == command.Id &&
+                    row.Status == WorkerCommandStatus.Pending)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(row => row.Status, WorkerCommandStatus.Failed)
+                        .SetProperty(row => row.Error, error)
+                        .SetProperty(
+                            row => row.FailureReason,
+                            (WorkerCommandFailureReason?)WorkerCommandFailureReason.WorkerRevoked)
+                        .SetProperty(row => row.CompletedAt, now)
+                        .SetProperty(row => row.LeaseUntil, (DateTimeOffset?)null),
+                    cancellationToken);
+            if (applied == 0)
+            {
+                continue;
+            }
+
+            db.PlatformMaintenanceActions.Add(new PlatformMaintenanceAction
+            {
+                Kind = PlatformMaintenanceActionKinds.WorkerCommandRevoked,
+                WorkerId = workerId,
+                WorkerCommandId = command.Id,
+                Reason = nameof(WorkerCommandFailureReason.WorkerRevoked),
+                Detail = $"Command '{command.Kind}' was pending when the worker was revoked.",
+                IdempotencyKey = $"worker-command.revoked:{command.Id}",
+                CreatedAt = now
+            });
+        }
+
+        if (pending.Count > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
         return new WorkerMutationResult(ToView(worker, time.GetUtcNow()), null);
     }
 

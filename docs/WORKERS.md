@@ -25,7 +25,7 @@ The first slice adds:
 - `Workers` table: one row per machine, one unique name, a SHA-256 token hash and the last reported repositories.
 - `POST /api/workers` creates a worker and returns its raw token **once**. Only the hash is stored.
 - `GET /api/workers` lists workers with online/offline state and reported repositories.
-- `POST /api/workers/{id}/revoke` revokes a token; the worker's next heartbeat is 401.
+- `POST /api/workers/{id}/revoke` revokes a token and applies the command kill switch: the worker's next call is 401, its claims join the registry and refuse a revoked or absent worker, and its Pending commands are failed with `WorkerRevoked` so their waiters observe the revocation.
 - `POST /api/worker/heartbeat` (Bearer token) updates machine/OS/version, repositories, path mappings and `LastSeenAt`. A worker is online for 180 seconds after the last heartbeat.
 - `GET /api/worker/me` (Bearer token) reads the caller's worker without changing presence.
 - `/workers` displays the registry and lets the operator create/revoke tokens.
@@ -264,7 +264,7 @@ For a worker that runs on the same host as the server, leave the path mappings e
 
 - The worker token is created in `/workers`; it is shown once and stored only as a SHA-256 hash.
 - Worker endpoints require `Authorization: Bearer <token>`.
-- A revoked token is rejected immediately.
+- A revoked token is rejected immediately. The claim SQL also joins the registry and requires `RevokedAt IS NULL` plus a live presence window, so a command cannot be claimed in the auth-to-claim window. Revocation fails the worker's Pending commands at once; Running commands stop being renewed and are settled by the revoked branch of the maintenance sweep (or by a heartbeat lease extension that races the revoke), with a `worker-command.revoked` audit row.
 - The registry API (`/api/workers`) follows the first-party cookie boundary; an anonymous call returns `401`. Worker-facing calls (`/api/worker/*`) keep their per-worker bearer token and return `401` without it.
 - The token identifies the machine, not a human. A worker can only report its own presence/repositories; it cannot create claims or read other workers.
 - Repositories are worker-local paths. The server stores them for display and future routing; the server never uses them as its own filesystem path.

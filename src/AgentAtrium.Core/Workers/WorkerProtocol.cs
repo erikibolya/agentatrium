@@ -136,8 +136,8 @@ public sealed record WorkerCommandView(
 public sealed record WorkerCommandClaimRequest(IReadOnlyList<string>? Lanes = null);
 
 /// <summary>
-/// A command platform maintenance failed because its worker went silent or its running lease
-/// expired. The result is also the audit evidence the coordinator records.
+/// A command platform maintenance failed because its worker went silent, was revoked, or its
+/// running lease expired. The result is also the audit evidence the coordinator records.
 /// </summary>
 public sealed record StaleWorkerCommand(
     Guid CommandId,

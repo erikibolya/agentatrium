@@ -250,6 +250,28 @@ public sealed class WorkerCommandService(
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
                 var now = time.GetUtcNow();
 
+                // Revocation is a kill switch and presence is a claim precondition. The worker is
+                // read under the claim transaction, and the claim SQL below repeats both predicates
+                // in its own statement. That closes the auth-to-claim window in WorkerApi: a token
+                // that authenticated just before the revoke commit cannot claim a command after it.
+                var worker = await db.Workers
+                    .AsNoTracking()
+                    .Where(row => row.Id == workerId)
+                    .Select(row => new { row.RevokedAt, row.LastSeenAt, row.HeartbeatSeconds })
+                    .SingleOrDefaultAsync(ct);
+                if (worker is null || worker.RevokedAt is not null)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    return null;
+                }
+
+                var presenceCutoff = now - WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds);
+                if (worker.LastSeenAt is not { } lastSeen || lastSeen < presenceCutoff)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    return null;
+                }
+
                 // Expired rows can never be executed. Settle them conditionally (only while they
                 // are still Pending) so a result posted by a worker that was already running is
                 // never overwritten. This is the per-worker half of the maintenance sweep; it
@@ -289,7 +311,13 @@ public sealed class WorkerCommandService(
                             .SetProperty(command => command.LeaseUntil, (DateTimeOffset?)null),
                         ct);
 
-                var command = await ClaimNextCommandAsync(db, workerId, lanes, now, ct);
+                var command = await ClaimNextCommandAsync(
+                    db,
+                    workerId,
+                    lanes,
+                    now,
+                    presenceCutoff,
+                    ct);
 
                 if (command is null)
                 {
@@ -335,6 +363,7 @@ public sealed class WorkerCommandService(
         Guid workerId,
         HashSet<string>? lanes,
         DateTimeOffset now,
+        DateTimeOffset presenceCutoff,
         CancellationToken cancellationToken)
     {
         // An empty lane set means every lane is full: do not claim at all.
@@ -343,29 +372,40 @@ public sealed class WorkerCommandService(
             return null;
         }
 
+        // The claim joins Workers instead of trusting the token check that ran earlier. RevokedAt
+        // and the per-worker presence window are repeated in the locking statement below, so a
+        // revoke or an expired presence that commits after the candidate read still cannot hand a
+        // command to the worker.
         var candidates = await db.Database
             .SqlQuery<ClaimCandidate>(
                 $"""
-                SELECT "Id" AS "Id",
-                       "CreatedAt" AS "CreatedAt",
-                       "ExpiresAt" AS "ExpiresAt",
+                SELECT c."Id" AS "Id",
+                       c."CreatedAt" AS "CreatedAt",
+                       c."ExpiresAt" AS "ExpiresAt",
                        CASE
-                           WHEN "Kind" = 'opencode.live' THEN 'OpenCodeLive'
-                           WHEN "Kind" LIKE 'opencode.%'
-                                AND ("PayloadJson" ->> 'chat') = 'true' THEN 'OpenCodeChat'
-                           WHEN "Kind" LIKE 'opencode.%'
-                                AND ("PayloadJson" ->> 'reviewer') = 'true' THEN 'OpenCodeReview'
-                           WHEN "Kind" LIKE 'opencode.%' THEN 'OpenCode'
-                           WHEN "Kind" = 'command.run' THEN 'CommandRun'
-                           WHEN "Kind" IN ('files.write', 'files.prepareEvidence', 'files.captureEvidence')
+                           WHEN c."Kind" = 'opencode.live' THEN 'OpenCodeLive'
+                           WHEN c."Kind" LIKE 'opencode.%'
+                                AND (c."PayloadJson" ->> 'chat') = 'true' THEN 'OpenCodeChat'
+                           WHEN c."Kind" LIKE 'opencode.%'
+                                AND (c."PayloadJson" ->> 'reviewer') = 'true' THEN 'OpenCodeReview'
+                           WHEN c."Kind" LIKE 'opencode.%' THEN 'OpenCode'
+                           WHEN c."Kind" = 'command.run' THEN 'CommandRun'
+                           WHEN c."Kind" IN ('files.write', 'files.prepareEvidence', 'files.captureEvidence')
                                 THEN 'FileWrite'
                            ELSE 'Git'
                        END AS "Lane"
-                FROM "WorkerCommands"
-                WHERE "WorkerId" = {workerId}
-                  AND "Status" = 'Pending'
-                  AND ("ExpiresAt" IS NULL OR "ExpiresAt" > {now})
-                ORDER BY "ExpiresAt" NULLS LAST, "CreatedAt"
+                FROM "WorkerCommands" c
+                WHERE c."WorkerId" = {workerId}
+                  AND c."Status" = 'Pending'
+                  AND (c."ExpiresAt" IS NULL OR c."ExpiresAt" > {now})
+                  AND EXISTS (
+                      SELECT 1
+                      FROM "Workers" w
+                      WHERE w."Id" = c."WorkerId"
+                        AND w."RevokedAt" IS NULL
+                        AND w."LastSeenAt" IS NOT NULL
+                        AND w."LastSeenAt" >= {presenceCutoff})
+                ORDER BY c."ExpiresAt" NULLS LAST, c."CreatedAt"
                 LIMIT {MaxClaimCandidates}
                 """)
             .ToListAsync(cancellationToken);
@@ -381,16 +421,24 @@ public sealed class WorkerCommandService(
         {
             // Lock exactly the one row this claim will own. A concurrent claim that selected the
             // same candidate first holds its row lock, so this query skips it and the loop tries
-            // the next candidate; the transaction never locks the whole candidate page.
+            // the next candidate; the transaction never locks the whole candidate page. The worker
+            // join is repeated here so the lock itself is conditional on revocation and presence.
             var command = await db.WorkerCommands
                 .FromSqlInterpolated(
                     $"""
-                    SELECT * FROM "WorkerCommands"
-                    WHERE "Id" = {candidate.Id}
-                      AND "WorkerId" = {workerId}
-                      AND "Status" = 'Pending'
-                      AND ("ExpiresAt" IS NULL OR "ExpiresAt" > {now})
-                    FOR UPDATE SKIP LOCKED
+                    SELECT c.* FROM "WorkerCommands" c
+                    WHERE c."Id" = {candidate.Id}
+                      AND c."WorkerId" = {workerId}
+                      AND c."Status" = 'Pending'
+                      AND (c."ExpiresAt" IS NULL OR c."ExpiresAt" > {now})
+                      AND EXISTS (
+                          SELECT 1
+                          FROM "Workers" w
+                          WHERE w."Id" = c."WorkerId"
+                            AND w."RevokedAt" IS NULL
+                            AND w."LastSeenAt" IS NOT NULL
+                            AND w."LastSeenAt" >= {presenceCutoff})
+                    FOR UPDATE OF c SKIP LOCKED
                     """)
                 .SingleOrDefaultAsync(cancellationToken);
             if (command is null)
@@ -476,7 +524,8 @@ public sealed class WorkerCommandService(
             .Where(command =>
                 (command.Status == WorkerCommandStatus.Pending ||
                  command.Status == WorkerCommandStatus.Running) &&
-                ((command.Status == WorkerCommandStatus.Pending &&
+                (command.Worker.RevokedAt != null ||
+                 (command.Status == WorkerCommandStatus.Pending &&
                   command.ExpiresAt != null &&
                   command.ExpiresAt <= now) ||
                  (command.Status == WorkerCommandStatus.Running &&
@@ -502,7 +551,13 @@ public sealed class WorkerCommandService(
                 command.Worker.LastSeenAt < offlineCutoff;
 
             WorkerCommandFailureReason reason;
-            if (leaseExpired)
+            if (command.Worker.RevokedAt is not null)
+            {
+                // Revocation wins over expiry/offline: the kill switch is why the command must not
+                // run, and the typed reason is what the waiter reports to its caller.
+                reason = WorkerCommandFailureReason.WorkerRevoked;
+            }
+            else if (leaseExpired)
             {
                 reason = WorkerCommandFailureReason.CommandLeaseExpired;
             }
@@ -521,6 +576,8 @@ public sealed class WorkerCommandService(
 
             var error = Cap(reason switch
             {
+                WorkerCommandFailureReason.WorkerRevoked =>
+                    $"The worker command was abandoned: worker '{command.Worker.Name}' was revoked at {command.Worker.RevokedAt?.ToString("O") ?? "an unknown time"}; a revoked worker must not execute work.",
                 WorkerCommandFailureReason.WorkerCommandExpired =>
                     $"The worker command expired at {command.ExpiresAt?.ToString("O") ?? "an unknown time"} before a worker claimed it.",
                 WorkerCommandFailureReason.CommandLeaseExpired =>
@@ -550,17 +607,24 @@ public sealed class WorkerCommandService(
             // first would claim a failure that a concurrent completion or heartbeat prevented. The
             // idempotent store still makes a repeated audit from another instance a no-op rather
             // than a unique violation that aborts the whole tick.
+            var revoked = reason == WorkerCommandFailureReason.WorkerRevoked;
             await audits.RecordAsync(
                 new PlatformMaintenanceAction
                 {
-                    Kind = PlatformMaintenanceActionKinds.StaleWorkerCommandFailed,
+                    Kind = revoked
+                        ? PlatformMaintenanceActionKinds.WorkerCommandRevoked
+                        : PlatformMaintenanceActionKinds.StaleWorkerCommandFailed,
                     WorkerId = command.WorkerId,
                     WorkerCommandId = command.Id,
                     Reason = reason.ToString(),
-                    Detail = reason == WorkerCommandFailureReason.WorkerCommandExpired
-                        ? $"Command '{command.Kind}' expired before a worker claimed it."
-                        : $"Command '{command.Kind}' could not finish because its worker was offline or its lease expired.",
-                    IdempotencyKey = $"worker-command.stale:{command.Id}",
+                    Detail = revoked
+                        ? $"Command '{command.Kind}' was {command.Status} when worker '{command.Worker.Name}' was revoked."
+                        : reason == WorkerCommandFailureReason.WorkerCommandExpired
+                            ? $"Command '{command.Kind}' expired before a worker claimed it."
+                            : $"Command '{command.Kind}' could not finish because its worker was offline or its lease expired.",
+                    IdempotencyKey = revoked
+                        ? $"worker-command.revoked:{command.Id}"
+                        : $"worker-command.stale:{command.Id}",
                     CreatedAt = now
                 },
                 cancellationToken);
@@ -588,6 +652,12 @@ public sealed class WorkerCommandService(
         var rows = db.WorkerCommands.Where(command => command.Id == commandId);
         var stale = reason switch
         {
+            WorkerCommandFailureReason.WorkerRevoked => rows.Where(command =>
+                (command.Status == WorkerCommandStatus.Pending ||
+                 command.Status == WorkerCommandStatus.Running) &&
+                db.Workers.Any(worker =>
+                    worker.Id == command.WorkerId &&
+                    worker.RevokedAt != null)),
             WorkerCommandFailureReason.WorkerCommandExpired => rows.Where(command =>
                 command.Status == WorkerCommandStatus.Pending &&
                 command.ExpiresAt != null &&
@@ -725,6 +795,27 @@ public sealed class WorkerCommandService(
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = time.GetUtcNow();
 
+        // A revoked worker must never renew a lease. The token is rejected at authentication, so
+        // in production this guard covers a heartbeat that authenticated just before the revoke
+        // committed (or any direct caller). Running commands are terminally failed here instead of
+        // being extended: the worker cannot be signalled through a revoked token, so the server
+        // abandons the execution and its result is refused by CompleteAsync.
+        var worker = await db.Workers
+            .AsNoTracking()
+            .Where(row => row.Id == workerId)
+            .Select(row => new { row.Name, row.RevokedAt })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (worker?.RevokedAt is not null)
+        {
+            var revokedFailed = await FailRunningCommandsForRevokedWorkerAsync(
+                db,
+                workerId,
+                worker.Name,
+                now,
+                cancellationToken);
+            return new WorkerCommandLeaseResult(0, revokedFailed);
+        }
+
         if (workerInstanceId is not { } instance || instance == Guid.Empty)
         {
             // Older worker: it cannot describe ownership, so keep every running command alive.
@@ -781,6 +872,69 @@ public sealed class WorkerCommandService(
             cancellationToken);
 
         return new WorkerCommandLeaseResult(extended, failed);
+    }
+
+    /// <summary>
+    /// Fails the Running rows of a revoked worker without extending them. Each write repeats the
+    /// Running predicate so a completion that wins the race keeps its result, and each applied
+    /// failure writes one audit row before the helper returns.
+    /// </summary>
+    private async Task<int> FailRunningCommandsForRevokedWorkerAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        string workerName,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var running = await db.WorkerCommands
+            .AsNoTracking()
+            .Where(command =>
+                command.WorkerId == workerId &&
+                command.Status == WorkerCommandStatus.Running)
+            .OrderBy(command => command.CreatedAt)
+            .Select(command => new { command.Id, command.Kind })
+            .ToListAsync(cancellationToken);
+
+        var error =
+            $"The worker command was abandoned: worker '{workerName}' was revoked; a revoked worker must not execute work.";
+        var failed = 0;
+        foreach (var command in running)
+        {
+            var applied = await db.WorkerCommands
+                .Where(row =>
+                    row.Id == command.Id &&
+                    row.Status == WorkerCommandStatus.Running)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(row => row.Status, WorkerCommandStatus.Failed)
+                        .SetProperty(row => row.Error, Cap(error))
+                        .SetProperty(
+                            row => row.FailureReason,
+                            (WorkerCommandFailureReason?)WorkerCommandFailureReason.WorkerRevoked)
+                        .SetProperty(row => row.CompletedAt, now)
+                        .SetProperty(row => row.LeaseUntil, (DateTimeOffset?)null),
+                    cancellationToken);
+            if (applied == 0)
+            {
+                continue;
+            }
+
+            failed++;
+            await audits.RecordAsync(
+                new PlatformMaintenanceAction
+                {
+                    Kind = PlatformMaintenanceActionKinds.WorkerCommandRevoked,
+                    WorkerId = workerId,
+                    WorkerCommandId = command.Id,
+                    Reason = nameof(WorkerCommandFailureReason.WorkerRevoked),
+                    Detail = $"Command '{command.Kind}' was running when worker '{workerName}' was revoked; the lease was not renewed.",
+                    IdempotencyKey = $"worker-command.revoked:{command.Id}",
+                    CreatedAt = now
+                },
+                cancellationToken);
+        }
+
+        return failed;
     }
 
     private SemaphoreSlim PendingGate(Guid workerId, string kind, WorkerCommandLane lane) =>

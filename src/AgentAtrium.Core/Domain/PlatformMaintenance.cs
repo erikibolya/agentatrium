@@ -31,7 +31,14 @@ public enum WorkerCommandFailureReason
     /// A newer live read replaced a Pending live poll before a worker claimed it. The old poll's
     /// waiter is gone or no longer needs it; keeping the stale read would only grow the queue.
     /// </summary>
-    WorkerCommandSuperseded
+    WorkerCommandSuperseded,
+
+    /// <summary>
+    /// The worker was revoked. Pending commands are failed immediately by the revocation kill
+    /// switch; a Running command is not renewed and is failed by the lease/maintenance path
+    /// because a revoked token can no longer signal the worker.
+    /// </summary>
+    WorkerRevoked
 }
 
 /// <summary>
@@ -71,4 +78,7 @@ public static class PlatformMaintenanceActionKinds
     public const string LoopRecovered = "loop.recovered";
     public const string LoopNeedsAttention = "loop.needs-attention";
     public const string StaleWorkerCommandFailed = "worker-command.stale";
+
+    /// <summary>A command was failed because its worker was revoked (the kill switch).</summary>
+    public const string WorkerCommandRevoked = "worker-command.revoked";
 }
