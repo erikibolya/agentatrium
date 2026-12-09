@@ -97,10 +97,14 @@ public static class TaskRecoveryEligibility
 
     /// <summary>
     /// The stops that must never be auto-retried: a budget, a deadline and a human stop. A task
-    /// blocked by a human is protected for the same reason as a stopped or paused loop.
+    /// blocked by a human is protected for the same reason as a stopped or paused loop. A reviewer
+    /// configuration block is protected because a builder retry cannot repair the reviewer
+    /// role/model or the missing run evidence.
     /// </summary>
     public static bool IsProtectedStop(TaskStopReason? taskStopReason, LoopStopReason? loopStopReason) =>
-        taskStopReason is TaskStopReason.BudgetExhausted or TaskStopReason.HumanBlocked
+        taskStopReason is TaskStopReason.BudgetExhausted
+            or TaskStopReason.HumanBlocked
+            or TaskStopReason.ReviewerConfigFailed
         || loopStopReason is LoopStopReason.BudgetExhausted
             or LoopStopReason.Deadline
             or LoopStopReason.StoppedByHuman

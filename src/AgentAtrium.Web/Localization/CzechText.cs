@@ -601,6 +601,7 @@ public sealed class CzechLoopText : LoopText
     public override string AttemptBudgetExhausted => "Vyčerpán rozpočet pokusů";
     public override string ReviewMergeFailed => "Sloučení revize selhalo";
     public override string ReviewCheckoutNotReady => "Checkout revize není připraven";
+    public override string ReviewerConfigFailed => "Konfigurace recenze zablokována";
 
     public override string PlatformState(string state) => state switch
     {
@@ -639,6 +640,7 @@ public sealed class CzechLoopText : LoopText
         "MaxAttempts" => AttemptBudgetExhausted,
         "ReviewMergeFailed" => ReviewMergeFailed,
         "ReviewCheckoutNotReady" => ReviewCheckoutNotReady,
+        "ReviewerConfigFailed" => ReviewerConfigFailed,
         _ => reason
     };
 
@@ -1417,6 +1419,7 @@ public sealed class CzechStatusText : StatusText
     public override string StopSessionDirectory => "Adresář relace";
     public override string StopReviewMergeFailed => "Sloučení selhalo";
     public override string StopReviewCheckoutNotReady => "Checkout není připraven";
+    public override string StopReviewerConfigFailed => "Konfigurace recenze zablokována";
     public override string StopNone => "Zastaveno";
     public override string StopOther => "Blokováno";
     public override string Stopped => "Zastaveno";

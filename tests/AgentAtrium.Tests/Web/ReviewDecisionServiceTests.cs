@@ -1312,6 +1312,47 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task ReviewerConfigurationFailure_BlocksWithTheTypedReasonWithoutSpendingAnAgentAttempt()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Error,
+            reviewerErrorCode: ReviewErrorCodes.ReviewerRoleMissing,
+            reviewerError: "No role named 'Reviewer' exists; the reviewer session was not started.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Error,
+            scenario.ReviewApproval.Id,
+            null,
+            ReviewErrorCodes.ReviewerRoleMissing,
+            "No role named 'Reviewer' exists; the reviewer session was not started.",
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Applied);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewerConfigFailed, task.StopReason);
+        Assert.Contains(ReviewErrorCodes.ReviewerRoleMissing, task.StopDetail, StringComparison.Ordinal);
+        Assert.Equal(1, task.AgentAttempts);
+        Assert.Equal(1, task.Attempts);
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
     public async Task HumanDecision_CannotApproveOrRejectAReviewerRejectedRun()
     {
         using var repo = new ToyRepoFixture();

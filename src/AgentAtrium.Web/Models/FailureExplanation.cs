@@ -353,7 +353,8 @@ public static class TaskFailureAnalyzer
             return (FailureClassification.Infrastructure, "session_directory", text.SummarySessionDirectory);
         }
 
-        if (facts.StopReason == TaskStopReason.HumanBlocked || IsConfigurationFailure(run))
+        if (facts.StopReason is TaskStopReason.HumanBlocked or TaskStopReason.ReviewerConfigFailed ||
+            IsConfigurationFailure(run))
         {
             return (FailureClassification.Configuration, "configuration", text.SummaryConfiguration);
         }

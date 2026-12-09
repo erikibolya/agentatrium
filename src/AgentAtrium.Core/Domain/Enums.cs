@@ -98,6 +98,14 @@ public enum TaskStopReason
     /// </summary>
     ReviewCheckoutNotReady,
 
+    /// <summary>
+    /// The reviewer never ran because its configuration or the run evidence is invalid: a missing
+    /// or unusable reviewer role, an unparsable reviewer model, or a succeeded run without a
+    /// worktree, branch or commit. A builder retry cannot repair the cause, so the task is blocked
+    /// for a human without spending another normal agent attempt.
+    /// </summary>
+    ReviewerConfigFailed,
+
     /// <summary>An autonomy goal returned a multi-task plan; the proposal was rejected.</summary>
     AutonomyMultiTaskRejected,
 
