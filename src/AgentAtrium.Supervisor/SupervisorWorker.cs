@@ -369,10 +369,19 @@ public sealed class SupervisorWorker(
                     mayStart = true;
                     break;
 
+                case LoopOutcomeKind.NoWork when
+                    inFlight.Any(pipeline => pipeline.IsBuilder && pipeline.ProjectId == finished.ProjectId):
+                    // A long builder is still holding a slot. The freed slot may still find
+                    // another ready task in the same project, so a NoWork from a sibling pipeline
+                    // must not exclude the project for the rest of the pass. Without this, one
+                    // long run can block every later claim in its project for its whole lifetime.
+                    mayStart = true;
+                    break;
+
                 default:
-                    // NoWork, Idle (paused/stopped) and Stopped (QueueEmpty, budget, ...) all mean
-                    // this project should not receive another builder slot in this pass. Its share
-                    // is released to the other projects and to the reviewer lane.
+                    // NoWork with no builder left, Idle (paused/stopped) and Stopped (QueueEmpty,
+                    // budget, ...) all mean this project should not receive another builder slot
+                    // in this pass. Its share is released to the other projects and the reviewer.
                     excluded.Add(finished.ProjectId);
                     mayStart = true;
                     break;
