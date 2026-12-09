@@ -40,6 +40,23 @@
                         @string.Format(CultureInfo.CurrentCulture, UiText.Task.FromGoal, Task.ParentTitle ?? UiText.Task.DelegatedFallback)
                     </span>
                 }
+                @if (Task.IsDesignTask)
+                {
+                    <span data-testid="design-task-badge"
+                          data-design-study-id="@Task.DesignStudyId"
+                          title="@string.Format(CultureInfo.CurrentCulture, UiText.Design.DesignBadgeTitle, Task.DesignStudyTitle ?? Task.Title)"
+                          class="inline-flex max-w-[240px] shrink-0 items-center truncate rounded-full border border-[#c084fc]/35 bg-[#c084fc]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#e9d5ff]">
+                        @UiText.Design.DesignBadge
+                    </span>
+                }
+                else if (Task.IsFromDesign)
+                {
+                    <span data-testid="from-design-badge"
+                          data-design-study-id="@Task.DesignStudyId"
+                          class="inline-flex max-w-[240px] shrink-0 items-center truncate rounded-full border border-[#c084fc]/35 bg-[#c084fc]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#e9d5ff]">
+                        @UiText.Design.FromDesignBadge
+                    </span>
+                }
                 @if (Task.StopReason is { } stopReason && stopReason != TaskStopReason.None)
                 {
                     <span data-testid="task-stop-badge"

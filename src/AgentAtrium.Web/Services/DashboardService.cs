@@ -275,6 +275,17 @@ public sealed class DashboardService(
                 t.Attempts,
                 t.AgentAttempts,
                 t.MaxAttempts,
+                t.Kind,
+                t.SourceDesignStudyId,
+                DesignStudyId = t.Kind == TaskKind.DesignStudy
+                    ? (t.DesignStudy != null ? t.DesignStudy.Id : (Guid?)null)
+                    : t.SourceDesignStudyId,
+                DesignStudyTitle = t.Kind == TaskKind.DesignStudy
+                    ? (t.DesignStudy != null ? t.DesignStudy.Title : null)
+                    : (t.SourceDesignStudy != null ? t.SourceDesignStudy.Title : null),
+                DesignStudyStatus = t.Kind == TaskKind.DesignStudy
+                    ? (t.DesignStudy != null ? t.DesignStudy.Status : (DesignStudyStatus?)null)
+                    : (t.SourceDesignStudy != null ? t.SourceDesignStudy.Status : (DesignStudyStatus?)null),
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
@@ -421,7 +432,11 @@ public sealed class DashboardService(
                 t.StopDetail,
                 t.Attempts,
                 t.AgentAttempts,
-                t.MaxAttempts)));
+                t.MaxAttempts,
+                t.Kind,
+                t.DesignStudyId,
+                t.DesignStudyTitle,
+                t.DesignStudyStatus)));
 
         var activeWorkers = tasks
             .Where(t => t.LatestRun is { } run &&

@@ -3276,6 +3276,7 @@ public sealed class HomeLiveRenderingTests
             string message,
             IReadOnlyList<IntakeAttachment> attachments,
             decimal? budgetUsd = null,
+            bool visualChange = false,
             CancellationToken cancellationToken = default)
         {
             LastProjectId = projectId;
@@ -3293,6 +3294,7 @@ public sealed class HomeLiveRenderingTests
             string message,
             IReadOnlyList<IntakeAttachment> attachments,
             decimal? budgetUsd = null,
+            bool visualChange = false,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(IntakeResult.Created(taskId));
     }

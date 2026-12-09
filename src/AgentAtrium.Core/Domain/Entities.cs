@@ -75,6 +75,7 @@ public sealed class Project
     public List<TaskItem> Tasks { get; set; } = [];
     public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
     public List<ProjectMembership> Memberships { get; set; } = [];
+    public List<DesignStudy> DesignStudies { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
 
@@ -190,6 +191,29 @@ public sealed class TaskItem
     public Project Project { get; set; } = null!;
     public Guid? RoleId { get; set; }
     public Role? Role { get; set; }
+
+    /// <summary>
+    /// Normal delivery work or a Design Studio study. The default keeps every existing task an
+    /// implementation task, so the queue behaves exactly as before.
+    /// </summary>
+    public TaskKind Kind { get; set; } = TaskKind.Implementation;
+
+    /// <summary>
+    /// On an implementation task created by an approved design, the study that produced it. Null
+    /// for every normal task and for the design task itself.
+    /// </summary>
+    public Guid? SourceDesignStudyId { get; set; }
+    public DesignStudy? SourceDesignStudy { get; set; }
+
+    /// <summary>
+    /// The branch the run worktree starts from. Null keeps the project default branch, which is
+    /// today's behaviour; an approved design sets it to the retained design branch.
+    /// </summary>
+    public string? BaseBranch { get; set; }
+
+    /// <summary>The commit the design branch was frozen at when the variant was approved.</summary>
+    public string? BaseCommit { get; set; }
+
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string AcceptanceCriteria { get; set; } = string.Empty;
@@ -302,6 +326,9 @@ public sealed class TaskItem
     /// <summary>The autonomy proposal that created this task, when it came from one.</summary>
     public Guid? AutonomyProposalId { get; set; }
     public AutonomyProposal? AutonomyProposal { get; set; }
+
+    /// <summary>The study this task is the design task of; null for implementation tasks.</summary>
+    public DesignStudy? DesignStudy { get; set; }
 
     public List<Run> Runs { get; set; } = [];
 }

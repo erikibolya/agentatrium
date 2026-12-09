@@ -74,7 +74,53 @@ public sealed class SubmitTaskDialogTests
         Assert.Equal(RoleId, service.Input.RoleId);
         Assert.Equal(2, service.Input.Priority);
         Assert.Equal(3.50m, service.Input.BudgetUsd);
+        Assert.False(service.Input.VisualChange);
         Assert.Equal(TaskId, created);
+    }
+
+    [Fact]
+    public async Task VisualChangeCheckbox_SubmitsTheOptInThroughTheSameTaskService()
+    {
+        var service = new RecordingTaskService();
+        await using var renderer = CreateRenderer(service);
+        var component = await renderer.RenderAsync<SubmitTaskDialog>(
+            Parameters(EventCallback.Factory.Create<Guid>(this, _ => { })));
+
+        var html = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"submit-task-visual-change\"", html);
+        Assert.Contains("Visual change", html);
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            component.ComponentId,
+            "data-testid",
+            "submit-task-title",
+            "onchange",
+            new ChangeEventArgs { Value = "Denser board" }));
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            component.ComponentId,
+            "data-testid",
+            "submit-task-description",
+            "onchange",
+            new ChangeEventArgs { Value = "Make the queue rail denser." }));
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            component.ComponentId,
+            "data-testid",
+            "submit-task-acceptance",
+            "onchange",
+            new ChangeEventArgs { Value = "A human approves a variant." }));
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            component.ComponentId,
+            "data-testid",
+            "submit-task-visual-change",
+            "onchange",
+            new ChangeEventArgs { Value = true }));
+        await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(
+            component.ComponentId,
+            "submit-task-send"));
+
+        Assert.Equal(1, service.Calls);
+        Assert.True(service.Input!.VisualChange);
+        Assert.Equal("Denser board", service.Input.Title);
     }
 
     private static ComponentTestRenderer CreateRenderer(ITaskService service)

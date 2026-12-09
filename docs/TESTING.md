@@ -1748,3 +1748,23 @@ it before returning or mutating anything.
 | Repeating an identical proposal is idempotent, while changed content under the same title creates a new revision proposal | `KnowledgeCurationServiceTests.IdenticalProposal_IsIdempotent_ButChangedContentCreatesRevisionProposal` | ✅ |
 | A body with a token or a private URL is rejected and nothing is persisted | `KnowledgeCurationServiceTests.BodyWithTokenOrPrivateUrl_IsRejected` | ✅ |
 | Markdown is sanitized before it reaches the entry and version rows | `KnowledgeCurationServiceTests.Propose_SanitizesMarkdownBeforeStorage` | ✅ |
+
+## 11. Design Studio domain and brief gate (D1)
+
+The D1 slice is covered by `DesignStudioServiceTests` (real EF service and PostgreSQL queue),
+`DesignBriefPanelTests` (the rendered brief panel), `SubmitTaskDialogTests` (the direct-form
+opt-in) and `TaskIntakeServiceTests` (the Aria intake opt-in). The renderer, variant previews and
+studio page are deliberately not part of D1.
+
+| Feature | Test | Status |
+|---|---|---|
+| DS-01 — a design task opens in `Backlog`, a `Ready` design task is still not claimable while the study is `Draft`, and the brief approval moves it to `Ready` and makes it claimable | `DesignStudioServiceTests.DS01_DesignTaskStaysBacklogAndUnclaimableUntilTheBriefIsApproved` | ✅ |
+| DS-01 — a normal task still opens `Ready` as `Implementation` while the direct form and Aria Visual change opt-ins open a `DesignStudy` in `Backlog` | `DesignStudioServiceTests.DS01_ANormalTaskStillStartsReadyAndKeepsTheImplementationKind` / `SubmitTaskDialogTests.VisualChangeCheckbox_SubmitsTheOptInThroughTheSameTaskService` / `TaskIntakeServiceTests.CreateAsync_VisualChangeOpensABacklogDesignStudyWithoutAnOrchestrator` | ✅ |
+| DS-02 — a revision request without a note or unresolved comment is refused; with a note it stores the comment and decision, increments the round, returns the task to `Ready` and the next round is claimable; the third round is the hard limit | `DesignStudioServiceTests.DS02_RevisionWithoutNoteIsRejectedAndWithANoteIncrementsTheRoundAndReturnsReady` | ✅ |
+| DS-04 (state parts) — a variant approval records one decision and one task transition; a repeat is a no-op; a round cannot hold a fourth variant and a repeated slot write is idempotent | `DesignStudioServiceTests.DS04_VariantApprovalIsIdempotentAndThreeVariantsAreEnforced` | ✅ |
+| DS-17 — the brief is editable only in draft; after approval the same panel is read-only and the persisted brief rejects a late edit | `DesignBriefPanelTests.Draft_AsAdmin_ShowsAnEditableBriefAndTheApproveAction` / `DesignBriefPanelTests.ApprovedBrief_IsReadOnlyAndHasNoEditControls` / `DesignBriefPanelTests.ApproveBrief_MovesTheSamePanelToReadOnly` / `DesignStudioServiceTests.DS17_BriefIsEditableOnlyInDraftAndReadOnlyAfterApproval` | ✅ |
+| Reject and cancel close the study and its task once; a repeat is idempotent and a terminal study never flips to the other close | `DesignStudioServiceTests.RejectAndCancel_CloseOnceAndNeverFlipTheTerminalStudy` | ✅ |
+| A design task can never be approved and merged through the review gate; its branch is retained for the implementation handoff | `ReviewGateTests.HumanApprove_ADesignTaskIsRefusedAndTheBranchIsNeverMerged` | ✅ |
+| The board read model exposes the design kind, the study id/title/status and the design badge flags on the same snapshot card | `DashboardServiceTests.GetSnapshot_ExposesTheDesignKindAndStudyLinkOnTheBoardCard` | ✅ |
+| The `AddDesignStudio` migration applies on a fresh database with no pending model changes and creates the four design tables, their unique fences and the `TaskItems` kind/link/base columns | `DesignSchemaTests.FreshDatabase_AppliesDesignMigrationWithoutPendingMigrations` | ✅ |
+| The `AddDesignStudio` migration rolls back to the previous schema and reapplies cleanly | `DesignSchemaTests.DesignMigration_RollsBackToThePreviousSchemaAndReapplies` | ✅ |

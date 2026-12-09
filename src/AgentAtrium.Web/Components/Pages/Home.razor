@@ -339,6 +339,13 @@ else
                         {
                             <p class="mt-3 text-[13px] leading-5 text-[#94a3b8]">@selectedTask.Description</p>
                         }
+                        @if (selectedTask.IsDesignTask)
+                        {
+                            <DesignBriefPanel ProjectId="@Snapshot.ProjectId!.Value"
+                                              TaskId="@selectedTask.Id"
+                                              CanManage="@CanManage"
+                                              OnChanged="OnDesignChangedAsync" />
+                        }
                         @if (selectedTask.ParentTaskId is { } parentId &&
                              Snapshot.Tasks.FirstOrDefault(task => task.Id == parentId) is { } parent)
                         {
@@ -586,6 +593,17 @@ else
                         <span class="text-[10px] leading-4 text-[#64748b]">@UiText.Board.BudgetHint</span>
                     </div>
 
+                    <label class="mt-2 flex cursor-pointer items-start gap-2 rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2" data-testid="new-task-visual-change-row">
+                        <input data-testid="new-task-visual-change"
+                               type="checkbox"
+                               @bind="_intakeVisualChange"
+                               class="mt-0.5 h-3.5 w-3.5 rounded border-[#475569] bg-[#0b1120] text-[#c084fc] focus:ring-[#c084fc]/40" />
+                        <span class="min-w-0">
+                            <span class="block text-[11px] font-semibold text-[#e2e8f0]">@UiText.Design.VisualChange</span>
+                            <span class="block text-[10px] leading-4 text-[#94a3b8]">@UiText.Design.VisualChangeHint</span>
+                        </span>
+                    </label>
+
                     @if (_taskError is not null)
                     {
                         <p data-testid="new-task-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_taskError</p>
@@ -771,6 +789,7 @@ else
     private TaskCard? _retryDialogTask;
     private string _intakeText = string.Empty;
     private decimal? _intakeBudget;
+    private bool _intakeVisualChange;
     private readonly List<IntakeAttachment> _intakeAttachments = [];
     private readonly HashSet<Guid> _expandedGoalIds = [];
     private IJSObjectReference? _intakePasteModule;
@@ -2063,6 +2082,13 @@ else
         return Task.CompletedTask;
     }
 
+    /// <summary>Re-reads the board after a design brief save or approval changed task state.</summary>
+    public async Task OnDesignChangedAsync()
+    {
+        await RefreshAsync();
+        StateHasChanged();
+    }
+
     /// <summary>Closes the form, re-reads the board and reports the persisted task.</summary>
     public async Task OnTaskSubmittedAsync(Guid taskId)
     {
@@ -2087,6 +2113,7 @@ else
         _boardError = null;
         _intakeText = string.Empty;
         _intakeBudget = null;
+        _intakeVisualChange = false;
         _intakeAttachments.Clear();
         _showNewTask = true;
         // The textarea is rendered after this batch; the next render moves focus into it.
@@ -2395,7 +2422,8 @@ else
                 projectId,
                 _intakeText,
                 _intakeAttachments,
-                _intakeBudget);
+                _intakeBudget,
+                _intakeVisualChange);
             if (!result.Succeeded)
             {
                 _taskError = result.Error;

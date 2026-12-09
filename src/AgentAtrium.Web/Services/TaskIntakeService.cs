@@ -49,6 +49,7 @@ public interface ITaskIntakeService
         string message,
         IReadOnlyList<IntakeAttachment> attachments,
         decimal? budgetUsd = null,
+        bool visualChange = false,
         CancellationToken cancellationToken = default);
 }
 
@@ -57,7 +58,8 @@ public sealed class TaskIntakeService(
     IDbContextFactory<AtriumDbContext> factory,
     IWorkerCommandBridge commands,
     TimeProvider time,
-    IProjectAccess? access = null) : ITaskIntakeService
+    IProjectAccess? access = null,
+    IDesignService? designs = null) : ITaskIntakeService
 {
     public const int MaxMessageLength = 8000;
     public const int MaxAttachments = 5;
@@ -69,6 +71,7 @@ public sealed class TaskIntakeService(
         string message,
         IReadOnlyList<IntakeAttachment> attachments,
         decimal? budgetUsd = null,
+        bool visualChange = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(attachments);
@@ -118,33 +121,40 @@ public sealed class TaskIntakeService(
 
         var now = time.GetUtcNow();
 
-        // The goal is claimed later by one of the project's Orchestrator agents. The executor
-        // resolves that agent's checkout as AgentInstance.WorkerId ?? Project.DefaultWorkerId, so
-        // intake has to use the same rule; the project default alone can be a different machine
-        // when the orchestrator has its own worker. The eligibility predicates mirror the queue
-        // claim: expired temporary agents and stopped boosts cannot claim, and a task-set boost
-        // never contains the id of a goal that does not exist yet.
-        var orchestrators = await db.Agents.AsNoTracking()
-            .Where(agent => agent.ProjectId == projectId &&
-                agent.Role.Name == "Orchestrator" &&
-                (agent.TemporaryUntil == null || agent.TemporaryUntil > now) &&
-                (agent.TemporaryBoostId == null ||
-                 (agent.TemporaryBoost != null &&
-                  agent.TemporaryBoost.Status == TemporaryBoostStatus.Active &&
-                  (agent.TemporaryBoost.ExpiresAt == null || agent.TemporaryBoost.ExpiresAt > now) &&
-                  (agent.TemporaryBoost.Mode == TemporaryBoostMode.Duration ||
-                   agent.TemporaryBoost.Mode == TemporaryBoostMode.Auto))))
-            .OrderBy(agent => agent.DeskIndex)
-            .ThenBy(agent => agent.Id)
-            .Select(agent => new { agent.RoleId, agent.WorkerId })
-            .ToListAsync(cancellationToken);
-
-        var orchestrator = orchestrators.FirstOrDefault();
-        if (orchestrator is null)
+        // A normal message becomes an Orchestrator goal, so a claimable Orchestrator must exist
+        // before any attachment is written. The executor resolves that agent's checkout as
+        // AgentInstance.WorkerId ?? Project.DefaultWorkerId, so intake has to use the same rule;
+        // the project default alone can be a different machine when the orchestrator has its own
+        // worker. The eligibility predicates mirror the queue claim: expired temporary agents and
+        // stopped boosts cannot claim, and a task-set boost never contains the id of a goal that
+        // does not exist yet.
+        //
+        // A visual change opens a design study instead and never needs an Orchestrator; requiring
+        // one here would block design intake.
+        var orchestrators = new List<OrchestratorTarget>();
+        if (!visualChange)
         {
-            return IntakeResult.Failed(
-                IntakeFailure.OrchestratorMissing,
-                UiText.Messages.NoOrchestrator);
+            orchestrators = await db.Agents.AsNoTracking()
+                .Where(agent => agent.ProjectId == projectId &&
+                    agent.Role.Name == "Orchestrator" &&
+                    (agent.TemporaryUntil == null || agent.TemporaryUntil > now) &&
+                    (agent.TemporaryBoostId == null ||
+                     (agent.TemporaryBoost != null &&
+                      agent.TemporaryBoost.Status == TemporaryBoostStatus.Active &&
+                      (agent.TemporaryBoost.ExpiresAt == null || agent.TemporaryBoost.ExpiresAt > now) &&
+                      (agent.TemporaryBoost.Mode == TemporaryBoostMode.Duration ||
+                       agent.TemporaryBoost.Mode == TemporaryBoostMode.Auto))))
+                .OrderBy(agent => agent.DeskIndex)
+                .ThenBy(agent => agent.Id)
+                .Select(agent => new OrchestratorTarget(agent.RoleId, agent.WorkerId))
+                .ToListAsync(cancellationToken);
+
+            if (orchestrators.Count == 0)
+            {
+                return IntakeResult.Failed(
+                    IntakeFailure.OrchestratorMissing,
+                    UiText.Messages.NoOrchestrator);
+            }
         }
 
         var goalId = Guid.CreateVersion7();
@@ -164,10 +174,15 @@ public sealed class TaskIntakeService(
         // The goal has no agent yet and may be claimed by any idle orchestrator on the roster.
         // Write the files into every distinct checkout those agents resolve to, so the
         // repository-relative paths in the description are valid whichever one claims it.
-        var targetWorkerIds = orchestrators
-            .Select(agent => agent.WorkerId ?? project.DefaultWorkerId)
-            .Distinct()
-            .ToList();
+        // A visual change has no Orchestrator yet; its design study reads the project default
+        // checkout. A normal goal may be claimed by any idle orchestrator, so write the files
+        // into every distinct checkout those agents resolve to.
+        var targetWorkerIds = visualChange
+            ? new List<Guid?> { project.DefaultWorkerId }
+            : orchestrators
+                .Select(agent => agent.WorkerId ?? project.DefaultWorkerId)
+                .Distinct()
+                .ToList();
 
         if (files.Count > 0 && targetWorkerIds.Contains(null))
         {
@@ -235,6 +250,31 @@ public sealed class TaskIntakeService(
             : text + "\n\n" + UiText.Messages.IntakeAttachmentHeading + "\n" +
                 string.Join("\n", relativePaths.Select(path => "- " + path));
 
+        // A visual request opens a design study with a Backlog design task. The admin still has to
+        // approve the brief before the Designer can run; the intake never claims or runs it.
+        if (visualChange)
+        {
+            if (designs is null)
+            {
+                return IntakeResult.Failed(UiText.Design.LoadFailed);
+            }
+
+            var study = await designs.CreateAsync(
+                projectId,
+                new DesignCreateInput
+                {
+                    Title = title,
+                    Brief = description,
+                    Priority = 2,
+                    BudgetUsd = budgetUsd
+                },
+                cancellationToken: cancellationToken);
+
+            return study.Succeeded && study.Study is { } created
+                ? IntakeResult.Created(created.TaskId)
+                : IntakeResult.Failed(study.Message ?? UiText.Design.SaveFailed);
+        }
+
         // The board's active project and the signed-in account are the only source of the goal's
         // project and creator; a request body can neither choose nor override either.
         var creatorId = access is null ? null : await access.GetAccountIdAsync(cancellationToken);
@@ -242,7 +282,7 @@ public sealed class TaskIntakeService(
         {
             Id = goalId,
             ProjectId = projectId,
-            RoleId = orchestrator.RoleId,
+            RoleId = orchestrators[0].RoleId,
             Title = title,
             Description = description,
             AcceptanceCriteria = UiText.Board.GoalAcceptanceCriteria,
@@ -288,6 +328,8 @@ public sealed class TaskIntakeService(
             await File.WriteAllBytesAsync(full, file.Bytes, cancellationToken);
         }
     }
+
+    private sealed record OrchestratorTarget(Guid RoleId, Guid? WorkerId);
 
     private static string BuildTitle(string message)
     {

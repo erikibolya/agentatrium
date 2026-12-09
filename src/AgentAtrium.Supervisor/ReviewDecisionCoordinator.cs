@@ -134,6 +134,15 @@ public sealed class ReviewDecisionCoordinator(
             return await RepeatDecisionAsync(context, approvals, existingDecision, decision, cancellationToken);
         }
 
+        // A design task never merges. Its approved variant creates a separate implementation
+        // task; the design branch itself is retained for that handoff.
+        if (context.Task.Kind == TaskKind.DesignStudy)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.InvalidState,
+                $"Task '{context.Task.Title}' is a design study; a design task never merges. Approve the design instead.");
+        }
+
         if (context.Task.Status != WorkItemStatus.Review)
         {
             return ReviewDecisionOutcome.Failed(
@@ -234,6 +243,14 @@ public sealed class ReviewDecisionCoordinator(
         if (context.Task.Status != WorkItemStatus.Review)
         {
             return ReviewDecisionOutcome.Success("The task already left Review; the review policy was not applied again.");
+        }
+
+        // The autonomous policy must never merge a design branch, even if a design run reached
+        // Review. The design review is a human decision in the studio.
+        if (context.Task.Kind == TaskKind.DesignStudy)
+        {
+            return ReviewDecisionOutcome.Success(
+                "A design task never merges; the review policy was not applied.");
         }
 
         var latestRunId = await LatestRunIdAsync(db, context.Task.Id, cancellationToken);
