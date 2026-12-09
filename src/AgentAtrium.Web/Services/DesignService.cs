@@ -778,10 +778,13 @@ public sealed class DesignService(
             return NotFound();
         }
 
-        // Repeating the same close is the same decision.
-        if (study.Status == status)
+        // Repeating the same close is the same decision; a different close on a study that is
+        // already terminal must not flip it from Rejected to Cancelled (or back).
+        if (study.Status is DesignStudyStatus.Rejected or DesignStudyStatus.Cancelled)
         {
-            return DesignOperationResult.Ok(ToView(study));
+            return study.Status == status
+                ? DesignOperationResult.Ok(ToView(study))
+                : Failed(DesignError.AlreadyDecided, UiText.Design.StudyDecided);
         }
 
         if (study.Status == DesignStudyStatus.Approved)

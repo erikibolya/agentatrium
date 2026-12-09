@@ -2052,7 +2052,6 @@ else
         return Task.CompletedTask;
     }
 
-    /// <summary>Closes the form, re-reads the board and reports the persisted task.</summary>
     /// <summary>Re-reads the board after a design brief save or approval changed task state.</summary>
     public async Task OnDesignChangedAsync()
     {
@@ -2060,6 +2059,7 @@ else
         StateHasChanged();
     }
 
+    /// <summary>Closes the form, re-reads the board and reports the persisted task.</summary>
     public async Task OnTaskSubmittedAsync(Guid taskId)
     {
         _showSubmitTask = false;
@@ -2083,6 +2083,7 @@ else
         _boardError = null;
         _intakeText = string.Empty;
         _intakeBudget = null;
+        _intakeVisualChange = false;
         _intakeAttachments.Clear();
         _showNewTask = true;
         // The textarea is rendered after this batch; the next render moves focus into it.

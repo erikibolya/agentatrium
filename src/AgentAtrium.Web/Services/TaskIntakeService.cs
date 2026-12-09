@@ -94,18 +94,25 @@ public sealed class TaskIntakeService(
             return IntakeResult.Failed(UiText.Messages.ProjectGone);
         }
 
-        var orchestratorRoleId = await db.Agents.AsNoTracking()
-            .Where(agent => agent.ProjectId == projectId &&
-                agent.Role.Name == "Orchestrator")
-            .OrderBy(agent => agent.DeskIndex)
-            .ThenBy(agent => agent.Id)
-            .Select(agent => (Guid?)agent.RoleId)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (orchestratorRoleId is null)
+        // A normal message becomes an Orchestrator goal, so its role must exist before any
+        // attachment is written. A visual change opens a design study instead and never needs an
+        // Orchestrator; requiring one here would block design intake.
+        Guid? orchestratorRoleId = null;
+        if (!visualChange)
         {
-            return IntakeResult.Failed(
-                UiText.Messages.NoOrchestrator);
+            orchestratorRoleId = await db.Agents.AsNoTracking()
+                .Where(agent => agent.ProjectId == projectId &&
+                    agent.Role.Name == "Orchestrator")
+                .OrderBy(agent => agent.DeskIndex)
+                .ThenBy(agent => agent.Id)
+                .Select(agent => (Guid?)agent.RoleId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (orchestratorRoleId is null)
+            {
+                return IntakeResult.Failed(
+                    UiText.Messages.NoOrchestrator);
+            }
         }
 
         var goalId = Guid.CreateVersion7();

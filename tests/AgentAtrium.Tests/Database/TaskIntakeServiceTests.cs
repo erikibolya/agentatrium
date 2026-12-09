@@ -236,4 +236,57 @@ public sealed class TaskIntakeServiceTests(PostgresFixture fixture) : DatabaseTe
         Assert.False(result.Succeeded);
         Assert.Contains("Orchestrator", result.Error);
     }
+
+    [Fact]
+    public async Task CreateAsync_VisualChangeOpensABacklogDesignStudyWithoutAnOrchestrator()
+    {
+        Guid projectId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = TestData.NewProject("intake-design-" + Guid.NewGuid().ToString("N"));
+            var designer = new Role
+            {
+                Name = "Designer",
+                AgentName = "designer",
+                Model = "fake/fake-model",
+                SystemPrompt = "Design.",
+                PermissionsJson = "{}"
+            };
+            db.AddRange(project, designer, new AgentInstance
+            {
+                Project = project,
+                Role = designer,
+                DisplayName = "Nova",
+                Initials = "NO",
+                Color = "#f472b6",
+                DeskIndex = 0
+            });
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+        }
+
+        var designs = new DesignService(Database.CreateFactory(), TimeProvider.System);
+        var service = new TaskIntakeService(
+            Database.CreateFactory(),
+            new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory())),
+            TimeProvider.System,
+            designs: designs);
+
+        var result = await service.CreateAsync(
+            projectId,
+            "Make the board denser and keep the queue readable.",
+            [],
+            visualChange: true);
+
+        Assert.True(result.Succeeded, result.Error);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == result.TaskId);
+        Assert.Equal(TaskKind.DesignStudy, task.Kind);
+        Assert.Equal(WorkItemStatus.Backlog, task.Status);
+
+        var study = await verify.DesignStudies.AsNoTracking().SingleAsync(row => row.TaskId == task.Id);
+        Assert.Equal(DesignStudyStatus.Draft, study.Status);
+        Assert.Contains("denser", study.Brief);
+    }
 }

@@ -48,8 +48,9 @@ public sealed class DapperTaskQueue(
     /// different queue from the claimant.
     /// </summary>
     /// <remarks>
-    /// Design Studio: a design task is not claimable unless its study is <c>BriefApproved</c>.
-    /// The study, not the task status alone, is the gate; a normal task has no study row and is
+    /// Design Studio: a design task is not claimable until its study has an approved brief. The
+    /// study, not the task status alone, is the gate: <c>BriefApproved</c> starts the first design
+    /// run and <c>RevisionRequested</c> starts a later round. A normal task has no study row and is
     /// unaffected.
     /// Dependencies: every id in the row's jsonb <c>DependsOnTaskIds</c> array must resolve to a
     /// task whose status is <c>Done</c>. A missing id is never treated as satisfied, so a dangling
@@ -68,7 +69,7 @@ public sealed class DapperTaskQueue(
                   SELECT 1
                   FROM "DesignStudies" AS design_study
                   WHERE design_study."TaskId" = t."Id"
-                    AND design_study."Status" = 'BriefApproved'
+                    AND design_study."Status" IN ('BriefApproved', 'RevisionRequested')
               )
           )
           AND NOT EXISTS (

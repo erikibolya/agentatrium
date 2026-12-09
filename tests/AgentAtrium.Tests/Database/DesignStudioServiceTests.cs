@@ -50,6 +50,27 @@ public sealed class DesignStudioServiceTests(PostgresFixture fixture) : Database
             "ds01",
             TimeSpan.FromMinutes(1)));
 
+        // The study is the gate, not the task status alone: even a Ready design task is not
+        // claimable while its brief is still a Draft.
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == study.TaskId);
+            task.Status = WorkItemStatus.Ready;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Null(await queue.TryClaimAsync(
+            projectId,
+            "ds01-draft",
+            TimeSpan.FromMinutes(1)));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == study.TaskId);
+            task.Status = WorkItemStatus.Backlog;
+            await db.SaveChangesAsync();
+        }
+
         var approved = await service.ApproveBriefAsync(projectId, study.Id, actor);
 
         Assert.True(approved.Succeeded, approved.Message);
@@ -171,6 +192,13 @@ public sealed class DesignStudioServiceTests(PostgresFixture fixture) : Database
             Assert.Equal(1, decision.Round);
         }
 
+        // The next round is queued: the revision request returns the task to Ready and the queue
+        // claims it even though the study status is now RevisionRequested, not BriefApproved.
+        var queue = new DapperTaskQueue(Database.CreateFactory(), TimeProvider.System);
+        var revisionClaim = await queue.TryClaimAsync(projectId, "ds02", TimeSpan.FromMinutes(1));
+        Assert.NotNull(revisionClaim);
+        Assert.Equal(study.TaskId, revisionClaim!.TaskId);
+
         // A fourth round is refused by the persisted round counter.
         await using (var db = Database.CreateDbContext())
         {
@@ -258,6 +286,52 @@ public sealed class DesignStudioServiceTests(PostgresFixture fixture) : Database
 
             var variant = await db.DesignVariants.AsNoTracking().SingleAsync(row => row.Id == variantId);
             Assert.Equal(DesignVariantStatus.Selected, variant.Status);
+        }
+    }
+
+    [Fact]
+    public async Task RejectAndCancel_CloseOnceAndNeverFlipTheTerminalStudy()
+    {
+        var (projectId, actor) = await SeedDesignProjectAsync();
+        var service = NewService();
+
+        var rejectedStudy = (await service.CreateAsync(projectId, NewInput())).Study!;
+        var rejected = await service.RejectAsync(projectId, rejectedStudy.Id, "Not the direction.", actor);
+        Assert.True(rejected.Succeeded, rejected.Message);
+        Assert.Equal(DesignStudyStatus.Rejected, rejected.Study!.Status);
+
+        var repeatedReject = await service.RejectAsync(projectId, rejectedStudy.Id, "Again.", actor);
+        Assert.True(repeatedReject.Succeeded, repeatedReject.Message);
+
+        var flipped = await service.CancelAsync(projectId, rejectedStudy.Id, "Flip.", actor);
+        Assert.False(flipped.Succeeded);
+        Assert.Equal(DesignError.AlreadyDecided, flipped.Error);
+
+        var cancelledStudy = (await service.CreateAsync(projectId, NewInput())).Study!;
+        var cancelled = await service.CancelAsync(projectId, cancelledStudy.Id, actorAccountId: actor);
+        Assert.True(cancelled.Succeeded, cancelled.Message);
+        Assert.Equal(DesignStudyStatus.Cancelled, cancelled.Study!.Status);
+
+        var repeatedCancel = await service.CancelAsync(projectId, cancelledStudy.Id, actorAccountId: actor);
+        Assert.True(repeatedCancel.Succeeded, repeatedCancel.Message);
+
+        var flippedToReject = await service.RejectAsync(projectId, cancelledStudy.Id, "Flip.", actor);
+        Assert.False(flippedToReject.Succeeded);
+        Assert.Equal(DesignError.AlreadyDecided, flippedToReject.Error);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(DesignStudyStatus.Rejected, (await db.DesignStudies.AsNoTracking()
+            .SingleAsync(row => row.Id == rejectedStudy.Id)).Status);
+        Assert.Equal(DesignStudyStatus.Cancelled, (await db.DesignStudies.AsNoTracking()
+            .SingleAsync(row => row.Id == cancelledStudy.Id)).Status);
+        Assert.Equal(1, await db.DesignDecisions.CountAsync(row => row.StudyId == rejectedStudy.Id));
+        Assert.Equal(1, await db.DesignDecisions.CountAsync(row => row.StudyId == cancelledStudy.Id));
+
+        foreach (var taskId in new[] { rejectedStudy.TaskId, cancelledStudy.TaskId })
+        {
+            Assert.Equal(
+                WorkItemStatus.Cancelled,
+                (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == taskId)).Status);
         }
     }
 
