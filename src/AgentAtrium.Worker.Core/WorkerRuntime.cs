@@ -471,6 +471,16 @@ public sealed class WorkerRuntime : IAsyncDisposable
         CancellationToken runtimeToken)
     {
         var deadline = ResolveDeadline(command);
+
+        // A claim is not a licence to mutate the checkout after the server's waiter gave up. The
+        // command may have spent its whole budget in the poll or lane queue, so it is settled with a
+        // terminal failure instead of being started late.
+        if (deadline <= TimeSpan.Zero)
+        {
+            await CompleteExpiredAsync(client, command);
+            return;
+        }
+
         var commandCts = CancellationTokenSource.CreateLinkedTokenSource(runtimeToken);
         Task<string>? execution = null;
         var abandoned = false;
@@ -614,6 +624,25 @@ public sealed class WorkerRuntime : IAsyncDisposable
     }
 
     /// <summary>
+    /// Settles a command whose remaining budget was already non-positive when its lane picked it
+    /// up. It is never executed; the terminal failure releases the server waiter without touching
+    /// the checkout.
+    /// </summary>
+    private Task CompleteExpiredAsync(IWorkerApiClient client, WorkerCommandView command)
+    {
+        var message = command.ExpiresAt is { } expires
+            ? $"The worker command '{command.Kind}' expired at {expires:O} before the worker could start it."
+            : $"The worker command '{command.Kind}' had no remaining budget when the worker claimed it.";
+        return CompleteAndReportAsync(
+            client,
+            command,
+            new WorkerCommandResultRequest(false, null, message),
+            "expired",
+            "Command expired before execution; heartbeat continues.",
+            message);
+    }
+
+    /// <summary>
     /// Posts one result with a bounded, exponential retry for transport failures and 5xx/429. A
     /// terminal answer (applied, idempotent ack, retained failure or a different completed result)
     /// ends the attempt without a retry. The command stays in the heartbeat's active set while the
@@ -672,6 +701,16 @@ public sealed class WorkerRuntime : IAsyncDisposable
 
         for (var attempt = 1; ; attempt++)
         {
+            if (attempt > 1 && HasExpired(command))
+            {
+                // The absolute deadline passed while backing off. Posting again cannot help: the
+                // server waiter has already settled or is about to settle the row.
+                throw new CompletionPostException(
+                    attempt - 1,
+                    new TimeoutException(
+                        $"The '{command.Kind}' result was not retried because the command expired at {command.ExpiresAt:O}."));
+            }
+
             try
             {
                 // CancellationToken.None is deliberate: a worker shutdown or a cancelled executor
@@ -680,6 +719,15 @@ public sealed class WorkerRuntime : IAsyncDisposable
             }
             catch (Exception ex) when (attempt < attempts && IsTransientCompletionFailure(ex))
             {
+                if (WouldRetryAfterExpiry(command, delay))
+                {
+                    throw new CompletionPostException(
+                        attempt,
+                        new TimeoutException(
+                            $"The '{command.Kind}' result was not retried because the command expires at {command.ExpiresAt:O}.",
+                            ex));
+                }
+
                 SetStatus(Status with
                 {
                     LastError =
@@ -697,6 +745,23 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 throw new CompletionPostException(attempt, ex);
             }
         }
+    }
+
+    private static bool HasExpired(WorkerCommandView command) =>
+        command.ExpiresAt is { } expiresAt && DateTimeOffset.UtcNow >= expiresAt;
+
+    /// <summary>
+    /// True when sleeping for the retry backoff would reach or pass the command's absolute
+    /// deadline. Retrying past it only races the server's own terminal write.
+    /// </summary>
+    private static bool WouldRetryAfterExpiry(WorkerCommandView command, TimeSpan delay)
+    {
+        if (command.ExpiresAt is not { } expiresAt)
+        {
+            return false;
+        }
+
+        return DateTimeOffset.UtcNow + NormalizeDelay(delay) >= expiresAt;
     }
 
     private static bool IsAcceptedCompletion(
@@ -782,6 +847,15 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             deadline = WorkerCommandTimeouts.Default;
         }
+
+        // The server persists one absolute deadline for the command. Capping the kind deadline by
+        // it makes the worker cancel inside the server's waiter even when the claim was queued for
+        // a long time; a zero result means there is no budget left to execute.
+        deadline = WorkerCommandTimeouts.ClampToExpiry(
+            deadline,
+            command.ExpiresAt,
+            DateTimeOffset.UtcNow,
+            _options.ExpirySafetyMargin);
 
         return deadline > MaximumCommandDeadline ? MaximumCommandDeadline : deadline;
     }

@@ -238,7 +238,8 @@ public sealed class WorkerCommandService(
                     command.Kind,
                     command.PayloadJson,
                     command.CreatedAt,
-                    command.LeaseUntil);
+                    command.LeaseUntil,
+                    command.ExpiresAt);
             },
             cancellationToken);
     }
