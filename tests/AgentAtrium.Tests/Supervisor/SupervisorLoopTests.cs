@@ -2316,6 +2316,90 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.False(loop.Coordinator.ReviewInFlight);
     }
 
+    [Fact]
+    public async Task ExecuteReviewOnce_WithCompetingDueReviews_SelectsPriorityThenOldestDeterministically()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Review,
+            availableAt: Now.AddMinutes(-5));
+        await AddRunsAsync(graph, RunStatus.Succeeded);
+
+        Guid expectedTaskId;
+        await using (var db = Database.CreateDbContext())
+        {
+            // The seeded row is the oldest but has the worst human priority. Two later rows share
+            // the urgent priority; the older one must win the tie. Before the explicit ORDER BY
+            // the query returned physical/insertion order, so the lane could review the old row
+            // (or flip between ticks) instead of the urgent one.
+            var seeded = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+            seeded.Priority = 5;
+            seeded.CreatedAt = Now.AddMinutes(-30);
+
+            var olderUrgent = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "urgent review older",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Review,
+                Priority = 1,
+                Attempts = 1,
+                MaxAttempts = 3,
+                AvailableAt = Now.AddMinutes(-5),
+                CreatedAt = Now.AddMinutes(-20)
+            };
+            var newerUrgent = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "urgent review newer",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Review,
+                Priority = 1,
+                Attempts = 1,
+                MaxAttempts = 3,
+                AvailableAt = Now.AddMinutes(-5),
+                CreatedAt = Now.AddMinutes(-1)
+            };
+            db.TaskItems.AddRange(olderUrgent, newerUrgent);
+            await db.SaveChangesAsync();
+
+            foreach (var taskId in new[] { olderUrgent.Id, newerUrgent.Id })
+            {
+                db.Runs.Add(new Run
+                {
+                    TaskId = taskId,
+                    AgentInstanceId = graph.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = 1,
+                    StartedAt = Now.AddMinutes(-10),
+                    EndedAt = Now.AddMinutes(-9)
+                });
+            }
+
+            await db.SaveChangesAsync();
+            expectedTaskId = olderUrgent.Id;
+        }
+
+        var reviewGate = new RecordingReviewGate();
+        var loop = CreateLoop(
+            new RecordingWorkSource(),
+            new ManualTimeProvider(Now),
+            reviewGate: reviewGate);
+
+        var outcome = await loop.ExecuteReviewOnceAsync(graph.Project.Id);
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Equal(ReviewGateOutcome.Approved, outcome.Review!.Outcome);
+        var call = Assert.Single(reviewGate.Calls);
+        Assert.Equal(expectedTaskId, call.TaskId);
+    }
+
     private SupervisorLoop CreateLoop(
         IWorkSource source,
         TimeProvider time,

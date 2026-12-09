@@ -228,6 +228,150 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task DueReviewsInTwoProjects_RotateTheSingleReviewerLane()
+    {
+        var alpha = await SeedGraphAsync(
+            LoopStatus.Running,
+            spareAgents: 0,
+            createdAt: Now.AddMinutes(-3));
+        var beta = await SeedGraphAsync(
+            LoopStatus.Running,
+            spareAgents: 0,
+            createdAt: Now.AddMinutes(-2));
+        var alphaFirst = await AddReviewTaskAsync(
+            alpha,
+            "alpha-review-1",
+            createdAt: Now.AddMinutes(-10));
+        var alphaSecond = await AddReviewTaskAsync(
+            alpha,
+            "alpha-review-2",
+            createdAt: Now.AddMinutes(-9));
+        var betaReview = await AddReviewTaskAsync(
+            beta,
+            "beta-review",
+            createdAt: Now.AddMinutes(-8));
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var review = new BlockingReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            new SwitchableWorkSource(),
+            new GatedRunExecutor(),
+            new RecordingRunLifecycle { Result = ReviewPending() },
+            review,
+            new SupervisorOptions { WorkerId = WorkerId });
+
+        var pool = worker.RunPoolOnceAsync();
+
+        // Alpha is the oldest project and has the oldest review, so it takes the first slot.
+        await review.Started.WaitAsync(WaitTimeout);
+        Assert.Equal(alphaFirst.Id, Assert.Single(review.StartedTaskIds));
+
+        // Release the lane. Alpha still has a second due review, but the rotation must serve beta
+        // before alpha reviews again; otherwise alpha's backlog owns the only reviewer forever.
+        review.Complete();
+        await pool.WaitAsync(WaitTimeout);
+
+        var started = review.StartedTaskIds;
+        Assert.True(started.Count >= 2, "The reviewer lane did not serve a second review.");
+        Assert.Equal(alphaFirst.Id, started[0]);
+        Assert.Equal(betaReview.Id, started[1]);
+        Assert.DoesNotContain(alphaSecond.Id, started);
+
+        // The fake gate records no decision, so both alpha rows are still due: beta was served
+        // while alpha stayed backlogged, not because alpha had nothing left to review.
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            2,
+            await db.TaskItems.AsNoTracking().CountAsync(task =>
+                (task.Id == alphaFirst.Id || task.Id == alphaSecond.Id) &&
+                task.Status == WorkItemStatus.Review));
+    }
+
+    [Fact]
+    public async Task PendingReviewFromTheLastProject_DoesNotStarveAnotherProjectsDueReview()
+    {
+        var alpha = await SeedGraphAsync(
+            LoopStatus.Running,
+            spareAgents: 1,
+            createdAt: Now.AddMinutes(-3));
+        var beta = await SeedGraphAsync(
+            LoopStatus.Running,
+            spareAgents: 0,
+            createdAt: Now.AddMinutes(-2));
+        var betaReview = await AddReviewTaskAsync(
+            beta,
+            "beta-due-review",
+            createdAt: Now.AddMinutes(-8));
+        var ready = await AddReadyTasksAsync(alpha, count: 2);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
+        var executor = new GatedRunExecutor();
+        var bothBuildersApplied = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var applied = 0;
+        var lifecycle = new ReviewPendingLifecycle(
+            factory,
+            _ =>
+            {
+                if (Interlocked.Increment(ref applied) >= 2)
+                {
+                    bothBuildersApplied.TrySetResult();
+                }
+            });
+        var review = new BlockingReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            lifecycle,
+            review,
+            options,
+            capacity: 2);
+
+        var pool = worker.RunPoolOnceAsync();
+
+        // Beta has no builders, so its due review takes the free lane while alpha's two builders
+        // run. Only one reviewer session may be in flight.
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        await review.Started.WaitAsync(WaitTimeout);
+        Assert.Equal(betaReview.Id, Assert.Single(review.StartedTaskIds));
+
+        // Both alpha builders complete while beta's review still holds the lane, so their completed
+        // runs queue behind the busy reviewer. The queued project is now the one that reviewed
+        // last (beta), which is exactly the monopoly the rotation must break.
+        executor.ReleaseAll();
+        await bothBuildersApplied.Task.WaitAsync(WaitTimeout);
+
+        review.Complete();
+        await pool.WaitAsync(WaitTimeout);
+
+        var started = review.StartedTaskIds;
+        Assert.Equal(betaReview.Id, started[0]);
+
+        var alphaTaskIds = ready.Select(task => task.Id).ToHashSet();
+        var alphaPositions = Enumerable.Range(0, started.Count)
+            .Where(index => alphaTaskIds.Contains(started[index]))
+            .Take(2)
+            .ToArray();
+        Assert.Equal(2, alphaPositions.Length);
+
+        // A beta review is served between alpha's two queued reviews: the project that reviewed
+        // last cannot drain its own backlog while another running project is due.
+        var between = started
+            .Skip(alphaPositions[0] + 1)
+            .Take(alphaPositions[1] - alphaPositions[0] - 1);
+        Assert.Contains(betaReview.Id, between);
+    }
+
+    [Fact]
     public async Task SingleAgent_SerialisesTwoReadyTasks()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
@@ -897,7 +1041,9 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     /// builder-slot behaviour without relying on the durable review scheduler. The one-review-per-run
     /// assertions use <see cref="BlockingReviewGate.Reviews"/>.
     /// </summary>
-    private sealed class ReviewPendingLifecycle(IDbContextFactory<AtriumDbContext> factory) : IRunLifecycle
+    private sealed class ReviewPendingLifecycle(
+        IDbContextFactory<AtriumDbContext> factory,
+        Action<RunOutcome>? applied = null) : IRunLifecycle
     {
         public async Task<RunLifecycleResult> ApplyAsync(
             RunOutcome outcome,
@@ -929,6 +1075,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             }
 
             await db.SaveChangesAsync(cancellationToken);
+            applied?.Invoke(outcome);
 
             return new RunLifecycleResult
             {
@@ -957,11 +1104,19 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             new TaskClaim(task, 1, WorkerId, Now.AddMinutes(10)));
     }
 
-    private async Task<TaskGraph> SeedGraphAsync(LoopStatus status, int spareAgents = 1)
+    private async Task<TaskGraph> SeedGraphAsync(
+        LoopStatus status,
+        int spareAgents = 1,
+        DateTimeOffset? createdAt = null)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
         graph.Task.Status = WorkItemStatus.Done;
+
+        if (createdAt is { } projectCreatedAt)
+        {
+            graph.Project.CreatedAt = projectCreatedAt;
+        }
 
         // Pool tests use several slots; the real queue reserves one agent per claim. The base
         // graph already carries one agent, so the default gives the two-agent floor these tests
@@ -1020,21 +1175,27 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         return tasks;
     }
 
-    private async Task AddReviewTaskAsync(TaskGraph graph)
+    private async Task<TaskItem> AddReviewTaskAsync(
+        TaskGraph graph,
+        string title = "review-pool",
+        int priority = 3,
+        DateTimeOffset? createdAt = null,
+        DateTimeOffset? availableAt = null)
     {
         await using var db = Database.CreateDbContext();
         var task = new TaskItem
         {
             ProjectId = graph.Project.Id,
             RoleId = graph.Role.Id,
-            Title = "review-pool",
+            Title = title,
             Description = "pool review test",
             AcceptanceCriteria = "pool review test",
             Status = WorkItemStatus.Review,
+            Priority = priority,
             Attempts = 1,
             MaxAttempts = 3,
-            AvailableAt = Now.AddMinutes(-5),
-            CreatedAt = Now.AddMinutes(-5)
+            AvailableAt = availableAt ?? Now.AddMinutes(-5),
+            CreatedAt = createdAt ?? Now.AddMinutes(-5)
         };
         db.TaskItems.Add(task);
         await db.SaveChangesAsync();
@@ -1049,6 +1210,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             EndedAt = Now.AddMinutes(-9)
         });
         await db.SaveChangesAsync();
+        return task;
     }
 
     private sealed class SwitchableWorkSource : IWorkSource

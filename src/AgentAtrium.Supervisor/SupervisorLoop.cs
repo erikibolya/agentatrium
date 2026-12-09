@@ -1327,6 +1327,12 @@ public sealed class SupervisorLoop(
             .SingleOrDefaultAsync(run => run.Id == runId, cancellationToken);
     }
 
+    /// <summary>
+    /// Loads the Review rows of a project in the order the review lane must consider them. The
+    /// order is explicit and deterministic: a human-set priority first, then the oldest task, then
+    /// the id as the stable tie-break. Without it the database was free to return rows in any
+    /// order, so two due reviews could alternate between ticks or starve one of them.
+    /// </summary>
     private async Task<IReadOnlyList<ReviewCandidate>> LoadReviewCandidatesAsync(
         Guid projectId,
         CancellationToken cancellationToken)
@@ -1336,6 +1342,9 @@ public sealed class SupervisorLoop(
         var rows = await db.TaskItems
             .AsNoTracking()
             .Where(task => task.ProjectId == projectId && task.Status == WorkItemStatus.Review)
+            .OrderBy(task => task.Priority)
+            .ThenBy(task => task.CreatedAt)
+            .ThenBy(task => task.Id)
             .Select(task => new
             {
                 task.Id,
