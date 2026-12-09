@@ -1208,11 +1208,216 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
     }
 
+    [Fact]
+    public async Task ConcurrentReject_WhileAnApproveMergeIsInFlight_IsConflictAndTheMergeIsStillRecorded()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var gated = new GatedMergeWorktreeService(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
+        var service = ReviewScenarioFactory.CreateService(Database, clock, gated);
+        var mainHeadBefore = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        // Hold the approve inside the real merge. The decision claim is committed before this
+        // point, so the reject must see it rather than winning the TaskItems status CAS.
+        var approve = service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+        await gated.MergeEntered.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var reject = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewService.HumanActor,
+            "Do not ship this.");
+
+        Assert.False(reject.Succeeded);
+        Assert.Equal(ReviewDecisionError.Conflict, reject.Error);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+            Assert.NotNull(task.DecisionClaimToken);
+            Assert.Equal(
+                0,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        }
+
+        gated.ReleaseMerge();
+        var approved = await approve;
+
+        Assert.True(approved.Succeeded, approved.Message);
+        Assert.NotNull(approved.Review);
+        Assert.Equal(WorkItemStatus.Done, approved.Review!.TaskStatus);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Done, task.Status);
+            Assert.Null(task.DecisionClaimToken);
+            Assert.Null(task.DecisionClaimUntil);
+
+            var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+            Assert.Equal(ApprovalStatus.Approved, decision.Status);
+            var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+            Assert.Equal(ReviewDecisionKind.Approve, payload.Decision);
+            Assert.True(payload.Merged);
+            Assert.Equal(scenario.CommitSha, payload.CommitSha);
+
+            var events = await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .Select(row => row.Type)
+                .ToListAsync();
+            Assert.Contains("review.merged", events);
+            Assert.DoesNotContain("review.rejected", events);
+        }
+
+        // The merge is on the default branch and recorded: no unrecorded merge, and the rejected
+        // decision never created a second row or a second merge.
+        Assert.NotEqual(mainHeadBefore, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        var parents = repo.RunGit("rev-list", "--parents", "-n", "1", "HEAD").StandardOutput.Trim();
+        Assert.Equal(3, parents.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.False(Directory.Exists(scenario.Handle.Path), "The approved worktree must be pruned.");
+    }
+
+    [Fact]
+    public async Task ExpiredDecisionClaim_FromACrashedDecision_IsReclaimable()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+
+        var crashedToken = Guid.NewGuid();
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == scenario.Task.Id);
+            task.DecisionClaimToken = crashedToken;
+            task.DecisionClaimUntil = ClockNow.AddSeconds(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewService.HumanActor,
+            "Start over after the crash.");
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Ready, result.Review!.TaskStatus);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Null(task.DecisionClaimToken);
+            Assert.Null(task.DecisionClaimUntil);
+            Assert.Equal(
+                1,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        }
+    }
+
     private static HttpClient CreateClient(FakeOpenCodeServer server)
     {
         var client = server.CreateClient();
         client.Timeout = Timeout.InfiniteTimeSpan;
         return client;
+    }
+
+    /// <summary>
+    /// Blocks the real merge so a test can start a competing decision while the approve owns the
+    /// durable claim and the merge is genuinely in flight.
+    /// </summary>
+    private sealed class GatedMergeWorktreeService(IWorktreeService inner) : IWorktreeService
+    {
+        private readonly TaskCompletionSource _entered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task MergeEntered => _entered.Task;
+
+        public void ReleaseMerge() => _release.TrySetResult();
+
+        public Task<WorktreeHandle> ResolveHandleAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
+            inner.ResolveHandleAsync(project, task, cancellationToken, workerId);
+
+        public Task<WorktreeHandle> CreateAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
+            inner.CreateAsync(project, task, cancellationToken);
+
+        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
+            inner.EnsureAsync(project, task, cancellationToken, workerId);
+
+        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
+            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+
+        public Task<bool> IsDirtyAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
+            inner.IsDirtyAsync(handle, cancellationToken);
+
+        public Task<string> CommitAllAsync(WorktreeHandle handle, string message, CancellationToken cancellationToken = default) =>
+            inner.CommitAllAsync(handle, message, cancellationToken);
+
+        public Task RemoveAsync(WorktreeHandle handle, bool force, CancellationToken cancellationToken = default) =>
+            inner.RemoveAsync(handle, force, cancellationToken);
+
+        public Task<string> DiffStatAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
+            inner.DiffStatAsync(handle, cancellationToken);
+
+        public Task<string> DiffStatAgainstBaseAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
+            inner.DiffStatAgainstBaseAsync(handle, cancellationToken);
+
+        public Task<string> ResolveHeadAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
+            inner.ResolveHeadAsync(handle, cancellationToken);
+
+        public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
+            Project project,
+            string sourceBranch,
+            string expectedCommitSha,
+            string? message = null,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null)
+        {
+            _entered.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken);
+            return await inner.MergeIntoDefaultBranchAsync(
+                project,
+                sourceBranch,
+                expectedCommitSha,
+                message,
+                cancellationToken,
+                workerId);
+        }
+
+        public Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
+            Project project,
+            WorktreeHandle handle,
+            string expectedCommitSha,
+            WorktreeIntegrationStrategy strategy,
+            CancellationToken cancellationToken = default) =>
+            inner.IntegrateDefaultBranchAsync(project, handle, expectedCommitSha, strategy, cancellationToken);
+
+        public Task ResetToCommitAsync(
+            WorktreeHandle handle,
+            string commitSha,
+            CancellationToken cancellationToken = default) =>
+            inner.ResetToCommitAsync(handle, commitSha, cancellationToken);
+
+        public Task<bool> DeleteBranchAsync(Project project, string branch, bool force = false, CancellationToken cancellationToken = default, Guid? workerId = null) =>
+            inner.DeleteBranchAsync(project, branch, force, cancellationToken, workerId);
     }
 
     /// <summary>Makes the worktree dirty right after a successful merge so the real prune is refused.</summary>

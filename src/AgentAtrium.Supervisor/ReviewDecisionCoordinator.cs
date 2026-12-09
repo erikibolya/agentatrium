@@ -328,6 +328,8 @@ public sealed class ReviewDecisionCoordinator(
                             "InfrastructureAttempts" = {failures}
                         WHERE "Id" = {context.Task.Id}
                           AND "Status" = {"Review"}
+                          AND "Attempts" = {context.Run.Attempt}
+                          AND ("DecisionClaimToken" IS NULL OR "DecisionClaimUntil" <= {now})
                         """,
                         ct);
 
@@ -405,6 +407,8 @@ public sealed class ReviewDecisionCoordinator(
                     "AvailableAt" = {availableAt}
                 WHERE "Id" = {context.Task.Id}
                   AND "Status" = {"Review"}
+                  AND "Attempts" = {context.Run.Attempt}
+                  AND ("DecisionClaimToken" IS NULL OR "DecisionClaimUntil" <= {now})
                 """,
                 cancellationToken);
 
@@ -442,6 +446,11 @@ public sealed class ReviewDecisionCoordinator(
         return ReviewDecisionOutcome.Success(retryDetail, applied: true);
     }
 
+    /// <summary>
+    /// Claims the task before any merge, then applies the approval under that claim. A reject,
+    /// request-changes or another approve sees an active claim and returns Conflict instead of
+    /// changing the task, so a merge can never land without its decision row.
+    /// </summary>
     private async Task<ReviewDecisionOutcome> ApproveCoreAsync(
         ReviewContext context,
         ReviewApprovalPayload reviewerPayload,
@@ -450,9 +459,7 @@ public sealed class ReviewDecisionCoordinator(
         bool automatic,
         CancellationToken cancellationToken)
     {
-        var run = context.Run;
         var task = context.Task;
-        var project = context.Project;
 
         if (task.Status != WorkItemStatus.Review)
         {
@@ -460,12 +467,63 @@ public sealed class ReviewDecisionCoordinator(
                 $"Task '{task.Title}' is {task.Status}, not Review; the approval was not applied.");
         }
 
-        if (run.Status != RunStatus.Succeeded)
+        if (context.Run.Status != RunStatus.Succeeded)
         {
             return ReviewDecisionOutcome.Failed(
                 ReviewDecisionFailure.InvalidState,
-                $"Run {run.Id} is {run.Status}, not Succeeded; only a succeeded run can be approved.");
+                $"Run {context.Run.Id} is {context.Run.Status}, not Succeeded; only a succeeded run can be approved.");
         }
+
+        var claimToken = Guid.CreateVersion7();
+        if (!await TryClaimDecisionAsync(context, claimToken, cancellationToken))
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                $"Another review decision is being applied to task '{task.Title}'; the approval was not applied. Retry when it finishes.");
+        }
+
+        try
+        {
+            var outcome = await ApproveClaimedAsync(
+                context,
+                reviewerPayload,
+                reviewerApproval,
+                actor,
+                automatic,
+                claimToken,
+                cancellationToken);
+
+            if (!outcome.Applied)
+            {
+                await ReleaseDecisionClaimAsync(task.Id, claimToken, CancellationToken.None);
+            }
+
+            return outcome;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Never clear an ambiguous claim mid-merge; it expires and becomes reclaimable.
+            throw;
+        }
+        catch
+        {
+            await ReleaseDecisionClaimAsync(task.Id, claimToken, CancellationToken.None);
+            throw;
+        }
+    }
+
+    private async Task<ReviewDecisionOutcome> ApproveClaimedAsync(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        Approval reviewerApproval,
+        string actor,
+        bool automatic,
+        Guid decisionClaimToken,
+        CancellationToken cancellationToken)
+    {
+        var run = context.Run;
+        var task = context.Task;
+        var project = context.Project;
 
         // An automatic retry must not replay the same merge against the same stale default
         // branch. The signature names the exact default-branch head and reviewed commit; a
@@ -498,6 +556,7 @@ public sealed class ReviewDecisionCoordinator(
                     repeatDetail,
                     recovery: null,
                     cancellationToken: cancellationToken,
+                    decisionClaimToken: decisionClaimToken,
                     errorCode: "RepeatedMergeFailure",
                     stopReason: TaskStopReason.ReviewMergeFailed,
                     reasonCode: "RepeatedMergeFailure",
@@ -563,6 +622,7 @@ public sealed class ReviewDecisionCoordinator(
                         recoveryDetail,
                         recovery,
                         cancellationToken: cancellationToken,
+                        decisionClaimToken: decisionClaimToken,
                         attemptKey: attemptKey);
                 }
 
@@ -588,6 +648,7 @@ public sealed class ReviewDecisionCoordinator(
                     ex.Message,
                     recovery: null,
                     cancellationToken: cancellationToken,
+                    decisionClaimToken: decisionClaimToken,
                     errorCode: preflightReason,
                     stopReason: TaskStopReason.ReviewCheckoutNotReady,
                     reasonCode: "ReviewCheckoutNotReady",
@@ -647,6 +708,7 @@ public sealed class ReviewDecisionCoordinator(
                     ex.Message,
                     recovery: null,
                     cancellationToken: cancellationToken,
+                    decisionClaimToken: decisionClaimToken,
                     attemptKey: attemptKey);
             }
 
@@ -686,6 +748,7 @@ public sealed class ReviewDecisionCoordinator(
                     ex.Message,
                     recovery: null,
                     cancellationToken: cancellationToken,
+                    decisionClaimToken: decisionClaimToken,
                     attemptKey: attemptKey);
             }
 
@@ -726,9 +789,18 @@ public sealed class ReviewDecisionCoordinator(
                         "StopReason" = NULL,
                         "StopDetail" = NULL,
                         "LeaseOwner" = NULL,
-                        "LeaseUntil" = NULL
+                        "LeaseUntil" = NULL,
+                        "DecisionClaimToken" = NULL,
+                        "DecisionClaimUntil" = NULL
                     WHERE "Id" = {task.Id}
                       AND "Status" = {"Review"}
+                      AND "Attempts" = {run.Attempt}
+                      AND "DecisionClaimToken" = {decisionClaimToken}
+                      AND EXISTS (
+                          SELECT 1 FROM "Runs"
+                          WHERE "Runs"."Id" = {run.Id}
+                            AND "Runs"."TaskId" = {task.Id}
+                            AND "Runs"."Attempt" = {run.Attempt})
                     """,
                     ct);
 
@@ -873,6 +945,93 @@ public sealed class ReviewDecisionCoordinator(
             $"chore: merge reviewed run {run.BranchName}",
             cancellationToken,
             run.WorkerId);
+    }
+
+    /// <summary>
+    /// Takes the durable per-task review-decision claim with one conditional UPDATE. The task must
+    /// still be the Review row for the exact run attempt, and any existing claim must be ours or
+    /// expired. A claim is committed before the caller merges, so a concurrent reject sees it. The
+    /// conditional update blocks only briefly on the row lock; a competing decision either sees
+    /// the committed claim or re-evaluates the condition after the rollback.
+    /// </summary>
+    private async Task<bool> TryClaimDecisionAsync(
+        ReviewContext context,
+        Guid claimToken,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var until = now + DecisionClaimDuration();
+
+        return await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "DecisionClaimToken" = {claimToken},
+                        "DecisionClaimUntil" = {until}
+                    WHERE "Id" = {context.Task.Id}
+                      AND "Status" = {"Review"}
+                      AND "Attempts" = {context.Run.Attempt}
+                      AND EXISTS (
+                          SELECT 1 FROM "Runs"
+                          WHERE "Runs"."Id" = {context.Run.Id}
+                            AND "Runs"."TaskId" = {context.Task.Id}
+                            AND "Runs"."Attempt" = {context.Run.Attempt})
+                      AND ("DecisionClaimToken" IS NULL
+                           OR "DecisionClaimUntil" IS NULL
+                           OR "DecisionClaimUntil" <= {now}
+                           OR "DecisionClaimToken" = {claimToken})
+                    """,
+                    ct);
+
+                return new TransactionStep<bool>(rows == 1, rows == 1);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Clears only this decision's claim. A claim that expired and was legitimately reclaimed by a
+    /// newer decision is never cleared by the stale owner. The clear is best effort: if it fails,
+    /// the expiry still unblocks the task.
+    /// </summary>
+    private async Task ReleaseDecisionClaimAsync(
+        Guid taskId,
+        Guid claimToken,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                UPDATE "TaskItems"
+                SET "DecisionClaimToken" = NULL,
+                    "DecisionClaimUntil" = NULL
+                WHERE "Id" = {taskId}
+                  AND "DecisionClaimToken" = {claimToken}
+                """,
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "The review-decision claim {ClaimToken} for task {TaskId} could not be cleared; it expires on its own.",
+                claimToken,
+                taskId);
+        }
+    }
+
+    /// <summary>
+    /// A claim must outlive the longest autonomous merge (every integration attempt plus its
+    /// verify command) with headroom, or an expired claim would let a reject into a running merge.
+    /// </summary>
+    private TimeSpan DecisionClaimDuration()
+    {
+        var verifySeconds = Math.Max(60, options.Value.VerifyTimeoutSeconds);
+        var integrationSeconds = Math.Max(0, options.Value.IntegrationAttempts) * (verifySeconds + 60);
+        return TimeSpan.FromSeconds(Math.Max(600, integrationSeconds + 600));
     }
 
     /// <summary>
@@ -1314,6 +1473,7 @@ public sealed class ReviewDecisionCoordinator(
         string error,
         IntegrationRecovery? recovery,
         CancellationToken cancellationToken,
+        Guid decisionClaimToken,
         string errorCode = "AutoMergeFailed",
         TaskStopReason stopReason = TaskStopReason.ReviewMergeFailed,
         string reasonCode = "ReviewMergeFailed",
@@ -1360,9 +1520,18 @@ public sealed class ReviewDecisionCoordinator(
                         "StartedAt" = NULL,
                         "CompletedAt" = NULL,
                         "StopReason" = {stopReason.ToString()},
-                        "StopDetail" = {detail}
+                        "StopDetail" = {detail},
+                        "DecisionClaimToken" = NULL,
+                        "DecisionClaimUntil" = NULL
                     WHERE "Id" = {context.Task.Id}
                       AND "Status" = {"Review"}
+                      AND "Attempts" = {context.Run.Attempt}
+                      AND "DecisionClaimToken" = {decisionClaimToken}
+                      AND EXISTS (
+                          SELECT 1 FROM "Runs"
+                          WHERE "Runs"."Id" = {context.Run.Id}
+                            AND "Runs"."TaskId" = {context.Task.Id}
+                            AND "Runs"."Attempt" = {context.Run.Attempt})
                     """,
                     ct);
 
@@ -1458,6 +1627,11 @@ public sealed class ReviewDecisionCoordinator(
             applied: true);
     }
 
+    /// <summary>
+    /// Claims the task before returning it to the queue, so a reject or request-changes that
+    /// arrives while an approve merge is in flight returns Conflict instead of moving the task
+    /// out from under the merge.
+    /// </summary>
     private async Task<ReviewDecisionOutcome> RejectCoreAsync(
         ReviewContext context,
         ReviewApprovalPayload reviewerPayload,
@@ -1466,6 +1640,57 @@ public sealed class ReviewDecisionCoordinator(
         string? feedback,
         ReviewDecisionKind decision,
         bool automatic,
+        CancellationToken cancellationToken)
+    {
+        var task = context.Task;
+        var claimToken = Guid.CreateVersion7();
+        if (!await TryClaimDecisionAsync(context, claimToken, cancellationToken))
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                $"Another review decision is being applied to task '{task.Title}'; the request was not applied. Retry when it finishes.");
+        }
+
+        try
+        {
+            var outcome = await RejectClaimedAsync(
+                context,
+                reviewerPayload,
+                reviewerApproval,
+                actor,
+                feedback,
+                decision,
+                automatic,
+                claimToken,
+                cancellationToken);
+
+            if (!outcome.Applied)
+            {
+                await ReleaseDecisionClaimAsync(task.Id, claimToken, CancellationToken.None);
+            }
+
+            return outcome;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            await ReleaseDecisionClaimAsync(task.Id, claimToken, CancellationToken.None);
+            throw;
+        }
+    }
+
+    private async Task<ReviewDecisionOutcome> RejectClaimedAsync(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        Approval reviewerApproval,
+        string actor,
+        string? feedback,
+        ReviewDecisionKind decision,
+        bool automatic,
+        Guid decisionClaimToken,
         CancellationToken cancellationToken)
     {
         var run = context.Run;
@@ -1554,9 +1779,18 @@ public sealed class ReviewDecisionCoordinator(
                         "StartedAt" = NULL,
                         "CompletedAt" = NULL,
                         "StopReason" = {stopReason?.ToString()},
-                        "StopDetail" = {detail}
+                        "StopDetail" = {detail},
+                        "DecisionClaimToken" = NULL,
+                        "DecisionClaimUntil" = NULL
                     WHERE "Id" = {task.Id}
                       AND "Status" = {"Review"}
+                      AND "Attempts" = {run.Attempt}
+                      AND "DecisionClaimToken" = {decisionClaimToken}
+                      AND EXISTS (
+                          SELECT 1 FROM "Runs"
+                          WHERE "Runs"."Id" = {run.Id}
+                            AND "Runs"."TaskId" = {task.Id}
+                            AND "Runs"."Attempt" = {run.Attempt})
                     """,
                     ct);
 

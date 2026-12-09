@@ -236,6 +236,17 @@ public sealed class TaskItem
     public string? StopDetail { get; set; }
 
     /// <summary>
+    /// The durable review-decision claim currently applying to this task. A decision must acquire
+    /// the claim before it merges or transitions the task, so a concurrent reject or request
+    /// changes cannot win the status CAS while a merge is in flight. The claim is cleared on every
+    /// terminal decision path; an expired claim is reclaimable after a crash.
+    /// </summary>
+    public Guid? DecisionClaimToken { get; set; }
+
+    /// <summary>When <see cref="DecisionClaimToken"/> stops blocking another decision. Null means no claim.</summary>
+    public DateTimeOffset? DecisionClaimUntil { get; set; }
+
+    /// <summary>
     /// Optional hard budget in USD for this task. Null disables the per-task cap; zero allows no
     /// spend and blocks the task immediately. A negative value is rejected at creation and treated
     /// as an invalid, exhausted budget if it reaches evaluation. Spend is the persisted cost of the
