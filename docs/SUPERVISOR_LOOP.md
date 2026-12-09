@@ -226,8 +226,8 @@ and each assigned worker's build commit, heartbeat age and
 deliberate human stop and an idle `QueueEmpty` wait keep their typed reason internally but are not
 surfaced as attention and carry no API attention reason. Both the health read and the board status
 read (`LoopControlService.GetStatusAsync`) use `ProjectLoopStore.GetAsync` and treat a missing loop
-row as `Stopped`, so rendering the board never inserts loop state; only the supervisor or a human
-action creates it. The loop API
+row as `Stopped`, so rendering the board never inserts loop state; only the supervisor, the
+maintenance tick or a human action creates it. The loop API
 (`GET /api/loop/{projectId}`) and the loop panel render that view, so an offline or stale worker is
 visible instead of being restarted by a hidden script. No local watchdog is a prerequisite for
 these three duties.

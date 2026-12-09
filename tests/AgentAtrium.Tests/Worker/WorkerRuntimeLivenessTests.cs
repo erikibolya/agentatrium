@@ -82,11 +82,15 @@ public sealed class WorkerRuntimeLivenessTests
             WorkerCommandKinds.OpenCodeCreateSession,
             """{"directory":"/work","title":"later"}""");
 
+        // Wait for the OpenCode lane to actually enter the hung wait before asserting lane
+        // independence; otherwise a fast git lane can finish first and the test reads as a flake
+        // even though no ordering regressed.
+        await executor.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
         // The git lane is independent: its result arrives while the OpenCode wait is still hung.
         var gitResult = await api.WaitForResultAsync(git.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(gitResult.Success);
         Assert.False(api.IsCompleted(hung.Id));
-        Assert.True(executor.WaitStarted.Task.IsCompleted);
         Assert.False(executor.WaitCancelled.Task.IsCompleted);
 
         // The live lane is independent too: the board keeps seeing the worker while a run's wait
