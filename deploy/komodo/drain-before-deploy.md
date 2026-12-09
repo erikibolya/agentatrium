@@ -74,11 +74,14 @@ publish them to the internet.
 - **Pending claim:** a task claimed by a supervisor pipeline but whose `Run` row is not inserted
   yet. The executor resolves the project, agent and model before inserting the run; the in-memory
   in-flight registration is included so the drain cannot report `Ready` in that gap.
-- **Reviewer session:** a `Review` task whose latest run succeeded and has neither a reviewer
-  verdict nor a decision. The verdict is written only after the reviewer OpenCode session ends, so
-  a missing verdict is the live reviewer gate (in flight or interrupted by a crash). A
-  reviewer-approved run waiting for a human decision is durable: the restart cannot lose it, so it
-  does not hold the deploy.
+- **Reviewer session:** a `Review` task whose latest run succeeded, has neither a reviewer
+  verdict nor a decision, and either belongs to a `Running` project loop or holds a live
+  `ReviewAttempt` (`Pending`/`Prompted` with a future lease). The verdict is written only after the
+  reviewer OpenCode session ends, so a missing verdict is the live reviewer gate (in flight or
+  holding its durable attempt). The drain pauses every Running loop; a `Review` row left in a
+  stopped or paused loop has no scheduler to advance it, so it is durable work the next process
+  resumes after the restart, not live work for this deploy. A reviewer-approved run waiting for a
+  human decision is durable too and does not hold the deploy.
 - **Review decision:** a task with a live `DecisionClaimToken`/`DecisionClaimUntil`. A human or
   autonomous approve takes the claim before it merges and releases it only after the worktree and
   branch prune, so the claim covers the whole shared-checkout mutation. A reject/request-changes

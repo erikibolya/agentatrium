@@ -26,6 +26,10 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
         var activeRunId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
         var review = await AddReviewTaskAsync(graph.Project.Id);
+        // A live reviewer owns a durable attempt for the completed run. The drain pauses the
+        // project loop, so this attempt (not merely the Review row) is what proves the session is
+        // still running after the pause.
+        await AddReviewAttemptAsync(review.TaskId, review.RunId);
         var coordinator = CreateCoordinator(out var gate);
 
         var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
@@ -53,8 +57,10 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         await Task.Delay(250, timeout.Token);
         Assert.False(wait.IsCompleted);
 
-        // The reviewer session is the last live work; recording its verdict ends the gate.
+        // The reviewer session is the last live work; writing its verdict and closing the durable
+        // attempt ends the gate.
         await AddReviewVerdictAsync(review.RunId);
+        await CompleteReviewAttemptAsync(review.RunId, ReviewAttemptStatus.Completed);
         var ready = await wait.WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
 
         Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
@@ -63,6 +69,177 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         Assert.Empty(ready.RemainingWork);
         Assert.Equal(MaintenanceDrainState.Ready, await PersistedStateAsync());
         Assert.True(gate.ClaimsBlocked, "A ready drain must keep claims blocked until the deploy ends.");
+    }
+
+    [Fact]
+    public async Task StoppedOrPausedLoopsWithAResidualReviewDoNotHoldTheDrain()
+    {
+        // S22: a Review row is durable work, not a live reviewer session. No scheduler advances a
+        // stopped or paused loop, so waiting for that row would keep the deploy denied until the
+        // full timeout even though the next app process resumes the review.
+        var stopped = await SeedRunningProjectAsync(WorkItemStatus.Backlog);
+        await AddReviewTaskAsync(stopped.Project.Id);
+        await SetLoopStatusAsync(
+            stopped.Project.Id,
+            LoopStatus.Stopped,
+            LoopStopReason.StoppedByHuman,
+            "Stopped by human.");
+
+        var paused = await SeedRunningProjectAsync(WorkItemStatus.Backlog);
+        await AddReviewTaskAsync(paused.Project.Id);
+        await SetLoopStatusAsync(
+            paused.Project.Id,
+            LoopStatus.Paused,
+            LoopStopReason.PausedByHuman,
+            "Paused by human.");
+
+        // A crashed reviewer leaves an attempt behind, but its lease has expired: no live owner.
+        var crashed = await SeedRunningProjectAsync(WorkItemStatus.Backlog);
+        var crashedReview = await AddReviewTaskAsync(crashed.Project.Id);
+        await AddReviewAttemptAsync(
+            crashedReview.TaskId,
+            crashedReview.RunId,
+            ReviewAttemptStatus.Prompted,
+            DateTimeOffset.UtcNow.AddMinutes(-1));
+        await SetLoopStatusAsync(
+            crashed.Project.Id,
+            LoopStatus.Paused,
+            LoopStopReason.PausedByHuman,
+            "Paused by human.");
+
+        var coordinator = CreateCoordinator(out _);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(0, started.ReviewerSessionCount);
+        Assert.Empty(started.ReviewerSessions);
+        Assert.Empty(started.RemainingWork);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ready = await coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token)
+            .WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.ReviewerSessionCount);
+        Assert.Empty(ready.RemainingWork);
+        Assert.Equal(MaintenanceDrainState.Ready, await PersistedStateAsync());
+        Assert.Equal(LoopStatus.Stopped, await PersistedLoopStatusAsync(stopped.Project.Id));
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(paused.Project.Id));
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(crashed.Project.Id));
+    }
+
+    [Fact]
+    public async Task ARunningLoopWithAnActionableReviewKeepsTheDrainDraining()
+    {
+        // A loop that is still Running can pick the review up (a second app process has its own
+        // maintenance gate; a concurrent start during the drain is re-paused by the next drain
+        // request). The review must keep the row Draining, not report a false Ready.
+        var running = await SeedRunningProjectAsync(WorkItemStatus.Backlog);
+        var review = await AddReviewTaskAsync(running.Project.Id);
+        var coordinator = CreateCoordinator(out _);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(running.Project.Id));
+
+        // Simulate a concurrent start after the loop was paused for the deploy.
+        await SetLoopStatusAsync(running.Project.Id, LoopStatus.Running, null, null);
+
+        var status = await coordinator.GetStatusAsync();
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), status.State);
+        Assert.Equal(1, status.ReviewerSessionCount);
+        Assert.Contains(review.TaskId, status.ReviewerSessions.Select(row => row.TaskId));
+        Assert.Contains(
+            status.RemainingWork,
+            line => line.Contains(review.RunId.ToString(), StringComparison.Ordinal));
+
+        // Once the loop is stopped again no scheduler can advance the review, so it stops
+        // holding the drain.
+        await SetLoopStatusAsync(
+            running.Project.Id,
+            LoopStatus.Stopped,
+            LoopStopReason.StoppedByHuman,
+            "Stopped during the drain.");
+        var ready = await coordinator.GetStatusAsync();
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.ReviewerSessionCount);
+        Assert.Empty(ready.RemainingWork);
+    }
+
+    [Fact]
+    public async Task ALiveReviewAttemptKeepsTheDrainDrainingAfterTheLoopIsPaused()
+    {
+        // The drain pauses every Running loop. A reviewer that was already in flight keeps its
+        // durable attempt with a live lease, so the review is still live work across the pause.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Backlog);
+        var review = await AddReviewTaskAsync(graph.Project.Id);
+        await AddReviewAttemptAsync(review.TaskId, review.RunId);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(1, started.ReviewerSessionCount);
+        Assert.Contains(review.TaskId, started.ReviewerSessions.Select(row => row.TaskId));
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var wait = coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token);
+
+        await Task.Delay(250, timeout.Token);
+        Assert.False(wait.IsCompleted);
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+
+        // The reviewer session ends: the verdict is written and the attempt is closed.
+        await AddReviewVerdictAsync(review.RunId);
+        await CompleteReviewAttemptAsync(review.RunId, ReviewAttemptStatus.Completed);
+        var ready = await wait.WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.ReviewerSessionCount);
+        Assert.Empty(ready.RemainingWork);
+        Assert.True(gate.ClaimsBlocked, "A ready drain keeps claims blocked until the deploy ends.");
+    }
+
+    [Fact]
+    public async Task AHumanDecidedOrBlockedReviewDoesNotHoldTheDrain()
+    {
+        // Only a review a scheduler can still advance is live work. A decision row means the
+        // reviewer gate is already done (the human/autonomous decision is counted under its own
+        // durable claim), and a Blocked row is not in the review lane at all.
+        var decided = await SeedRunningProjectAsync(WorkItemStatus.Backlog);
+        var decidedReview = await AddReviewTaskAsync(decided.Project.Id);
+        await AddDecisionAsync(decidedReview.RunId);
+
+        var blocked = await SeedRunningProjectAsync(WorkItemStatus.Blocked);
+        await AddRunAsync(blocked, blocked.Task.Id, RunStatus.Succeeded);
+
+        var coordinator = CreateCoordinator(out _);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(0, started.ReviewerSessionCount);
+        Assert.Empty(started.ReviewerSessions);
+        Assert.Empty(started.RemainingWork);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ready = await coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token)
+            .WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.ReviewerSessionCount);
+        Assert.Empty(ready.RemainingWork);
     }
 
     [Fact]
@@ -726,6 +903,43 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         return (task.Id, run.Id);
     }
 
+    private async Task<Guid> AddReviewAttemptAsync(
+        Guid taskId,
+        Guid runId,
+        ReviewAttemptStatus status = ReviewAttemptStatus.Prompted,
+        DateTimeOffset? leaseExpiresAt = null)
+    {
+        await using var db = Database.CreateDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var attempt = new ReviewAttempt
+        {
+            RunId = runId,
+            TaskId = taskId,
+            Status = status,
+            Attempt = 1,
+            LeaseOwner = "maintenance-review-owner",
+            LeaseExpiresAt = leaseExpiresAt ?? now.AddMinutes(5),
+            CreatedAt = now.AddMinutes(-1),
+            UpdatedAt = now.AddMinutes(-1)
+        };
+        db.ReviewAttempts.Add(attempt);
+        await db.SaveChangesAsync();
+        return attempt.Id;
+    }
+
+    private async Task CompleteReviewAttemptAsync(Guid runId, ReviewAttemptStatus status)
+    {
+        await using var db = Database.CreateDbContext();
+        var attempt = await db.ReviewAttempts.SingleAsync(row =>
+            row.RunId == runId &&
+            (row.Status == ReviewAttemptStatus.Pending ||
+             row.Status == ReviewAttemptStatus.Prompted));
+        attempt.Status = status;
+        attempt.CompletedAt = DateTimeOffset.UtcNow;
+        attempt.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+    }
+
     private async Task<Guid> AddRunAsync(TaskGraph graph, Guid taskId, RunStatus status)
     {
         await using var db = Database.CreateDbContext();
@@ -823,6 +1037,37 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
             PayloadJson = "{}",
             CreatedAt = DateTimeOffset.UtcNow
         });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task AddDecisionAsync(Guid runId)
+    {
+        await using var db = Database.CreateDbContext();
+        db.Approvals.Add(new Approval
+        {
+            RunId = runId,
+            Kind = ReviewSchema.DecisionKind,
+            Status = ApprovalStatus.Approved,
+            PayloadJson = "{}",
+            CreatedAt = DateTimeOffset.UtcNow,
+            DecidedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SetLoopStatusAsync(
+        Guid projectId,
+        LoopStatus status,
+        LoopStopReason? reason,
+        string? detail)
+    {
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.SingleAsync(row => row.ProjectId == projectId);
+        loop.Status = status;
+        loop.StopReason = reason;
+        loop.StopDetail = detail;
+        loop.UpdatedAt = DateTimeOffset.UtcNow;
+        loop.UpdatedBy = ProjectLoopActors.Human;
         await db.SaveChangesAsync();
     }
 

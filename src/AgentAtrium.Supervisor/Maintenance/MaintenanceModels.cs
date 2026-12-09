@@ -29,10 +29,11 @@ public sealed record MaintenanceActiveRun(
     DateTimeOffset StartedAt);
 
 /// <summary>
-/// One completed run the reviewer gate has not closed. The latest run succeeded and has neither a
-/// reviewer verdict nor a decision, so a reviewer OpenCode session is still owed (in flight or
-/// interrupted by a crash). A reviewer-approved run waiting for a human decision is durable and
-/// does not hold a deploy; the supervisor resumes that path after the restart.
+/// One completed run the reviewer gate has not closed. The latest run succeeded, has neither a
+/// reviewer verdict nor a decision, and the review can still be advanced: its project loop is
+/// Running or a reviewer holds a live durable attempt. A Review row in a stopped or paused loop
+/// is resumed by the next app process and does not hold this deploy; a reviewer-approved run
+/// waiting for a human decision is durable and does not hold a deploy either.
 /// </summary>
 public sealed record MaintenanceReviewSession(
     Guid TaskId,
