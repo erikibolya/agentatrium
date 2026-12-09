@@ -1,6 +1,7 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -469,6 +470,19 @@ public sealed class RunQueryService(
             }
         }
 
+        var knowledgeCitations = await db.KnowledgeCitations
+            .AsNoTracking()
+            .Where(citation => citation.RunId == runId)
+            .OrderBy(citation => citation.CreatedAt)
+            .ThenBy(citation => citation.Id)
+            .Select(citation => new KnowledgeCitationView(
+                citation.DocumentId,
+                citation.Scope,
+                citation.Title,
+                citation.Excerpt,
+                citation.CreatedAt))
+            .ToListAsync(cancellationToken);
+
         return new RunDetail(
             run.Id,
             RunDisplay.Text(task?.Title),
@@ -511,6 +525,7 @@ public sealed class RunQueryService(
             run.AgentInstanceId,
             task?.ProjectId ?? Guid.Empty,
             task?.AutonomySessionId,
-            canReview);
+            canReview,
+            knowledgeCitations);
     }
 }

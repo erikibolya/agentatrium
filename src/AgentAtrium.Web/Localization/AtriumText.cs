@@ -834,6 +834,11 @@ public class RunsText
     public virtual string SessionPrefix => "session {0}";
     public virtual string ExitBadge => "Exit {0}";
     public virtual string ExitInline => "exit {0}";
+    public virtual string KnowledgeCitations => "Knowledge citations";
+    public virtual string KnowledgeCitationsHint => "Persisted evidence of the knowledge documents this run used. Each document was active when its prompt was rendered.";
+    public virtual string KnowledgeCitationCount => "{0} citation(s)";
+    public virtual string KnowledgeScopeRole => "Role guideline";
+    public virtual string KnowledgeScopeProject => "Project knowledge";
 }
 
 public class ReviewText

@@ -318,6 +318,7 @@ public sealed class Run
     public string? Summary { get; set; }
     public List<RunEvent> Events { get; set; } = [];
     public List<Approval> Approvals { get; set; } = [];
+    public List<KnowledgeCitation> KnowledgeCitations { get; set; } = [];
 }
 
 public sealed class RunEvent

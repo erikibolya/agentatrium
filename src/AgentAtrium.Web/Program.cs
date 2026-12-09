@@ -365,6 +365,7 @@ app.MapAdminUserApi();
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
 app.MapAutonomyReportApi();
+app.MapKnowledgeApi();
 
 // The autonomy session review page is the only human decision surface: it reads the persisted
 // report and posts approve / request changes / reject for one feature at a time. It sits behind

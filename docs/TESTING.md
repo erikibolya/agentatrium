@@ -1560,3 +1560,27 @@ The test assembly pins `CultureInfo.CurrentUICulture` to English in `TestCulture
 Supervisor-generated `StopDetail`/`Feedback` records (for example `RunLifecycle.cs`, `RunExecutor.cs`, `ReviewDecisionCoordinator.cs` and `SupervisorLoop.cs`) are persisted diagnostic prose, not catalog copy, and stay English. The board renders the catalog sentence for the blocked row and keeps the raw diagnostic only in `data-stop-detail`; the run detail still shows it under feedback as evidence. The review evidence notice and the reviewer error fallbacks follow the same rule: the visible line is catalog copy and the service text lives on `data-evidence-notice`, `data-review-summary` and `data-review-error`. The localization verification report lists the exact strings and the test that covers the board's visible path.
 
 `wwwroot/js/office-pixel.js` is generated from `web/src/office-pixel.ts`; after changing a canvas label run `npm run build:js --prefix web` and keep the committed bundle in sync.
+
+## 9. Project knowledge
+
+Independently verified acceptance coverage for the knowledge store. These tests use
+`DatabaseHarness`, `TemporaryDatabase`, the real service and API host, a fake embedding HTTP
+handler and `HtmlRenderer`; they do not reuse the implementation's unit tests.
+
+| Behaviour | Test(s) | Status |
+|---|---|---|
+| Two agents of the same role in one project receive the same role guideline; another role does not | `KnowledgeServiceTests.RoleGuideline_IsSharedByTwoAgentsOfTheSameRole` | ✅ |
+| Project knowledge reaches the builder, reviewer and orchestrator prompts through the real renderers | `KnowledgeServiceTests.ProjectKnowledge_ReachesBuilderReviewerAndOrchestratorPrompts` | ✅ |
+| The real executor loads the approved role and project knowledge into the persisted builder prompt and records both citations for the run | `RunExecutorKnowledgeIntegrationTests.Execute_BuilderPromptCarriesApprovedKnowledgeAndPersistsCitations` | ✅ |
+| The real review gate loads project knowledge and the reviewer role guideline into the reviewer prompt and persists the reviewer citation | `RunExecutorKnowledgeIntegrationTests.ReviewGate_PromptCarriesProjectKnowledgeAndReviewerRoleGuideline` | ✅ |
+| Caps hold at 4 KB per scope and 8 KB total, ordering is stable across builds, and an explicit truncation marker is present | `KnowledgeServiceTests.Caps_AreEnforcedPerScopeAndTotal_WithStableOrderingAndExplicitMarker` | ✅ |
+| Citations are persisted once per run, read back with title/excerpt, and therefore visible as evidence on the run detail page | `KnowledgeServiceTests.Citations_ArePersistedOnceAndReadBackInOrder` and `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations` | ✅ |
+| Cross-project reads and writes are refused, API ids from another project return 404, and an instruction-shaped foreign body never enters a prompt | `KnowledgeServiceTests.CrossProject_ReadsWritesAndPromptInjection_AreRefused` and `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | ✅ |
+| A proposal stays inactive until a human approves it; an agent actor cannot approve, reject or edit active knowledge and the row stays unchanged | `KnowledgeServiceTests.ProposedKnowledge_IsInactiveUntilHumanApproval_AndAgentsCannotActivateIt` | ✅ |
+| A past `ReviewAfter` marks a guideline stale; a superseding revision keeps both rows in history and only the active one reaches the prompt | `KnowledgeServiceTests.StaleReviewAfter_SupersedeAndHistory_AreTracked` | ✅ |
+| A body that looks like a credential is rejected on propose and on edit; no row is written and the stored body is unchanged | `KnowledgeServiceTests.SecretBearingBodies_AreRejectedOnProposeAndEdit` | ✅ |
+| The proposal inbox lists, approves and rejects through the real HTTP API; history, search and document reads reflect the decision | `KnowledgeApiTests.ProposalInbox_ListsApprovesAndRejectsThroughTheRealApi` | ✅ |
+| Activation and an active edit both call the embedding provider and update the content hash; a disabled or unreachable provider records `Unavailable` and search falls back to full-text | `KnowledgeServiceTests.ActiveEditAndActivation_Reembed_AndProviderFailureFallsBackToFullText` | ✅ |
+| A brand-new database applies the `AddKnowledge` migration and persists knowledge documents and citations with every column | `KnowledgeMigrationTests.FreshDatabase_AppliesTheKnowledgeMigrationAndPersistsBothTables` | ✅ |
+| A run without citations renders no knowledge section | `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | ✅ |
+| An anonymous knowledge API caller returns 401; a member without `CanReview` cannot approve | `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | ✅ |

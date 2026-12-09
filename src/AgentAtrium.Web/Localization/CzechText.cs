@@ -936,6 +936,11 @@ public sealed class CzechRunsText : RunsText
     public override string RunCount => "{0} běhů";
     public override string HistoryFor => "Historie běhů pro {0}";
     public override string ArchivedAt => "Archivováno {0}";
+    public override string KnowledgeCitations => "Citace znalostí";
+    public override string KnowledgeCitationsHint => "Uložený důkaz o dokumentech znalostí, které tento běh použil. Každý dokument byl v okamžiku sestavení promptu aktivní.";
+    public override string KnowledgeCitationCount => "{0} citací";
+    public override string KnowledgeScopeRole => "Směrnice role";
+    public override string KnowledgeScopeProject => "Znalosti projektu";
     public override string RunWithId => "Běh {0}";
     public override string EventCount => "{0} událostí";
     public override string SessionPrefix => "relace {0}";
