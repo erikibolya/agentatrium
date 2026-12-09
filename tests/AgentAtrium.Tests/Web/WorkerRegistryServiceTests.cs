@@ -271,6 +271,52 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task RevokeAsync_FailsPendingCommandsWithTheRevokedReasonAndAuditsThem()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [])));
+
+        var pendingId = Guid.CreateVersion7();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.WorkerCommands.Add(new WorkerCommand
+            {
+                Id = pendingId,
+                WorkerId = created.Worker!.Id,
+                Kind = "test.echo",
+                PayloadJson = "{}",
+                Status = WorkerCommandStatus.Pending,
+                CreatedAt = ClockNow,
+                ExpiresAt = ClockNow.AddMinutes(10)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var revoked = await service.RevokeAsync(created.Worker!.Id);
+
+        Assert.True(revoked.Succeeded);
+        Assert.NotNull(revoked.Worker!.RevokedAt);
+        await using var after = Database.CreateDbContext();
+        var row = await after.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == pendingId);
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerRevoked, row.FailureReason);
+        Assert.Equal(ClockNow, row.CompletedAt);
+        Assert.Null(row.LeaseUntil);
+        Assert.Contains("revoked", row.Error, StringComparison.OrdinalIgnoreCase);
+
+        var audit = await after.PlatformMaintenanceActions.AsNoTracking().SingleAsync();
+        Assert.Equal(PlatformMaintenanceActionKinds.WorkerCommandRevoked, audit.Kind);
+        Assert.Equal(created.Worker.Id, audit.WorkerId);
+        Assert.Equal(pendingId, audit.WorkerCommandId);
+        Assert.Equal(nameof(WorkerCommandFailureReason.WorkerRevoked), audit.Reason);
+    }
+
+    [Fact]
     public async Task HeartbeatAsync_ReportsTheActiveRosterAsTheWorkerLaneCapacity()
     {
         var clock = new ManualTimeProvider(ClockNow);

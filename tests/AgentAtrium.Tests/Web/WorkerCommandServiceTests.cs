@@ -1157,6 +1157,200 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         Assert.Contains("active", row.Error, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task NextAsync_ForARevokedWorker_ReturnsNothingEvenWithAPendingCommand()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        await registry.RevokeAsync(workerId);
+
+        // A Pending row that appears after the revocation (auth-to-claim / enqueue race) must still
+        // be unclaimable: the claim SQL joins Workers and requires RevokedAt IS NULL.
+        var commandId = await InsertPendingCommandAsync(workerId, start, start.AddMinutes(10));
+
+        Assert.Null(await commands.NextAsync(workerId));
+        Assert.Null(await commands.NextAsync(workerId, ["Git"]));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+            Assert.Equal(WorkerCommandStatus.Pending, row.Status);
+            Assert.Null(row.StartedAt);
+            Assert.Null(row.LeaseUntil);
+        }
+
+        // The maintenance sweep is the backstop for a Pending row that raced the revocation.
+        var failed = await commands.FailStaleCommandsAsync();
+        var stale = Assert.Single(failed);
+        Assert.Equal(commandId, stale.CommandId);
+        Assert.Equal(WorkerCommandFailureReason.WorkerRevoked, stale.Reason);
+        await using (var after = Database.CreateDbContext())
+        {
+            var row = await after.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+            Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+            Assert.Equal(WorkerCommandFailureReason.WorkerRevoked, row.FailureReason);
+            Assert.Contains("revoked", row.Error, StringComparison.OrdinalIgnoreCase);
+            var audit = await after.PlatformMaintenanceActions.AsNoTracking().SingleAsync();
+            Assert.Equal(PlatformMaintenanceActionKinds.WorkerCommandRevoked, audit.Kind);
+            Assert.Equal(commandId, audit.WorkerCommandId);
+        }
+    }
+
+    [Fact]
+    public async Task NextAsync_OutsideThePresenceWindow_ReturnsNothing()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertPendingCommandAsync(workerId, start, start.AddMinutes(10));
+
+        clock.Advance(TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds + 1));
+
+        Assert.Null(await commands.NextAsync(workerId));
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Pending, row.Status);
+        Assert.Null(row.StartedAt);
+    }
+
+    [Fact]
+    public async Task RevokeAsync_FailsPendingCommandsAndTheWaiterObservesTheTypedReason()
+    {
+        var clock = TimeProvider.System;
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var wait = commands.EnqueueAndWaitAsync(
+            workerId,
+            "test.echo",
+            new { value = 1 },
+            TimeSpan.FromMinutes(1));
+        var commandId = await WaitForPendingCommandAsync();
+
+        await registry.RevokeAsync(workerId);
+
+        var error = await Assert.ThrowsAsync<WorkerCommandFailedException>(
+            () => wait.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Contains("revoked", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerRevoked, row.FailureReason);
+        Assert.NotNull(row.CompletedAt);
+        Assert.Null(row.LeaseUntil);
+        Assert.Contains("revoked", row.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RevokeAsync_StopsRenewingARunningCommandAndTheSweepSettlesIt()
+    {
+        var clock = TimeProvider.System;
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var beforeRevoke = DateTimeOffset.UtcNow;
+        var wait = commands.EnqueueAndWaitAsync(
+            workerId,
+            "test.echo",
+            new { value = 1 },
+            TimeSpan.FromMinutes(1));
+        var claimed = await NextAsync(commands, workerId);
+
+        await registry.RevokeAsync(workerId);
+
+        // The revoked heartbeat is rejected, so this direct call stands in for a heartbeat that
+        // authenticated just before the revoke committed. It must not extend the lease; it settles
+        // the running row instead.
+        var lease = await commands.ExtendLeasesAsync(workerId, Guid.CreateVersion7(), [claimed.Id]);
+        Assert.Equal(0, lease.Extended);
+        Assert.Equal(1, lease.Failed);
+
+        var error = await Assert.ThrowsAsync<WorkerCommandFailedException>(
+            () => wait.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Contains("revoked", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == claimed.Id);
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerRevoked, row.FailureReason);
+        Assert.True(row.CompletedAt >= beforeRevoke);
+        Assert.Null(row.LeaseUntil);
+        var audit = await db.PlatformMaintenanceActions.AsNoTracking().SingleAsync();
+        Assert.Equal(PlatformMaintenanceActionKinds.WorkerCommandRevoked, audit.Kind);
+        Assert.Equal(claimed.Id, audit.WorkerCommandId);
+        Assert.Equal(nameof(WorkerCommandFailureReason.WorkerRevoked), audit.Reason);
+    }
+
+    [Fact]
+    public async Task RevokeAsync_LeavesANonRevokedWorkersCommandsClaimable()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var revokedWorkerId = await CreateWorkerAsync(registry);
+
+        var other = await registry.CreateAsync("other-pc");
+        Assert.True(other.Succeeded, other.Error);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            other.Token,
+            new WorkerHeartbeatRequest(null, null, null, [])));
+
+        var revokedCommandId = await InsertPendingCommandAsync(revokedWorkerId, start, start.AddMinutes(10));
+        var otherCommandId = await InsertPendingCommandAsync(other.Worker!.Id, start, start.AddMinutes(10));
+
+        await registry.RevokeAsync(revokedWorkerId);
+
+        Assert.Null(await commands.NextAsync(revokedWorkerId));
+        var otherClaim = await commands.NextAsync(other.Worker.Id);
+        Assert.NotNull(otherClaim);
+        Assert.Equal(otherCommandId, otherClaim!.Id);
+        Assert.NotNull(await commands.CompleteAsync(
+            other.Worker.Id,
+            otherClaim.Id,
+            new WorkerCommandResultRequest(true, """{"ok":true}""", null)));
+
+        await using var db = Database.CreateDbContext();
+        var rows = await db.WorkerCommands.AsNoTracking().ToDictionaryAsync(command => command.Id);
+        Assert.Equal(WorkerCommandStatus.Failed, rows[revokedCommandId].Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerRevoked, rows[revokedCommandId].FailureReason);
+        Assert.Equal(WorkerCommandStatus.Completed, rows[otherCommandId].Status);
+        Assert.Null(rows[otherCommandId].FailureReason);
+    }
+
+    private async Task<Guid> WaitForPendingCommandAsync()
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            await using var db = Database.CreateDbContext();
+            var command = await db.WorkerCommands.AsNoTracking().SingleOrDefaultAsync();
+            if (command is not null)
+            {
+                return command.Id;
+            }
+
+            await Task.Delay(10);
+        }
+
+        throw new Xunit.Sdk.XunitException("The enqueued worker command was not persisted.");
+    }
+
     private async Task<Guid> InsertRunningCommandAsync(
         Guid workerId,
         DateTimeOffset createdAt,

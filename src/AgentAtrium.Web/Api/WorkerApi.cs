@@ -96,6 +96,8 @@ public static class WorkerApi
 
             // Older workers send no body and keep the unconditional claim. A current worker sends
             // exactly the lanes whose bounded queue has room, so a full lane cannot starve the rest.
+            // NextAsync re-checks the worker registry inside the claim SQL, so a revoke that commits
+            // between this token check and the claim cannot hand a command to the revoked worker.
             var command = await commands.NextAsync(worker.Id, claim?.Lanes, cancellationToken);
             return command is null ? Results.NoContent() : Results.Ok(command);
         });

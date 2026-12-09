@@ -71,6 +71,67 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task RevokedWorker_CannotClaimAPendingCommandAndTheCommandFails()
+    {
+        await using var host = await WorkerApiHost.StartAsync(Database);
+        var created = await host.Client.PostAsJsonAsync(
+            "/api/workers",
+            new WorkerCreateRequest("erik-pc"));
+        created.EnsureSuccessStatusCode();
+        var worker = (await created.Content.ReadFromJsonAsync<WorkerCreateResponse>())!;
+
+        var heartbeat = new HttpRequestMessage(HttpMethod.Post, "/api/worker/heartbeat")
+        {
+            Content = JsonContent.Create(new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", []))
+        };
+        heartbeat.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(heartbeat)).StatusCode);
+
+        var commandId = Guid.CreateVersion7();
+        await using (var db = Database.CreateDbContext())
+        {
+            var now = DateTimeOffset.UtcNow;
+            db.WorkerCommands.Add(new WorkerCommand
+            {
+                Id = commandId,
+                WorkerId = worker.Worker.Id,
+                Kind = "test.echo",
+                PayloadJson = "{}",
+                Status = WorkerCommandStatus.Pending,
+                CreatedAt = now,
+                ExpiresAt = now.AddMinutes(10)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var revoke = await host.Client.PostAsync($"/api/workers/{worker.Worker.Id}/revoke", null);
+        Assert.Equal(HttpStatusCode.OK, revoke.StatusCode);
+
+        var next = new HttpRequestMessage(HttpMethod.Post, "/api/worker/commands/next");
+        next.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.SendAsync(next)).StatusCode);
+
+        var me = new HttpRequestMessage(HttpMethod.Get, "/api/worker/me");
+        me.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.SendAsync(me)).StatusCode);
+
+        var complete = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/worker/commands/{commandId}/complete")
+        {
+            Content = JsonContent.Create(new WorkerCommandResultRequest(true, """{"ok":true}""", null))
+        };
+        complete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.SendAsync(complete)).StatusCode);
+
+        await using var after = Database.CreateDbContext();
+        var row = await after.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerRevoked, row.FailureReason);
+        Assert.Contains("revoked", row.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task CommandQueue_NextAndComplete_ReturnTheWorkerResult()
     {
         await using var host = await WorkerApiHost.StartAsync(Database);
