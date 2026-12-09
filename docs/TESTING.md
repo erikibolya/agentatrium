@@ -849,6 +849,7 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Human reject of reviewer-approved work returns to Ready with feedback | `ReviewDecisionServiceTests.Reject_ReturnsToReadyWithFeedbackKeepsTheWorktreeAndTheNextPromptCarriesIt` | ✅ |
 | Reviewer reject auto-retries without a human decision | `ReviewDecisionServiceTests.ReviewerReject_IsAutoRetriedWithoutHumanFeedbackAndKeepsReviewerEvidence` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerReject_AutoRetriesTheTask` | ✅ |
 | Reviewer error auto-retries with the typed error in the next prompt | `ReviewDecisionServiceTests.ReviewerError_IsAutoRetriedWithTheTypedErrorInTheNextPrompt` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerError_AutoRetriesTheTask` | ✅ |
+| An unreadable stored review approval blocks with `MalformedApprovalPayload` and leaves `Review` on the first tick; a malformed verdict still retries; the deterministic candidate order keeps a healthy review selectable | `ReviewDecisionServiceTests.UnreadableReviewApproval_BlocksTheTaskWithTheTypedCodeInsteadOfConflictForever` / `MalformedReviewerVerdict_RemainsRetryableAfterTheUnreadablePayloadFix` / `ReviewGateTests.ExecuteReviewOnce_CorruptReviewApproval_BlocksForAHumanAndDoesNotRetryForever` / `SupervisorLoopTests.ExecuteReviewOnce_WithACorruptPayloadAndAHealthyReview_SelectsTheHealthyReviewFirst` | ✅ |
 | Reviewer-approved work is the only human-decidable state | `ReviewDecisionServiceTests.HumanDecision_CannotApproveOrRejectAReviewerRejectedRun` / `ReviewPanelRenderingTests.ReviewerReject_HidesTheHumanControlsAndExplainsTheAutomaticRetry` | ✅ |
 | Autonomous mode merges and prunes a reviewer-approved run | `ReviewGateTests.ExecuteOnce_WithAutonomousMode_ReviewerApproves_AutoMergesAndPrunes` / `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_IntegratesAndLandsInTheDefaultBranch` | ✅ |
 | A conflicting reviewed run is integrated automatically | `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_IntegratesAndLandsInTheDefaultBranch` / `Approve_WithAnUnresolvableConflict_IsTypedAndLeavesTheTaskInReviewAndTheCheckoutClean` | ✅ |
@@ -1139,6 +1140,17 @@ builder and reviewer sessions return different answers.
 - Malformed reviewer output: the gate records `ReviewGateOutcome.Error` / `MalformedVerdict`, an
   `ApprovalStatus.Pending` approval with `Verdict=Error` and the raw output, and a
   `review.completed` event with the error; the run stays `Succeeded` and the policy retries it.
+- A stored `review` approval whose payload cannot be deserialized is not retried forever:
+  `ReviewGate` returns `MalformedApprovalPayload`, `ApplyGateResultAsync` conditionally moves the
+  task `Review -> Blocked` with `TaskStopReason.ReviewerConfigFailed`, the typed code in
+  `StopDetail`, no decision row, no builder attempt and a `review.payload_unreadable` event. The
+  next review tick sees no due review, and a healthy review ordered after the corrupt row is
+  selected instead. `ReviewDecisionServiceTests.UnreadableReviewApproval_BlocksTheTaskWithTheTypedCodeInsteadOfConflictForever`
+  and `MalformedReviewerVerdict_RemainsRetryableAfterTheUnreadablePayloadFix` isolate the two
+  payload shapes; `ReviewGateTests.ExecuteReviewOnce_CorruptReviewApproval_BlocksForAHumanAndDoesNotRetryForever`
+  drives the real loop twice, and
+  `SupervisorLoopTests.ExecuteReviewOnce_WithACorruptPayloadAndAHealthyReview_SelectsTheHealthyReviewFirst`
+  fences the explicit `Priority`, `CreatedAt`, `Id` candidate order.
 - Reviewer writes the worktree: a decorator writes a file when the reviewer prompt is sent; the
   post-session HEAD/dirty check fails with `ReviewerModifiedWorktree`, the verdict is discarded,
   no approval exists and the worktree is kept.

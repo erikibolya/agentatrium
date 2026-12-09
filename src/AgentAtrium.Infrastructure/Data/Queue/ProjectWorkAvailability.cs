@@ -15,8 +15,9 @@ namespace AgentAtrium.Infrastructure.Data.Queue;
 /// The Ready branch delegates to <see cref="ITaskQueue.HasClaimableWorkAsync"/> so there is no
 /// second, weaker queue predicate. The Review branch mirrors the supervisor's
 /// <c>FindReviewToAdvanceAsync</c> policy: no verdict yet (crash recovery) or an unreadable payload
-/// is actionable because the idempotent gate turns it into a typed error; Reject and Error retry;
-/// Approve waits for a human unless the project is autonomous.
+/// is actionable because the idempotent gate turns a missing verdict into a reviewer session and an
+/// unreadable payload into a typed terminal block; Reject and Error retry; Approve waits for a human
+/// unless the project is autonomous.
 /// </remarks>
 public static class ProjectWorkAvailability
 {
@@ -108,7 +109,7 @@ public static class ProjectWorkAvailability
         if (!hasReview || review?.Verdict is null)
         {
             // Crash recovery or a corrupt payload: the idempotent gate either writes the missing
-            // verdict or turns the unreadable payload into a typed error the policy can retry.
+            // verdict or turns the unreadable payload into a typed terminal block for a human.
             return true;
         }
 

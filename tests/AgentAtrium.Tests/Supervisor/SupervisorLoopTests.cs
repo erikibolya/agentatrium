@@ -1,6 +1,7 @@
 using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -2632,6 +2633,115 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(ReviewGateOutcome.Approved, outcome.Review!.Outcome);
         var call = Assert.Single(reviewGate.Calls);
         Assert.Equal(expectedTaskId, call.TaskId);
+    }
+
+    [Fact]
+    public async Task ExecuteReviewOnce_WithACorruptPayloadAndAHealthyReview_SelectsTheHealthyReviewFirst()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Review,
+            availableAt: Now.AddMinutes(-5));
+
+        Guid healthyTaskId;
+        await using (var db = Database.CreateDbContext())
+        {
+            // The corrupt row is the oldest but has the worst human priority. Without the explicit
+            // ORDER BY the query was free to return it first on every tick, starving the healthy
+            // review even though the corrupt row could never produce a verdict.
+            var corrupt = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+            corrupt.Priority = 5;
+            corrupt.CreatedAt = Now.AddMinutes(-30);
+            corrupt.Attempts = 1;
+            corrupt.AgentAttempts = 1;
+
+            var corruptRun = new Run
+            {
+                Id = Guid.CreateVersion7(),
+                TaskId = corrupt.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = Now.AddMinutes(-10),
+                EndedAt = Now.AddMinutes(-9)
+            };
+            db.Runs.Add(corruptRun);
+            db.Approvals.Add(new Approval
+            {
+                RunId = corruptRun.Id,
+                Kind = ReviewSchema.ReviewKind,
+                PayloadJson = "\"unreadable-review-payload\"",
+                Status = ApprovalStatus.Approved,
+                CreatedAt = Now.AddMinutes(-9),
+                DecidedAt = Now.AddMinutes(-9)
+            });
+
+            var healthy = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "healthy review",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Review,
+                Priority = 1,
+                Attempts = 1,
+                AgentAttempts = 1,
+                MaxAttempts = 3,
+                AvailableAt = Now.AddMinutes(-5),
+                CreatedAt = Now.AddMinutes(-20)
+            };
+            db.TaskItems.Add(healthy);
+            await db.SaveChangesAsync();
+
+            var healthyRun = new Run
+            {
+                Id = Guid.CreateVersion7(),
+                TaskId = healthy.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = Now.AddMinutes(-10),
+                EndedAt = Now.AddMinutes(-9)
+            };
+            db.Runs.Add(healthyRun);
+            db.Approvals.Add(new Approval
+            {
+                RunId = healthyRun.Id,
+                Kind = ReviewSchema.ReviewKind,
+                PayloadJson = ReviewJson.Serialize(new ReviewApprovalPayload
+                {
+                    TaskId = healthy.Id,
+                    RunId = healthyRun.Id,
+                    Attempt = 1,
+                    Verdict = ReviewVerdict.Reject,
+                    Summary = "The change needs another test.",
+                    Feedback = "Add the missing regression test.",
+                    CreatedAt = Now.AddMinutes(-9)
+                }),
+                Status = ApprovalStatus.Rejected,
+                CreatedAt = Now.AddMinutes(-9),
+                DecidedAt = Now.AddMinutes(-9)
+            });
+            await db.SaveChangesAsync();
+
+            healthyTaskId = healthy.Id;
+        }
+
+        var reviewGate = new RecordingReviewGate();
+        var loop = CreateLoop(
+            new RecordingWorkSource(),
+            new ManualTimeProvider(Now),
+            reviewGate: reviewGate);
+
+        var outcome = await loop.ExecuteReviewOnceAsync(graph.Project.Id);
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.NotNull(outcome.Review);
+        var call = Assert.Single(reviewGate.Calls);
+        Assert.Equal(healthyTaskId, call.TaskId);
     }
 
     [Fact]

@@ -992,7 +992,7 @@ public sealed class ReviewGate(
                 ReviewGateOutcome.Error,
                 existing.Id,
                 null,
-                "MalformedApprovalPayload",
+                ReviewErrorCodes.MalformedApprovalPayload,
                 "An existing review approval could not be parsed; no second reviewer session was started.",
                 null);
         }

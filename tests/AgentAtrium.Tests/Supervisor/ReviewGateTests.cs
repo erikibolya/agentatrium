@@ -339,6 +339,91 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task ExecuteReviewOnce_CorruptReviewApproval_BlocksForAHumanAndDoesNotRetryForever()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-corrupt-payload");
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _, applyReviewPolicy: true);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var built = await loop.ExecuteOnceAsync(timeout.Token);
+        Assert.Equal(ReviewGateOutcome.Approved, built.Review!.Outcome);
+
+        Guid runId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+            runId = run.Id;
+            var approval = await db.Approvals.SingleAsync(row =>
+                row.RunId == run.Id && row.Kind == ReviewSchema.ReviewKind);
+
+            // jsonb requires valid JSON; a JSON string is valid but cannot become a review payload.
+            approval.PayloadJson = "\"unreadable-review-payload\"";
+            await db.SaveChangesAsync();
+        }
+
+        var first = await loop.ExecuteReviewOnceAsync(seeded.Project.Id, timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.NoWork, first.Kind);
+        Assert.NotNull(first.Review);
+        Assert.Equal(ReviewGateOutcome.Error, first.Review!.Outcome);
+        Assert.Equal(ReviewErrorCodes.MalformedApprovalPayload, first.Review.ErrorCode);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Blocked, task.Status);
+            Assert.Equal(TaskStopReason.ReviewerConfigFailed, task.StopReason);
+            Assert.Contains(
+                ReviewErrorCodes.MalformedApprovalPayload,
+                task.StopDetail,
+                StringComparison.Ordinal);
+            Assert.Equal(1, task.AgentAttempts);
+            Assert.Equal(1, task.Attempts);
+            Assert.Equal(
+                0,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == runId && row.Kind == ReviewSchema.DecisionKind));
+            Assert.Equal(
+                1,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == runId && row.Kind == ReviewSchema.ReviewKind));
+
+            var events = await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == runId)
+                .Select(row => row.Type)
+                .ToListAsync();
+            Assert.Contains(ReviewDecisionCoordinator.TransitionedEventType, events);
+            Assert.Contains("review.payload_unreadable", events);
+        }
+
+        // The blocked row has left Review and no second reviewer session was started for it.
+        Assert.Equal(2, server.Sessions.Count);
+
+        // The next tick no longer sees a due review: no endless Conflict and no repeated block.
+        var second = await loop.ExecuteReviewOnceAsync(seeded.Project.Id, timeout.Token);
+        Assert.Equal(LoopOutcomeKind.NoWork, second.Kind);
+        Assert.Null(second.Review);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Blocked, task.Status);
+            Assert.Equal(TaskStopReason.ReviewerConfigFailed, task.StopReason);
+            Assert.Equal(2, server.Sessions.Count);
+        }
+    }
+
+    [Fact]
     public async Task ExecuteOnce_WithAutonomousMode_ReviewerApproves_AutoMergesAndPrunes()
     {
         using var repo = new ToyRepoFixture();
