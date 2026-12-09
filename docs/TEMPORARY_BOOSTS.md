@@ -205,6 +205,12 @@ A refused call returns the standard project-access response (404 for a project t
 see, 403 for a member without the capability), so a boost cannot be started by a regular member or
 an unauthenticated caller through the API.
 
+The boost actor is not part of the request body. The HTTP surface resolves the authenticated account
+id through the same `CurrentActor` seam the loop and review actions use, and writes it on the boost
+row and every lifecycle event; the body's legacy `actor` field is accepted for compatibility and
+ignored. The scheduler and reaper keep their own internal labels (`supervisor`,
+`temporary-boost-reaper`), which only trusted server code can write.
+
 ## Verification
 
 Verified on 2026-12-09 after adding the active badge, stop confirmation and office overlay:

@@ -104,11 +104,20 @@ public sealed class TemporaryBoost
 /// <summary>One role's share of a temporary boost. Serialized as jsonb on the boost row.</summary>
 public sealed record TemporaryBoostRoleAllocation(Guid RoleId, string RoleName, int Agents);
 
-/// <summary>Actors recorded on a boost and its audit events.</summary>
+/// <summary>
+/// Labels for trusted server-side boost actors. An interactive boost records the authenticated
+/// account id instead, so these constants are written only by internal code (the scheduler, the
+/// reaper and unattributed legacy callers) and are never accepted from a request body.
+/// </summary>
 public static class TemporaryBoostActors
 {
+    /// <summary>Legacy label for a human action that could not resolve an account id.</summary>
     public const string Human = "human";
+
+    /// <summary>Written by the periodic reaper when it expires or completes a boost.</summary>
     public const string Reaper = "temporary-boost-reaper";
+
+    /// <summary>Written by the supervisor/auto scheduler when it expands a boost.</summary>
     public const string Supervisor = "supervisor";
 }
 
