@@ -130,6 +130,88 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ARetriedDrainRenewsAStrandedDeadlineBeforeTheDeployerIsDenied()
+    {
+        // A3: a previous drain whose waiter died leaves a Draining row with an expired deadline.
+        // A new deploy request must renew that budget; otherwise its first status poll writes
+        // TimedOut and the deploy is denied with 409 even though nothing is draining.
+        var graph = await SeedProjectAsync(WorkItemStatus.Running);
+        Guid runId;
+        Guid strandedId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5)
+            };
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+            runId = run.Id;
+
+            var now = DateTimeOffset.UtcNow;
+            var stranded = new MaintenanceDrain
+            {
+                State = MaintenanceDrainState.Draining,
+                Actor = "ci-previous",
+                InstanceId = "previous-process",
+                StartedAt = now.AddMinutes(-10),
+                DeadlineAt = now.AddMinutes(-5),
+                UpdatedAt = now.AddMinutes(-10),
+                InitialActiveRunCount = 1,
+                InitialReviewerSessionCount = 0,
+                Message = "Stranded by a cancelled waiter.",
+                PausedProjectIds = [graph.Project.Id]
+            };
+            db.MaintenanceDrains.Add(stranded);
+            await db.SaveChangesAsync();
+            strandedId = stranded.Id;
+        }
+
+        await using var host = await MaintenanceApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            "/api/maintenance/drain",
+            new MaintenanceDrainApiRequest("ci-retry", 30, false, "retry after a stranded drain"));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var retried = await response.Content.ReadFromJsonAsync<MaintenanceStatusView>();
+        Assert.NotNull(retried);
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), retried.State);
+        Assert.Equal(strandedId, retried.DrainId);
+        Assert.Equal("ci-retry", retried.Actor);
+        Assert.True(retried.DeadlineAt > DateTimeOffset.UtcNow, "The retried drain must own a fresh budget.");
+        Assert.Equal(1, retried.ActiveRunCount);
+        Assert.True(retried.ClaimsBlocked);
+
+        // The first status read must not turn the old deadline into TimedOut/409.
+        var status = await host.Client.GetFromJsonAsync<MaintenanceStatusView>(
+            "/api/maintenance/status");
+        Assert.NotNull(status);
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), status.State);
+        Assert.Equal(strandedId, status.DrainId);
+        Assert.Contains(runId, status.ActiveRuns.Select(run => run.RunId));
+        Assert.True(status.DeadlineAt > DateTimeOffset.UtcNow);
+
+        var aborted = await host.Client.PostAsJsonAsync(
+            "/api/maintenance/abort",
+            new MaintenanceActorApiRequest("ci-retry"));
+        Assert.Equal(HttpStatusCode.OK, aborted.StatusCode);
+        var abortedBody = await aborted.Content.ReadFromJsonAsync<MaintenanceStatusView>();
+        Assert.NotNull(abortedBody);
+        Assert.Equal(nameof(MaintenanceDrainState.Aborted), abortedBody.State);
+        Assert.False(abortedBody.ClaimsBlocked);
+
+        await using var after = Database.CreateDbContext();
+        Assert.Equal(
+            LoopStatus.Running,
+            (await after.ProjectLoops.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
     public async Task DrainWithoutWaitingIsReapedToReadyByTheDocumentedStatusPoll()
     {
         // POST drain {wait:false} returns 202 Draining and the deployer polls /status. Before the

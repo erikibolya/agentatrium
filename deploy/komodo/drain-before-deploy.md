@@ -94,10 +94,11 @@ publish them to the internet.
   counts, not just commands for one project's default worker.
 
 The drain returns `Ready` only when every count is zero. A repeated `POST /drain` joins a `Draining`
-row, but a `Ready` row is reused only while every count is still zero; work that appeared after it
-was recorded opens a fresh `Draining` row with a fresh budget. `POST /drain` answers `200` for
-`Ready` and `409 Conflict` with the same report for `TimedOut`. The status endpoint always answers
-`200`.
+row and renews its deadline to at least `now + timeoutSeconds` (a longer existing budget is never
+shortened), so a retried deploy does not inherit an expired deadline from a cancelled waiter. A
+`Ready` row is reused only while every count is still zero; work that appeared after it was
+recorded opens a fresh `Draining` row with a fresh budget. `POST /drain` answers `200` for `Ready`
+and `409 Conflict` with the same report for `TimedOut`. The status endpoint always answers `200`.
 
 ## Durable state and automatic resume
 

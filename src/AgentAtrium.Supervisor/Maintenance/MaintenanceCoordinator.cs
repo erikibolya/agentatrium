@@ -252,6 +252,8 @@ public sealed class MaintenanceCoordinator(
             try
             {
                 var latest = await drains.GetLatestAsync(cancellationToken);
+                var now = time.GetUtcNow();
+                var timeout = ResolveTimeout(request.TimeoutSeconds);
                 if (latest is
                     {
                         State: MaintenanceDrainState.Draining
@@ -286,15 +288,43 @@ public sealed class MaintenanceCoordinator(
 
                 if (readyToJoin && latest is not null)
                 {
-                    // A concurrent/repeated request joins the existing drain. Re-pause any loop a human
-                    // started while the drain was active; the claim gate keeps it from running work.
-                    await PauseDrainCandidatesAsync(latest.Id, actor, request.Reason, cancellationToken);
-                    return await BuildStatusAsync(latest.Id, cancellationToken);
+                    // A retried drain must get a usable budget. Joining a Draining row renews its
+                    // deadline to max(existing, now + requested timeout) and records the new actor
+                    // and reason; otherwise WaitForDrainAsync would read a stranded deadline and
+                    // immediately write TimedOut, denying a deploy even after the work drained.
+                    var renewedDeadline = latest.State == MaintenanceDrainState.Draining
+                        ? now.AddSeconds(timeout)
+                        : (DateTimeOffset?)null;
+                    var recorded = await PauseDrainCandidatesAsync(
+                        latest.Id,
+                        actor,
+                        request.Reason,
+                        renewedDeadline,
+                        cancellationToken);
+                    if (recorded)
+                    {
+                        if (renewedDeadline is { } deadline)
+                        {
+                            logger.LogInformation(
+                                "Deployment drain {DrainId} joined by {Actor}; deadline renewed to at least {Deadline:O} with a {Timeout}s budget (was {PreviousDeadline:O}).",
+                                latest.Id,
+                                actor,
+                                deadline,
+                                timeout,
+                                latest.DeadlineAt);
+                        }
+
+                        return await BuildStatusAsync(latest.Id, cancellationToken);
+                    }
+
+                    // Another waiter or process finished the row between the read and the join.
+                    // Fall through and open a fresh attempt instead of returning a finished drain.
+                    logger.LogInformation(
+                        "Deployment drain {DrainId} was finished while a retry joined it; opening a fresh drain.",
+                        latest.Id);
                 }
 
                 var counts = await LoadActiveWorkAsync(cancellationToken);
-                var now = time.GetUtcNow();
-                var timeout = ResolveTimeout(request.TimeoutSeconds);
                 var row = await drains.CreateAsync(
                     actor,
                     instance.Id,
@@ -319,7 +349,12 @@ public sealed class MaintenanceCoordinator(
                     counts.DecisionClaims.Count,
                     counts.WorkerCommands.Count);
 
-                await PauseDrainCandidatesAsync(row.Id, actor, request.Reason, cancellationToken);
+                await PauseDrainCandidatesAsync(
+                    row.Id,
+                    actor,
+                    request.Reason,
+                    renewedDeadline: null,
+                    cancellationToken);
                 return await BuildStatusAsync(row.Id, cancellationToken);
             }
             catch
@@ -568,10 +603,11 @@ public sealed class MaintenanceCoordinator(
         }
     }
 
-    private async Task PauseDrainCandidatesAsync(
+    private async Task<bool> PauseDrainCandidatesAsync(
         Guid drainId,
         string actor,
         string? reason,
+        DateTimeOffset? renewedDeadline,
         CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
@@ -584,24 +620,32 @@ public sealed class MaintenanceCoordinator(
         var paused = await loops.FindDeployPausedAsync(cancellationToken);
         var counts = await LoadActiveWorkAsync(cancellationToken);
         var detail = string.IsNullOrWhiteSpace(reason) ? string.Empty : $" Reason: {reason.Trim()}";
+        var renewal = renewedDeadline is { } deadline
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $" Drain joined by {actor}; deadline renewed to at least {deadline:O}.")
+            : string.Empty;
         var live = string.Create(
             CultureInfo.InvariantCulture,
             $"{counts.ActiveRuns.Count} active run(s), {counts.ReviewerSessions.Count} reviewer session(s), {counts.DecisionClaims.Count} review decision(s) and {counts.WorkerCommands.Count} live worker command(s)");
-        var message = paused.Count == 0
-            ? $"No running project loop was paused; the claim gate blocks new work for the deploy. Still live: {live}.{detail}"
-            : $"Paused {paused.Count} project loop(s) for the deploy; {live} still live.{detail}";
+        var message = CapMessage(paused.Count == 0
+            ? $"No running project loop was paused; the claim gate blocks new work for the deploy. Still live: {live}.{renewal}{detail}"
+            : $"Paused {paused.Count} project loop(s) for the deploy; {live} still live.{renewal}{detail}");
 
-        await drains.RecordPausedProjectsAsync(
+        var recorded = await drains.RecordPausedProjectsAsync(
             drainId,
             paused,
             counts.ActiveRuns.Count,
             counts.ReviewerSessions.Count,
             message,
+            renewedDeadline,
+            renewedDeadline is null ? null : actor,
             cancellationToken);
 
         // The durable pause is committed; wake the supervisor so a sleeping tick observes it.
         signal.Signal();
         events.NotifyChanged();
+        return recorded;
     }
 
     private async Task<int> ResumeDeployPausedLoopsAsync(
