@@ -3,6 +3,7 @@ using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Workers;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Supervisor;
@@ -27,7 +28,12 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
         Assert.True(created.Succeeded);
         Assert.NotNull(await registry.HeartbeatAsync(
             created.Token,
-            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+            new WorkerHeartbeatRequest(
+                "PC",
+                "Windows",
+                "0.1.0",
+                [],
+                PathMappings: [new WorkerPathMapping("/server", @"Z:\")])));
 
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
@@ -79,13 +85,17 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
             new WorkerCommandResultRequest(
                 true,
                 JsonSerializer.Serialize(
-                    new OpenCodeCreatedSession("ses_remote", @"Z:\mapped", "Milo · test"),
+                    new OpenCodeCreatedSession("ses_remote", @"Z:\worktree", "Milo · test"),
                     new JsonSerializerOptions(JsonSerializerDefaults.Web)),
                 null)));
 
         var session = await create;
         Assert.Equal("ses_remote", session.Id);
+
+        // The worker reports its mapped local directory. It is the requested checkout, so the
+        // router records the server path and the run/review guard compares equal real paths.
         Assert.Equal("/server/worktree", session.Directory);
+        Assert.True(WorktreePathComparer.AreEquivalent("/server/worktree", session.Directory));
 
         var setAgent = router.SetAgentAsync("ses_remote", "build", null);
         var agentCommand = await NextAsync(commands, created.Worker.Id);
@@ -95,6 +105,197 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
             agentCommand.Id,
             new WorkerCommandResultRequest(true, "null", null)));
         await setAgent;
+    }
+
+    [Fact]
+    public async Task CreateSession_WorkerReportsADifferentDirectory_ReturnsTheMappedActualForTheGuardToReject()
+    {
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
+        var created = await registry.CreateAsync("wrong-directory-worker");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "PC",
+                "Windows",
+                "0.1.0",
+                [],
+                PathMappings: [new WorkerPathMapping("/server", @"Z:\")])));
+
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = 1,
+            WorktreePath = "/server/worktree",
+            BranchName = "atrium/wrong-directory",
+            WorkerId = created.Worker!.Id,
+            StartedAt = DateTimeOffset.UtcNow
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new StubHttpClientFactory(),
+            NullLogger<OpenCodeRunApi>.Instance);
+
+        var create = router.CreateSessionAsync("/server/worktree", "Milo · wrong directory");
+        var createCommand = await NextAsync(commands, created.Worker.Id);
+        Assert.Equal(WorkerCommandKinds.OpenCodeCreateSession, createCommand.Kind);
+
+        Assert.NotNull(await commands.CompleteAsync(
+            created.Worker.Id,
+            createCommand.Id,
+            new WorkerCommandResultRequest(
+                true,
+                JsonSerializer.Serialize(
+                    new OpenCodeCreatedSession("ses_wrong_directory", @"Z:\other-worktree", "Milo"),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                null)));
+
+        var session = await create;
+
+        // The worker really created the session in another checkout. The router returns its actual
+        // directory in server terms; the run/review guard uses this exact comparison and rejects.
+        Assert.Equal("ses_wrong_directory", session.Id);
+        Assert.Equal("/server/other-worktree", session.Directory);
+        Assert.False(WorktreePathComparer.AreEquivalent("/server/worktree", session.Directory));
+
+        // Durable ownership is still recorded for the worker (W5), so the rejected session can be
+        // interrupted and resumed by its real owner.
+        await using var verify = Database.CreateDbContext();
+        var owner = await verify.OpenCodeSessionOwners
+            .AsNoTracking()
+            .SingleAsync(row => row.SessionId == "ses_wrong_directory");
+        Assert.Equal(created.Worker.Id, owner.WorkerId);
+        Assert.Equal(OpenCodeSessionKind.Run, owner.Kind);
+    }
+
+    [Fact]
+    public async Task CreateSession_WorkerOmitsTheDirectory_LegacyResponseKeepsTheRequestedPath()
+    {
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
+        var created = await registry.CreateAsync("legacy-session-worker");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "PC",
+                "Windows",
+                "0.1.0",
+                [],
+                PathMappings: [new WorkerPathMapping("/server", @"Z:\")])));
+
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = 1,
+            WorktreePath = "/server/legacy-worktree",
+            BranchName = "atrium/legacy",
+            WorkerId = created.Worker!.Id,
+            StartedAt = DateTimeOffset.UtcNow
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new StubHttpClientFactory(),
+            NullLogger<OpenCodeRunApi>.Instance);
+
+        var create = router.CreateSessionAsync("/server/legacy-worktree", "Milo · legacy");
+        var createCommand = await NextAsync(commands, created.Worker.Id);
+        Assert.Equal(WorkerCommandKinds.OpenCodeCreateSession, createCommand.Kind);
+
+        Assert.NotNull(await commands.CompleteAsync(
+            created.Worker.Id,
+            createCommand.Id,
+            new WorkerCommandResultRequest(
+                true,
+                JsonSerializer.Serialize(
+                    new { id = "ses_legacy", title = "Milo" },
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                null)));
+
+        var session = await create;
+
+        // A legacy worker does not report the actual directory. The documented fallback keeps the
+        // requested server path, which is the only evidence available.
+        Assert.Equal("ses_legacy", session.Id);
+        Assert.Equal("/server/legacy-worktree", session.Directory);
+        Assert.True(WorktreePathComparer.AreEquivalent("/server/legacy-worktree", session.Directory));
+    }
+
+    [Fact]
+    public async Task CreateSession_MatchesAWindowsLocalRootCaseInsensitivelyWithW14MappingRules()
+    {
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
+        var created = await registry.CreateAsync("case-mapped-session-worker");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "PC",
+                "Windows",
+                "0.1.0",
+                [],
+                PathMappings: [new WorkerPathMapping("/mnt/user", @"Z:\")])));
+
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = 1,
+            WorktreePath = "/MNT/User/Worktree",
+            BranchName = "atrium/case",
+            WorkerId = created.Worker!.Id,
+            StartedAt = DateTimeOffset.UtcNow
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new StubHttpClientFactory(),
+            NullLogger<OpenCodeRunApi>.Instance);
+
+        var create = router.CreateSessionAsync("/MNT/User/Worktree", "Milo · case");
+        var createCommand = await NextAsync(commands, created.Worker.Id);
+        Assert.Equal(WorkerCommandKinds.OpenCodeCreateSession, createCommand.Kind);
+
+        Assert.NotNull(await commands.CompleteAsync(
+            created.Worker.Id,
+            createCommand.Id,
+            new WorkerCommandResultRequest(
+                true,
+                JsonSerializer.Serialize(
+                    new OpenCodeCreatedSession("ses_case", @"z:\worktree", "Milo"),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                null)));
+
+        var session = await create;
+
+        // W14 makes a Windows local root match its server prefix case-insensitively and the local
+        // path case-insensitive too. The actual directory is the requested checkout, so it passes.
+        Assert.Equal("/MNT/User/Worktree", session.Directory);
+        Assert.True(WorktreePathComparer.AreEquivalent("/MNT/User/Worktree", session.Directory));
     }
 
     [Fact]
