@@ -180,7 +180,7 @@ public static class ReviewApi
             {
                 return Results.BadRequest(new ReviewErrorResponse(
                     "validation",
-                    "decision must be 'approve' or 'reject'."));
+                    "decision must be 'approve', 'reject' or 'request-changes'."));
             }
 
             var result = await reviews.DecideAsync(
@@ -218,6 +218,12 @@ public static class ReviewApi
             case "reject":
             case "rejected":
                 decision = ReviewDecisionKind.Reject;
+                return true;
+            case "request-changes":
+            case "request_changes":
+            case "requestchanges":
+            case "changes-requested":
+                decision = ReviewDecisionKind.RequestChanges;
                 return true;
             default:
                 return false;

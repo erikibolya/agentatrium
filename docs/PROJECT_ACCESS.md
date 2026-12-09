@@ -35,7 +35,7 @@ and can submit tasks. The server refuses every review decision for that member.
 |---|---|---|---|
 | Read board, runs, review evidence, metrics, autonomy status | allowed | allowed | allowed |
 | Create a task or intake goal | allowed | allowed | allowed |
-| Approve/reject reviewer-approved work | allowed | allowed | **403** |
+| Approve, reject or request changes on reviewer-approved work | allowed | allowed | **403** |
 | Create a project | allowed | **403** | **403** |
 | Edit project settings, hire/boost agents, archive/restore/delete | allowed | **403** | **403** |
 | Start/pause/stop the loop, start/stop autonomy, regenerate a report | allowed | **403** | **403** |
@@ -44,11 +44,57 @@ and can submit tasks. The server refuses every review decision for that member.
 A non-member is treated exactly like an unknown project: the API returns **404**, never a
 project-existence confirmation. A member without the required capability receives **403**.
 
-## 3. Enforcement layers
+## 3. Submitting a task as a member
+
+A member can queue a task directly from the board with **Submit task**. The form collects title,
+description, acceptance criteria, role, priority (1–5), max attempts and an optional per-task
+budget. The project is the board's active project, passed as a server parameter; the form has no
+project or creator field, so a browser cannot forge either. The server re-checks
+`ProjectCapability.SubmitTask` and writes `TaskItems.ProjectId`, `OwnerAccountId` and
+`CreatedByAccountId` from the route and the authenticated account. The new row is `Ready`, so the
+supervisor claims it like any other queued task.
+
+The same operation is available over HTTP and is the path the tests exercise:
+
+```http
+POST /api/projects/{projectId}/tasks
+{
+  "title": "…",
+  "description": "…",
+  "acceptanceCriteria": "…",
+  "roleId": "…",
+  "priority": 2,
+  "maxAttempts": 3,
+  "budgetUsd": 1.25
+}
+
+GET /api/projects/{projectId}/tasks/{taskId}
+```
+
+The create request has no project id in its body. A non-member gets **404** on both routes; a
+member reads only its own project's task. The chat **New request** path persists the same creator
+and project on the Orchestrator goal.
+
+## 4. Review decisions as a member
+
+The run review panel appears for a reviewer-approved, latest, succeeded run whose task is still in
+`Review`. A member with `CanReview` sees **Approve and merge**, **Request changes** and **Reject**;
+a member without it never sees the controls, and every decision endpoint returns **403** even if
+the hidden control is forged. An administrator always sees and may use the controls.
+
+- **Approve** merges the run branch into the project default branch and moves the task to `Done`.
+- **Reject** and **Request changes** require feedback. They record a decision row and return the
+  task to `Ready` (or `Blocked` at the attempt budget) with the feedback; the worktree and branch
+  stay for the next attempt.
+- The decision is a `review.decision` approval with actor `human`. Task and run transitions remain
+  owned by the supervisor's `ReviewDecisionCoordinator`; the UI never writes a status directly.
+
+## 5. Enforcement layers
 
 1. **HTTP API guard.** `ProjectApiAuthorization` runs before every project-, run- or
-   autonomy-session-scoped endpoint. It resolves the run/session to its project first, then checks
-   the capability. A forged project or run id never reaches the handler.
+   autonomy-session-scoped endpoint, including task submission and read (`TaskApi`). It resolves the
+   run/session to its project first, then checks the capability. A forged project or run id never
+   reaches the handler.
 2. **Services.** `TaskService`, `TaskIntakeService`, `ReviewService`, `AutonomySessionReviewService`,
    `ProjectSettingsService`, `ProjectService`, `ProjectDirectory`, `DashboardService`,
    `RunQueryService`, `LoopControlService`, `ProjectLifecycleService`, `WorkerRegistryService`,
@@ -65,7 +111,7 @@ The current identity comes from the cookie's account id (`ICurrentAccount`); in 
 circuit it falls back to the scoped `AuthenticationStateProvider`. The MCP machine principal is a
 read-only full-instance reader and can never take a human write path.
 
-## 4. Sharing a project
+## 6. Sharing a project
 
 Sign in as an administrator and open `/settings/{projectId}`. The **People with access** panel:
 

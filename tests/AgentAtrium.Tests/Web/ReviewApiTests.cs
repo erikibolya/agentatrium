@@ -90,6 +90,35 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task RequestChanges_ReturnsReadyAndPersistsFeedbackThroughTheHttpSurface()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("request-changes", "Add the missing regression test."));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ReviewResponse>();
+        Assert.NotNull(body);
+        Assert.Equal("Ready", body.TaskStatus);
+        Assert.Equal("RequestChanges", body.Decision!.Decision);
+        Assert.Equal("human", body.Decision.Actor);
+        Assert.Equal("Add the missing regression test.", body.Decision.Feedback);
+        Assert.False(body.CanDecide);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Contains("Add the missing regression test.", task.StopDetail);
+    }
+
+    [Fact]
     public async Task Evidence_ListsAndStreamsTheCapturedScreenshot()
     {
         using var repo = new ToyRepoFixture();
