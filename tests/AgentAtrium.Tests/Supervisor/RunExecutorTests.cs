@@ -1462,7 +1462,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
                 Id = workerId,
                 Name = "test-pc-" + Guid.NewGuid().ToString("N"),
                 TokenHash = WorkerTokens.Hash(WorkerTokens.Create()),
-                LastSeenAt = DateTimeOffset.UtcNow,
+                // A 300-second heartbeat is healthy at 200 seconds old. The old fixed 180-second
+                // window rejected this worker and failed the run before it started.
+                HeartbeatSeconds = 300,
+                LastSeenAt = DateTimeOffset.UtcNow.AddSeconds(-200),
                 PathMappingsJson = System.Text.Json.JsonSerializer.Serialize(new[]
                 {
                     new WorkerPathMapping(repo.Path, @"Z:\mapped")

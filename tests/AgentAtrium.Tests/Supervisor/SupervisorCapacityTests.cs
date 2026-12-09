@@ -140,6 +140,33 @@ public sealed class SupervisorCapacityTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task HardwareAwareProjectCapacities_CountsASlowHeartbeatWorkerAsOnline()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Running);
+        await AddOnlineWorkerAsync(capacity: 2, heartbeatSeconds: 300, ageSeconds: 200);
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+
+        var capacities = await provider.GetProjectCapacitiesAsync([alpha.Project.Id]);
+
+        // The four-agent roster is capped by the worker's two sessions. Without the derived window
+        // the 200-second-old worker looked offline and the untrimmed roster of four won.
+        Assert.Equal(2, capacities[alpha.Project.Id]);
+    }
+
+    [Fact]
+    public async Task HardwareAwareProjectCapacities_KeepsTheDefaultWindowWhenTheIntervalIsMissing()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Running);
+        await AddOnlineWorkerAsync(capacity: 2, ageSeconds: 200);
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+
+        var capacities = await provider.GetProjectCapacitiesAsync([alpha.Project.Id]);
+
+        // No reported interval keeps the 180-second default, so this worker is offline.
+        Assert.Equal(4, capacities[alpha.Project.Id]);
+    }
+
+    [Fact]
     public async Task HardwareAwareProjectCapacities_NoScheduledProjects_ReportsNoUsableSlots()
     {
         var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Paused);
@@ -297,7 +324,10 @@ public sealed class SupervisorCapacityTests(PostgresFixture fixture) : DatabaseT
         return new CapacitatedProject(project, role);
     }
 
-    private async Task AddOnlineWorkerAsync(int capacity)
+    private async Task AddOnlineWorkerAsync(
+        int capacity,
+        int? heartbeatSeconds = null,
+        int ageSeconds = 0)
     {
         await using var db = Database.CreateDbContext();
         db.Workers.Add(new WorkerNode
@@ -306,7 +336,8 @@ public sealed class SupervisorCapacityTests(PostgresFixture fixture) : DatabaseT
             TokenHash = Guid.NewGuid().ToString("N"),
             EffectiveSessionCapacity = capacity,
             RecommendedSessionCapacity = capacity,
-            LastSeenAt = DateTimeOffset.UtcNow
+            HeartbeatSeconds = heartbeatSeconds,
+            LastSeenAt = DateTimeOffset.UtcNow.AddSeconds(-ageSeconds)
         });
         await db.SaveChangesAsync();
     }

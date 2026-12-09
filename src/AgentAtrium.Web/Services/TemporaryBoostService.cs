@@ -1515,13 +1515,16 @@ public sealed class TemporaryBoostService(
             }
         }
 
-        var online = await db.Workers
+        var candidates = await db.Workers
             .AsNoTracking()
             .Where(worker => worker.RevokedAt == null
                 && worker.LastSeenAt != null
-                && worker.LastSeenAt > now.AddSeconds(-WorkerTokens.OnlineSeconds))
+                && worker.LastSeenAt > now - WorkerHealthPolicy.MaxOnlineWindow)
             .OrderByDescending(worker => worker.LastSeenAt)
-            .FirstOrDefaultAsync(cancellationToken);
+            .ToListAsync(cancellationToken);
+        var online = candidates.FirstOrDefault(worker =>
+            worker.LastSeenAt is { } seen &&
+            seen > now - WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds));
         if (online is not null)
         {
             return new TemporaryBoostWorkerCapacity(

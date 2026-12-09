@@ -85,6 +85,83 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task SlowHeartbeat_KeepsTheWorkerOnlineForEnqueueAndClaimAndTheSweep()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry, heartbeatSeconds: 300);
+
+        // 200 seconds is past the old fixed 180-second window but inside the derived 900-second one.
+        clock.Advance(TimeSpan.FromSeconds(200));
+
+        var wait = commands.EnqueueAndWaitAsync(
+            workerId,
+            "test.echo",
+            new { value = 7 },
+            TimeSpan.FromMinutes(1));
+        var claimed = await NextAsync(commands, workerId);
+        Assert.NotNull(claimed);
+
+        // The sweep must not fail a running command for a healthy slow worker.
+        var failed = await commands.FailStaleCommandsAsync();
+        Assert.Empty(failed);
+
+        Assert.NotNull(await commands.CompleteAsync(
+            workerId,
+            claimed.Id,
+            new WorkerCommandResultRequest(true, """{"value":7}""", null)));
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+        Assert.Equal("""{"value": 7}""", await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == claimed.Id);
+        Assert.Equal(WorkerCommandStatus.Completed, row.Status);
+    }
+
+    [Fact]
+    public async Task SlowHeartbeat_GoesOfflineAndItsRunningCommandIsFailedAfterThreeIntervals()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry, heartbeatSeconds: 300);
+        var commandId = await InsertPendingCommandAsync(workerId, start);
+        Assert.NotNull(await commands.NextAsync(workerId));
+
+        // Keep the lease alive so only the heartbeat window can fail the command.
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.WorkerCommands.SingleAsync(command => command.Id == commandId);
+            row.LeaseUntil = start.AddHours(2);
+            await db.SaveChangesAsync();
+        }
+
+        clock.Advance(TimeSpan.FromSeconds(901));
+
+        await Assert.ThrowsAsync<WorkerUnavailableException>(() =>
+            commands.EnqueueAndWaitAsync(
+                workerId,
+                "test.echo",
+                new { },
+                TimeSpan.FromSeconds(1)));
+
+        var failed = await commands.FailStaleCommandsAsync();
+        var stale = Assert.Single(failed);
+        Assert.Equal(commandId, stale.CommandId);
+        Assert.Equal(WorkerCommandFailureReason.WorkerOffline, stale.Reason);
+
+        await using var after = Database.CreateDbContext();
+        var failedRow = await after.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Failed, failedRow.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerOffline, failedRow.FailureReason);
+    }
+
+    [Fact]
     public async Task EnqueueLiveCommand_PrunesOnlyOldCompletedLiveReceipts()
     {
         var clock = TimeProvider.System;
@@ -632,13 +709,15 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         throw new Xunit.Sdk.XunitException("The worker command was not claimable.");
     }
 
-    private static async Task<Guid> CreateWorkerAsync(WorkerRegistryService registry)
+    private static async Task<Guid> CreateWorkerAsync(
+        WorkerRegistryService registry,
+        int? heartbeatSeconds = null)
     {
         var created = await registry.CreateAsync("erik-pc");
         Assert.True(created.Succeeded, created.Error);
         Assert.NotNull(await registry.HeartbeatAsync(
             created.Token,
-            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [], HeartbeatSeconds: heartbeatSeconds)));
         return created.Worker!.Id;
     }
 

@@ -205,18 +205,27 @@ public sealed class HardwareAwareSupervisorCapacity(
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var onlineSince = now.AddSeconds(-WorkerTokens.OnlineSeconds);
-        var workers = await db.Workers
+        // The query takes the widest accepted window; each worker is then checked against its own
+        // derived presence window so a slow heartbeat is not counted as offline.
+        var oldestOnline = now - WorkerHealthPolicy.MaxOnlineWindow;
+        var candidates = await db.Workers
             .AsNoTracking()
             .Where(worker => worker.RevokedAt == null
                 && worker.LastSeenAt != null
-                && worker.LastSeenAt >= onlineSince)
+                && worker.LastSeenAt >= oldestOnline)
             .Select(worker => new
             {
+                worker.LastSeenAt,
+                worker.HeartbeatSeconds,
                 worker.EffectiveSessionCapacity,
                 worker.RecommendedSessionCapacity
             })
             .ToListAsync(cancellationToken);
+
+        var workers = candidates
+            .Where(worker => worker.LastSeenAt is { } seen &&
+                seen >= now - WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds))
+            .ToList();
 
         if (workers.Count == 0)
         {

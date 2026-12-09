@@ -1254,7 +1254,7 @@ public sealed class RunExecutor(
                         }
 
                         if (worker.LastSeenAt is not { } seen ||
-                            now - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+                            now - seen > WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds))
                         {
                             firstFailure ??= RunOutcome.NotStarted(
                                 RunFailureReason.OpenCodeFailed,

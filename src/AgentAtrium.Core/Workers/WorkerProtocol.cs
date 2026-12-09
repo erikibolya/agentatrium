@@ -56,6 +56,10 @@ public sealed record WorkerHeartbeatRequest(
 /// </param>
 /// <param name="RecommendedSessionCapacity">The hardware formula's result, before an override.</param>
 /// <param name="EffectiveSessionCapacity">The cap the scheduler uses for this worker.</param>
+/// <param name="MaxHeartbeatSeconds">
+/// The longest heartbeat interval the server accepts. A worker that reports a larger interval is
+/// clamped to this value, so the response always states the enforced maximum.
+/// </param>
 public sealed record WorkerHeartbeatResponse(
     Guid WorkerId,
     string Name,
@@ -64,7 +68,8 @@ public sealed record WorkerHeartbeatResponse(
     IReadOnlyList<string> Capabilities,
     int AgentCapacity = 1,
     int? RecommendedSessionCapacity = null,
-    int? EffectiveSessionCapacity = null);
+    int? EffectiveSessionCapacity = null,
+    int MaxHeartbeatSeconds = WorkerTokens.MaxHeartbeatSeconds);
 
 /// <summary>The registry row rendered on the workers page.</summary>
 public sealed record WorkerView(
@@ -242,7 +247,40 @@ public sealed record WorkerCreateResponse(WorkerView Worker, string Token);
 /// <summary>Token creation and hashing shared by the server and the tray app tests.</summary>
 public static class WorkerTokens
 {
+    /// <summary>The default and minimum presence window for a worker.</summary>
     public const int OnlineSeconds = 180;
+
+    /// <summary>
+    /// The longest heartbeat interval the server accepts. A longer reported interval is clamped to
+    /// this value so a buggy or hostile worker cannot stretch its own presence window forever.
+    /// </summary>
+    public const int MaxHeartbeatSeconds = 3600;
+
+    /// <summary>
+    /// How many heartbeat intervals a worker may miss before the server treats it as offline.
+    /// Three intervals keeps one slow beat from declaring a healthy worker offline while still
+    /// failing a worker that has truly stopped.
+    /// </summary>
+    public const int HeartbeatWindowMultiplier = 3;
+
+    /// <summary>
+    /// The heartbeat interval the server actually uses. A missing, zero or negative value (an older
+    /// worker that does not report one) keeps the default presence window; a reported value is
+    /// bounded by <see cref="MaxHeartbeatSeconds"/>.
+    /// </summary>
+    public static int? EffectiveHeartbeatSeconds(int? heartbeatSeconds) =>
+        heartbeatSeconds is { } seconds && seconds > 0
+            ? Math.Clamp(seconds, 1, MaxHeartbeatSeconds)
+            : null;
+
+    /// <summary>
+    /// The presence window derived from a worker's reported heartbeat: the larger of the default
+    /// 180 seconds and three heartbeat intervals. A worker without a reported interval keeps 180.
+    /// </summary>
+    public static int OnlineSecondsFor(int? heartbeatSeconds) =>
+        EffectiveHeartbeatSeconds(heartbeatSeconds) is { } seconds
+            ? Math.Max(OnlineSeconds, seconds * HeartbeatWindowMultiplier)
+            : OnlineSeconds;
 
     /// <summary>Creates a URL-safe random token with 256 bits of entropy.</summary>
     public static string Create()

@@ -141,9 +141,109 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
         Assert.Equal(nameof(WorkerHealthState.Online), online.Health);
         Assert.False(online.Stale);
 
+        // The presence window is now also derived from the interval (360 s), so the old fixed
+        // 180-second cutoff no longer marks the healthy worker offline.
+        clock.Advance(TimeSpan.FromSeconds(180));
+        var stillOnline = Assert.Single(await service.GetAllAsync());
+        Assert.True(stillOnline.Online);
+        Assert.Equal(nameof(WorkerHealthState.Online), stillOnline.Health);
+
         clock.Advance(TimeSpan.FromSeconds(31));
         var offline = Assert.Single(await service.GetAllAsync());
         Assert.Equal(nameof(WorkerHealthState.Offline), offline.Health);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_DerivesThePresenceWindowFromASlowHeartbeat()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("slow-pc");
+        Assert.True(created.Succeeded);
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "SLOW-PC",
+                "Windows 11",
+                "1.0.0",
+                [],
+                HeartbeatSeconds: 300));
+
+        Assert.NotNull(response);
+        Assert.Equal(900, response!.OnlineSeconds);
+        Assert.Equal(WorkerTokens.MaxHeartbeatSeconds, response.MaxHeartbeatSeconds);
+
+        // 200 seconds would be past the old fixed 180-second window.
+        clock.Advance(TimeSpan.FromSeconds(200));
+        var online = Assert.Single(await service.GetAllAsync());
+        Assert.True(online.Online);
+        Assert.Equal(nameof(WorkerHealthState.Online), online.Health);
+
+        // Exactly three intervals is still inside the window; one more second is offline.
+        clock.Advance(TimeSpan.FromSeconds(700));
+        Assert.Equal(nameof(WorkerHealthState.Online), Assert.Single(await service.GetAllAsync()).Health);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var offline = Assert.Single(await service.GetAllAsync());
+        Assert.False(offline.Online);
+        Assert.Equal(nameof(WorkerHealthState.Offline), offline.Health);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_LegacyWorkerWithoutAnIntervalKeeps180Seconds()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("legacy-pc");
+        Assert.True(created.Succeeded);
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("LEGACY-PC", "Windows 11", "1.0.0", []));
+
+        Assert.NotNull(response);
+        Assert.Equal(WorkerTokens.OnlineSeconds, response!.OnlineSeconds);
+        Assert.Equal(WorkerTokens.MaxHeartbeatSeconds, response.MaxHeartbeatSeconds);
+
+        clock.Advance(TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds));
+        Assert.True(Assert.Single(await service.GetAllAsync()).Online);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.False(Assert.Single(await service.GetAllAsync()).Online);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_ClampsAHostileIntervalAndReportsTheEnforcedMaximum()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("hostile-pc");
+        Assert.True(created.Succeeded);
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "HOSTILE-PC",
+                "Windows 11",
+                "1.0.0",
+                [],
+                HeartbeatSeconds: 1_000_000));
+
+        Assert.NotNull(response);
+        Assert.Equal(WorkerTokens.MaxHeartbeatSeconds, response!.MaxHeartbeatSeconds);
+        Assert.Equal(
+            WorkerTokens.MaxHeartbeatSeconds * WorkerTokens.HeartbeatWindowMultiplier,
+            response.OnlineSeconds);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(WorkerTokens.MaxHeartbeatSeconds, (await db.Workers.AsNoTracking().SingleAsync()).HeartbeatSeconds);
+        }
+
+        // The clamped interval still produces a bounded window, not an immortal worker.
+        clock.Advance(TimeSpan.FromSeconds(response.OnlineSeconds));
+        Assert.True(Assert.Single(await service.GetAllAsync()).Online);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.False(Assert.Single(await service.GetAllAsync()).Online);
     }
 
     [Fact]
