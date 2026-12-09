@@ -69,8 +69,10 @@ public static class WorkerCommandTimeouts
     public static readonly TimeSpan CommandLease = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// How long a worker can be silent before its pending and running commands count as abandoned.
-    /// This is the same presence window the heartbeat uses.
+    /// The default and minimum silence before a worker's pending and running commands count as
+    /// abandoned. A worker that reports a heartbeat interval gets the derived
+    /// <see cref="WorkerHealthPolicy.OnlineWindowFor"/> instead; this value remains the floor and
+    /// the legacy default.
     /// </summary>
     public static readonly TimeSpan WorkerOfflineAfter =
         TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds);

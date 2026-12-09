@@ -90,7 +90,7 @@ public sealed class WorkerCommandService(
             }
 
             if (worker.LastSeenAt is not { } seen ||
-                time.GetUtcNow() - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+                time.GetUtcNow() - seen > WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds))
             {
                 throw new WorkerUnavailableException(
                     $"The assigned worker '{worker.Name}' is offline.");
@@ -257,7 +257,11 @@ public sealed class WorkerCommandService(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = time.GetUtcNow();
-        var offlineCutoff = now - WorkerCommandTimeouts.WorkerOfflineAfter;
+
+        // The broad pre-filter uses the smallest accepted window, so it cannot hide a worker that is
+        // stale under a shorter interval. Each candidate is then checked against its own worker's
+        // derived window below.
+        var candidateCutoff = now - WorkerCommandTimeouts.WorkerOfflineAfter;
 
         var candidates = await db.WorkerCommands
             .AsNoTracking()
@@ -272,13 +276,15 @@ public sealed class WorkerCommandService(
                   command.LeaseUntil != null &&
                   command.LeaseUntil < now) ||
                  command.Worker.LastSeenAt == null ||
-                 command.Worker.LastSeenAt < offlineCutoff))
+                 command.Worker.LastSeenAt < candidateCutoff))
             .OrderBy(command => command.CreatedAt)
             .ToListAsync(cancellationToken);
 
         var failed = new List<StaleWorkerCommand>(candidates.Count);
         foreach (var command in candidates)
         {
+            var offlineCutoff = now -
+                WorkerHealthPolicy.OnlineWindowFor(command.Worker.HeartbeatSeconds);
             var expiredBeforeClaim = command.Status == WorkerCommandStatus.Pending &&
                 command.ExpiresAt is { } expires &&
                 expires <= now;

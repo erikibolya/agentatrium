@@ -237,10 +237,14 @@ public sealed class WorkerRegistryService(
         worker.AppVersion = Cap(request.AppVersion, 40);
         worker.BuildCommit = Cap(request.BuildCommit, 64);
         // An older worker does not report its interval; keep the last known value instead of
-        // clearing it. The value feeds the stale warning window, not presence itself.
+        // clearing it. The value derives both the stale warning and the presence window, and it is
+        // bounded so a malformed interval cannot make the worker effectively immortal.
         if (request.HeartbeatSeconds is { } heartbeatSeconds && heartbeatSeconds > 0)
         {
-            worker.HeartbeatSeconds = Math.Clamp(heartbeatSeconds, 1, 3600);
+            worker.HeartbeatSeconds = Math.Clamp(
+                heartbeatSeconds,
+                1,
+                WorkerTokens.MaxHeartbeatSeconds);
         }
 
         worker.RepositoriesJson = JsonSerializer.Serialize(NormalizeRepositories(request.Repositories));
@@ -304,11 +308,12 @@ public sealed class WorkerRegistryService(
             worker.Id,
             worker.Name,
             now,
-            WorkerTokens.OnlineSeconds,
+            WorkerTokens.OnlineSecondsFor(worker.HeartbeatSeconds),
             ParseCapabilities(worker.CapabilitiesJson),
             agentCapacity,
             worker.RecommendedSessionCapacity,
-            effective);
+            effective,
+            WorkerTokens.MaxHeartbeatSeconds);
     }
 
     private static WorkerView ToView(Core.Domain.WorkerNode worker, DateTimeOffset now) =>
@@ -322,7 +327,7 @@ public sealed class WorkerRegistryService(
             ParseCapabilities(worker.CapabilitiesJson),
             worker.RevokedAt is null &&
             worker.LastSeenAt is { } lastSeen &&
-            now - lastSeen <= WorkerHealthPolicy.OnlineWindow,
+            now - lastSeen <= WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds),
             worker.LastSeenAt,
             worker.CreatedAt,
             worker.RevokedAt,
