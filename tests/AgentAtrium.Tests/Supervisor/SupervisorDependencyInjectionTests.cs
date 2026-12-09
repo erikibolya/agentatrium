@@ -74,6 +74,17 @@ public sealed class SupervisorDependencyInjectionTests
         var worker = provider.GetRequiredService<SupervisorWorker>();
         Assert.Contains(provider.GetServices<IHostedService>(), service => ReferenceEquals(service, worker));
 
+        // Recovery and the attempt-budget sweep run on their own hosted timer, so a long pool pass
+        // cannot delay them. There is exactly one periodic owner.
+        var recoveryTimer = provider.GetRequiredService<SupervisorRecoveryTimer>();
+        Assert.Same(recoveryTimer, provider.GetRequiredService<SupervisorRecoveryTimer>());
+        Assert.Single(
+            provider.GetServices<IHostedService>(),
+            service => ReferenceEquals(service, recoveryTimer));
+        Assert.Single(
+            provider.GetServices<IHostedService>(),
+            service => ReferenceEquals(service, worker));
+
         var autonomy = provider.GetRequiredService<AutonomySessionRunner>();
         Assert.Same(autonomy, provider.GetRequiredService<AutonomySessionRunner>());
         Assert.Contains(
