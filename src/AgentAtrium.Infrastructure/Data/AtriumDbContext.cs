@@ -377,6 +377,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Error).HasMaxLength(4000);
             entity.Property(x => x.FailureReason).HasConversion<string>().HasMaxLength(64);
             entity.HasIndex(x => new { x.WorkerId, x.Status, x.CreatedAt });
+            entity.HasIndex(x => new { x.Status, x.ExpiresAt });
 
             entity.HasOne(x => x.Worker)
                 .WithMany()

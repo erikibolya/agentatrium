@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Database;
@@ -122,6 +123,53 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         complete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.SendAsync(complete)).StatusCode);
         Assert.Equal("""{"files": []}""", await wait);
+    }
+
+    [Fact]
+    public async Task CommandQueue_NextDoesNotClaimAnExpiredPendingCommand()
+    {
+        await using var host = await WorkerApiHost.StartAsync(Database);
+        var created = await host.Client.PostAsJsonAsync(
+            "/api/workers",
+            new WorkerCreateRequest("erik-pc"));
+        created.EnsureSuccessStatusCode();
+        var worker = (await created.Content.ReadFromJsonAsync<WorkerCreateResponse>())!;
+
+        var heartbeat = new HttpRequestMessage(HttpMethod.Post, "/api/worker/heartbeat")
+        {
+            Content = JsonContent.Create(new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", []))
+        };
+        heartbeat.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(heartbeat)).StatusCode);
+
+        var commandId = Guid.CreateVersion7();
+        await using (var db = Database.CreateDbContext())
+        {
+            var now = DateTimeOffset.UtcNow;
+            db.WorkerCommands.Add(new WorkerCommand
+            {
+                Id = commandId,
+                WorkerId = worker.Worker.Id,
+                Kind = "test.echo",
+                PayloadJson = "{}",
+                Status = WorkerCommandStatus.Pending,
+                CreatedAt = now.AddMinutes(-2),
+                ExpiresAt = now.AddMinutes(-1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var next = new HttpRequestMessage(HttpMethod.Post, "/api/worker/commands/next");
+        next.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        var response = await host.Client.SendAsync(next);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        await using var after = Database.CreateDbContext();
+        var row = await after.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerCommandExpired, row.FailureReason);
+        Assert.Null(row.StartedAt);
+        Assert.Null(row.LeaseUntil);
     }
 
     [Fact]
