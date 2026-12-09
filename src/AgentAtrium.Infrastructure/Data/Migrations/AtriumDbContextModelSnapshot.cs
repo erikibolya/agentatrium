@@ -213,6 +213,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("RunId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_approvals_review_decision_run")
+                        .HasFilter("\"Kind\" = 'review.decision'");
+
                     b.HasIndex("Kind", "CreatedAt")
                         .HasDatabaseName("ix_approvals_kind_created");
 
@@ -1553,6 +1558,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<Guid?>("CreatedByAccountId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("DecisionClaimToken")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DecisionClaimUntil")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("DependsOnTaskIds")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -1626,6 +1637,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("ClaimedAgentId");
 
                     b.HasIndex("CreatedByAccountId");
+
+                    b.HasIndex("DecisionClaimUntil")
+                        .HasDatabaseName("ix_tasks_decision_claim_until")
+                        .HasFilter("\"DecisionClaimUntil\" IS NOT NULL");
 
                     b.HasIndex("OwnerAccountId");
 

@@ -213,6 +213,12 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.WorkScope).HasMaxLength(120);
             entity.HasIndex(x => x.ClaimedAgentId);
 
+            // The review-decision claim is read and written by the primary-key UPDATE only, but
+            // the expiry index keeps a future reaper and manual cleanup cheap.
+            entity.HasIndex(x => x.DecisionClaimUntil)
+                .HasDatabaseName("ix_tasks_decision_claim_until")
+                .HasFilter("\"DecisionClaimUntil\" IS NOT NULL");
+
             // The dependency list is a jsonb array of task ids. The comparer lets EF notice an
             // in-place list mutation; without it a changed list would not be persisted.
             var dependsOnTaskIds = new ValueConverter<List<Guid>, string>(
@@ -474,6 +480,13 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasIndex(x => new { x.RunId, x.Status });
             entity.HasIndex(x => new { x.Kind, x.CreatedAt })
                 .HasDatabaseName("ix_approvals_kind_created");
+
+            // One durable final decision per run. This is the last fence behind the decision
+            // claim: even a path that bypassed the claim cannot record two verdicts for one run.
+            entity.HasIndex(x => x.RunId)
+                .IsUnique()
+                .HasFilter("\"Kind\" = 'review.decision'")
+                .HasDatabaseName("ux_approvals_review_decision_run");
 
             entity.HasOne(x => x.Run)
                 .WithMany(x => x.Approvals)

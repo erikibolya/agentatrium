@@ -831,6 +831,7 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Worker evidence is prepared and uploaded on the worker, never on the app host | `ReviewEvidenceStoreTests.RemoteRun_PreparesAndCapturesOnTheWorkerWithoutTouchingItsHostPath` / `WorkerEvidenceCommandTests.PrepareAndCapture_RunOnTheWorkerAndUploadTheManifest` / `WorkerGitWorktreeServiceTests.Evidence_IsUploadedFromTheWorkerIntoTheServerStore` | ✅ |
 | Worker evidence failure keeps the review and records a visible notice | `ReviewEvidenceStoreTests.RemoteFailure_KeepsThePreviousGalleryAndReturnsAClearWarning` / `ReviewGateTests.WorkerEvidenceFailure_DoesNotFailTheReviewAndRecordsAVisibleNotice` / `ReviewPanelRenderingTests.EvidenceNotice_RendersWhenTheWorkerCouldNotProvideScreenshots` | ✅ |
 | Reviewer verdict, human merge and prune | `ReviewGateTests.ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict` / `ReviewDecisionServiceTests.Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes` / `ReviewApiTests.Approve_MergesPrunesAndASecondApproveIsIdempotent` | ✅ |
+| Concurrent reject while an approve merge is in flight is a typed conflict and the merge is still recorded | `ReviewDecisionServiceTests.ConcurrentReject_WhileAnApproveMergeIsInFlight_IsConflictAndTheMergeIsStillRecorded` | ✅ |
 | Autonomy session review page renders the persisted report, feature evidence, verify, findings, risk and recommendation | `AutonomySessionReviewRenderingTests.Page_RendersThePersistedReportFeaturesEvidenceRiskAndEligibleControls` / `AutonomySessionReviewServiceTests.Get_ReturnsThePersistedReportFeaturesEvidenceVerifyRiskAndRecommendation` | ✅ |
 | Autonomy approve merges only into the project default branch and records the human decision | `AutonomySessionReviewServiceTests.Approve_MergesIntoTheProjectDefaultBranchAndRecordsTheHumanDecision` / `AutonomySessionReviewRenderingTests.Card_ApproveMergesAndReReadsThePersistedDecisionWithTheControlsHidden` / `AutonomySessionReviewApiTests.ApproveThenReject_ReturnsOkThenATypedConflict` | ✅ |
 | Autonomy approve refuses main/master and no path merges main | `AutonomySessionReviewServiceTests.Approve_WhenTheDefaultBranchIsMain_IsAConflictAndNoPathMergesMain` | ✅ |
@@ -1169,6 +1170,11 @@ change, a Succeeded run and a persisted reviewer verdict:
   `review.decision` approval has the human actor/time/merge commit, the worktree is removed and the
   merged branch is deleted. A second approve is idempotent (same HEAD, one decision approval); a
   reject after the approve is a typed conflict.
+- Concurrent decisions: while an approve holds the durable `TaskItems.DecisionClaimToken` inside
+  the real gated merge, a reject returns typed `Conflict`, leaves the task in `Review` and writes
+  no decision row; releasing the merge completes one approve with one merged `review.decision`
+  and `review.merged`, so a merge can never be left unrecorded. A claim left by a crashed
+  decision becomes reclaimable once it expires, and the new reject clears it.
 - Reject: the task is `Ready` at `now + RetryBackoffSeconds`, the lease is cleared, the worktree and
   branch are kept, the decision payload snapshots the reviewer verdict/findings and human feedback,
   and `task.transitioned` / `review.rejected` carry the feedback. A second reject is idempotent.
