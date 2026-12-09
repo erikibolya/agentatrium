@@ -18,7 +18,7 @@ public sealed class LoopMaintenancePolicyTests
             LoopStopReason.RepeatedFailure,
             hasClaimableWork: true,
             lastTerminalRunsAreInfrastructure: true,
-            hasBlockedReviewMergeFailure: false);
+            blockedReviewAttentionReason: null);
 
         Assert.Equal(LoopMaintenanceDisposition.RestartInfrastructure, decision.Disposition);
         Assert.True(decision.ShouldRestart);
@@ -35,7 +35,7 @@ public sealed class LoopMaintenancePolicyTests
             LoopStopReason.RepeatedFailure,
             hasClaimableWork: true,
             lastTerminalRunsAreInfrastructure: false,
-            hasBlockedReviewMergeFailure: false);
+            blockedReviewAttentionReason: null);
 
         Assert.Equal(LoopMaintenanceDisposition.NeedsAttention, decision.Disposition);
         Assert.False(decision.ShouldRestart);
@@ -51,7 +51,7 @@ public sealed class LoopMaintenancePolicyTests
             LoopStopReason.OpenCodeUnavailable,
             hasClaimableWork: false,
             lastTerminalRunsAreInfrastructure: true,
-            hasBlockedReviewMergeFailure: false);
+            blockedReviewAttentionReason: null);
 
         Assert.Equal(LoopMaintenanceDisposition.RestartInfrastructure, decision.Disposition);
         Assert.True(decision.ShouldRestart);
@@ -66,11 +66,41 @@ public sealed class LoopMaintenancePolicyTests
             LoopStopReason.UnexpectedError,
             hasClaimableWork: false,
             lastTerminalRunsAreInfrastructure: false,
-            hasBlockedReviewMergeFailure: false);
+            blockedReviewAttentionReason: null);
 
         Assert.Equal(LoopMaintenanceDisposition.NeedsAttention, decision.Disposition);
         Assert.False(decision.ShouldRestart);
         Assert.True(decision.NeedsAttention);
         Assert.Equal(LoopStopReason.UnexpectedError.ToString(), decision.TypedReason);
+    }
+
+    [Fact]
+    public void QueueEmptyWithABlockedReviewerConfiguration_IsNeedsAttentionWithTheTypedReason()
+    {
+        var decision = LoopMaintenancePolicy.Classify(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            hasClaimableWork: false,
+            lastTerminalRunsAreInfrastructure: false,
+            blockedReviewAttentionReason: TaskStopReason.ReviewerConfigFailed);
+
+        Assert.Equal(LoopMaintenanceDisposition.NeedsAttention, decision.Disposition);
+        Assert.False(decision.ShouldRestart);
+        Assert.Equal(TaskStopReason.ReviewerConfigFailed.ToString(), decision.TypedReason);
+        Assert.Contains("configuration", decision.Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void QueueEmptyWithABlockedReviewMerge_StillUsesTheMergeReason()
+    {
+        var decision = LoopMaintenancePolicy.Classify(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            hasClaimableWork: false,
+            lastTerminalRunsAreInfrastructure: false,
+            blockedReviewAttentionReason: TaskStopReason.ReviewMergeFailed);
+
+        Assert.Equal(LoopMaintenanceDisposition.NeedsAttention, decision.Disposition);
+        Assert.Equal(TaskStopReason.ReviewMergeFailed.ToString(), decision.TypedReason);
     }
 }

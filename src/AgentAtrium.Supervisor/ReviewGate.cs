@@ -134,7 +134,7 @@ public sealed class ReviewGate(
         {
             return await RecordErrorAsync(
                 context,
-                "ReviewerModelInvalid",
+                ReviewErrorCodes.ReviewerModelInvalid,
                 $"The reviewer role '{reviewerRole.Name}' has an invalid model: {modelError}",
                 sessionId: null,
                 directory: null,
@@ -926,30 +926,36 @@ public sealed class ReviewGate(
     {
         if (string.IsNullOrWhiteSpace(context.Run.WorktreePath))
         {
-            return ("WorktreeMissing", "The run has no retained worktree to review.");
+            return (
+                ReviewErrorCodes.WorktreeMissing,
+                "The run has no retained worktree to review.");
         }
 
         if (string.IsNullOrWhiteSpace(context.Run.BranchName))
         {
-            return ("BranchMissing", "The run has no branch to review or merge.");
+            return (
+                ReviewErrorCodes.BranchMissing,
+                "The run has no branch to review or merge.");
         }
 
         if (string.IsNullOrWhiteSpace(context.Run.CommitSha))
         {
-            return ("CommitMissing", "The run has no commit to review.");
+            return (
+                ReviewErrorCodes.CommitMissing,
+                "The run has no commit to review.");
         }
 
         if (context.ReviewerRole is null)
         {
             return (
-                "ReviewerRoleMissing",
+                ReviewErrorCodes.ReviewerRoleMissing,
                 $"No role named '{context.ReviewerRoleName}' exists; the reviewer session was not started.");
         }
 
         if (string.IsNullOrWhiteSpace(context.ReviewerRole.AgentName))
         {
             return (
-                "ReviewerRoleInvalid",
+                ReviewErrorCodes.ReviewerRoleInvalid,
                 $"The reviewer role '{context.ReviewerRole.Name}' has no AgentName; OpenCode cannot select a reviewer.");
         }
 

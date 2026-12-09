@@ -26,6 +26,37 @@ public static class ReviewErrorCodes
     /// <summary>The durable reviewer claim was lost before a verdict could be persisted.</summary>
     public const string ClaimLost = "ReviewClaimLost";
 
+    /// <summary>The project names a reviewer role that does not exist.</summary>
+    public const string ReviewerRoleMissing = "ReviewerRoleMissing";
+
+    /// <summary>The reviewer role exists but has no AgentName OpenCode can select.</summary>
+    public const string ReviewerRoleInvalid = "ReviewerRoleInvalid";
+
+    /// <summary>The reviewer role's model reference cannot be parsed.</summary>
+    public const string ReviewerModelInvalid = "ReviewerModelInvalid";
+
+    /// <summary>The succeeded run has no retained worktree to review.</summary>
+    public const string WorktreeMissing = "WorktreeMissing";
+
+    /// <summary>The succeeded run has no branch to review or merge.</summary>
+    public const string BranchMissing = "BranchMissing";
+
+    /// <summary>The succeeded run has no commit to review.</summary>
+    public const string CommitMissing = "CommitMissing";
+
+    /// <summary>
+    /// True for a reviewer configuration or run-evidence failure. The reviewer never ran, and a
+    /// builder retry cannot fix the cause: the task is blocked for a human instead of being
+    /// requeued and spending the builder's normal agent attempts.
+    /// </summary>
+    public static bool IsConfiguration(string? code) =>
+        code is ReviewerRoleMissing
+            or ReviewerRoleInvalid
+            or ReviewerModelInvalid
+            or WorktreeMissing
+            or BranchMissing
+            or CommitMissing;
+
     public static bool IsInfrastructure(string? code) =>
         code is InfrastructureFailed or Timeout or OpenCodeFailed or EvidenceFailed;
 }

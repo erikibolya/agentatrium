@@ -51,7 +51,9 @@ public sealed record ReviewDecisionOutcome(
 /// <summary>
 /// Owns the durable review decisions shared by the human review page and the autonomous review
 /// policy. Reviewer-approved runs may wait for a human or merge automatically; reviewer rejects
-/// and reviewer errors are always returned to the queue (or blocked at the attempt budget).
+/// and reviewer output errors are returned to the queue (or blocked at the attempt budget). A
+/// reviewer configuration or run-evidence failure blocks immediately for a human because a builder
+/// retry cannot repair it.
 /// </summary>
 public interface IReviewDecisionCoordinator
 {
@@ -239,6 +241,12 @@ public sealed class ReviewDecisionCoordinator(
         }
 
         if (review.Outcome == ReviewGateOutcome.Error &&
+            ReviewErrorCodes.IsConfiguration(review.ErrorCode))
+        {
+            return await ApplyReviewerConfigurationFailureAsync(context, review, cancellationToken);
+        }
+
+        if (review.Outcome == ReviewGateOutcome.Error &&
             ReviewErrorCodes.IsInfrastructure(review.ErrorCode))
         {
             return await ApplyReviewInfrastructureFailureAsync(context, review, cancellationToken);
@@ -284,6 +292,104 @@ public sealed class ReviewDecisionCoordinator(
             ReviewDecisionKind.Reject,
             automatic: true,
             cancellationToken);
+    }
+
+    /// <summary>
+    /// Handles a reviewer pass that could not start because the reviewer configuration or the run
+    /// evidence is invalid. The completed run is kept and the task is blocked in a typed
+    /// configuration attention state; it is never returned to the builder queue and no additional
+    /// normal agent attempt is spent. The reviewer error code stays in the stop detail.
+    /// </summary>
+    private async Task<ReviewDecisionOutcome> ApplyReviewerConfigurationFailureAsync(
+        ReviewContext context,
+        ReviewGateResult review,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var code = review.ErrorCode ?? "ReviewerConfigurationFailed";
+        var message = string.IsNullOrWhiteSpace(review.Error)
+            ? "The reviewer could not run because its configuration or the run evidence is invalid."
+            : review.Error.Trim();
+        var detail = Cap(
+            "The reviewer could not run because its configuration or the run evidence is invalid; " +
+            "the task is blocked until a human fixes it. No builder retry was queued and no normal " +
+            $"agent attempt was spent. {code}: {message}",
+            StopDetailCapBytes);
+
+        var applied = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {"Blocked"},
+                        "AvailableAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "StopReason" = {TaskStopReason.ReviewerConfigFailed.ToString()},
+                        "StopDetail" = {detail}
+                    WHERE "Id" = {context.Task.Id}
+                      AND "Status" = {"Review"}
+                      AND "Attempts" = {context.Run.Attempt}
+                      AND ("DecisionClaimToken" IS NULL OR "DecisionClaimUntil" <= {now})
+                    """,
+                    ct);
+
+                return new TransactionStep<bool>(taskRows == 1, taskRows == 1);
+            },
+            cancellationToken);
+
+        if (!applied)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The task changed while the reviewer configuration failure was being blocked.");
+        }
+
+        await EmitSafeAsync(
+            context.Run.Id,
+            TransitionedEventType,
+            new
+            {
+                taskId = context.Task.Id,
+                from = "Review",
+                to = "Blocked",
+                actor = ReviewActors.Supervisor,
+                reason = "review.reviewer_config_failed",
+                automatic = true,
+                detail,
+                stopReason = TaskStopReason.ReviewerConfigFailed.ToString(),
+                errorCode = code,
+                error = Cap(message, ErrorCapBytes),
+                runId = context.Run.Id
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            context.Run.Id,
+            "review.configuration_failed",
+            new
+            {
+                taskId = context.Task.Id,
+                blocked = true,
+                errorCode = code,
+                error = Cap(message, ErrorCapBytes)
+            },
+            CancellationToken.None);
+
+        signal.Signal();
+        supervisorEvents.NotifyChanged();
+
+        logger.LogError(
+            "Reviewer configuration for run {RunId} task {TaskId} is invalid; the task is blocked: {Code}: {Error}",
+            context.Run.Id,
+            context.Task.Id,
+            code,
+            message);
+
+        return ReviewDecisionOutcome.Success(detail, applied: true);
     }
 
     /// <summary>

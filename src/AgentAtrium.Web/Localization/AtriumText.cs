@@ -492,6 +492,7 @@ public class LoopText
     public virtual string AttemptBudgetExhausted => "Attempt budget exhausted";
     public virtual string ReviewMergeFailed => "Review merge failed";
     public virtual string ReviewCheckoutNotReady => "Review checkout not ready";
+    public virtual string ReviewerConfigFailed => "Reviewer configuration blocked";
 
     /// <summary>The user-facing label of a project platform-health state.</summary>
     public virtual string PlatformState(string state) => state switch
@@ -533,6 +534,7 @@ public class LoopText
         "MaxAttempts" => AttemptBudgetExhausted,
         "ReviewMergeFailed" => ReviewMergeFailed,
         "ReviewCheckoutNotReady" => ReviewCheckoutNotReady,
+        "ReviewerConfigFailed" => ReviewerConfigFailed,
         _ => reason
     };
 
@@ -1313,6 +1315,7 @@ public class StatusText
     public virtual string StopSessionDirectory => "Session directory";
     public virtual string StopReviewMergeFailed => "Merge failed";
     public virtual string StopReviewCheckoutNotReady => "Checkout not ready";
+    public virtual string StopReviewerConfigFailed => "Reviewer configuration blocked";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";

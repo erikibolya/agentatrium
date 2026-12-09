@@ -50,9 +50,10 @@ public sealed record LoopMaintenanceDecision(
 /// (<c>LeaseExpired</c>/<c>LeaseLost</c>/<c>Timeout</c>/<c>Infrastructure</c>). A repeated-failure
 /// stop is restarted only when its durable run evidence is likewise infrastructure-only, which
 /// lets platform maintenance recover a loop already stopped by a worker outage under the old
-/// classification. A genuine repeated failure, no-progress, budget, deadline and review-merge gate
-/// stays stopped and is reported as Needs Attention with its typed reason; a deliberate human stop
-/// stays stopped with its typed reason but is a normal state, not a fault.
+/// classification. A genuine repeated failure, no-progress, budget, deadline and a blocked review
+/// (a merge failure or a reviewer configuration failure) stay stopped and are reported as Needs
+/// Attention with their typed reason; a deliberate human stop stays stopped with its typed reason
+/// but is a normal state, not a fault.
 /// </summary>
 public static class LoopMaintenancePolicy
 {
@@ -61,7 +62,7 @@ public static class LoopMaintenancePolicy
         LoopStopReason? stopReason,
         bool hasClaimableWork,
         bool lastTerminalRunsAreInfrastructure,
-        bool hasBlockedReviewMergeFailure)
+        TaskStopReason? blockedReviewAttentionReason)
     {
         if (status == LoopStatus.Running)
         {
@@ -121,7 +122,8 @@ public static class LoopMaintenancePolicy
         }
 
         // A queue-empty stop is recoverable only when work exists. A project whose only blocked
-        // task is a review merge failure is reported with that typed reason instead.
+        // task is a review failure or a reviewer configuration failure is reported with that typed
+        // reason instead. The task-level block never stops the whole project for one review.
         if (stopReason is null or LoopStopReason.QueueEmpty or LoopStopReason.None)
         {
             if (hasClaimableWork)
@@ -132,14 +134,19 @@ public static class LoopMaintenancePolicy
                     "Claimable work appeared while the loop was stopped queue-empty.");
             }
 
-            return hasBlockedReviewMergeFailure
-                ? Attention(
-                    TaskStopReason.ReviewMergeFailed,
-                    "A review merge failed and needs a human; the loop has no other claimable work.")
-                : new LoopMaintenanceDecision(
-                    LoopMaintenanceDisposition.AwaitingWork,
-                    stopReason?.ToString(),
-                    "The loop is stopped with no claimable work; it will restart when work appears.");
+            if (blockedReviewAttentionReason is { } reviewReason)
+            {
+                return Attention(
+                    reviewReason,
+                    reviewReason == TaskStopReason.ReviewerConfigFailed
+                        ? "A reviewer configuration or run-evidence failure is blocked and needs a human; the loop has no other claimable work."
+                        : "A review merge failed and needs a human; the loop has no other claimable work.");
+            }
+
+            return new LoopMaintenanceDecision(
+                LoopMaintenanceDisposition.AwaitingWork,
+                stopReason?.ToString(),
+                "The loop is stopped with no claimable work; it will restart when work appears.");
         }
 
         // OpenCodeUnavailable, UnexpectedError, MaxAttempts and any future infrastructure-shaped

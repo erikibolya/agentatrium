@@ -1081,9 +1081,16 @@ builder and reviewer sessions return different answers.
 - A missing review approval (a crash during the reviewer session) is recovered by the next tick:
   the gate runs again, writes the verdict and the policy advances the task; no second builder run
   is created. A human decision on that task before the verdict exists is `ReviewPending`.
-- A reviewer reject or reviewer error with policy enabled returns the task to `Ready` with a
+- A reviewer reject or reviewer output error with policy enabled returns the task to `Ready` with a
   `review.decision` row whose actor is `supervisor`, no human feedback, and a `review.auto_retry`
   event. The worktree is kept and the next prompt labels the evidence as reviewer evidence.
+- A reviewer configuration or run-evidence failure with policy enabled does not requeue the
+  builder: the task is `Blocked` with `TaskStopReason.ReviewerConfigFailed` and the reviewer error
+  code in `StopDetail`, `AgentAttempts`/`Attempts` are unchanged, no decision row is invented and
+  no second run exists. `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerConfigurationError_BlocksForAHumanWithoutRerunningTheBuilder`
+  exercises the production `ReviewPolicyGate` path; `ReviewDecisionServiceTests.ReviewerConfigurationFailure_BlocksWithTheTypedReasonWithoutSpendingAnAgentAttempt`
+  covers the coordinator directly. `LoopMaintenancePolicyTests.QueueEmptyWithABlockedReviewerConfiguration_IsNeedsAttentionWithTheTypedReason`
+  keeps the project loop's attention reason typed instead of `MaxAttempts`.
 - Autonomous mode merges a reviewer-approved run, moves it to `Done`, prunes and records
   `review.merged`. A content conflict is integrated first: the default branch is merged into the
   run branch, the reviewed side wins the first attempt, the verify command runs and the merge is
@@ -1104,8 +1111,10 @@ builder and reviewer sessions return different answers.
 - Reviewer writes the worktree: a decorator writes a file when the reviewer prompt is sent; the
   post-session HEAD/dirty check fails with `ReviewerModifiedWorktree`, the verdict is discarded,
   no approval exists and the worktree is kept.
-- Missing reviewer role: typed `ReviewerRoleMissing`, a pending approval, one builder session and
-  the policy retries it automatically.
+- Missing reviewer role through the production policy gate: typed `ReviewerRoleMissing`, a pending
+  approval, one builder session and the task `Blocked` with `ReviewerConfigFailed`; the builder is
+  not rerun and the normal agent attempt is not spent. The raw gate without policy still leaves the
+  task in `Review` with the typed error.
 - The evidence store test runs against a real git repository: a local `.agentatrium/evidence` is
   ignored, the manifest captions survive the server-managed copy, and path traversal is rejected.
 - A worker-owned run delegates preparation and capture to the worker command bridge; the app never

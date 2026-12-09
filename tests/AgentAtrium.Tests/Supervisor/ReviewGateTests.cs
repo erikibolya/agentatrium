@@ -287,7 +287,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
-    public async Task ExecuteOnce_WithPolicy_ReviewerError_AutoRetriesTheTask()
+    public async Task ExecuteOnce_WithPolicy_ReviewerConfigurationError_BlocksForAHumanWithoutRerunningTheBuilder()
     {
         using var repo = new ToyRepoFixture();
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
@@ -309,25 +309,33 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         var outcome = await loop.ExecuteOnceAsync(timeout.Token);
 
         Assert.Equal(ReviewGateOutcome.Error, outcome.Review!.Outcome);
-        Assert.Equal("ReviewerRoleMissing", outcome.Review.ErrorCode);
+        Assert.Equal(ReviewErrorCodes.ReviewerRoleMissing, outcome.Review.ErrorCode);
 
         await using var db = Database.CreateDbContext();
         var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
         var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
-        Assert.Equal(WorkItemStatus.Ready, task.Status);
 
-        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
-            row.RunId == run.Id && row.Kind == ReviewSchema.DecisionKind);
-        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
-        Assert.Equal(ReviewActors.Supervisor, payload.Actor);
-        Assert.Equal(ReviewVerdict.Error, payload.ReviewerVerdict);
-        Assert.Equal("ReviewerRoleMissing", payload.ReviewerErrorCode);
-        Assert.Contains(
-            await db.RunEvents.AsNoTracking()
-                .Where(row => row.RunId == run.Id)
-                .Select(row => row.Type)
-                .ToListAsync(),
-            type => type == "review.auto_retry");
+        // A configuration failure blocks for a human instead of returning the completed run to the
+        // builder. No normal agent attempt is spent and no decision is invented.
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewerConfigFailed, task.StopReason);
+        Assert.Contains(ReviewErrorCodes.ReviewerRoleMissing, task.StopDetail, StringComparison.Ordinal);
+        Assert.Equal(1, task.AgentAttempts);
+        Assert.Equal(1, task.Attempts);
+        Assert.Equal(
+            1,
+            await db.Runs.CountAsync(row => row.TaskId == seeded.Task.Id));
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == run.Id && row.Kind == ReviewSchema.DecisionKind));
+
+        var eventTypes = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == run.Id)
+            .Select(row => row.Type)
+            .ToListAsync();
+        Assert.Contains("review.configuration_failed", eventTypes);
+        Assert.DoesNotContain("review.auto_retry", eventTypes);
     }
 
     [Fact]

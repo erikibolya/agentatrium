@@ -188,7 +188,7 @@ public sealed class PlatformMaintenanceCoordinator(
         // and the board reads this on every render, so do not pay for the claim/review queries.
         if (loop.Status is LoopStatus.Running or LoopStatus.Paused)
         {
-            return LoopMaintenancePolicy.Classify(loop.Status, loop.StopReason, false, false, false);
+            return LoopMaintenancePolicy.Classify(loop.Status, loop.StopReason, false, false, null);
         }
 
         // The post-restart tick can progress only with claimable builder work or an actionable
@@ -205,15 +205,15 @@ public sealed class PlatformMaintenanceCoordinator(
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var lastTerminalRunsAreInfrastructure =
             await LastTerminalRunsAreInfrastructureAsync(db, projectId, cancellationToken);
-        var hasBlockedReviewMergeFailure =
-            await HasBlockedReviewMergeFailureAsync(db, projectId, cancellationToken);
+        var blockedReviewAttentionReason =
+            await LoadBlockedReviewAttentionReasonAsync(db, projectId, cancellationToken);
 
         var decision = LoopMaintenancePolicy.Classify(
             loop.Status,
             loop.StopReason,
             hasProgressableWork,
             lastTerminalRunsAreInfrastructure,
-            hasBlockedReviewMergeFailure);
+            blockedReviewAttentionReason);
 
         // The infrastructure disposition restarts on run evidence alone. With no claimable work
         // and no actionable review there is nothing for the restarted tick to do, so keep the loop
@@ -276,17 +276,25 @@ public sealed class PlatformMaintenanceCoordinator(
             RunFailureClassifier.IsInfrastructure(row.FailureReason));
     }
 
-    private static Task<bool> HasBlockedReviewMergeFailureAsync(
+    /// <summary>
+    /// The typed stop of one blocked review task that needs a human, when a loop stopped with no
+    /// other claimable work. A reviewer configuration failure is surfaced with its own reason so
+    /// the board and the maintenance audit do not report it as an attempt-budget or merge failure.
+    /// </summary>
+    private static Task<TaskStopReason?> LoadBlockedReviewAttentionReasonAsync(
         AtriumDbContext db,
         Guid projectId,
         CancellationToken cancellationToken) =>
         db.TaskItems
             .AsNoTracking()
-            .AnyAsync(
-                task => task.ProjectId == projectId &&
-                    task.Status == WorkItemStatus.Blocked &&
-                    task.StopReason == TaskStopReason.ReviewMergeFailed,
-                cancellationToken);
+            .Where(task => task.ProjectId == projectId &&
+                task.Status == WorkItemStatus.Blocked &&
+                (task.StopReason == TaskStopReason.ReviewMergeFailed ||
+                 task.StopReason == TaskStopReason.ReviewerConfigFailed))
+            .OrderByDescending(task => task.CreatedAt)
+            .ThenByDescending(task => task.Id)
+            .Select(task => task.StopReason)
+            .FirstOrDefaultAsync(cancellationToken);
 
     private async Task<IReadOnlyList<ProjectWorkerHealthView>> LoadProjectWorkersAsync(
         Guid projectId,
