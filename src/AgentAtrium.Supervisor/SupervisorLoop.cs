@@ -427,12 +427,12 @@ public sealed class SupervisorLoop(
             }
             else
             {
-                if (claimWork && Coordinator.ActiveCount >= Coordinator.Capacity)
+                if (claimWork && Coordinator.ActiveCount() >= Coordinator.Capacity)
                 {
                     logger.LogDebug(
-                        "Project {ProjectId} already has {ActiveCount} of {Capacity} supervisor pipelines in flight; not claiming another.",
+                        "Project {ProjectId} asked for a claim while {ActiveCount} of {Capacity} supervisor pipelines are in flight across the pool; not claiming another.",
                         projectId,
-                        Coordinator.ActiveCount,
+                        Coordinator.ActiveCount(),
                         Coordinator.Capacity);
                     return LoopOutcome.NoWork;
                 }
@@ -482,10 +482,12 @@ public sealed class SupervisorLoop(
                     // still alive cannot be removed by this pipeline's completion, and vice versa.
                     registration = Coordinator.Register(claim);
                 }
-                else if (claimWork && Coordinator.ActiveCount > 0)
+                else if (claimWork && Coordinator.ActiveCount(projectId) > 0)
                 {
+                    // The in-flight set is project-scoped: a pipeline running in another project is
+                    // not this project's work and must not hold this project's QueueEmpty stop open.
                     logger.LogDebug(
-                        "The queue is empty but another supervisor pipeline for project {ProjectId} is still in flight; polling again.",
+                        "The queue is empty but a supervisor pipeline for project {ProjectId} is still in flight; polling again.",
                         projectId);
                     return LoopOutcome.NoWork;
                 }
@@ -592,9 +594,10 @@ public sealed class SupervisorLoop(
                         "A review is due; the reserved review lane will advance it.");
                 }
 
-                // The active count was checked under the claim gate above, so no pipeline can be
-                // registered between that check and this stop. A QueueEmpty write is therefore
-                // never recorded while one of this coordinator's pipelines is in flight.
+                // The project-scoped active count was checked under the claim gate above, so no
+                // pipeline for this project can be registered between that check and this stop. A
+                // QueueEmpty write is therefore never recorded while one of this project's
+                // pipelines is in flight.
                 var detail = $"No ready task and no active run (worker '{workerId}').";
                 return await StopAsync(
                     projectId,

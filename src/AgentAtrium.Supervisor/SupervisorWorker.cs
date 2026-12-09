@@ -514,7 +514,7 @@ public sealed class SupervisorWorker(
         // while another pipeline was still in flight could not project "error" at failure time, so
         // the pass-level flag owns the final projection here: a later success must not hide the
         // failure, and a later failure must not leave a stale "running".
-        if (!coordinator.HasInFlight)
+        if (!coordinator.HasInFlight())
         {
             if (_passHadFailure)
             {
@@ -721,7 +721,7 @@ public sealed class SupervisorWorker(
         {
             logger.LogError(ex, "Supervisor pool tick failed; retrying on the next poll or signal.");
             state.Tick();
-            if (!loop.Coordinator.HasInFlight)
+            if (!loop.Coordinator.HasInFlight())
             {
                 state.SetStatus("error");
             }
@@ -743,7 +743,7 @@ public sealed class SupervisorWorker(
             return false;
         }
 
-        if (!loop.Coordinator.HasInFlight)
+        if (!loop.Coordinator.HasInFlight())
         {
             state.SetStatus("draining");
         }
@@ -922,7 +922,7 @@ public sealed class SupervisorWorker(
 
         // The state keeps every concurrent pipeline. Only the last one to finish may project the
         // outcome's status; projecting it earlier would clear another pipeline's active task.
-        if (!loop.Coordinator.HasInFlight)
+        if (!loop.Coordinator.HasInFlight())
         {
             state.SetStatus(StatusFor(outcome));
         }
@@ -1067,7 +1067,7 @@ public sealed class SupervisorWorker(
                     ex,
                     "The unstaffed diagnostic for project {ProjectId} failed; the pool keeps the other projects and retries on the next poll or signal.",
                     projectId);
-                if (!loop.Coordinator.HasInFlight)
+                if (!loop.Coordinator.HasInFlight())
                 {
                     state.SetStatus("error");
                 }
@@ -1169,7 +1169,7 @@ public sealed class SupervisorWorker(
                 ex,
                 "A supervisor pipeline for project {ProjectId} failed; the pool keeps the other pipelines and retries on the next poll or signal.",
                 projectId);
-            if (!loop.Coordinator.HasInFlight)
+            if (!loop.Coordinator.HasInFlight())
             {
                 state.SetStatus("error");
             }
