@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.RegularExpressions;
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
@@ -18,13 +20,18 @@ public sealed record DesignPreviewErrorResponse(string Error, string Message);
 public static class DesignPreviewApi
 {
     /// <summary>
-    /// The strict preview policy. Scripts, frames, forms and any external origin are denied; inline
-    /// styles and same-origin preview assets plus data: images/fonts remain available to a Tailwind
-    /// component. <c>'self'</c> is required for the stored <c>app.css</c> and local assets.
+    /// The strict preview policy from DESIGN_STUDIO.md section 10. The stored stylesheet is inlined
+    /// into the served document, so only <c>style-src 'unsafe-inline'</c> is needed and the
+    /// document keeps a non-sandboxed origin that browsers can apply the policy to. Scripts,
+    /// frames, forms and any external origin are denied.
     /// </summary>
     public const string PreviewContentSecurityPolicy =
-        "sandbox; default-src 'none'; style-src 'self' 'unsafe-inline'; img-src data: 'self'; "
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data: 'self'; "
         + "font-src data: 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+
+    private static readonly Regex StylesheetLinkPattern = new(
+        @"<link\b[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public static IEndpointRouteBuilder MapDesignPreviewApi(this IEndpointRouteBuilder app)
     {
@@ -82,8 +89,68 @@ public static class DesignPreviewApi
                 "The rendered preview file is unavailable."));
         }
 
+        var html = await File.ReadAllTextAsync(file.Path, Encoding.UTF8, cancellationToken);
+        var document = await InlineStylesheetAsync(
+            artifacts,
+            study,
+            variant,
+            html,
+            cancellationToken);
+
         ApplyPreviewHeaders(context);
-        return Results.File(file.Path, "text/html; charset=utf-8", enableRangeProcessing: false);
+        return Results.Text(document, "text/html; charset=utf-8", Encoding.UTF8);
+    }
+
+    /// <summary>
+    /// The stored document links <c>assets/app.css</c>; the preview inlines that stored stylesheet
+    /// so the documented strict CSP (<c>style-src 'unsafe-inline'</c>) applies without a cross-origin
+    /// or <c>'self'</c> exception. The link itself is never rewritten in the stored artifact.
+    /// </summary>
+    private static async Task<string> InlineStylesheetAsync(
+        IDesignArtifactStore artifacts,
+        DesignStudySummary study,
+        DesignVariantSummary variant,
+        string html,
+        CancellationToken cancellationToken)
+    {
+        var cssFile = await artifacts.OpenAsync(
+            study.ProjectId,
+            study.Id,
+            variant.Round,
+            variant.Id,
+            "app.css",
+            cancellationToken);
+        if (cssFile is null)
+        {
+            return html;
+        }
+
+        var css = await File.ReadAllTextAsync(cssFile.Path, Encoding.UTF8, cancellationToken);
+        // A CSS comment or string containing </style> must not close the inline element early.
+        css = css.Replace("</style", "<\\/style", StringComparison.OrdinalIgnoreCase);
+        var style = "<style>" + css + "</style>";
+
+        var replaced = false;
+        var document = StylesheetLinkPattern.Replace(html, match =>
+        {
+            if (replaced || !match.Value.Contains("stylesheet", StringComparison.OrdinalIgnoreCase))
+            {
+                return match.Value;
+            }
+
+            replaced = true;
+            return style;
+        });
+
+        if (replaced)
+        {
+            return document;
+        }
+
+        var headClose = document.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
+        return headClose >= 0
+            ? document.Insert(headClose, style)
+            : style + document;
     }
 
     private static async Task<IResult> AssetAsync(
@@ -133,7 +200,7 @@ public static class DesignPreviewApi
             return Results.NotFound();
         }
 
-        context.Response.Headers["Content-Security-Policy"] = "sandbox; default-src 'none'";
+        context.Response.Headers["Content-Security-Policy"] = "default-src 'none'";
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers["Cache-Control"] = "private, max-age=300";
         context.Response.Headers["Cross-Origin-Resource-Policy"] = "same-origin";

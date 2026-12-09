@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Processes;
@@ -29,7 +30,7 @@ public sealed class DesignRendererTests
         var validation = await adapter.ValidateAsync(context);
         Assert.True(validation.Succeeded, validation.Describe());
 
-        var outputRoot = Path.Combine(fixture.Root, ".render-output");
+        var outputRoot = DesignRenderFixture.NewOutputRoot("ds07");
         var render = await adapter.RenderAsync(new DesignRenderContext(context, outputRoot));
 
         Assert.True(render.Succeeded, render.Describe());
@@ -106,6 +107,31 @@ public sealed class DesignRendererTests
     }
 
     [Fact]
+    public async Task DS07_TailwindIsRebuiltFromTheRealSourceInsteadOfCopyingTheCommittedStylesheet()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        fixture.AddTailwindSource();
+        fixture.AddStaleCommittedStylesheet();
+        var cli = fixture.AddFakeTailwindCli();
+
+        var options = DesignRenderFixture.Options();
+        options.TailwindCliPath = cli;
+        var adapter = CreateAdapter(options);
+        var context = fixture.Context();
+
+        var validation = await adapter.ValidateAsync(context);
+        Assert.True(validation.Succeeded, validation.Describe());
+
+        var render = await adapter.RenderAsync(
+            new DesignRenderContext(context, DesignRenderFixture.NewOutputRoot("ds07-tailwind")));
+
+        Assert.True(render.Succeeded, render.Describe());
+        var css = string.Join("\n", render.Variants.Select(variant => variant.Css));
+        Assert.Contains(".generated-from-design-source", css);
+        Assert.DoesNotContain("STALE-COMMITTED-STYLESHEET", css);
+    }
+
+    [Fact]
     public async Task DS08_AComponentOutsideTheStudyFolderFailsValidationWithAnActionableMessage()
     {
         using var fixture = DesignRenderFixture.Create();
@@ -158,6 +184,8 @@ public sealed class DesignRendererTests
               <img src="https://evil.example/pixel.png">
               <button onclick="alert(1)">Click</button>
               <a href="javascript:alert(1)">Go</a>
+              <a href="/tasks">Production route</a>
+              <a href="~/admin">Razor production route</a>
               <object data="x"></object>
               <embed src="x">
               <meta http-equiv="refresh" content="0;url=https://evil.example">
@@ -171,9 +199,13 @@ public sealed class DesignRendererTests
         Assert.Contains(issues, issue => issue.Code == "external_resource");
         Assert.Contains(issues, issue => issue.Code == "event_handler");
         Assert.Contains(issues, issue => issue.Code == "javascript_url");
+        Assert.Contains(issues, issue => issue.Code == "production_route");
         Assert.Contains(issues, issue => issue.Code == "object");
         Assert.Contains(issues, issue => issue.Code == "embed");
         Assert.Contains(issues, issue => issue.Code == "meta_refresh");
+        Assert.DoesNotContain(
+            DesignSecurityValidator.ValidateHtml("<a href=\"assets/app.css\">Local asset</a>", 1024 * 1024),
+            issue => issue.Code == "production_route");
 
         var cssIssues = DesignSecurityValidator.ValidateCss(
             "@import url(https://evil.example/app.css); .x { background: url('//evil.example/x.png'); }",
@@ -237,18 +269,69 @@ public sealed class DesignRendererTests
     }
 
     [Fact]
-    public async Task DS10_RendererHasNoProductionReferencesAndItsTimeoutKillsTheProcess()
+    public async Task DS09_StaticCompleteDocumentLinksTheStoredStylesheetAndCarriesTheVariantMarker()
     {
-        var rendererDll = RepositoryRoot.Combine(
-            "src",
-            "AgentAtrium.DesignRenderer",
-            "bin",
-            "Debug",
-            "net10.0",
-            "AgentAtrium.DesignRenderer.dll");
+        using var fixture = DesignRenderFixture.Create();
+        var studyFolder = fixture.StudyFolder;
+        var studyDirectory = Path.Combine(fixture.Root, studyFolder.Replace('/', Path.DirectorySeparatorChar));
+        await File.WriteAllTextAsync(
+            Path.Combine(studyDirectory, "Complete.html"),
+            """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8">
+              <link rel="stylesheet" href="app.css">
+            </head>
+            <body>
+              <h1>Complete document</h1>
+            </body>
+            </html>
+            """);
+        await File.WriteAllTextAsync(
+            Path.Combine(studyDirectory, "complete.css"),
+            "html { color-scheme: light; } .complete { color: rgb(17 24 39); }");
+        await File.WriteAllTextAsync(fixture.ManifestPath, $$"""
+            {
+              "study": "{{fixture.StudyId:N}}",
+              "kind": "static-html",
+              "variants": [
+                {
+                  "id": "complete",
+                  "name": "Complete document",
+                  "rationale": "A hand-written complete document.",
+                  "html": "{{studyFolder}}/Complete.html",
+                  "css": "{{studyFolder}}/complete.css"
+                }
+              ]
+            }
+            """);
+
+        var options = DesignRenderFixture.Options();
+        var staticAdapter = new StaticHtmlDesignAdapter(Options.Create(options));
+        var context = fixture.Context();
+        var validation = await staticAdapter.ValidateAsync(context);
+        Assert.True(validation.Succeeded, validation.Describe());
+        var render = await staticAdapter.RenderAsync(
+            new DesignRenderContext(context, DesignRenderFixture.NewOutputRoot("ds09-static")));
+
+        Assert.True(render.Succeeded, render.Describe());
+        var variant = Assert.Single(render.Variants);
+        Assert.Contains("data-design-variant=\"complete\"", variant.Html);
+        Assert.Contains("href=\"assets/app.css\"", variant.Html);
+        Assert.DoesNotContain("href=\"app.css\"", variant.Html);
+        Assert.Contains("color-scheme: light", variant.Css);
+    }
+
+    [Fact]
+    public async Task DS10_RendererHasNoProductionReferencesAndItsSandboxDeniesNetworkSecretsAndWrites()
+    {
+        var rendererDll = RendererDllPath();
         Assert.True(File.Exists(rendererDll), $"The renderer must be built at {rendererDll}.");
 
-        var assembly = Assembly.LoadFrom(rendererDll);
+        // Load from bytes so the renderer DLL is not locked while a later test runs
+        // `dotnet run --project` and rebuilds it.
+        var assembly = Assembly.Load(await File.ReadAllBytesAsync(rendererDll));
         var references = assembly.GetReferencedAssemblies()
             .Select(reference => reference.Name ?? string.Empty)
             .ToArray();
@@ -258,9 +341,36 @@ public sealed class DesignRendererTests
         Assert.DoesNotContain("Npgsql", references);
         Assert.DoesNotContain("Microsoft.EntityFrameworkCore", references);
 
-        // The adapter passes only renderer-safe variables; the host connection string and OpenCode
-        // secrets are not part of the child environment.
+        // The sandbox plan carries the real isolation boundary: no network, a read-only root and
+        // source, non-root, dropped capabilities, and CPU/memory/pid limits.
         using var fixture = DesignRenderFixture.Create();
+        var dockerOptions = DesignRenderFixture.Options();
+        dockerOptions.Isolation = "docker";
+        dockerOptions.RendererDllPath = rendererDll;
+        dockerOptions.RendererImage = "mcr.microsoft.com/dotnet/aspnet:10.0";
+        var sandbox = new DesignRendererSandbox(Options.Create(dockerOptions));
+        var plan = sandbox.CreatePlan(
+            fixture.Root,
+            DesignRenderFixture.NewOutputRoot("ds10-plan"),
+            rendererDll,
+            rendererProject: null,
+            fixture.Variants());
+        Assert.True(plan.Succeeded, plan.Error);
+        var command = plan.CommandLine;
+        Assert.Contains("\"--network\" \"none\"", command);
+        Assert.Contains("\"--read-only\"", command);
+        Assert.Contains("\"--cap-drop\" \"ALL\"", command);
+        Assert.Contains("no-new-privileges", command);
+        Assert.Contains("\"--memory\"", command);
+        Assert.Contains("\"--cpus\"", command);
+        Assert.Contains("\"--pids-limit\"", command);
+        Assert.Contains("\"--user\"", command);
+        Assert.Contains("readonly", command);
+        Assert.DoesNotContain("ConnectionStrings", command, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("OPENCODE", command, StringComparison.OrdinalIgnoreCase);
+
+        // The adapter passes only sandbox/renderer-safe variables; the host connection string and
+        // OpenCode secrets are not part of the child environment.
         var capturing = new CapturingCommandRunner();
         var adapter = new BlazorStaticDesignAdapter(
             capturing,
@@ -268,7 +378,7 @@ public sealed class DesignRendererTests
             NullLogger<BlazorStaticDesignAdapter>.Instance);
 
         var result = await adapter.RenderAsync(
-            new DesignRenderContext(fixture.Context(), Path.Combine(fixture.Root, ".render")));
+            new DesignRenderContext(fixture.Context(), DesignRenderFixture.NewOutputRoot("ds10-adapter")));
 
         Assert.False(result.Succeeded);
         Assert.NotNull(capturing.Environment);
@@ -282,12 +392,10 @@ public sealed class DesignRendererTests
                 || key.Contains("TOKEN", StringComparison.OrdinalIgnoreCase)
                 || key.Contains("SECRET", StringComparison.OrdinalIgnoreCase)
                 || key.Contains("PASSWORD", StringComparison.OrdinalIgnoreCase));
-        Assert.All(
-            capturing.Environment.Keys,
-            key => Assert.True(
-                key.StartsWith("DOTNET_", StringComparison.Ordinal)
-                || key is "TEMP" or "TMP" or "TMPDIR",
-                $"Unexpected renderer environment variable '{key}'."));
+
+        // Actively prove the denials inside the real boundary. Docker is the CI/local sandbox that
+        // matches the deployment option; without it the test fails rather than silently passing.
+        await AssertSandboxProbeAsync(rendererDll);
 
         // A real renderer process that ignores the wall clock is killed together with its tree.
         var runner = new ProcessCommandRunner();
@@ -303,6 +411,144 @@ public sealed class DesignRendererTests
         Assert.True(
             timeout.Duration < TimeSpan.FromSeconds(20),
             $"The renderer was not killed promptly: {timeout.Duration}.");
+    }
+
+    [Fact]
+    public void DS10_BubblewrapPlanHasNamespacesReadOnlyMountsAndResourceLimits()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            // The production app image is Linux. This assertion runs on Linux CI; the Docker probe
+            // above proves the same denials on every platform with a daemon.
+            return;
+        }
+
+        var rendererDll = RendererDllPath();
+        using var fixture = DesignRenderFixture.Create();
+        var options = DesignRenderFixture.Options();
+        options.Isolation = "bubblewrap";
+        options.RendererDllPath = rendererDll;
+        var sandbox = new DesignRendererSandbox(Options.Create(options));
+        var plan = sandbox.CreatePlan(
+            fixture.Root,
+            DesignRenderFixture.NewOutputRoot("ds10-bwrap"),
+            rendererDll,
+            rendererProject: null,
+            fixture.Variants());
+
+        Assert.True(plan.Succeeded, plan.Error);
+        Assert.Contains("--unshare-all", plan.CommandLine);
+        Assert.Contains("--clearenv", plan.CommandLine);
+        Assert.Contains("--ro-bind", plan.CommandLine);
+        Assert.Contains("/source", plan.CommandLine);
+        Assert.Contains("/output", plan.CommandLine);
+        Assert.Contains("--tmpfs", plan.CommandLine);
+        Assert.Contains("--as=", plan.CommandLine);
+        Assert.Contains("--cpu=", plan.CommandLine);
+        Assert.Equal(DesignRendererIsolation.Bubblewrap, plan.Isolation);
+    }
+
+    private static async Task AssertSandboxProbeAsync(string rendererDll)
+    {
+        var runner = new ProcessCommandRunner();
+        var available = await runner.RunAsync(
+            "docker version --format \"{{.Server.Version}}\"",
+            RepositoryRoot.Path,
+            TimeSpan.FromSeconds(20),
+            environment: DockerEnvironment(),
+            CancellationToken.None);
+        Assert.True(
+            available.Succeeded,
+            "DS-10 needs a working Docker daemon to prove the renderer isolation: " + available.Stderr);
+
+        var rendererDirectory = Path.GetDirectoryName(rendererDll)!;
+        var output = Path.Combine(
+            Path.GetTempPath(),
+            "atrium-design-probe",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(output);
+        var resultPath = Path.Combine(output, "containment-probe.json");
+
+        var command = string.Join(' ', new[]
+        {
+            "docker run --rm --network none --read-only",
+            "--memory 512m --memory-swap 512m --cpus 0.5 --pids-limit 128",
+            "--cap-drop ALL --security-opt no-new-privileges --user 65534:65534",
+            "--tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m",
+            $"--mount \"type=bind,source={rendererDirectory.Replace('\\', '/')},target=/renderer,readonly\"",
+            $"--mount \"type=bind,source={output.Replace('\\', '/')},target=/output\"",
+            "-e HOME=/tmp -e DOTNET_CLI_HOME=/tmp",
+            "mcr.microsoft.com/dotnet/aspnet:10.0",
+            "dotnet /renderer/AgentAtrium.DesignRenderer.dll --containment-probe",
+            "--source-root /renderer --host-sentinel /host-secret.txt",
+            "--result /output/containment-probe.json"
+        });
+
+        var probe = await runner.RunAsync(
+            command,
+            RepositoryRoot.Path,
+            TimeSpan.FromSeconds(90),
+            DockerEnvironment(),
+            CancellationToken.None);
+
+        Assert.True(
+            probe.Succeeded,
+            "The containment probe did not run: " + probe.Stderr + " " + probe.Stdout);
+        var result = JsonSerializer.Deserialize<DesignContainmentProbeResult>(
+            await File.ReadAllTextAsync(resultPath),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true });
+        Assert.NotNull(result);
+        Assert.True(result!.NetworkBlocked, "The sandbox allowed outbound network access.");
+        Assert.True(result.SourceReadOnly, "The sandbox allowed a write to the source tree.");
+        Assert.True(result.HostPathBlocked, "The sandbox exposed a host file.");
+        Assert.True(result.WorkRootWritable, "The sandbox did not allow the output write.");
+        Assert.True(result.EnvironmentClean, "The sandbox leaked secret environment keys.");
+        Assert.True(result.NonRoot, "The renderer sandbox ran as root.");
+    }
+
+    private static string RendererDllPath()
+    {
+        var release = AppContext.BaseDirectory.Contains(
+            Path.DirectorySeparatorChar + "Release" + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+        var configurations = release ? new[] { "Release", "Debug" } : new[] { "Debug", "Release" };
+        foreach (var configuration in configurations)
+        {
+            var candidate = RepositoryRoot.Combine(
+                "src",
+                "AgentAtrium.DesignRenderer",
+                "bin",
+                configuration,
+                "net10.0",
+                "AgentAtrium.DesignRenderer.dll");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return RepositoryRoot.Combine(
+            "src",
+            "AgentAtrium.DesignRenderer",
+            "bin",
+            "Debug",
+            "net10.0",
+            "AgentAtrium.DesignRenderer.dll");
+    }
+
+    private static Dictionary<string, string> DockerEnvironment()
+    {
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var name in new[] { "PATH", "SystemRoot", "windir", "COMSPEC", "PATHEXT", "HOME", "USERPROFILE", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT" })
+        {
+            var value = Environment.GetEnvironmentVariable(name);
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                environment[name] = value;
+            }
+        }
+
+        return environment;
     }
 
     private static BlazorStaticDesignAdapter CreateAdapter(DesignStudioOptions options) =>

@@ -347,6 +347,22 @@ The real deployment is a Komodo Stack with `files_on_host = true`. See
 local-only tag), the auth-file mount, ownership, first start and health check. Do not hand-edit a
 live stack that Komodo manages.
 
+## Design renderer sandbox
+
+Design variants are Razor components, so they are C# and must be treated as untrusted. The app
+image includes `bubblewrap`, Node 20 and a pre-installed Tailwind CLI. A design render copies the
+worktree into a writable temp tree, builds it there, rebuilds Tailwind from the real source
+(including the new Design Lab components), and runs the renderer inside a user/mount/pid/network
+namespace: the source is read-only, only the temp output is writable, there is no network, and
+`prlimit` bounds CPU/address space. The app container needs `security_opt: seccomp=unconfined`
+for bubblewrap to create user namespaces; the untrusted code still runs inside that namespace,
+not in the app.
+
+If the host cannot use user namespaces, set `DesignStudio:Isolation=docker` and use the renderer
+image from `deploy/design-renderer/Dockerfile` with a Docker socket. That mode gives the renderer
+a sibling container with `--network none`, a read-only root, and CPU/memory/pids limits. Never set
+`DesignStudio:AllowUnsandboxedRenderer=true` in a deployment.
+
 ## Operating rules
 
 - **Komodo owns the real deployment.** Create/refresh the application stack in Komodo with the

@@ -83,11 +83,16 @@ public sealed class DesignPreviewApiTests(PostgresFixture fixture) : IAsyncLifet
         var html = await preview.Content.ReadAsStringAsync();
         Assert.Contains("data-design-variant=\"a\"", html);
         Assert.Contains("Compact rail", html);
+        // The stored link is replaced by the stored stylesheet so the strict CSP has no
+        // cross-origin/'self' style exception.
+        Assert.DoesNotContain("href=\"assets/app.css\"", html);
+        Assert.Contains(".compact-rail", html);
+        Assert.Contains("<style>", html);
 
         var csp = Assert.Single(GetHeaders(preview, "Content-Security-Policy"));
-        Assert.Contains("sandbox", csp);
+        Assert.DoesNotContain("sandbox", csp);
         Assert.Contains("default-src 'none'", csp);
-        Assert.Contains("style-src 'self' 'unsafe-inline'", csp);
+        Assert.Contains("style-src 'unsafe-inline'", csp);
         Assert.Contains("img-src data: 'self'", csp);
         Assert.Contains("font-src data: 'self'", csp);
         Assert.Contains("base-uri 'none'", csp);

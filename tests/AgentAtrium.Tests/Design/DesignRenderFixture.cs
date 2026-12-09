@@ -56,7 +56,7 @@ internal sealed class DesignRenderFixture : IDisposable
             """);
 
         Write(root, $"{fixture.StudyFolder}/VariantA.razor", """
-            <section class="variant-a">
+            <section class="variant-a generated-from-design-source">
               <h1>Compact rail</h1>
               <p>The queue stays visible while the office keeps the room.</p>
             </section>
@@ -70,6 +70,7 @@ internal sealed class DesignRenderFixture : IDisposable
             """);
 
         Write(root, $"{fixture.StudyFolder}/design.css", """
+            :root { color-scheme: light; }
             .variant-a { padding: 1rem; }
             .variant-b { padding: 1.5rem; }
             """);
@@ -92,6 +93,7 @@ internal sealed class DesignRenderFixture : IDisposable
                   "name": "Wide studio",
                   "rationale": "More canvas for the office.",
                   "component": "Components/DesignLab/{{DesignStudioLayout.StudyFolderSegment(studyId)}}/VariantB.razor",
+                  "css": "{{fixture.StudyFolder}}/design.css",
                   "viewports": ["desktop"]
                 }
               ]
@@ -109,8 +111,77 @@ internal sealed class DesignRenderFixture : IDisposable
         StudyFolder + "/design.css"
     ];
 
+    public void AddTailwindSource() =>
+        Write(
+            Root,
+            "web/src/app.css",
+            "@import \"tailwindcss\";\n@source \"../../src/AgentAtrium.Web/**/*.razor\";\n");
+
+    public void AddStaleCommittedStylesheet() =>
+        Write(
+            Root,
+            "src/AgentAtrium.Web/wwwroot/app.css",
+            ":root { --stale: STALE-COMMITTED-STYLESHEET; }\n");
+
+    public string AddFakeTailwindCli()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var script = Path.Combine(Root, "tools", "fake-tailwind.cmd");
+            Write(Root, "tools/fake-tailwind.cmd", """
+                @echo off
+                setlocal
+                set "OUT="
+                :parse
+                if "%~1"=="" goto done
+                if /I "%~1"=="--output" (
+                  set "OUT=%~2"
+                  shift
+                )
+                shift
+                goto parse
+                :done
+                > "%OUT%" echo .generated-from-design-source { color: rgb(1 2 3); }
+                """);
+            return script;
+        }
+
+        var unixScript = Path.Combine(Root, "tools", "fake-tailwind.sh");
+        Write(Root, "tools/fake-tailwind.sh", """
+            #!/bin/sh
+            out=""
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --output) out="$2"; shift 2 ;;
+                *) shift ;;
+              esac
+            done
+            printf '.generated-from-design-source { color: rgb(1 2 3); }\n' > "$out"
+            """);
+        File.SetUnixFileMode(
+            unixScript,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return unixScript;
+    }
+
     public DesignValidationContext Context(IReadOnlyList<string>? changedPaths = null) =>
         new(Root, Guid.NewGuid(), StudyId, 1, changedPaths ?? ChangedPaths());
+
+    public IReadOnlyList<DesignRendererVariantRequest> Variants() =>
+    [
+        new()
+        {
+            Id = "a",
+            Component = StudyFolder + "/VariantA.razor",
+            Css = StudyFolder + "/design.css"
+        },
+        new()
+        {
+            Id = "b",
+            Component = StudyFolder + "/VariantB.razor",
+            Css = StudyFolder + "/design.css"
+        }
+    ];
 
     public static DesignStudioOptions Options(string? artifactRoot = null) => new()
     {
@@ -118,11 +189,21 @@ internal sealed class DesignRenderFixture : IDisposable
             "src",
             "AgentAtrium.DesignRenderer",
             "AgentAtrium.DesignRenderer.csproj"),
+        // The unit fixture exercises build and render logic on the test host. The sandbox itself
+        // is proven separately by DS-10; production defaults to bubblewrap/docker and refuses this
+        // mode unless the explicit development switch is true.
+        Isolation = "process",
+        AllowUnsandboxedRenderer = true,
         ArtifactRoot = artifactRoot
             ?? Path.Combine(Path.GetTempPath(), "atrium-design-artifacts", Guid.NewGuid().ToString("N")),
         RenderTimeoutSeconds = 180,
         BuildTimeoutSeconds = 120
     };
+
+    public static string NewOutputRoot(string name) => Path.Combine(
+        Path.GetTempPath(),
+        "atrium-design-render-output",
+        name + "-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
     {

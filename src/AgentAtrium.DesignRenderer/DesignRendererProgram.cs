@@ -16,15 +16,16 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace AgentAtrium.DesignRenderer;
 
 /// <summary>
-/// The isolated renderer entry point. It receives a request file, builds the project, renders each
-/// Razor component through <see cref="HtmlRenderer"/> with a stub-only service provider, validates
-/// the produced HTML/CSS and writes a response file. It has no database, no secrets and no
-/// application services; the deployment container adds the network/CPU/memory boundary.
+/// The isolated renderer entry point. It receives a request file, copies the read-only source tree
+/// into its writable work root, rebuilds Tailwind from the real source, renders each Razor component
+/// through <see cref="HtmlRenderer"/> with a stub-only service provider, validates the produced
+/// HTML/CSS and writes a response file. It has no database, no secrets and no application services;
+/// the sandbox launcher adds the filesystem and network boundary.
 /// </summary>
 public static class DesignRendererProgram
 {
     private const int MaxOutputBytes = 64 * 1024;
-    private const int MaxCssBytes = 2 * 1024 * 1024;
+    private const int MaxCssBytes = 4 * 1024 * 1024;
     private const int MaxBuildOutputInResponse = 8 * 1024;
     private const int MaxErrorLength = 2000;
 
@@ -39,6 +40,11 @@ public static class DesignRendererProgram
 
     public static async Task<int> Main(string[] args)
     {
+        if (HasFlag(args, "--containment-probe"))
+        {
+            return await ContainmentProbe.RunAsync(args);
+        }
+
         if (args.Length >= 2 && args[0] == "--containment-selftest")
         {
             // Used by the containment tests: one long sleep proves the parent timeout kills the
@@ -80,7 +86,8 @@ public static class DesignRendererProgram
 
         try
         {
-            var build = await BuildProjectAsync(request);
+            var buildRoot = PrepareBuildRoot(request);
+            var build = await BuildProjectAsync(request, buildRoot);
             response.BuildOutput = Cap(build.Output, MaxBuildOutputInResponse);
 
             if (!build.Succeeded || build.AssemblyPath is null)
@@ -91,9 +98,27 @@ public static class DesignRendererProgram
 
             response.AssemblyPath = build.AssemblyPath;
             var assembly = LoadAssembly(build.AssemblyPath);
-            var css = await ReadStylesheetAsync(request);
 
-            var renderOutcome = await RenderVariantsAsync(request, assembly, css, response);
+            var tailwind = await TailwindCssBuilder.BuildAsync(
+                buildRoot,
+                request.OutputRoot,
+                request.TailwindInput,
+                request.TailwindCli,
+                request.TailwindTimeoutSeconds,
+                CancellationToken.None);
+
+            if (!tailwind.Succeeded)
+            {
+                response.Error = tailwind.Error;
+                return await WriteResponseAsync(responsePath, response, 2);
+            }
+
+            var renderOutcome = await RenderVariantsAsync(
+                request,
+                buildRoot,
+                assembly,
+                tailwind.Css,
+                response);
             response.Succeeded = renderOutcome.Succeeded;
             response.Error = renderOutcome.Error;
             exitCode = renderOutcome.Succeeded ? 0 : 2;
@@ -108,14 +133,28 @@ public static class DesignRendererProgram
         return await WriteResponseAsync(responsePath, response, exitCode);
     }
 
+    private static string PrepareBuildRoot(DesignRendererRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.SourceRoot) || string.IsNullOrWhiteSpace(request.WorkRoot))
+        {
+            throw new InvalidOperationException("The render request must supply a source root and a work root.");
+        }
+
+        var source = Path.GetFullPath(request.SourceRoot);
+        var work = Path.GetFullPath(request.WorkRoot);
+        SourceTreeCopier.Copy(source, work);
+        return work;
+    }
+
     private static async Task<RenderOutcome> RenderVariantsAsync(
         DesignRendererRequest request,
+        string buildRoot,
         Assembly assembly,
-        string projectCss,
+        string? projectCss,
         DesignRendererResponse response)
     {
         var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(
-            Path.Combine(request.ProjectPath, request.ProjectFile)))!;
+            Path.Combine(buildRoot, request.ProjectFile)))!;
 
         var services = CreateStubServices();
         await using var renderer = new HtmlRenderer(services, NullLoggerFactory.Instance);
@@ -129,7 +168,7 @@ public static class DesignRendererProgram
             {
                 var componentType = FindComponentType(
                     assembly,
-                    request.ProjectPath,
+                    buildRoot,
                     projectDirectory,
                     variant.Component);
                 if (componentType is null)
@@ -159,19 +198,25 @@ public static class DesignRendererProgram
                 await renderTask;
                 html ??= string.Empty;
 
-                var css = projectCss;
+                var css = projectCss ?? string.Empty;
                 if (!string.IsNullOrWhiteSpace(variant.Css))
                 {
-                    if (!DesignPathPolicy.TryResolveUnderRoot(request.ProjectPath, variant.Css, out var extraCssPath)
+                    if (!DesignPathPolicy.TryResolveUnderRoot(buildRoot, variant.Css, out var extraCssPath)
                         || !File.Exists(extraCssPath)
-                        || DesignPathPolicy.HasReparsePointOnPath(request.ProjectPath, extraCssPath))
+                        || DesignPathPolicy.HasReparsePointOnPath(buildRoot, extraCssPath))
                     {
                         result.Error = $"The design stylesheet '{variant.Css}' is missing, unsafe or a symlink.";
                         continue;
                     }
 
                     var extra = await File.ReadAllTextAsync(extraCssPath, Encoding.UTF8);
-                    css = css + "\n" + extra;
+                    css = string.IsNullOrWhiteSpace(css) ? extra : css + "\n" + extra;
+                }
+
+                if (string.IsNullOrWhiteSpace(css))
+                {
+                    result.Error = "The variant has no stylesheet. Add web/src/app.css for a Tailwind build or a design-only stylesheet next to the component.";
+                    continue;
                 }
 
                 var issues = DesignSecurityValidator.ValidateHtml(html, MaxCssBytes)
@@ -233,26 +278,6 @@ public static class DesignRendererProgram
         + "</body>\n"
         + "</html>\n";
 
-    private static async Task<string> ReadStylesheetAsync(DesignRendererRequest request)
-    {
-        if (!DesignPathPolicy.TryResolveUnderRoot(request.ProjectPath, request.CssFile, out var cssPath)
-            || !File.Exists(cssPath)
-            || DesignPathPolicy.HasReparsePointOnPath(request.ProjectPath, cssPath))
-        {
-            throw new InvalidOperationException(
-                $"The project stylesheet '{request.CssFile}' is missing, unsafe or a symlink. The renderer copies the real stylesheet next to every variant.");
-        }
-
-        var size = new FileInfo(cssPath).Length;
-        if (size > MaxCssBytes)
-        {
-            throw new InvalidOperationException(
-                $"The project stylesheet is {size} bytes; the limit is {MaxCssBytes} bytes.");
-        }
-
-        return await File.ReadAllTextAsync(cssPath, Encoding.UTF8);
-    }
-
     private static Assembly LoadAssembly(string assemblyPath)
     {
         var resolver = new AssemblyDependencyResolver(assemblyPath);
@@ -267,14 +292,14 @@ public static class DesignRendererProgram
 
     private static Type? FindComponentType(
         Assembly assembly,
-        string projectPath,
+        string buildRoot,
         string projectDirectory,
         string componentPath)
     {
         var normalized = componentPath.Replace('\\', '/').TrimStart('/');
         var projectRelative = normalized;
 
-        var projectRootPrefix = Path.GetRelativePath(projectPath, projectDirectory).Replace('\\', '/');
+        var projectRootPrefix = Path.GetRelativePath(buildRoot, projectDirectory).Replace('\\', '/');
         if (projectRootPrefix is not "." and not ""
             && normalized.StartsWith(projectRootPrefix + "/", StringComparison.OrdinalIgnoreCase))
         {
@@ -336,9 +361,9 @@ public static class DesignRendererProgram
         return Path.GetFileName(projectDirectory);
     }
 
-    private static async Task<BuildResult> BuildProjectAsync(DesignRendererRequest request)
+    private static async Task<BuildResult> BuildProjectAsync(DesignRendererRequest request, string buildRoot)
     {
-        var projectFile = Path.GetFullPath(Path.Combine(request.ProjectPath, request.ProjectFile));
+        var projectFile = Path.GetFullPath(Path.Combine(buildRoot, request.ProjectFile));
         if (!File.Exists(projectFile))
         {
             return new BuildResult(false, null, string.Empty, $"The project file '{request.ProjectFile}' does not exist.");
@@ -347,7 +372,7 @@ public static class DesignRendererProgram
         var dotnet = ResolveDotnet();
         var startInfo = new ProcessStartInfo(dotnet)
         {
-            WorkingDirectory = request.ProjectPath,
+            WorkingDirectory = buildRoot,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -550,6 +575,9 @@ public static class DesignRendererProgram
 
         return null;
     }
+
+    private static bool HasFlag(string[] args, string name) =>
+        args.Any(argument => string.Equals(argument, name, StringComparison.Ordinal));
 
     private static string Cap(string value, int max) =>
         value.Length <= max ? value : value[..max] + "…[truncated]";

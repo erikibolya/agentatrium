@@ -16,8 +16,12 @@ public static class DesignStudioLayout
     /// <summary>The Blazor project file the renderer builds.</summary>
     public const string WebProjectFile = "src/AgentAtrium.Web/AgentAtrium.Web.csproj";
 
-    /// <summary>The real Tailwind output the renderer copies next to every variant.</summary>
-    public const string WebStylesheet = "src/AgentAtrium.Web/wwwroot/app.css";
+    /// <summary>
+    /// The Tailwind input the renderer rebuilds for every render. It scans the real Web project,
+    /// including the study's Design Lab components, so a class used only by a new variant exists
+    /// in the rendered stylesheet.
+    /// </summary>
+    public const string WebStylesheetSource = "web/src/app.css";
 
     /// <summary>Companion manifest file name inside the study folder.</summary>
     public const string ManifestFileName = "manifest.json";

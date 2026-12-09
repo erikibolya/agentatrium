@@ -33,6 +33,15 @@ public static class DesignSecurityValidator
             "external_resource",
             "an external http(s) resource"),
         (
+            // A same-origin absolute link (/tasks) or a Razor application-relative link (~/admin)
+            // reaches a production route. Only relative preview assets such as assets/app.css are
+            // part of the static variant.
+            new Regex(
+                @"\b(?:href|src|action|formaction|poster|data|srcset|xlink:href|background|cite|longdesc|usemap)\s*=\s*(?:[""']\s*)?(?:~/|/(?!/))",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+            "production_route",
+            "a production-route URL"),
+        (
             new Regex(@"url\(\s*[""']?\s*(?:https?:)?//", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
             "external_resource",
             "an external url(...) resource"),

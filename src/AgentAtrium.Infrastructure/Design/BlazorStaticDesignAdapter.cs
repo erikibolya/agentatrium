@@ -16,7 +16,8 @@ namespace AgentAtrium.Infrastructure.Design;
 public sealed class BlazorStaticDesignAdapter(
     ICommandRunner commands,
     IOptions<DesignStudioOptions> options,
-    ILogger<BlazorStaticDesignAdapter> logger) : IProjectDesignAdapter
+    ILogger<BlazorStaticDesignAdapter> logger,
+    DesignRendererSandbox? sandbox = null) : IProjectDesignAdapter
 {
     private const int MaxResponseBytes = 1024 * 1024;
     private const int MaxDiagnosticLength = 2000;
@@ -27,6 +28,7 @@ public sealed class BlazorStaticDesignAdapter(
     };
 
     private readonly DesignStudioOptions _options = options.Value;
+    private readonly DesignRendererSandbox _sandbox = sandbox ?? new DesignRendererSandbox(options);
 
     public string Key => DesignStudioOptions.BlazorStaticAdapterKey;
 
@@ -70,56 +72,53 @@ public sealed class BlazorStaticDesignAdapter(
             : Path.GetFullPath(context.OutputRoot);
         Directory.CreateDirectory(outputRoot);
 
-        var request = new DesignRendererRequest
-        {
-            ProjectPath = Path.GetFullPath(validation.WorktreePath),
-            ProjectFile = DesignStudioLayout.WebProjectFile,
-            OutputRoot = Path.Combine(outputRoot, "out"),
-            CssFile = DesignStudioLayout.WebStylesheet,
-            BuildTimeoutSeconds = Math.Max(1, _options.BuildTimeoutSeconds),
-            VariantTimeoutSeconds = Math.Max(
-                1,
-                _options.RenderTimeoutSeconds > _options.BuildTimeoutSeconds
-                    ? _options.RenderTimeoutSeconds - _options.BuildTimeoutSeconds
-                    : _options.RenderTimeoutSeconds / 2),
-            Variants = load.Entries.Select(entry => new DesignRendererVariantRequest
+        var rendererDll = ResolveRendererDll(validation.WorktreePath);
+        var rendererProject = ResolveRendererProject(validation.WorktreePath);
+
+        var plan = _sandbox.CreatePlan(
+            validation.WorktreePath,
+            outputRoot,
+            rendererDll,
+            rendererProject,
+            load.Entries.Select(entry => new DesignRendererVariantRequest
             {
                 Id = entry.Id,
                 Component = entry.ComponentPath ?? string.Empty,
                 Css = entry.CssPath
-            }).ToList()
-        };
+            }).ToList());
 
-        var requestPath = Path.Combine(outputRoot, "render-request.json");
-        var responsePath = Path.Combine(outputRoot, "render-response.json");
-        await File.WriteAllTextAsync(requestPath, JsonSerializer.Serialize(request, JsonOptions), cancellationToken);
-
-        var commandLine = ResolveRendererCommand(validation.WorktreePath, requestPath, responsePath);
-        if (commandLine is null)
+        if (!plan.Succeeded || plan.Request is null)
         {
             return DesignRenderResult.Failed(
             [
                 new DesignValidationIssue(
-                    "renderer_missing",
-                    "The design renderer was not found. Configure DesignStudio:RendererProjectPath or DesignStudio:RendererDllPath, or make src/AgentAtrium.DesignRenderer available in the worktree.")
+                    "renderer_unavailable",
+                    plan.Error ?? "The design renderer sandbox could not be prepared.")
             ]);
         }
 
-        var environment = RendererEnvironment(outputRoot);
+        var request = plan.Request;
+        await File.WriteAllTextAsync(
+            plan.RequestPath,
+            JsonSerializer.Serialize(request, JsonOptions),
+            cancellationToken);
+
+        var responsePath = plan.ResponsePath;
         var timeout = TimeSpan.FromSeconds(Math.Max(1, _options.RenderTimeoutSeconds));
 
         CommandResult result;
         try
         {
             result = await commands.RunAsync(
-                commandLine,
-                validation.WorktreePath,
+                plan.CommandLine,
+                plan.WorkingDirectory,
                 timeout,
-                environment,
+                plan.Environment,
                 cancellationToken);
         }
         catch (CommandExecutionException ex)
         {
+            await TryCleanupAsync(plan);
             return DesignRenderResult.Failed(
             [
                 new DesignValidationIssue(
@@ -127,9 +126,16 @@ public sealed class BlazorStaticDesignAdapter(
                     $"The design renderer could not start: {ex.Message}")
             ]);
         }
+        catch (OperationCanceledException)
+        {
+            // A killed docker client leaves the container behind; remove it before propagating.
+            await TryCleanupAsync(plan);
+            throw;
+        }
 
         if (result.InfrastructureFailure)
         {
+            await TryCleanupAsync(plan);
             return DesignRenderResult.Failed(
             [
                 new DesignValidationIssue(
@@ -140,6 +146,7 @@ public sealed class BlazorStaticDesignAdapter(
 
         if (result.TimedOut)
         {
+            await TryCleanupAsync(plan);
             return DesignRenderResult.Failed(
             [
                 new DesignValidationIssue(
@@ -219,7 +226,7 @@ public sealed class BlazorStaticDesignAdapter(
             }
 
             var html = await ReadRenderedFileAsync(
-                request.OutputRoot,
+                plan.HostOutputRoot,
                 variant.HtmlPath,
                 _options.MaxHtmlBytes,
                 entry.Id,
@@ -227,7 +234,7 @@ public sealed class BlazorStaticDesignAdapter(
                 issues,
                 cancellationToken);
             var css = await ReadRenderedFileAsync(
-                request.OutputRoot,
+                plan.HostOutputRoot,
                 variant.CssPath,
                 _options.MaxCssBytes,
                 entry.Id,
@@ -268,7 +275,7 @@ public sealed class BlazorStaticDesignAdapter(
             validation.Round,
             rendered.Count,
             load.Entries.Count,
-            commandLine);
+            plan.Isolation);
 
         return issues.Count == 0 && rendered.Count == load.Entries.Count
             ? DesignRenderResult.Ok(rendered)
@@ -313,50 +320,45 @@ public sealed class BlazorStaticDesignAdapter(
         return await File.ReadAllTextAsync(fullPath, Encoding.UTF8, cancellationToken);
     }
 
-    private string? ResolveRendererCommand(string worktreePath, string requestPath, string responsePath)
+    private async Task TryCleanupAsync(DesignRendererLaunchPlan plan)
     {
-        var quote = (string value) => "\"" + value + "\"";
-
-        if (!string.IsNullOrWhiteSpace(_options.RendererDllPath))
+        if (string.IsNullOrWhiteSpace(plan.CleanupCommandLine))
         {
-            var dll = Path.IsPathRooted(_options.RendererDllPath)
-                ? Path.GetFullPath(_options.RendererDllPath)
-                : Path.GetFullPath(Path.Combine(worktreePath, _options.RendererDllPath));
-            if (!File.Exists(dll))
-            {
-                return null;
-            }
-
-            return $"dotnet {quote(dll)} --request {quote(requestPath)} --response {quote(responsePath)}";
+            return;
         }
 
-        var project = _options.ResolveRendererProject(worktreePath);
-        if (!File.Exists(project))
+        try
+        {
+            await commands.RunAsync(
+                plan.CleanupCommandLine,
+                plan.WorkingDirectory,
+                TimeSpan.FromSeconds(15),
+                plan.Environment,
+                CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is CommandExecutionException or OperationCanceledException)
+        {
+            logger.LogWarning(ex, "The design renderer sandbox cleanup command did not run.");
+        }
+    }
+
+    private string? ResolveRendererDll(string worktreePath)
+    {
+        if (string.IsNullOrWhiteSpace(_options.RendererDllPath))
         {
             return null;
         }
 
-        return $"dotnet run --project {quote(project)} --configuration Debug --no-launch-profile -- "
-            + $"--request {quote(requestPath)} --response {quote(responsePath)}";
+        var dll = Path.IsPathRooted(_options.RendererDllPath)
+            ? Path.GetFullPath(_options.RendererDllPath)
+            : Path.GetFullPath(Path.Combine(worktreePath, _options.RendererDllPath));
+        return File.Exists(dll) ? dll : null;
     }
 
-    private static Dictionary<string, string> RendererEnvironment(string outputRoot)
+    private string? ResolveRendererProject(string worktreePath)
     {
-        var temp = Path.Combine(outputRoot, "tmp");
-        var home = Path.Combine(outputRoot, "dotnet-home");
-        Directory.CreateDirectory(temp);
-        Directory.CreateDirectory(home);
-
-        return new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["DOTNET_CLI_HOME"] = home,
-            ["DOTNET_NOLOGO"] = "1",
-            ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
-            ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1",
-            ["TEMP"] = temp,
-            ["TMP"] = temp,
-            ["TMPDIR"] = temp
-        };
+        var project = _options.ResolveRendererProject(worktreePath);
+        return File.Exists(project) ? project : null;
     }
 
     private static IEnumerable<DesignValidationIssue> ReadVariantIssues(DesignRendererResponse response)

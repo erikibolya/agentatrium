@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using AgentAtrium.Core.Design;
 using Microsoft.Extensions.Options;
 
@@ -110,19 +111,29 @@ public sealed class StaticHtmlDesignAdapter(IOptions<DesignStudioOptions> option
             : DesignRenderResult.Failed(issues));
     }
 
+    private const string StylesheetLink = "<link rel=\"stylesheet\" href=\"assets/app.css\">";
+
+    private static readonly Regex StylesheetLinkPattern = new(
+        @"<link\b[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex HrefAttributePattern = new(
+        @"(?<prefix>\bhref\s*=\s*)(?<quote>[""']?)(?<value>[^""'\s>]*)(?<suffix>\k<quote>)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>
-    /// Wraps a hand-written fragment into a full document with the variant marker and the local
-    /// stylesheet link. A complete document is kept as written, but the marker and stylesheet are
-    /// injected when missing so every stored variant has the same shape.
+    /// Normalizes a hand-written variant to the stored shape. A fragment is wrapped into a full
+    /// document. A complete document keeps its markup, but every local stylesheet link is rewritten
+    /// to <c>assets/app.css</c> because the store writes the provided CSS to that path; a document
+    /// without a link gets one. Absolute and external links were already rejected by the security
+    /// validator, so the preview never points at a production route.
     /// </summary>
     private static string EnsureDocument(string variantId, string html)
     {
         var marker = "data-design-variant=\"" + variantId + "\"";
         if (html.Contains("<html", StringComparison.OrdinalIgnoreCase))
         {
-            return html.Contains(marker, StringComparison.Ordinal)
-                ? html
-                : html.Replace("<body", "<body " + marker, StringComparison.OrdinalIgnoreCase);
+            return EnsureCompleteDocument(variantId, marker, html);
         }
 
         return "<!DOCTYPE html>\n"
@@ -131,11 +142,81 @@ public sealed class StaticHtmlDesignAdapter(IOptions<DesignStudioOptions> option
             + "<meta charset=\"utf-8\">\n"
             + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
             + "<title>Design variant " + variantId + "</title>\n"
-            + "<link rel=\"stylesheet\" href=\"assets/app.css\">\n"
+            + StylesheetLink + "\n"
             + "</head>\n"
             + "<body>\n"
             + "<div " + marker + ">" + html + "</div>\n"
             + "</body>\n"
             + "</html>\n";
+    }
+
+    private static string EnsureCompleteDocument(string variantId, string marker, string html)
+    {
+        var hasStylesheet = false;
+        var normalized = StylesheetLinkPattern.Replace(html, match =>
+        {
+            var tag = match.Value;
+            if (!tag.Contains("stylesheet", StringComparison.OrdinalIgnoreCase))
+            {
+                return tag;
+            }
+
+            hasStylesheet = true;
+            return HrefAttributePattern.Replace(
+                tag,
+                href => href.Groups["prefix"].Value
+                    + href.Groups["quote"].Value
+                    + "assets/app.css"
+                    + href.Groups["quote"].Value,
+                1);
+        });
+
+        if (!hasStylesheet)
+        {
+            normalized = InsertInHead(normalized, StylesheetLink);
+        }
+
+        if (normalized.Contains(marker, StringComparison.Ordinal))
+        {
+            return normalized;
+        }
+
+        if (normalized.Contains("<body", StringComparison.OrdinalIgnoreCase))
+        {
+            return normalized.Replace("<body", "<body " + marker, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return "<!DOCTYPE html>\n"
+            + "<html lang=\"en\">\n"
+            + "<head>\n"
+            + "<meta charset=\"utf-8\">\n"
+            + "<title>Design variant " + variantId + "</title>\n"
+            + StylesheetLink + "\n"
+            + "</head>\n"
+            + "<body " + marker + ">\n"
+            + normalized
+            + "\n</body>\n"
+            + "</html>\n";
+    }
+
+    private static string InsertInHead(string html, string tag)
+    {
+        var headClose = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
+        if (headClose >= 0)
+        {
+            return html.Insert(headClose, tag + "\n");
+        }
+
+        var headOpen = html.IndexOf("<head", StringComparison.OrdinalIgnoreCase);
+        if (headOpen >= 0)
+        {
+            var headEnd = html.IndexOf('>', headOpen);
+            if (headEnd >= 0)
+            {
+                return html.Insert(headEnd + 1, "\n" + tag);
+            }
+        }
+
+        return tag + "\n" + html;
     }
 }

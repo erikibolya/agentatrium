@@ -162,6 +162,7 @@ public static class DependencyInjection
         // the adapter run in the app, the artifact folder is outside the repository.
         services.Configure<DesignStudioOptions>(configuration.GetSection(DesignStudioOptions.SectionName));
         services.AddSingleton<IDesignArtifactStore, DesignArtifactStore>();
+        services.AddSingleton<DesignRendererSandbox>();
         services.AddSingleton<IProjectDesignAdapter, BlazorStaticDesignAdapter>();
         services.AddSingleton<IProjectDesignAdapter, StaticHtmlDesignAdapter>();
         services.AddSingleton(provider => new DesignAdapterRegistry(
