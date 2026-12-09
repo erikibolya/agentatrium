@@ -30,6 +30,7 @@ public sealed class TaskQueryService(IDbContextFactory<AtriumDbContext> factory)
     [
         "task.transitioned",
         "task.retried",
+        "task.cancelled",
         "task.delegated",
         "task.reassigned",
         "review.pending"

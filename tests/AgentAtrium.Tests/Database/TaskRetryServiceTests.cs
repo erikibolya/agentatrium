@@ -686,6 +686,138 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(LoopStopReason.Deadline, loop.StopReason);
     }
 
+    [Fact]
+    public async Task CancelBlocked_MovesTheTaskToCancelledKeepsTheAuditAndEmitsTheActor()
+    {
+        var graph = await SeedGraphAsync();
+        var runs = await AddFailedRunsAsync(graph, 1, 2, 3);
+        var run = runs[^1];
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 3;
+                task.AgentAttempts = 3;
+                task.StopReason = TaskStopReason.VerifyFailed;
+                task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked.";
+                task.RetryGuidance = "Keep the audit note.";
+                task.RetryGuidanceActor = TaskRetryActors.Human;
+                task.RetryGuidancePending = true;
+            });
+
+        var result = await CreateService().CancelBlockedAsync(graph.Task.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(graph.Task.Id, result.TaskId);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Cancelled, task.Status);
+        Assert.Equal(Now, task.CompletedAt);
+        Assert.Null(task.StartedAt);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        // The stop reason and detail stay for audit; the cancellation note goes first.
+        Assert.Equal(TaskStopReason.VerifyFailed, task.StopReason);
+        Assert.StartsWith("Cancelled by human from the resolve dialog.", task.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("Attempt 3 of 3 ended Failed", task.StopDetail, StringComparison.Ordinal);
+        Assert.True(task.StopDetail!.Length <= TaskRetryService.MaxStopDetailChars);
+        Assert.Equal(3, task.Attempts);
+        Assert.Equal(3, task.AgentAttempts);
+        // The note was for a retry that never happened; keep it as history but stop it appearing
+        // as pending work for a cancelled row.
+        Assert.Equal("Keep the audit note.", task.RetryGuidance);
+        Assert.False(task.RetryGuidancePending);
+
+        // Cancelling is not a retry and does not touch the agent or the run branch evidence.
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        await using var db = Database.CreateDbContext();
+        var persistedRun = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == run.Id);
+        Assert.Equal("atrium/fixture-3", persistedRun.BranchName);
+
+        var cancelled = await db.RunEvents.AsNoTracking()
+            .SingleAsync(row => row.RunId == run.Id && row.Type == TaskRetryService.CancelledEventType);
+        using var cancelledPayload = JsonDocument.Parse(cancelled.PayloadJson);
+        Assert.Equal(graph.Task.Id, cancelledPayload.RootElement.GetProperty("taskId").GetGuid());
+        Assert.Equal("Blocked", cancelledPayload.RootElement.GetProperty("from").GetString());
+        Assert.Equal("Cancelled", cancelledPayload.RootElement.GetProperty("to").GetString());
+        Assert.Equal(TaskRetryActors.Human, cancelledPayload.RootElement.GetProperty("actor").GetString());
+        Assert.Equal("ResolveCancelled", cancelledPayload.RootElement.GetProperty("reason").GetString());
+        Assert.Equal("VerifyFailed", cancelledPayload.RootElement.GetProperty("previousStopReason").GetString());
+        Assert.Equal(3, cancelledPayload.RootElement.GetProperty("previousAttempts").GetInt32());
+        Assert.Equal(3, cancelledPayload.RootElement.GetProperty("previousAgentAttempts").GetInt32());
+
+        var transitioned = await db.RunEvents.AsNoTracking()
+            .SingleAsync(row => row.RunId == run.Id && row.Type == TaskRetryService.TransitionedEventType);
+        using var transitionedPayload = JsonDocument.Parse(transitioned.PayloadJson);
+        Assert.Equal("Blocked", transitionedPayload.RootElement.GetProperty("from").GetString());
+        Assert.Equal("Cancelled", transitionedPayload.RootElement.GetProperty("to").GetString());
+        Assert.Equal(TaskRetryActors.Human, transitionedPayload.RootElement.GetProperty("actor").GetString());
+        Assert.Contains(
+            "Cancelled by human from the resolve dialog.",
+            transitionedPayload.RootElement.GetProperty("detail").GetString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CancelBlocked_RefusesATaskThatIsNotBlockedAndLeavesItUntouched()
+    {
+        var graph = await SeedGraphAsync();
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Review;
+                task.StopReason = TaskStopReason.VerifyFailed;
+            });
+
+        var result = await CreateService().CancelBlockedAsync(graph.Task.Id);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Only a blocked task can be cancelled", result.Error, StringComparison.Ordinal);
+        Assert.Equal(WorkItemStatus.Review, (await ReadTaskAsync(graph.Task.Id)).Status);
+    }
+
+    [Fact]
+    public async Task CancelBlocked_Twice_IsAConflictInsteadOfADoubleTransition()
+    {
+        var graph = await SeedGraphAsync();
+        var run = (await AddFailedRunsAsync(graph, 1, 2, 3))[^1];
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.StopReason = TaskStopReason.VerifyFailed;
+            });
+        var service = CreateService();
+
+        Assert.True((await service.CancelBlockedAsync(graph.Task.Id)).Succeeded);
+
+        var second = await service.CancelBlockedAsync(graph.Task.Id);
+
+        Assert.False(second.Succeeded);
+        Assert.Contains("Only a blocked task can be cancelled", second.Error, StringComparison.Ordinal);
+        Assert.Equal(WorkItemStatus.Cancelled, (await ReadTaskAsync(graph.Task.Id)).Status);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            1,
+            await db.RunEvents.CountAsync(
+                row => row.RunId == run.Id && row.Type == TaskRetryService.CancelledEventType));
+    }
+
+    [Fact]
+    public async Task CancelBlocked_ForAMissingTask_ReturnsARealError()
+    {
+        var result = await CreateService().CancelBlockedAsync(Guid.NewGuid());
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("no longer exists", result.Error, StringComparison.Ordinal);
+    }
+
     private TaskRetryService CreateService()
     {
         var factory = Database.CreateFactory();
@@ -721,6 +853,7 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
                 StartedAt = Now.AddMinutes(-20 + attempt),
                 EndedAt = Now.AddMinutes(-20 + attempt).AddMinutes(4),
                 FailureReason = RunFailureReason.VerifyFailed.ToString(),
+                BranchName = $"atrium/fixture-{attempt}",
                 CostUsd = 0.4m
             };
             db.Runs.Add(run);

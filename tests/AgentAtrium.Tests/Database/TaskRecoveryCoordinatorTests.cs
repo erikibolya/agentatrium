@@ -609,5 +609,11 @@ public sealed class TaskRecoveryCoordinatorTests(PostgresFixture fixture) : Data
             LastGuidance = guidance;
             return inner.RetryBlockedAsync(taskId, guidance, actor, cancellationToken);
         }
+
+        public Task<TaskRetryResult> CancelBlockedAsync(
+            Guid taskId,
+            string actor = TaskRetryActors.Human,
+            CancellationToken cancellationToken = default) =>
+            inner.CancelBlockedAsync(taskId, actor, cancellationToken);
     }
 }

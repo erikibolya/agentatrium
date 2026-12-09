@@ -180,11 +180,11 @@ else
                     {
                         <div class="mt-4">
                             <NeedsAttentionView Tasks="AttentionTasks"
-                                                 Busy="_retryBusy"
+                                                 Busy="_resolveBusy"
                                                  Explanations="@_failureExplanations"
                                                  ExplanationError="@_failureExplanationError"
-                                                 OnRetry="RetryBlockedTaskRequestAsync"
-                                                 OnOpenRemediation="OpenRetryDialog" />
+                                                 CanResolve="CanManage"
+                                                 OnResolve="OpenResolveDialog" />
                         </div>
                     }
 
@@ -733,15 +733,16 @@ else
             </div>
         }
 
-        @if (_retryDialogTask is not null)
+        @if (_resolveDialogTask is not null && CanManage)
         {
-            <RetryBlockedTaskDialog Task="_retryDialogTask"
-                                    ProjectId="Snapshot.ProjectId ?? Guid.Empty"
-                                    Explanation="ExplanationFor(_retryDialogTask.Id)"
-                                    Busy="_retryBusy"
-                                    Error="@_boardError"
-                                    OnRetry="ConfirmRetryAsync"
-                                    OnClose="CloseRetryDialog" />
+            <ResolveBlockedTaskDialog Task="_resolveDialogTask"
+                                      ProjectId="Snapshot.ProjectId ?? Guid.Empty"
+                                      DefaultBranch="Snapshot.Branch"
+                                      Explanation="ExplanationFor(_resolveDialogTask.Id)"
+                                      Busy="_resolveBusy"
+                                      Error="@_boardError"
+                                      OnResolve="ConfirmResolveAsync"
+                                      OnClose="CloseResolveDialog" />
         }
 
         @if (_boostMessage is not null)
@@ -824,11 +825,11 @@ else
     private string? _priorityError;
     private Guid? _priorityBusyTaskId;
     private string? _boardError;
-    private bool _retryBusy;
+    private bool _resolveBusy;
     private IReadOnlyDictionary<Guid, TaskFailureExplanation> _failureExplanations =
         new Dictionary<Guid, TaskFailureExplanation>();
     private string? _failureExplanationError;
-    private TaskCard? _retryDialogTask;
+    private TaskCard? _resolveDialogTask;
     private string _intakeText = string.Empty;
     private decimal? _intakeBudget;
     private bool _intakeVisualChange;
@@ -1151,9 +1152,9 @@ else
             ClearRunDetail();
         }
 
-        if (_retryDialogTask is { } retryTask && snapshot.Tasks.All(task => task.Id != retryTask.Id))
+        if (_resolveDialogTask is { } resolveTask && snapshot.Tasks.All(task => task.Id != resolveTask.Id))
         {
-            _retryDialogTask = null;
+            _resolveDialogTask = null;
         }
 
         if (_selectedTaskId is not { } selectedTaskId)
@@ -1499,6 +1500,9 @@ else
     /// <summary>
     /// Every blocked task, child steps included. The panel is intentionally independent of the
     /// selected board tab: a stopped queue is visible even while a human browses Done work.
+    /// A blocked row is already past the supervisor's automatic repair (the merge/preflight retry
+    /// guard is exhausted before the task is blocked), so the resolve dialog only offers the
+    /// remaining human decisions and never a manual repair trigger.
     /// </summary>
     private IReadOnlyList<TaskCard> AttentionTasks =>
         _snapshot is null
@@ -2513,26 +2517,30 @@ else
     }
 
     /// <summary>
-    /// Opens the retry dialog with the same typed explanation the Needs Attention card shows.
+    /// Opens the resolution dialog with the same typed explanation the Needs Attention card uses.
     /// </summary>
-    public void OpenRetryDialog(TaskCard task)
+    public void OpenResolveDialog(TaskCard task)
     {
-        _retryDialogTask = task;
+        _resolveDialogTask = task;
         _boardError = null;
     }
 
-    public void CloseRetryDialog()
+    public void CloseResolveDialog()
     {
-        _retryDialogTask = null;
+        _resolveDialogTask = null;
         _boardError = null;
     }
 
     /// <summary>
-    /// Confirms a retry from the dialog: the typed guidance, when present, is persisted with the
-    /// task so the next builder sees the expected fix.
+    /// Applies the human's resolution. A retry only ever runs because a person chose it here:
+    /// automatic repair belongs to the supervisor and is never triggered from the board.
     /// </summary>
-    public Task ConfirmRetryAsync(RetryTaskRequest request) =>
-        RetryBlockedTaskAsync(request.Task, request.Guidance);
+    public Task ConfirmResolveAsync(TaskResolutionRequest request) => request.Kind switch
+    {
+        TaskResolutionKind.Cancel => CancelBlockedTaskAsync(request.Task),
+        TaskResolutionKind.Retry => ResolveBlockedTaskAsync(request.Task, guidance: null),
+        _ => ResolveBlockedTaskAsync(request.Task, request.Guidance)
+    };
 
     /// <summary>Retries a blocked task without guidance; kept for the direct board action and tests.</summary>
     public Task RetryBlockedTaskAsync(TaskCard task) => RetryBlockedTaskAsync(task, guidance: null);
@@ -2543,14 +2551,56 @@ else
     /// reports the real reason. An optional human guidance note is persisted with the task and
     /// injected into the next run prompt as advice; it never replaces the task or lifts a gate.
     /// </summary>
-    public async Task RetryBlockedTaskAsync(TaskCard task, string? guidance)
+    public Task RetryBlockedTaskAsync(TaskCard task, string? guidance) =>
+        ResolveBlockedTaskAsync(task, guidance);
+
+    /// <summary>
+    /// Cancels one blocked task through the durable service. The branch and worktree are kept for
+    /// audit; the card stays on screen if the cancellation is refused.
+    /// </summary>
+    public async Task CancelBlockedTaskAsync(TaskCard task)
     {
-        if (_retryBusy)
+        if (_resolveBusy)
         {
             return;
         }
 
-        _retryBusy = true;
+        _resolveBusy = true;
+        _boardError = null;
+        _taskMessage = null;
+
+        try
+        {
+            var result = await TaskRetry.CancelBlockedAsync(task.Id);
+            if (!result.Succeeded)
+            {
+                _boardError = result.Error ?? UiText.Messages.TaskCancelFailed;
+                return;
+            }
+
+            _taskMessage = string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskCancelled, task.Title);
+            _resolveDialogTask = null;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _boardError = string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskCancelFailedDetail, Describe(ex));
+        }
+        finally
+        {
+            _resolveBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ResolveBlockedTaskAsync(TaskCard task, string? guidance)
+    {
+        if (_resolveBusy)
+        {
+            return;
+        }
+
+        _resolveBusy = true;
         _boardError = null;
         _taskMessage = null;
 
@@ -2564,9 +2614,9 @@ else
             }
 
             _taskMessage = result.LoopRestarted
-                ? string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetriedLoop, task.Title)
-                : string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetried, task.Title);
-            _retryDialogTask = null;
+                ? string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskResolvedLoop, task.Title)
+                : string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskResolved, task.Title);
+            _resolveDialogTask = null;
             await RefreshAsync();
         }
         catch (Exception ex)
@@ -2575,13 +2625,10 @@ else
         }
         finally
         {
-            _retryBusy = false;
+            _resolveBusy = false;
             StateHasChanged();
         }
     }
-
-    private Task RetryBlockedTaskRequestAsync(RetryTaskRequest request) =>
-        RetryBlockedTaskAsync(request.Task, request.Guidance);
 
     /// <summary>
     /// Re-reads the board from PostgreSQL. The live refresh loop and the retry action both use

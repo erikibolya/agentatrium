@@ -111,6 +111,7 @@ public sealed class TaskFailureExplanationService(
         "worktree.retained",
         "task.transitioned",
         "task.retried",
+        "task.cancelled",
         "session.created",
         "session.interrupt",
         "permission.requested"

@@ -328,7 +328,7 @@ internal sealed class StubAutonomySessionService : AgentAtrium.Web.Services.IAut
         Task.FromResult<AgentAtrium.Web.Models.AutonomySessionDetail?>(null);
 }
 
-/// <summary>A retry service that never touches the queue; rendering tests that never click Retry.</summary>
+/// <summary>A retry service that never touches the queue; rendering tests that never click Resolve.</summary>
 internal sealed class StubTaskRetryService : AgentAtrium.Web.Services.ITaskRetryService
 {
     public Task<AgentAtrium.Web.Services.TaskRetryResult> RetryBlockedAsync(
@@ -339,6 +339,14 @@ internal sealed class StubTaskRetryService : AgentAtrium.Web.Services.ITaskRetry
         Task.FromResult(AgentAtrium.Web.Services.TaskRetryResult.Failed(
             taskId,
             "The retry service is not exercised by this rendering test."));
+
+    public Task<AgentAtrium.Web.Services.TaskRetryResult> CancelBlockedAsync(
+        Guid taskId,
+        string actor = AgentAtrium.Web.Services.TaskRetryActors.Human,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Services.TaskRetryResult.Failed(
+            taskId,
+            "The cancel service is not exercised by this rendering test."));
 }
 
 /// <summary>

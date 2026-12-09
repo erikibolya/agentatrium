@@ -33,7 +33,7 @@ public enum FailureBranchState
     NotReady
 }
 
-/// <summary>One concrete next action for the retry flow.</summary>
+/// <summary>One concrete next action for the resolution flow.</summary>
 public enum FailureNextStepKind
 {
     FixVerify,
@@ -122,7 +122,7 @@ public sealed record FailureBranchEvidence(
 
 /// <summary>
 /// The typed "Why this stopped" read model. It is small enough for the board card and complete
-/// enough for the retry dialog to explain a code, review, branch, timeout, budget or
+/// enough for the resolve dialog to explain a code, review, branch, timeout, budget or
 /// infrastructure failure without opening the run page.
 /// </summary>
 public sealed record TaskFailureExplanation(

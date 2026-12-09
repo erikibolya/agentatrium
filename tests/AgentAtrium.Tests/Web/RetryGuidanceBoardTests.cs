@@ -23,9 +23,9 @@ using Microsoft.JSInterop;
 namespace AgentAtrium.Tests.Web;
 
 /// <summary>
-/// The retry-with-guidance path driven through the real board over PostgreSQL. The previous attempt
-/// hid the note in the blocked-task panel, which the retry itself hides by moving the task to Ready.
-/// These tests type into the real retry dialog, click the real button, then re-read the task row and
+/// The retry-with-guidance path driven through the real board over PostgreSQL. The resolve dialog
+/// is the place a human writes the note; the retry itself hides the blocked card by moving the task
+/// to Ready. These tests type into the real dialog, confirm the retry, then re-read the task row and
 /// the board to prove the note stays visible as pending until a real queue claim applies it.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
@@ -40,11 +40,13 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
         await using var host = await BoardHost.StartAsync(Database, seed.ProjectId);
 
         Assert.Contains("data-testid=\"needs-attention\"", host.Html);
-        Assert.Contains("data-testid=\"needs-attention-guidance-input\"", host.Html);
+        Assert.Contains("data-testid=\"needs-attention-resolve\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"needs-attention-guidance-input\"", host.Html);
         Assert.DoesNotContain("data-testid=\"retry-guidance-pending\"", host.Html);
 
-        await host.InputAsync("needs-attention-guidance-input", Guidance);
-        await host.ClickAsync("needs-attention-retry-with-guidance");
+        await host.ClickAsync("needs-attention-resolve");
+        await host.ChangeAsync("resolve-guidance", Guidance);
+        await host.ClickAsync("resolve-dialog-confirm");
         await host.WaitForAsync(
             () => host.Html.Contains("data-testid=\"retry-guidance-pending\"", StringComparison.Ordinal),
             "the pending guidance banner after retry");
@@ -112,8 +114,9 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
         await using var host = await BoardHost.StartAsync(Database, seed.ProjectId);
 
         // First retry carries a note, then a claim applies it (pending false, appliedAt set).
-        await host.InputAsync("needs-attention-guidance-input", Guidance);
-        await host.ClickAsync("needs-attention-retry-with-guidance");
+        await host.ClickAsync("needs-attention-resolve");
+        await host.ChangeAsync("resolve-guidance", Guidance);
+        await host.ClickAsync("resolve-dialog-confirm");
         await host.WaitForAsync(
             () => host.Html.Contains("data-testid=\"retry-guidance-pending\"", StringComparison.Ordinal),
             "the pending guidance banner after retry");
@@ -148,7 +151,9 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
             "the retained note on the blocked task");
         Assert.Contains("Guidance applied to an earlier run", WebUtility.HtmlDecode(host.Html));
 
-        await host.ClickAsync("needs-attention-retry");
+        await host.ClickAsync("needs-attention-resolve");
+        await host.ClickAsync("resolve-option-retry");
+        await host.ClickAsync("resolve-dialog-confirm");
         await host.WaitForAsync(
             () => host.Html.Contains("data-testid=\"task-message\"", StringComparison.Ordinal),
             "the retry status message");
@@ -174,7 +179,9 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
         var seed = await SeedBlockedTaskAsync();
         await using var host = await BoardHost.StartAsync(Database, seed.ProjectId);
 
-        await host.ClickAsync("needs-attention-retry");
+        await host.ClickAsync("needs-attention-resolve");
+        await host.ClickAsync("resolve-option-retry");
+        await host.ClickAsync("resolve-dialog-confirm");
         await host.WaitForAsync(
             () => host.Html.Contains("data-testid=\"task-message\"", StringComparison.Ordinal),
             "the retry status message");
@@ -196,8 +203,9 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
 
         // A note made only of control characters is non-blank input that would normalize to
         // nothing. The human must be told the note was not used instead of a silent no-note retry.
-        await host.InputAsync("needs-attention-guidance-input", "\u0000\u0001\u0002");
-        await host.ClickAsync("needs-attention-retry-with-guidance");
+        await host.ClickAsync("needs-attention-resolve");
+        await host.ChangeAsync("resolve-guidance", "\u0000\u0001\u0002");
+        await host.ClickAsync("resolve-dialog-confirm");
         await host.WaitForAsync(
             () => host.Html.Contains("data-testid=\"board-error\"", StringComparison.Ordinal),
             "the rejected-note error");
@@ -209,19 +217,21 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
         Assert.Null(blocked.RetryGuidance);
         await using var db = Database.CreateDbContext();
         Assert.False(await db.RetryGuidanceAudits.AnyAsync(row => row.TaskId == seed.TaskId));
+        Assert.Contains("data-testid=\"resolve-dialog\"", host.Html);
     }
 
     [Fact]
-    public async Task TypedNoteWithThePlainRetryButton_StillRetriesWithoutANote()
+    public async Task TypedNoteWithThePlainRetryOption_StillRetriesWithoutANote()
     {
         var seed = await SeedBlockedTaskAsync();
         await using var host = await BoardHost.StartAsync(Database, seed.ProjectId);
 
-        // The plain Retry button is the unchanged no-note action. A note only reaches the next
-        // prompt through the explicit "Retry with guidance" action, so typing without using it
-        // must not silently attach advice.
-        await host.InputAsync("needs-attention-guidance-input", "Typed but not submitted.");
-        await host.ClickAsync("needs-attention-retry");
+        // A note only reaches the next prompt through the explicit retry-with-instructions action.
+        // Typing it and choosing the plain Retry resolution must not silently attach advice.
+        await host.ClickAsync("needs-attention-resolve");
+        await host.ChangeAsync("resolve-guidance", "Typed but not submitted.");
+        await host.ClickAsync("resolve-option-retry");
+        await host.ClickAsync("resolve-dialog-confirm");
         await host.WaitForAsync(
             () => host.Html.Contains("data-testid=\"task-message\"", StringComparison.Ordinal),
             "the retry status message");
@@ -376,12 +386,12 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
             return new BoardHost(provider, renderer, home, parameters);
         }
 
-        public Task InputAsync(string testId, string value) =>
+        public Task ChangeAsync(string testId, string value) =>
             _renderer.DispatchEventAsync(
                 _home.ComponentId,
                 "data-testid",
                 testId,
-                "oninput",
+                "onchange",
                 new ChangeEventArgs { Value = value });
 
         public async Task ClickAsync(string testId)
