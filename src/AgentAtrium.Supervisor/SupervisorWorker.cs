@@ -211,7 +211,6 @@ public sealed class SupervisorWorker(
         // the last wake receives its externalist now, so the same pass can claim its task. The
         // pass is idempotent and serialised by the service; a failure is already logged there.
         await ReconcileAutoBoostAsync(cancellationToken);
-        await RefreshRosterAsync(cancellationToken);
         await PreparePoolPassAsync(cancellationToken);
 
         var coordinator = loop.Coordinator;
@@ -225,11 +224,6 @@ public sealed class SupervisorWorker(
         {
             if (mayStart)
             {
-                // Read the roster again before each refill. A hire can land between two
-                // completions of one pass, and the pool must use the wider roster now rather
-                // than at the end of a pass that may drain the entire backlog first.
-                await RefreshRosterAsync(cancellationToken);
-
                 var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
                     factory,
                     cancellationToken);
@@ -237,19 +231,23 @@ public sealed class SupervisorWorker(
                     .Where(projectId => !excluded.Contains(projectId))
                     .ToArray();
 
+                // Read the roster again before each refill, scoped to the projects that are
+                // actually scheduled in this pass. A hire, a resume or a pause changes the split
+                // now, and an idle or paused project does not hold a share another project could
+                // use.
+                await RefreshRosterAsync(eligible, cancellationToken);
+
                 var inFlightByProject = BuildBuilderCounts(inFlight);
 
-                // The coordinator's lane width is the usable total for the projects that are
-                // running now plus any run still draining for a project that just stopped. It is
-                // not every roster row: a stopped project's agents cannot execute another project's
-                // task.
-                var usableCapacity = ResolveUsableCapacity(projectIds, inFlightByProject);
-                coordinator.SetCapacity(usableCapacity);
+                // The coordinator's lane width and the fair-share budget are the same number: the
+                // usable agents of the projects still eligible in this pass, plus any lane held by a
+                // project that left the eligible set. It is not every roster row: a stopped or
+                // paused project's agents cannot execute another project's task.
+                var builderBudget = ResolveSchedulingCapacity(eligible, inFlightByProject);
+                coordinator.SetCapacity(builderBudget);
 
-                // The fair-share budget is the usable agents of the projects still eligible in this
-                // pass, plus any lane held by a project that left the eligible set. A project that
-                // returned no work releases its share to the others.
-                var builderBudget = ResolveBuilderBudget(eligible, inFlightByProject);
+                // The fair-share budget releases the share of a project that returned no work to
+                // the others in the same pass.
                 var projectCapacities = ProjectCapacitiesOrNull();
                 var rotationOffset = _shareRotation;
 
@@ -330,7 +328,11 @@ public sealed class SupervisorWorker(
             }
 
             var completion = Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
-            if (await WaitForCompletionOrCapacityChangeAsync(completion, inFlight, cancellationToken))
+            if (await WaitForCompletionOrCapacityChangeAsync(
+                completion,
+                inFlight,
+                excluded,
+                cancellationToken))
             {
                 // The roster grew while the pool was busy. Re-run the allocation so the waiting
                 // project receives the new slot in this pass instead of waiting for the next wake.
@@ -473,6 +475,7 @@ public sealed class SupervisorWorker(
     private async Task<bool> WaitForCompletionOrCapacityChangeAsync(
         Task completion,
         IReadOnlyList<Pipeline> inFlight,
+        IReadOnlySet<Guid> excluded,
         CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -493,11 +496,14 @@ public sealed class SupervisorWorker(
             cancellationToken.ThrowIfCancellationRequested();
 
             var previous = loop.Coordinator.Capacity;
-            await RefreshRosterAsync(cancellationToken);
             var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
                 factory,
                 cancellationToken);
-            var usable = ResolveUsableCapacity(projectIds, BuildBuilderCounts(inFlight));
+            var eligible = projectIds
+                .Where(projectId => !excluded.Contains(projectId))
+                .ToArray();
+            await RefreshRosterAsync(eligible, cancellationToken);
+            var usable = ResolveSchedulingCapacity(eligible, BuildBuilderCounts(inFlight));
             if (usable != previous)
             {
                 return true;
@@ -774,12 +780,15 @@ public sealed class SupervisorWorker(
     };
 
     /// <summary>
-    /// Reads the persisted roster per project. A read failure keeps the last known breakdown
-    /// instead of shrinking or inventing capacity. The roster includes every non-archived project,
-    /// including one with zero usable agents, so the worker can tell "this project has no agents"
-    /// from "the capacity source has no per-project evidence".
+    /// Reads the persisted roster for the projects scheduled in this pass. A read failure keeps the
+    /// last known breakdown instead of shrinking or inventing capacity. The provider reports every
+    /// non-archived project, including one with zero usable agents, so the worker can tell "this
+    /// project has no agents" from "the capacity source has no per-project evidence"; a project
+    /// outside the scheduled set is reported with no usable slots.
     /// </summary>
-    private async Task RefreshRosterAsync(CancellationToken cancellationToken)
+    private async Task RefreshRosterAsync(
+        IReadOnlyCollection<Guid> scheduledProjectIds,
+        CancellationToken cancellationToken)
     {
         if (capacity is null)
         {
@@ -788,7 +797,9 @@ public sealed class SupervisorWorker(
 
         try
         {
-            var projectCapacities = await capacity.GetProjectCapacitiesAsync(cancellationToken);
+            var projectCapacities = await capacity.GetProjectCapacitiesAsync(
+                scheduledProjectIds,
+                cancellationToken);
             if (projectCapacities.Count > 0)
             {
                 _projectCapacities = projectCapacities;
@@ -816,12 +827,14 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// Usable builder lanes for the projects running now, plus a lane still held by a run whose
-    /// project just stopped or paused. Excluded projects stay part of this physical total: the
-    /// exclusion only releases their share for this pass, it does not delete their agents.
+    /// Usable builder lanes for the projects the supervisor is scheduling in this pass, plus a lane
+    /// still held by a run whose project just stopped, paused or was excluded for this pass. A
+    /// project outside the scheduled set contributes only its in-flight lanes: its unused share is
+    /// released to the projects that are still eligible, so a paused or stopped project can never
+    /// hold a slot another project could use.
     /// </summary>
-    private int ResolveUsableCapacity(
-        IReadOnlyList<Guid> runningProjectIds,
+    private int ResolveSchedulingCapacity(
+        IReadOnlyList<Guid> scheduledProjectIds,
         IReadOnlyDictionary<Guid, int> inFlightByProject)
     {
         if (!_hasProjectBreakdown)
@@ -829,38 +842,11 @@ public sealed class SupervisorWorker(
             return _rosterTotal;
         }
 
-        var running = runningProjectIds.ToHashSet();
-        var total = runningProjectIds.Sum(projectId => ProjectCapacity(projectId));
+        var scheduled = scheduledProjectIds.ToHashSet();
+        var total = scheduledProjectIds.Sum(projectId => ProjectCapacity(projectId));
         foreach (var (projectId, count) in inFlightByProject)
         {
-            if (!running.Contains(projectId))
-            {
-                total += Math.Max(0, count);
-            }
-        }
-
-        return total;
-    }
-
-    /// <summary>
-    /// The fair-share budget for the projects eligible in this pass: their own usable agents plus a
-    /// lane held by a project that is no longer eligible. The exclusion releases the excluded
-    /// project's unused agents to the remaining eligible projects in the same pass.
-    /// </summary>
-    private int ResolveBuilderBudget(
-        IReadOnlyList<Guid> eligibleProjectIds,
-        IReadOnlyDictionary<Guid, int> inFlightByProject)
-    {
-        if (!_hasProjectBreakdown)
-        {
-            return _rosterTotal;
-        }
-
-        var eligible = eligibleProjectIds.ToHashSet();
-        var total = eligibleProjectIds.Sum(projectId => ProjectCapacity(projectId));
-        foreach (var (projectId, count) in inFlightByProject)
-        {
-            if (!eligible.Contains(projectId))
+            if (!scheduled.Contains(projectId))
             {
                 total += Math.Max(0, count);
             }

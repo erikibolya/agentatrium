@@ -14,6 +14,9 @@ namespace AgentAtrium.Tests.Supervisor;
 [Collection(DatabaseCollection.Name)]
 public sealed class SupervisorCapacityTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
+    private static readonly Guid AlphaId = Guid.Parse("00000000-0000-0000-0000-00000000000a");
+    private static readonly Guid BetaId = Guid.Parse("00000000-0000-0000-0000-00000000000b");
+    private static readonly Guid GammaId = Guid.Parse("00000000-0000-0000-0000-00000000000c");
     [Fact]
     public async Task Capacity_GrowsAsSoonAsAnAgentIsHired_WithoutARestart()
     {
@@ -89,7 +92,7 @@ public sealed class SupervisorCapacityTests(PostgresFixture fixture) : DatabaseT
             emptyProjectId = empty.Id;
         }
 
-        var capacities = await provider.GetProjectCapacitiesAsync();
+        var capacities = await provider.GetProjectCapacitiesAsync(null);
 
         Assert.Equal(2, capacities[graph.Project.Id]);
         Assert.Equal(0, capacities[emptyProjectId]);
@@ -97,11 +100,218 @@ public sealed class SupervisorCapacityTests(PostgresFixture fixture) : DatabaseT
         // A boost adds one slot only to its own project while active; its expiry is visible on the
         // next read without a process restart.
         time.Advance(TimeSpan.FromMinutes(6));
-        capacities = await provider.GetProjectCapacitiesAsync();
+        capacities = await provider.GetProjectCapacitiesAsync(null);
         Assert.Equal(1, capacities[graph.Project.Id]);
         Assert.Equal(0, capacities[emptyProjectId]);
         Assert.Equal(1, await provider.GetCapacityAsync());
     }
+
+    [Fact]
+    public async Task HardwareAwareProjectCapacities_TrimOnlyScheduledProjects_SoAPausedProjectDoesNotReduceTheRunningShare()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Running);
+        var beta = await SeedProjectWithAgentsAsync("beta", BetaId, agentCount: 4, LoopStatus.Paused);
+        await AddOnlineWorkerAsync(capacity: 4);
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+
+        // Only alpha is scheduled. Beta's four agents must not take half of the four session
+        // slots: alpha owns the whole cluster room.
+        var capacities = await provider.GetProjectCapacitiesAsync([alpha.Project.Id]);
+
+        Assert.Equal(4, capacities[alpha.Project.Id]);
+        Assert.Equal(0, capacities[beta.Project.Id]);
+        Assert.Equal(4, capacities.Values.Sum());
+    }
+
+    [Fact]
+    public async Task HardwareAwareProjectCapacities_BothRunning_SplitTheClusterRoomEvenly()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Running);
+        var beta = await SeedProjectWithAgentsAsync("beta", BetaId, agentCount: 4, LoopStatus.Running);
+        await AddOnlineWorkerAsync(capacity: 4);
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+
+        var capacities = await provider.GetProjectCapacitiesAsync(
+            [alpha.Project.Id, beta.Project.Id]);
+
+        Assert.Equal(2, capacities[alpha.Project.Id]);
+        Assert.Equal(2, capacities[beta.Project.Id]);
+        Assert.Equal(4, capacities.Values.Sum());
+    }
+
+    [Fact]
+    public async Task HardwareAwareProjectCapacities_NoScheduledProjects_ReportsNoUsableSlots()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Paused);
+        var beta = await SeedProjectWithAgentsAsync("beta", BetaId, agentCount: 4, LoopStatus.Paused);
+        await AddOnlineWorkerAsync(capacity: 4);
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+
+        var capacities = await provider.GetProjectCapacitiesAsync([]);
+
+        Assert.Equal(2, capacities.Count);
+        Assert.All(capacities.Values, count => Assert.Equal(0, count));
+    }
+
+    [Fact]
+    public async Task HardwareAwareProjectCapacities_ThirdRunningProject_GetsAFairDeterministicSplit()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Running);
+        var beta = await SeedProjectWithAgentsAsync("beta", BetaId, agentCount: 4, LoopStatus.Running);
+        var gamma = await SeedProjectWithAgentsAsync("gamma", GammaId, agentCount: 4, LoopStatus.Running);
+        await AddOnlineWorkerAsync(capacity: 4);
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+
+        var capacities = await provider.GetProjectCapacitiesAsync(
+            [alpha.Project.Id, beta.Project.Id, gamma.Project.Id]);
+
+        // Three equal rosters share four slots: the largest-remainder split gives the spare slot to
+        // the lowest project id, so the result is stable across reads and caller order.
+        Assert.Equal(2, capacities[alpha.Project.Id]);
+        Assert.Equal(1, capacities[beta.Project.Id]);
+        Assert.Equal(1, capacities[gamma.Project.Id]);
+        Assert.Equal(4, capacities.Values.Sum());
+
+        var reordered = await provider.GetProjectCapacitiesAsync(
+            [gamma.Project.Id, alpha.Project.Id, beta.Project.Id]);
+        Assert.Equal(capacities[alpha.Project.Id], reordered[alpha.Project.Id]);
+        Assert.Equal(capacities[beta.Project.Id], reordered[beta.Project.Id]);
+        Assert.Equal(capacities[gamma.Project.Id], reordered[gamma.Project.Id]);
+    }
+
+    [Fact]
+    public async Task HardwareAwareProjectCapacities_ResumingAProject_RecomputesTheSplit()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Running);
+        var beta = await SeedProjectWithAgentsAsync("beta", BetaId, agentCount: 4, LoopStatus.Paused);
+        await AddOnlineWorkerAsync(capacity: 4);
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+
+        var before = await provider.GetProjectCapacitiesAsync([alpha.Project.Id]);
+        Assert.Equal(4, before[alpha.Project.Id]);
+        Assert.Equal(0, before[beta.Project.Id]);
+
+        var loops = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
+        var resumed = await loops.ResumeAsync(
+            beta.Project.Id,
+            ProjectLoopActors.Human,
+            DateTimeOffset.UtcNow);
+        Assert.True(resumed.Succeeded, resumed.Outcome.ToString());
+
+        var after = await provider.GetProjectCapacitiesAsync(
+            [alpha.Project.Id, beta.Project.Id]);
+        Assert.Equal(2, after[alpha.Project.Id]);
+        Assert.Equal(2, after[beta.Project.Id]);
+    }
+
+    [Fact]
+    public async Task HardwareAwareProjectCapacities_HiringIntoAScheduledProject_RecomputesTheSplit()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Running);
+        var beta = await SeedProjectWithAgentsAsync("beta", BetaId, agentCount: 4, LoopStatus.Running);
+        await AddOnlineWorkerAsync(capacity: 5);
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+
+        var before = await provider.GetProjectCapacitiesAsync(
+            [alpha.Project.Id, beta.Project.Id]);
+        Assert.Equal(3, before[alpha.Project.Id]);
+        Assert.Equal(2, before[beta.Project.Id]);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = beta.Project.Id,
+                RoleId = beta.Role.Id,
+                DisplayName = "beta fifth agent",
+                Initials = "B",
+                Color = "#ffffff",
+                DeskIndex = 4
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var after = await provider.GetProjectCapacitiesAsync(
+            [alpha.Project.Id, beta.Project.Id]);
+        Assert.Equal(2, after[alpha.Project.Id]);
+        Assert.Equal(3, after[beta.Project.Id]);
+        Assert.Equal(5, after.Values.Sum());
+    }
+
+    private async Task<CapacitatedProject> SeedProjectWithAgentsAsync(
+        string name,
+        Guid projectId,
+        int agentCount,
+        LoopStatus loopStatus)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var db = Database.CreateDbContext();
+        var project = new Project
+        {
+            Id = projectId,
+            Name = $"{name}-{Guid.NewGuid():N}",
+            RepoPath = "/tmp/agentatrium-tests",
+            DefaultBranch = "dev",
+            CreatedAt = now.AddMinutes(-1)
+        };
+        var role = new Role
+        {
+            Name = $"{name}-role-{Guid.NewGuid():N}",
+            AgentName = $"{name}-agent",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+
+        db.Projects.Add(project);
+        db.Roles.Add(role);
+        for (var index = 0; index < agentCount; index++)
+        {
+            db.Agents.Add(new AgentInstance
+            {
+                Project = project,
+                Role = role,
+                DisplayName = $"{name} agent {index + 1}",
+                Initials = name[..1].ToUpperInvariant(),
+                Color = "#ffffff",
+                DeskIndex = index
+            });
+        }
+
+        db.ProjectLoops.Add(new ProjectLoop
+        {
+            ProjectId = project.Id,
+            Status = loopStatus,
+            StopReason = loopStatus switch
+            {
+                LoopStatus.Paused => LoopStopReason.PausedByHuman,
+                LoopStatus.Stopped => LoopStopReason.StoppedByHuman,
+                _ => null
+            },
+            StartedAt = now.AddHours(-1),
+            DeadlineAt = now.AddHours(1),
+            UpdatedAt = now.AddMinutes(-1),
+            UpdatedBy = ProjectLoopActors.Human
+        });
+
+        await db.SaveChangesAsync();
+        return new CapacitatedProject(project, role);
+    }
+
+    private async Task AddOnlineWorkerAsync(int capacity)
+    {
+        await using var db = Database.CreateDbContext();
+        db.Workers.Add(new WorkerNode
+        {
+            Name = $"capacity-worker-{Guid.NewGuid():N}",
+            TokenHash = Guid.NewGuid().ToString("N"),
+            EffectiveSessionCapacity = capacity,
+            RecommendedSessionCapacity = capacity,
+            LastSeenAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private sealed record CapacitatedProject(Project Project, Role Role);
 
     private async Task<TaskGraph> SeedAsync()
     {

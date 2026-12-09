@@ -11,19 +11,27 @@ namespace AgentAtrium.Supervisor;
 /// </summary>
 /// <remarks>
 /// Capacity is exposed per project because an agent is scoped to the project that owns it. The
-/// worker sums only the projects eligible in the current pass; a stopped, paused or archived
-/// project therefore contributes no slots to another project's share. <see cref="GetCapacityAsync"/>
-/// remains the whole non-archived roster total for callers that need it, but the pool itself uses
-/// <see cref="GetProjectCapacitiesAsync"/>.
+/// worker passes the projects it is scheduling in the current pass, so the cluster session room is
+/// split only across those projects; a stopped, paused or archived project contributes no slots to
+/// another project's share. <see cref="GetCapacityAsync"/> remains the whole non-archived roster
+/// total for callers that need it, but the pool itself uses <see cref="GetProjectCapacitiesAsync"/>.
 /// </remarks>
 public interface ISupervisorCapacity
 {
     /// <summary>
     /// Usable agents per non-archived project: one run per agent, expired temporary agents
-    /// excluded. The worker sums only the projects it schedules, so a project that is not running
-    /// contributes zero slots even though its roster still exists.
+    /// excluded. When <paramref name="scheduledProjectIds"/> is supplied, only those projects share
+    /// the cluster session room; every other non-archived project reports zero so a paused or
+    /// stopped project can never reduce a running project's usable slots. The worker sums only the
+    /// projects it schedules.
     /// </summary>
+    /// <param name="scheduledProjectIds">
+    /// The projects the supervisor is scheduling in this pass. Pass <c>null</c> when the caller has
+    /// no scheduling evidence; the provider then returns the untrimmed roster and the queue's
+    /// per-worker claim guard remains the hard limit.
+    /// </param>
     Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        IReadOnlyCollection<Guid>? scheduledProjectIds,
         CancellationToken cancellationToken = default);
 
     /// <summary>Total usable agents across every non-archived project.</summary>
@@ -48,8 +56,14 @@ public sealed class RosterSupervisorCapacity(
     /// <see cref="GetCapacityAsync"/> so the loop can observe and stop an empty queue honestly.
     /// </summary>
     public async Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        IReadOnlyCollection<Guid>? scheduledProjectIds,
         CancellationToken cancellationToken = default)
     {
+        // A roster source does not trim: every scheduling project keeps all of its own agents and
+        // the pool sums only the projects running in the pass. The scheduled set is accepted for
+        // the shared contract; the caller's filter already excludes a paused or stopped project.
+        _ = scheduledProjectIds;
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = Clock.GetUtcNow();
         var rows = await db.Projects
@@ -73,7 +87,7 @@ public sealed class RosterSupervisorCapacity(
     /// </summary>
     public async Task<int> GetCapacityAsync(CancellationToken cancellationToken = default)
     {
-        var capacities = await GetProjectCapacitiesAsync(cancellationToken);
+        var capacities = await GetProjectCapacitiesAsync(null, cancellationToken);
         return Math.Max(1, capacities.Values.Sum());
     }
 }
@@ -94,17 +108,26 @@ public sealed class RosterSupervisorCapacity(
 /// accidentally capped by an unrelated offline row. The per-worker claim guard in the queue is the
 /// hard limit; this provider only keeps the pool from starting more pipelines than the cluster can
 /// serve.
+/// <para>
+/// The per-project split is taken only across the projects the supervisor is scheduling in the
+/// pass. A paused or stopped project reports zero usable slots, so it cannot hold a share a running
+/// project could use; when it resumes it enters the next split and the cluster room is divided
+/// again. A caller without scheduling evidence gets the untrimmed roster, and the queue's
+/// per-worker claim guard remains the hard limit.
+/// </para>
 /// </remarks>
 public sealed class HardwareAwareSupervisorCapacity(
     IDbContextFactory<AtriumDbContext> factory) : ISupervisorCapacity
 {
     /// <summary>
-    /// The roster split per non-archived project, trimmed to the cluster's session room. The pool
-    /// sums the projects it schedules, so the per-project numbers must add up to no more than the
-    /// cluster total; the trim is proportional (largest remainder) and deterministic for equal
-    /// counts so two reads of the same roster report the same split.
+    /// The roster split per non-archived project, trimmed to the cluster's session room across
+    /// <paramref name="scheduledProjectIds"/> only. A project outside the scheduled set reports zero
+    /// usable slots, so a paused or stopped project cannot consume a running project's share. The
+    /// trim is proportional (largest remainder) and deterministic for equal counts so two reads of
+    /// the same roster report the same split.
     /// </summary>
     public async Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        IReadOnlyCollection<Guid>? scheduledProjectIds,
         CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -122,12 +145,33 @@ public sealed class HardwareAwareSupervisorCapacity(
 
         var roster = projects.ToDictionary(row => row.Id, row => row.Count);
         var clusterCapacity = await ReadClusterCapacityAsync(db, now, cancellationToken);
-        if (clusterCapacity is null)
+        if (clusterCapacity is null || scheduledProjectIds is null)
         {
+            // No cluster room or no scheduling evidence: the raw roster is the only honest answer.
+            // The queue's per-worker claim guard is the hard limit in that case.
             return roster;
         }
 
-        return TrimToClusterCapacity(roster, clusterCapacity.Value);
+        var scheduled = scheduledProjectIds.ToHashSet();
+        var scheduledRoster = roster
+            .Where(pair => scheduled.Contains(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+
+        // Keep every non-archived project in the result so "this project has no usable agent"
+        // stays distinguishable from "there is no roster evidence at all". A project that is not
+        // scheduled has no claim on the cluster room in this pass.
+        var capacities = roster.ToDictionary(pair => pair.Key, _ => 0);
+        if (scheduledRoster.Count == 0)
+        {
+            return capacities;
+        }
+
+        foreach (var (projectId, count) in TrimToClusterCapacity(scheduledRoster, clusterCapacity.Value))
+        {
+            capacities[projectId] = count;
+        }
+
+        return capacities;
     }
 
     public async Task<int> GetCapacityAsync(CancellationToken cancellationToken = default)
@@ -186,9 +230,10 @@ public sealed class HardwareAwareSupervisorCapacity(
     }
 
     /// <summary>
-    /// Splits <paramref name="clusterCapacity"/> session slots across projects in proportion to
-    /// their rosters. When the roster fits, every project keeps all of its agents. The remainder is
-    /// handed to the largest fractional shares, with the project id as a stable tie-break.
+    /// Splits <paramref name="clusterCapacity"/> session slots across the scheduled projects in
+    /// proportion to their rosters. When the roster fits, every project keeps all of its agents. The
+    /// remainder is handed to the largest fractional shares, with the project id as a stable
+    /// tie-break.
     /// </summary>
     internal static IReadOnlyDictionary<Guid, int> TrimToClusterCapacity(
         IReadOnlyDictionary<Guid, int> roster,

@@ -248,7 +248,8 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
         await RevokeWorkerAsync(beta.WorkerId);
 
         var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
-        var capacities = await provider.GetProjectCapacitiesAsync();
+        var capacities = await provider.GetProjectCapacitiesAsync(
+            [alpha.Project.Id, beta.Project.Id]);
 
         Assert.True(capacities.ContainsKey(alpha.Project.Id));
         Assert.True(capacities.ContainsKey(beta.Project.Id));
@@ -265,7 +266,8 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
         var beta = await SeedProjectAsync(agentCount: 1, workerCapacity: 8, namePrefix: "roomy-beta");
 
         var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
-        var capacities = await provider.GetProjectCapacitiesAsync();
+        var capacities = await provider.GetProjectCapacitiesAsync(
+            [alpha.Project.Id, beta.Project.Id]);
 
         Assert.Equal(2, capacities[alpha.Project.Id]);
         Assert.Equal(1, capacities[beta.Project.Id]);
