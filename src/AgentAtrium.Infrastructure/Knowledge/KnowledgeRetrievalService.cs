@@ -86,8 +86,33 @@ public sealed class KnowledgeRetrievalService(
         }
         else
         {
-            var embedded = await embeddings.EmbedAsync(query, cancellationToken);
-            if (!embedded.Succeeded)
+            EmbeddingResult? embedded = null;
+            try
+            {
+                embedded = await embeddings.EmbedAsync(query, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                condition = new EmbeddingFailure(
+                    EmbeddingFailureKind.Unreachable,
+                    "The embedding provider failed: " + ex.Message);
+                logger?.LogWarning(
+                    ex,
+                    "Knowledge retrieval is using full text for project {ProjectId} because the query embedding call threw.",
+                    request.ProjectId);
+            }
+
+            if (embedded is null)
+            {
+                condition ??= new EmbeddingFailure(
+                    EmbeddingFailureKind.InvalidResponse,
+                    "The embedding provider returned no result.");
+            }
+            else if (!embedded.Succeeded)
             {
                 condition = embedded.Failure ?? new EmbeddingFailure(
                     EmbeddingFailureKind.InvalidResponse,

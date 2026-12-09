@@ -85,6 +85,7 @@ internal sealed class FakeKnowledgeEmbeddingClient : IEmbeddingClient
     public string Model { get; set; } = "fake-embedding";
     public int Dimensions { get; set; }
     public EmbeddingFailureKind? Failure { get; set; }
+    public Exception? ThrowOnEmbed { get; set; }
     public int Calls { get; private set; }
     public List<string> Inputs { get; } = [];
 
@@ -94,6 +95,11 @@ internal sealed class FakeKnowledgeEmbeddingClient : IEmbeddingClient
     {
         Calls++;
         Inputs.AddRange(texts);
+
+        if (ThrowOnEmbed is not null)
+        {
+            throw ThrowOnEmbed;
+        }
 
         if (!Enabled)
         {

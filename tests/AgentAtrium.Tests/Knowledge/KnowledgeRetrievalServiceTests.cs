@@ -291,6 +291,35 @@ public sealed class KnowledgeRetrievalServiceTests(PostgresFixture fixture) : Da
         Assert.Equal(EmbeddingFailureKind.Unreachable, result.EmbeddingCondition!.Kind);
     }
 
+    [Fact]
+    public async Task ThrowingProvider_ReturnsFullTextWithATypedCondition()
+    {
+        var admin = await NewAccountAsync("throwing-retrieval-admin");
+        var project = await NewProjectAsync(admin);
+        var embeddings = new FakeKnowledgeEmbeddingClient(_ => new[] { 1f, 0f });
+        var curation = KnowledgeTestSupport.CreateCurationService(Database.CreateFactory(), embeddings);
+
+        var entryId = await ApproveAsync(
+            curation,
+            admin,
+            project.Id,
+            "Deployment runbook",
+            "Use the deploy pipeline and verify the health endpoint.",
+            ["ops"]);
+        embeddings.ThrowOnEmbed = new HttpRequestException("host down");
+
+        var result = await NewRetrieval(embeddings).SearchAsync(new KnowledgeRetrievalRequest
+        {
+            ProjectId = project.Id,
+            Query = "deploy"
+        });
+
+        Assert.Single(result.Hits);
+        Assert.Equal(entryId, result.Hits[0].EntryId);
+        Assert.Equal("full-text", result.Mode);
+        Assert.Equal(EmbeddingFailureKind.Unreachable, result.EmbeddingCondition!.Kind);
+    }
+
     private KnowledgeRetrievalService NewRetrieval(IEmbeddingClient embeddings) =>
         new(
             Database.CreateFactory(),
