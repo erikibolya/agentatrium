@@ -34,6 +34,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("DeactivatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DeactivatedByAccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("DisplayName")
                         .IsRequired()
                         .HasMaxLength(120)
@@ -73,6 +79,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<DateTimeOffset?>("RoleChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RoleChangedByAccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("SecurityStamp")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -80,8 +92,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("DeactivatedByAccountId");
+
                     b.HasIndex("NormalizedEmail")
                         .IsUnique();
+
+                    b.HasIndex("RoleChangedByAccountId");
 
                     b.ToTable("Accounts");
                 });
@@ -1457,6 +1473,23 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("LanguageSettings");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.Account", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "DeactivatedByAccount")
+                        .WithMany()
+                        .HasForeignKey("DeactivatedByAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "RoleChangedByAccount")
+                        .WithMany()
+                        .HasForeignKey("RoleChangedByAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("DeactivatedByAccount");
+
+                    b.Navigation("RoleChangedByAccount");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.AgentInstance", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
@@ -1761,7 +1794,7 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
             modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
-                        .WithMany()
+                        .WithMany("TemporaryBoosts")
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
@@ -1833,6 +1866,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Memberships");
 
                     b.Navigation("Tasks");
+
+                    b.Navigation("TemporaryBoosts");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.RemediationChat", b =>

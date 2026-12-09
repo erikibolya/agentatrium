@@ -33,4 +33,5 @@ public class EnglishText : AtriumText
     public override MessagesText Messages { get; } = new();
     public override FailureText Failure { get; } = new();
     public override RemediationChatText RemediationChat { get; } = new();
+    public override AdminText Admin { get; } = new();
 }

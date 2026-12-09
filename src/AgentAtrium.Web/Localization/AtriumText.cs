@@ -39,6 +39,7 @@ public abstract class AtriumText
     public abstract MessagesText Messages { get; }
     public abstract FailureText Failure { get; }
     public abstract RemediationChatText RemediationChat { get; }
+    public abstract AdminText Admin { get; }
 
     /// <summary>The catalog for a culture; anything unknown falls back to English.</summary>
     public static AtriumText For(CultureInfo? culture) =>
@@ -79,6 +80,7 @@ public static class UiText
     public static MessagesText Messages => Current.Messages;
     public static FailureText Failure => Current.Failure;
     public static RemediationChatText RemediationChat => Current.RemediationChat;
+    public static AdminText Admin => Current.Admin;
 }
 
 public class CommonText
@@ -145,6 +147,7 @@ public class NavText
     public virtual string Projects => "Projects";
     public virtual string Settings => "Settings";
     public virtual string Workers => "Workers";
+    public virtual string Admin => "Users";
     public virtual string Language => "Language";
     public virtual string English => "EN";
     public virtual string Czech => "CS";
@@ -986,10 +989,16 @@ public class SettingsText
     public virtual string PeopleEmpty => "No one else has access to this project yet.";
     public virtual string AddMember => "Share project";
     public virtual string MemberAccount => "Account";
+    public virtual string MemberEmail => "Email address";
+    public virtual string MemberEmailPlaceholder => "name@example.com";
     public virtual string MemberCanReview => "Can decide reviews";
     public virtual string MemberSave => "Save access";
+    public virtual string MemberGrant => "Grant access";
     public virtual string MemberRemove => "Revoke access";
     public virtual string MemberRemoveAria => "Revoke access for {0}";
+    public virtual string MemberUpdated => "Access changed {0} by {1}.";
+    public virtual string MemberUpdatedNoActor => "Access changed {0}.";
+    public virtual string MemberInactive => "Deactivated account";
     public virtual string AdminBypass => "Administrator (all projects)";
     public virtual string MemberReviewYes => "Review decisions allowed";
     public virtual string MemberReviewNo => "Read and submit only";
@@ -1425,10 +1434,23 @@ public class MessagesText
     public virtual string ReviewPermissionRequired =>
         "Your project membership does not include review decisions. Ask an administrator to grant review access.";
     public virtual string MemberAccountRequired => "Choose an account to share the project with.";
+    public virtual string MemberEmailInvalid => "Enter a valid email address.";
+    public virtual string MemberEmailUnknown => "No account uses that email address.";
+    public virtual string MemberAccountInactive => "That account is deactivated. Reactivate it before sharing a project.";
     public virtual string MemberAccountMissing => "That account does not exist.";
     public virtual string MemberSaved => "Project access saved.";
+    public virtual string MemberAccessUpdated => "That account already had access; the review permission was updated.";
     public virtual string MemberRemoved => "Project access revoked.";
     public virtual string MemberMissing => "That account has no access to this project.";
+    public virtual string AdminUserRoleUpdated => "The account role was changed.";
+    public virtual string AdminUserRoleUnchanged => "The account already has that role.";
+    public virtual string AdminUserDeactivated => "The account was deactivated. Its project history is unchanged.";
+    public virtual string AdminUserReactivated => "The account was reactivated.";
+    public virtual string AdminUserNotFound => "That account does not exist.";
+    public virtual string AdminUserLastAdmin => "The last active administrator cannot be demoted or deactivated. Promote another administrator first.";
+    public virtual string AdminUserInvalidRole => "Choose a valid account role.";
+    public virtual string AdminUserAlreadyActive => "The account is already active.";
+    public virtual string AdminUserAlreadyDeactivated => "The account is already deactivated.";
 }
 
 /// <summary>
@@ -1584,4 +1606,48 @@ public class RemediationChatText
         "The worktree changed during a read-only exchange, so this chat stopped and the agent's answer was discarded. The task was not changed; start a new conversation.";
     public virtual string Stopped => "Conversation stopped by the human. The task was not changed.";
     public virtual string UnassignedRole => "Unassigned";
+}
+
+/// <summary>The administrator's user and project-access surface.</summary>
+public class AdminText
+{
+    public virtual string PageTitle => "AgentAtrium — Users";
+    public virtual string Heading => "Users and access";
+    public virtual string Subtitle => "Manage global roles, account status and project sharing.";
+    public virtual string BackToBoard => "Back to board";
+    public virtual string Loading => "Loading users…";
+    public virtual string Forbidden => "This page is available to administrators only.";
+    public virtual string NoUsers => "No user accounts exist yet.";
+    public virtual string ColumnUser => "User";
+    public virtual string ColumnRole => "Global role";
+    public virtual string ColumnStatus => "Status";
+    public virtual string ColumnProjects => "Project access";
+    public virtual string ColumnAudit => "Audit";
+    public virtual string Administrator => "Administrator";
+    public virtual string User => "User";
+    public virtual string Active => "Active";
+    public virtual string Deactivated => "Deactivated";
+    public virtual string Promote => "Promote to administrator";
+    public virtual string Demote => "Demote to user";
+    public virtual string Deactivate => "Deactivate";
+    public virtual string Reactivate => "Reactivate";
+    public virtual string LastAdminNote => "The last active administrator cannot be demoted or deactivated.";
+    public virtual string NoProjects => "No project access.";
+    public virtual string ProjectReviewYes => "review decisions";
+    public virtual string ProjectReviewNo => "read and submit";
+    public virtual string AccessChanged => "Access changed {0} by {1}.";
+    public virtual string AccessChangedNoActor => "Access changed {0}.";
+    public virtual string RoleChanged => "Role changed {0} by {1}.";
+    public virtual string RoleInitiallySet => "Role set at account creation ({0}).";
+    public virtual string AccountCreated => "Created {0}.";
+    public virtual string LastSignIn => "Last sign-in {0}.";
+    public virtual string NeverSignedIn => "Never signed in.";
+    public virtual string DeactivatedAt => "Deactivated {0} by {1}.";
+    public virtual string PageInfo => "Page {0} of {1} · {2} account(s)";
+    public virtual string Previous => "Previous";
+    public virtual string Next => "Next";
+    public virtual string PaginationAria => "User list pages";
+    public virtual string UserListReadFailed => "The user list could not be read from the database.";
+    public virtual string RoleChangeFailed => "The role change failed. Reload and try again.";
+    public virtual string AccountChangeFailed => "The account change failed. Reload and try again.";
 }

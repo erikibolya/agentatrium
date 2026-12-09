@@ -115,9 +115,10 @@ read-only full-instance reader and can never take a human write path.
 
 Sign in as an administrator and open `/settings/{projectId}`. The **People with access** panel:
 
-1. lists every membership with its audit timestamps and review permission;
-2. **Share project** selects an existing account, optionally grants **Can decide reviews**, and
-   persists the unique membership row;
+1. lists every membership with its audit timestamps, actor and review permission;
+2. **Grant access** takes the account's email address, optionally grants **Can decide reviews**,
+   and persists the unique membership row; a malformed address and an unknown address are safe,
+   distinct errors;
 3. the review-permission button toggles `CanReview` without removing access;
 4. **Revoke access** deletes the row. The next request from that account gets 404 for the project.
 
@@ -127,41 +128,73 @@ The same operations are available as administrator-only endpoints:
 GET    /api/accounts                                      # accounts that can be shared
 GET    /api/projects/{projectId}/members
 POST   /api/projects/{projectId}/members                  {"accountId":"…","canReview":true}
+POST   /api/projects/{projectId}/members/by-email          {"email":"…","canReview":true}
 DELETE /api/projects/{projectId}/members/{accountId}
 ```
 
-All four endpoints re-check the administrator role server-side; a member calling them gets 403 and
+All five endpoints re-check the administrator role server-side; a member calling them gets 403 and
 a non-member gets 404. The account list is administrator-only because it contains email addresses.
 
-## 7. Revoking and offboarding
+## 5. Administrator user management
+
+`/admin/users` is the administrator's account surface. It is paginated and shows each account's
+display name, email, global role, status and project memberships with their audit timestamps.
+The navigation link is rendered only for an Admin; a User who opens the URL directly gets a
+forbidden panel with no account rows.
+
+- **Promote/demote:** changes `Accounts.Role`. `RoleChangedAt` and `RoleChangedByAccountId` record
+  the actor. The last active administrator cannot be demoted.
+- **Deactivate:** sets `Accounts.DeactivatedAt` and `DeactivatedByAccountId`. The account cannot
+  sign in and every cookie is revoked by a fresh security stamp. Projects, tasks, runs and
+  memberships are retained; reactivation clears the marker. The last active administrator cannot
+  be deactivated.
+- **Offboard one project:** **Revoke access** deletes only that membership row.
+- **Offboard everything:** deactivate the account, or revoke its memberships one by one.
+
+The guard is transactional: it locks the active administrator rows with `FOR UPDATE` before the
+count check, so two concurrent demotions/deactivations cannot both observe two administrators and
+remove both.
+
+The same operations are available as administrator-only endpoints:
+
+```http
+GET  /api/admin/users?page=1&pageSize=20
+POST /api/admin/users/{accountId}/role    {"role":"Admin"|"User"}
+POST /api/admin/users/{accountId}/active  {"active":false}
+```
+
+## 6. Revoking and offboarding
 
 - **Revoke one project:** delete the membership row (panel or `DELETE` endpoint). The account keeps
   any other memberships.
-- **Revoke everything:** delete all memberships for the account, or remove/lock the account through
-  the account surface. Existing cookies are invalidated by the security stamp; an already-open
-  circuit is revalidated within two minutes and immediately when an auth endpoint rotates it.
-- **Demote an administrator:** set `Accounts.Role = 'User'`. The next request re-reads the account
-  role, so admin bypass stops immediately even with an old cookie; the account then sees only its
-  membership rows.
-- **Project deletion** cascades its membership rows. Account deletion cascades memberships for that
-  account. The repository checkout is never a delete target.
+- **Revoke everything:** delete all memberships for the account, or deactivate the account on
+  `/admin/users`. Deactivation revokes cookies with the security stamp; an already-open circuit is
+  revalidated within two minutes and immediately when the admin action notifies it.
+- **Demote an administrator:** set `Accounts.Role = 'User'` through `/admin/users`. The next request
+  re-reads the account role, so admin bypass stops immediately even with an old cookie; the account
+  then sees only its membership rows. The last active administrator is protected.
+- **Project deletion** cascades its membership rows. Account deletion is not part of the admin
+  surface; deactivation keeps the account, project and run history.
 
-## 8. Backfill and migration
+## 7. Backfill and migration
 
 `AddProjectMemberships` creates the table and its indexes; it does not rewrite project or task rows.
 `AdminBootstrapService` (first start) and the recovery path assign every unowned project/task and
 insert a `CanReview=true` membership for the bootstrap admin for every project. The backfill is
 idempotent, so a second start or a recovery start only fills missing rows.
 
-## 9. Tests
+## 8. Tests
 
 - `ProjectAuthorizationTests` — admin reads every project; a member reads only shared projects; a
-  member submits a task through the real HTTP surface and the project and creator are persisted; a
-  non-member gets 404 for task create/read and a member cannot reach another project; a member
-  without `CanReview` gets 403 for approve, reject and request-changes; a member with `CanReview`
-  and an admin reach the coordinator (validation 400 on a minimal run);
-  `ProjectDirectory`/`ProjectSettingsService` hide another project; membership sharing and
-  revocation is administrator-only and unique.
+  forged project/run id returns 404 for reads and task writes; a member without `CanReview` gets 403
+  for a review decision; a member with `CanReview` and an admin reach the coordinator (validation
+  400 on a minimal run); `ProjectDirectory`/`ProjectSettingsService` hide another project;
+  membership sharing and revocation is administrator-only and unique.
+- `AdminUserServiceTests` and `AdminUserApiTests` — the paginated user list, promotion/demotion,
+  deactivation, the last-admin guard, email grants, duplicate grants, the project-list refresh,
+  and the refusal of a regular user on the service and HTTP paths.
+- `ProjectMembershipPageTests` — the project People panel shares by email, toggles `CanReview`
+  through the rendered button and revokes; a regular user sees only the forbidden panel.
 - `AdminBootstrapTests` — the bootstrap and recovery runs create the admin membership row.
 - `AccountMigrationTests` — the combined migration chain and EF snapshot stay in sync.
 

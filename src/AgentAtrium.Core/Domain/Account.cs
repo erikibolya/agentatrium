@@ -44,6 +44,25 @@ public sealed class Account
 
     public DateTimeOffset? PasswordChangedAt { get; set; }
 
+    /// <summary>
+    /// Set by an administrator to stop the account signing in. The row, its projects, tasks and run
+    /// history stay intact; only the sign-in and the cookie are revoked. Reactivating clears it.
+    /// </summary>
+    public DateTimeOffset? DeactivatedAt { get; set; }
+
+    /// <summary>The administrator that deactivated the account.</summary>
+    public Guid? DeactivatedByAccountId { get; set; }
+    public Account? DeactivatedByAccount { get; set; }
+
+    /// <summary>When an administrator last changed the global role.</summary>
+    public DateTimeOffset? RoleChangedAt { get; set; }
+
+    /// <summary>The administrator that last changed the global role.</summary>
+    public Guid? RoleChangedByAccountId { get; set; }
+    public Account? RoleChangedByAccount { get; set; }
+
+    public bool IsActive => DeactivatedAt is null;
+
     /// <summary>Projects this account may access as a regular user. Administrators bypass this list.</summary>
     public List<ProjectMembership> ProjectMemberships { get; set; } = [];
 }

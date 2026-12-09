@@ -39,6 +39,7 @@ public sealed class CzechText : EnglishText
     public override MessagesText Messages { get; } = new CzechMessagesText();
     public override FailureText Failure { get; } = new CzechFailureText();
     public override RemediationChatText RemediationChat { get; } = new CzechRemediationChatText();
+    public override AdminText Admin { get; } = new CzechAdminText();
 }
 
 public sealed class CzechFailureText : FailureText
@@ -254,6 +255,7 @@ public sealed class CzechNavText : NavText
     public override string Projects => "Projekty";
     public override string Settings => "Nastavení";
     public override string Workers => "Workeři";
+    public override string Admin => "Uživatelé";
     public override string Language => "Jazyk";
     public override string English => "EN";
     public override string Czech => "CS";
@@ -1094,10 +1096,16 @@ public sealed class CzechSettingsText : SettingsText
     public override string PeopleEmpty => "K tomuto projektu zatím nemá nikdo další přístup.";
     public override string AddMember => "Sdílet projekt";
     public override string MemberAccount => "Účet";
+    public override string MemberEmail => "E-mailová adresa";
+    public override string MemberEmailPlaceholder => "jmeno@example.com";
     public override string MemberCanReview => "Může rozhodovat o revizích";
     public override string MemberSave => "Uložit přístup";
+    public override string MemberGrant => "Udělit přístup";
     public override string MemberRemove => "Odvolat přístup";
     public override string MemberRemoveAria => "Odvolat přístup pro {0}";
+    public override string MemberUpdated => "Přístup změněn {0}, provedl {1}.";
+    public override string MemberUpdatedNoActor => "Přístup změněn {0}.";
+    public override string MemberInactive => "Deaktivovaný účet";
     public override string AdminBypass => "Administrátor (všechny projekty)";
     public override string MemberReviewYes => "Rozhodování o revizích povoleno";
     public override string MemberReviewNo => "Jen čtení a zadávání";
@@ -1524,8 +1532,65 @@ public sealed class CzechMessagesText : MessagesText
     public override string ReviewPermissionRequired =>
         "Vaše členství v projektu nezahrnuje rozhodování o revizích. Požádejte administrátora o přístup k revizím.";
     public override string MemberAccountRequired => "Vyberte účet, se kterým chcete projekt sdílet.";
+    public override string MemberEmailInvalid => "Zadejte platnou e-mailovou adresu.";
+    public override string MemberEmailUnknown => "Takovou e-mailovou adresu žádný účet nepoužívá.";
+    public override string MemberAccountInactive => "Tento účet je deaktivovaný. Před sdílením projektu ho znovu aktivujte.";
     public override string MemberAccountMissing => "Takový účet neexistuje.";
     public override string MemberSaved => "Přístup k projektu uložen.";
+    public override string MemberAccessUpdated => "Tento účet už přístup měl; oprávnění k revizím bylo aktualizováno.";
     public override string MemberRemoved => "Přístup k projektu odvolán.";
     public override string MemberMissing => "Tento účet nemá k projektu přístup.";
+    public override string AdminUserRoleUpdated => "Globální role účtu byla změněna.";
+    public override string AdminUserRoleUnchanged => "Účet už tuto roli má.";
+    public override string AdminUserDeactivated => "Účet byl deaktivován. Historie jeho projektů zůstala zachována.";
+    public override string AdminUserReactivated => "Účet byl znovu aktivován.";
+    public override string AdminUserNotFound => "Takový účet neexistuje.";
+    public override string AdminUserLastAdmin => "Posledního aktivního administrátora nelze degradovat ani deaktivovat. Nejprve povyšte jiného administrátora.";
+    public override string AdminUserInvalidRole => "Vyberte platnou roli účtu.";
+    public override string AdminUserAlreadyActive => "Účet už je aktivní.";
+    public override string AdminUserAlreadyDeactivated => "Účet už je deaktivovaný.";
+}
+
+/// <summary>The Czech administrator user and access surface.</summary>
+public sealed class CzechAdminText : AdminText
+{
+    public override string PageTitle => "AgentAtrium — Uživatelé";
+    public override string Heading => "Uživatelé a přístup";
+    public override string Subtitle => "Spravujte globální role, stav účtů a sdílení projektů.";
+    public override string BackToBoard => "Zpět na nástěnku";
+    public override string Loading => "Načítání uživatelů…";
+    public override string Forbidden => "Tato stránka je dostupná pouze administrátorům.";
+    public override string NoUsers => "Zatím neexistují žádné uživatelské účty.";
+    public override string ColumnUser => "Uživatel";
+    public override string ColumnRole => "Globální role";
+    public override string ColumnStatus => "Stav";
+    public override string ColumnProjects => "Přístup k projektům";
+    public override string ColumnAudit => "Audit";
+    public override string Administrator => "Administrátor";
+    public override string User => "Uživatel";
+    public override string Active => "Aktivní";
+    public override string Deactivated => "Deaktivovaný";
+    public override string Promote => "Povýšit na administrátora";
+    public override string Demote => "Degradovat na uživatele";
+    public override string Deactivate => "Deaktivovat";
+    public override string Reactivate => "Znovu aktivovat";
+    public override string LastAdminNote => "Posledního aktivního administrátora nelze degradovat ani deaktivovat.";
+    public override string NoProjects => "Žádný přístup k projektu.";
+    public override string ProjectReviewYes => "rozhodování o revizích";
+    public override string ProjectReviewNo => "čtení a zadávání";
+    public override string AccessChanged => "Přístup změněn {0}, provedl {1}.";
+    public override string AccessChangedNoActor => "Přístup změněn {0}.";
+    public override string RoleChanged => "Role změněna {0}, provedl {1}.";
+    public override string RoleInitiallySet => "Role nastavena při vytvoření účtu ({0}).";
+    public override string AccountCreated => "Vytvořeno {0}.";
+    public override string LastSignIn => "Poslední přihlášení {0}.";
+    public override string NeverSignedIn => "Zatím žádné přihlášení.";
+    public override string DeactivatedAt => "Deaktivováno {0}, provedl {1}.";
+    public override string PageInfo => "Strana {0} z {1} · {2} účtů";
+    public override string Previous => "Předchozí";
+    public override string Next => "Další";
+    public override string PaginationAria => "Stránky seznamu uživatelů";
+    public override string UserListReadFailed => "Seznam uživatelů se nepodařilo načíst z databáze.";
+    public override string RoleChangeFailed => "Změna role se nezdařila. Načtěte znovu a zkuste to.";
+    public override string AccountChangeFailed => "Změna účtu se nezdařila. Načtěte znovu a zkuste to.";
 }
