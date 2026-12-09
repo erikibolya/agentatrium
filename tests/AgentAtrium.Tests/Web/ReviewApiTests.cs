@@ -12,6 +12,7 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Api;
+using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -226,6 +227,40 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         var error = await response.Content.ReadFromJsonAsync<ReviewErrorResponse>();
         Assert.NotNull(error);
         Assert.Equal("validation", error.Error);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task CrossSiteDecision_IsRefusedWithTyped403AndCreatesNoDecision()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/runs/{scenario.Run.Id}/review/decision")
+        {
+            Content = JsonContent.Create(new ReviewDecisionRequest("reject", "cross-site probe"))
+        };
+        request.Headers.Add("Sec-Fetch-Site", "cross-site");
+        var response = await host.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<AtriumApiCsrfError>();
+        Assert.NotNull(error);
+        Assert.Equal(AtriumApiCsrfGuard.ErrorCode, error.Error);
 
         await using var db = Database.CreateDbContext();
         Assert.Equal(
@@ -565,6 +600,7 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             }
 
             var app = builder.Build();
+            app.UseTestCookieAuthenticationAndApiCsrfGuard();
             app.MapReviewApi();
             app.MapReviewEvidenceApi();
             await app.StartAsync();

@@ -8,6 +8,7 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Api;
+using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -124,6 +125,45 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
             $"/api/loop/{graph.Project.Id}/review-mode",
             new ReviewModeRequest("whatever"));
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
+
+    [Fact]
+    public async Task CrossSiteStateChange_IsRefusedBeforeTheLoopTransition_WhileSameOriginIsAccepted()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Stopped);
+        await using var host = await LoopApiHost.StartAsync(Database);
+
+        var crossSite = new HttpRequestMessage(HttpMethod.Post, $"/api/loop/{graph.Project.Id}/start");
+        crossSite.Headers.Add("Origin", "https://evil.example");
+        var rejected = await host.Client.SendAsync(crossSite);
+
+        Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
+        var error = await rejected.Content.ReadFromJsonAsync<AtriumApiCsrfError>();
+        Assert.NotNull(error);
+        Assert.Equal(AtriumApiCsrfGuard.ErrorCode, error!.Error);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            // The handler never ran: the loop is still stopped, not merely forbidden afterward.
+            Assert.Equal(
+                LoopStatus.Stopped,
+                (await db.ProjectLoops.AsNoTracking().SingleAsync()).Status);
+        }
+
+        var sameOrigin = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/loop/{graph.Project.Id}/start");
+        sameOrigin.Headers.Add(
+            "Origin",
+            host.Client.BaseAddress!.GetLeftPart(UriPartial.Authority));
+        sameOrigin.Headers.Add("Sec-Fetch-Site", "same-origin");
+        var accepted = await host.Client.SendAsync(sameOrigin);
+
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        await using var after = Database.CreateDbContext();
+        Assert.Equal(
+            LoopStatus.Running,
+            (await after.ProjectLoops.AsNoTracking().SingleAsync()).Status);
     }
 
     [Fact]
@@ -336,6 +376,7 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
             builder.Services.AddScoped<LoopControlService>();
 
             var app = builder.Build();
+            app.UseTestCookieAuthenticationAndApiCsrfGuard();
             app.MapLoopApi();
             await app.StartAsync();
 

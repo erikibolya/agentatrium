@@ -6,6 +6,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Api;
+using AgentAtrium.Web.Infrastructure;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -355,6 +356,37 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
         Assert.False(after.ClaimsBlocked);
     }
 
+    [Fact]
+    public async Task MachineMaintenancePost_WithACrossSiteOrigin_StillUsesItsKeyBoundary()
+    {
+        // A8: the cookie API guard must never require a browser CSRF token from the deploy
+        // surface. Even with an authenticated cookie and a cross-site provenance header, the
+        // request is admitted by its deployment key (and refused without it).
+        await SeedProjectAsync(WorkItemStatus.Ready);
+        await using var host = await MaintenanceApiHost.StartAsync(Database);
+
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/maintenance/drain")
+        {
+            Content = JsonContent.Create(
+                new MaintenanceDrainApiRequest("ci-deploy", 30, false, "cross-site probe"))
+        };
+        request.Headers.Add("Origin", "https://evil.example");
+        request.Headers.Add("Sec-Fetch-Site", "cross-site");
+        var accepted = await host.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+
+        using var noKey = new HttpClient { BaseAddress = host.Client.BaseAddress };
+        var deniedRequest = new HttpRequestMessage(HttpMethod.Post, "/api/maintenance/abort")
+        {
+            Content = JsonContent.Create(new MaintenanceActorApiRequest("ci-deploy"))
+        };
+        deniedRequest.Headers.Add("Origin", "https://evil.example");
+        var denied = await noKey.SendAsync(deniedRequest);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+    }
+
     /// <summary>Seeds a project with one task and a Running loop, then applies the task status.</summary>
     private async Task<TaskGraph> SeedProjectAsync(WorkItemStatus taskStatus)
     {
@@ -430,6 +462,7 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
                 NullLogger<MaintenanceCoordinator>.Instance));
 
             var app = builder.Build();
+            app.UseTestCookieAuthenticationAndApiCsrfGuard();
             app.MapMaintenanceApi();
             await app.StartAsync();
 
