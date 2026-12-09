@@ -80,10 +80,126 @@ public sealed class MaintenanceCoordinator(
     /// Reports the newest drain together with the live active-run and reviewer-session counts.
     /// With no drain row the state is <c>Idle</c>; the counts are still app-wide and honest.
     /// </summary>
+    /// <remarks>
+    /// A status read also finishes a <see cref="MaintenanceDrainState.Draining"/> row that no waiter
+    /// owns: a <c>wait:false</c> drain, or a waiter whose request was cancelled, otherwise leaves
+    /// claims blocked and the loops paused forever. The reconcile is conditional and idempotent, so
+    /// it can only record the same outcome a waiting request would have recorded.
+    /// </remarks>
     public async Task<MaintenanceStatusView> GetStatusAsync(CancellationToken cancellationToken = default)
     {
+        await _mutex.WaitAsync(cancellationToken);
+        try
+        {
+            return await GetStatusLockedAsync(cancellationToken);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    /// <summary>
+    /// Reconciles the drain and builds the report. The caller must already hold <see cref="_mutex"/>,
+    /// which keeps <see cref="GetStatusAsync"/> and <see cref="WaitForDrainAsync"/> from re-entering
+    /// the same mutex or both transitioning one row.
+    /// </summary>
+    private async Task<MaintenanceStatusView> GetStatusLockedAsync(CancellationToken cancellationToken)
+    {
         var latest = await drains.GetLatestAsync(cancellationToken);
-        return await BuildStatusAsync(latest, cancellationToken);
+        var reconciled = await ReconcileDrainingLockedAsync(latest, cancellationToken);
+        return await BuildStatusAsync(reconciled, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reaps a Draining row when the live work is gone or the deadline has passed. The caller must
+    /// hold <see cref="_mutex"/>; the database transition is still conditional so a second process
+    /// or a concurrent waiter cannot overwrite the outcome. Zero live work wins over the deadline,
+    /// exactly like the waiting loop.
+    /// </summary>
+    private async Task<MaintenanceDrain?> ReconcileDrainingLockedAsync(
+        MaintenanceDrain? row,
+        CancellationToken cancellationToken)
+    {
+        if (row is null)
+        {
+            return null;
+        }
+
+        // Every active drain means claims stay blocked until a resume, abort or the next process's
+        // startup recovery. A row from an older process must not report an open gate while its
+        // durable state still forbids claims.
+        if (row.State is MaintenanceDrainState.Ready or MaintenanceDrainState.TimedOut)
+        {
+            gate.BlockClaims();
+            return row;
+        }
+
+        if (row.State != MaintenanceDrainState.Draining)
+        {
+            return row;
+        }
+
+        var counts = await LoadActiveWorkAsync(cancellationToken);
+        var now = time.GetUtcNow();
+
+        MaintenanceDrainState? target = null;
+        string? message = null;
+        if (counts.ActiveRuns.Count == 0 && counts.ReviewerSessions.Count == 0)
+        {
+            target = MaintenanceDrainState.Ready;
+            message = "No active run or reviewer session remains; it is safe to restart the app.";
+        }
+        else if (now >= row.DeadlineAt)
+        {
+            target = MaintenanceDrainState.TimedOut;
+            message = BuildTimeoutMessage(row, counts, now);
+        }
+
+        if (target is null)
+        {
+            // Still draining with live work and budget left: the gate must agree with the row.
+            gate.BlockClaims();
+            return row;
+        }
+
+        var changed = await drains.TryTransitionAsync(
+            row.Id,
+            [MaintenanceDrainState.Draining],
+            target.Value,
+            now,
+            message,
+            cancellationToken: cancellationToken);
+
+        var updated = await drains.GetAsync(row.Id, cancellationToken) ?? row;
+
+        // A concurrent resume/abort may have won the conditional update. Only keep the gate closed
+        // while the row that is actually persisted is still an active drain.
+        if (updated.State is MaintenanceDrainState.Draining
+            or MaintenanceDrainState.Ready
+            or MaintenanceDrainState.TimedOut)
+        {
+            gate.BlockClaims();
+        }
+
+        if (changed && target == MaintenanceDrainState.TimedOut)
+        {
+            logger.LogWarning(
+                "Deployment drain {DrainId} timed out with {ActiveRuns} active run(s) and {Reviews} reviewer session(s) while reconciling a status read; loops remain paused: {Message}",
+                row.Id,
+                counts.ActiveRuns.Count,
+                counts.ReviewerSessions.Count,
+                message);
+        }
+        else if (changed)
+        {
+            logger.LogInformation(
+                "Deployment drain {DrainId} was reconciled to {State} by a status read; no waiter owned the transition.",
+                row.Id,
+                target);
+        }
+
+        return updated;
     }
 
     /// <summary>
@@ -215,50 +331,30 @@ public sealed class MaintenanceCoordinator(
 
         while (true)
         {
-            var row = await drains.GetAsync(drainId, cancellationToken);
-            if (row is null)
+            MaintenanceStatusView status;
+            await _mutex.WaitAsync(cancellationToken);
+            try
             {
-                return await GetStatusAsync(cancellationToken);
+                var row = await drains.GetAsync(drainId, cancellationToken);
+                if (row is null)
+                {
+                    // The row disappeared; report the newest drain like the old waiting path did.
+                    return await GetStatusLockedAsync(cancellationToken);
+                }
+
+                // Share the status reconcile so a waiter and a polling deployer cannot disagree or
+                // both write a transition for the same Draining row.
+                row = await ReconcileDrainingLockedAsync(row, cancellationToken);
+                status = await BuildStatusAsync(row, cancellationToken);
+            }
+            finally
+            {
+                _mutex.Release();
             }
 
-            if (row.State != MaintenanceDrainState.Draining)
+            if (status.State != nameof(MaintenanceDrainState.Draining))
             {
-                return await BuildStatusAsync(row.Id, cancellationToken);
-            }
-
-            var counts = await LoadActiveWorkAsync(cancellationToken);
-            if (counts.ActiveRuns.Count == 0 && counts.ReviewerSessions.Count == 0)
-            {
-                await drains.TryTransitionAsync(
-                    row.Id,
-                    [MaintenanceDrainState.Draining],
-                    MaintenanceDrainState.Ready,
-                    time.GetUtcNow(),
-                    "No active run or reviewer session remains; it is safe to restart the app.",
-                    cancellationToken: cancellationToken);
-                return await BuildStatusAsync(row.Id, cancellationToken);
-            }
-
-            var now = time.GetUtcNow();
-            if (now >= row.DeadlineAt)
-            {
-                var message = BuildTimeoutMessage(row, counts, now);
-                await drains.TryTransitionAsync(
-                    row.Id,
-                    [MaintenanceDrainState.Draining],
-                    MaintenanceDrainState.TimedOut,
-                    now,
-                    message,
-                    cancellationToken: cancellationToken);
-
-                logger.LogWarning(
-                    "Deployment drain {DrainId} timed out with {ActiveRuns} active run(s) and {Reviews} reviewer session(s); loops remain paused: {Message}",
-                    row.Id,
-                    counts.ActiveRuns.Count,
-                    counts.ReviewerSessions.Count,
-                    message);
-
-                return await BuildStatusAsync(row.Id, cancellationToken);
+                return status;
             }
 
             await Task.Delay(pollDelay, time, cancellationToken);
