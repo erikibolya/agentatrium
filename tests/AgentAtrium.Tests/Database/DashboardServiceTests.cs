@@ -523,6 +523,43 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             ParentTaskId = parentId
         };
 
+    [Fact]
+    public async Task GetSnapshot_ExposesTheDesignKindAndStudyLinkOnTheBoardCard()
+    {
+        var project = TestData.NewProject($"dashboard-design-{Guid.NewGuid():N}");
+        var designTask = TestData.NewTask(
+            project,
+            "Compact board study",
+            status: WorkItemStatus.Backlog);
+        designTask.Kind = TaskKind.DesignStudy;
+        var study = new DesignStudy
+        {
+            ProjectId = project.Id,
+            Task = designTask,
+            Title = "Compact board study",
+            Brief = "A denser board built from the real components.",
+            Status = DesignStudyStatus.Draft
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            db.DesignStudies.Add(study);
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var card = Assert.Single(snapshot.Tasks);
+        Assert.Equal(TaskKind.DesignStudy, card.Kind);
+        Assert.True(card.IsDesignTask);
+        Assert.False(card.IsFromDesign);
+        Assert.Equal(study.Id, card.DesignStudyId);
+        Assert.Equal("Compact board study", card.DesignStudyTitle);
+        Assert.Equal(DesignStudyStatus.Draft, card.DesignStudyStatus);
+    }
+
     private DashboardService CreateService(
         IDbContextFactory<AtriumDbContext>? factory = null,
         IOpenCodeClient? client = null,

@@ -213,7 +213,7 @@ public sealed class TaskIntakeService(
         {
             Id = goalId,
             ProjectId = projectId,
-            RoleId = orchestratorRoleId.Value,
+            RoleId = orchestratorRoleId!.Value,
             Title = title,
             Description = description,
             AcceptanceCriteria = UiText.Board.GoalAcceptanceCriteria,

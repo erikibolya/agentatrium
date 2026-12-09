@@ -205,6 +205,47 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task HumanApprove_ADesignTaskIsRefusedAndTheBranchIsNeverMerged()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == scenario.Task.Id);
+            task.Kind = TaskKind.DesignStudy;
+            await db.SaveChangesAsync();
+        }
+
+        var reviews = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        var decision = await reviews.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.False(decision.Succeeded);
+        Assert.Equal(ReviewDecisionError.InvalidState, decision.Error);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(
+            0,
+            await verify.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+
+        // The design branch is retained for the handoff; its change never reaches the default
+        // branch through a review decision.
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Run.BranchName}").Succeeded);
+        Assert.False(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+    }
+
+    [Fact]
     public async Task ExecuteOnce_UsesTheProjectReviewerRoleInsteadOfTheSupervisorDefault()
     {
         using var repo = new ToyRepoFixture();
