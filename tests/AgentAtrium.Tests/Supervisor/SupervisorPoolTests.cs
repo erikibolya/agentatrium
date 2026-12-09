@@ -853,6 +853,195 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ZeroAgentRunningProject_ReportsWaitingForRoleWithoutClaiming_AndAHireMakesTheTaskClaimable()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running, spareAgents: 0);
+        var ready = Assert.Single(await AddReadyTasksAsync(graph, count: 1));
+        await RemoveAgentsAsync(graph);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new CountingTaskQueue(new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time));
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            new RecordingRunLifecycle(),
+            new RecordingReviewGate(),
+            options,
+            capacitySource: new RosterSupervisorCapacity(factory),
+            queue: queue);
+
+        // The roster has no usable agent, so the normal builder allocation is zero and no pipeline
+        // would run. The dry diagnostic still evaluates the loop and reports the missing role.
+        await worker.RunPoolOnceAsync();
+
+        Assert.Empty(executor.Claims);
+        Assert.Equal(1, queue.UnstaffedCalls);
+        var waiting = state.Snapshot();
+        Assert.Equal("waiting for role", waiting.Status);
+        Assert.Equal(0, waiting.ActiveCount);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+            Assert.Equal(LoopStatus.Running, loop.Status);
+            Assert.Null(loop.StopReason);
+
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == ready.Id);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Equal(0, task.Attempts);
+            Assert.Null(task.LeaseOwner);
+        }
+
+        // A hire turns the project's usable capacity positive. The next pass uses the normal builder
+        // lane and claims the same Ready task; no restart or signal is required in this test.
+        await HireAgentAsync(graph);
+        await worker.RunPoolOnceAsync();
+
+        var claim = Assert.Single(executor.Claims);
+        Assert.Equal(ready.Id, claim.TaskId);
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == ready.Id);
+            Assert.Equal(WorkItemStatus.Running, task.Status);
+            Assert.Equal(1, task.Attempts);
+            Assert.Equal(WorkerId, task.LeaseOwner);
+        }
+    }
+
+    [Fact]
+    public async Task ZeroAgentRunningProject_WithAnExpiredDeadline_StopsTheLoopWithoutClaiming()
+    {
+        var graph = await SeedGraphAsync(
+            LoopStatus.Running,
+            spareAgents: 0,
+            deadlineAt: Now.AddMinutes(-1));
+        var ready = Assert.Single(await AddReadyTasksAsync(graph, count: 1));
+        await RemoveAgentsAsync(graph);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new CountingTaskQueue(new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time));
+        var source = new RecordingWorkSource
+        {
+            // Would produce RanTask if the diagnostic wrongly claimed work.
+            Next = new WorkItem(ready.Id, graph.Project.Id, ready.Title)
+        };
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(
+            state,
+            time,
+            source,
+            executor,
+            new RecordingRunLifecycle(),
+            new RecordingReviewGate(),
+            options,
+            capacitySource: new RosterSupervisorCapacity(factory),
+            queue: queue);
+
+        await worker.RunPoolOnceAsync();
+
+        Assert.Equal(0, source.Calls);
+        Assert.Empty(executor.Claims);
+        Assert.Equal(0, queue.UnstaffedCalls);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(LoopStopReason.Deadline, loop.StopReason);
+
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == ready.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(0, task.Attempts);
+        Assert.Null(task.LeaseOwner);
+        Assert.StartsWith("stopped", state.Snapshot().Status);
+    }
+
+    [Fact]
+    public async Task ZeroAgentDiagnostic_IsRateLimitedBetweenPoolPasses()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running, spareAgents: 0);
+        await AddReadyTasksAsync(graph, count: 1);
+        await RemoveAgentsAsync(graph);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new CountingTaskQueue(new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time));
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            new RecordingRunExecutor(),
+            new RecordingRunLifecycle(),
+            new RecordingReviewGate(),
+            options,
+            capacitySource: new RosterSupervisorCapacity(factory),
+            queue: queue);
+
+        await worker.RunPoolOnceAsync();
+        Assert.Equal(1, queue.UnstaffedCalls);
+        Assert.Equal("waiting for role", state.Snapshot().Status);
+
+        // A second wake inside the interval must neither repeat the stop-gate/unstaffed query nor
+        // overwrite the waiting-for-role status with idle.
+        await worker.RunPoolOnceAsync();
+        Assert.Equal(1, queue.UnstaffedCalls);
+        Assert.Equal("waiting for role", state.Snapshot().Status);
+
+        // Once the interval elapses the diagnostic runs again and refreshes the same typed wait.
+        time.Advance(SupervisorWorker.StaffingDiagnosticInterval);
+        await worker.RunPoolOnceAsync();
+        Assert.Equal(2, queue.UnstaffedCalls);
+        Assert.Equal("waiting for role", state.Snapshot().Status);
+    }
+
+    [Fact]
+    public async Task RunningProjectWithAnAgent_StillUsesTheNormalBuilderLane()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running, spareAgents: 0);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new CountingTaskQueue(new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time));
+        var source = new RecordingWorkSource();
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(
+            state,
+            time,
+            source,
+            executor,
+            new RecordingRunLifecycle(),
+            new RecordingReviewGate(),
+            options,
+            capacitySource: new RosterSupervisorCapacity(factory),
+            queue: queue);
+
+        // With one usable agent the builder pipeline owns the pass. It asks the work source once
+        // and writes the normal QueueEmpty stop; no dry diagnostic substitutes for it.
+        await worker.RunPoolOnceAsync();
+
+        Assert.Equal(1, source.Calls);
+        Assert.Empty(executor.Claims);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(LoopStopReason.QueueEmpty, loop.StopReason);
+        Assert.Equal("stopped (QueueEmpty)", state.Snapshot().Status);
+    }
+
+    [Fact]
     public async Task ReviewPending_ReleasesTheBuilderSlotBeforeTheReviewBlocks()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
@@ -978,17 +1167,18 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         SupervisorOptions options,
         int capacity = 1,
         ISupervisorCapacity? capacitySource = null,
-        SupervisorSignal? signal = null)
+        SupervisorSignal? signal = null,
+        ITaskQueue? queue = null)
     {
         var factory = Database.CreateFactory();
         var supervisorOptions = Options.Create(options);
         var coordinator = new SupervisorRunCoordinator(state);
         var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
-        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
+        var taskQueue = queue ?? new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
         var loop = new SupervisorLoop(
             factory,
             new ProjectLoopStore(factory, time),
-            queue,
+            taskQueue,
             source,
             executor,
             lifecycle,
@@ -1000,7 +1190,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             coordinator);
         var recovery = new SupervisorRecovery(
             factory,
-            queue,
+            taskQueue,
             state,
             events,
             time,
@@ -1107,7 +1297,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     private async Task<TaskGraph> SeedGraphAsync(
         LoopStatus status,
         int spareAgents = 1,
-        DateTimeOffset? createdAt = null)
+        DateTimeOffset? createdAt = null,
+        DateTimeOffset? deadlineAt = null)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
@@ -1139,13 +1330,40 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             ProjectId = graph.Project.Id,
             Status = status,
             StartedAt = Now.AddHours(-1),
-            DeadlineAt = Now.AddHours(1),
+            DeadlineAt = deadlineAt ?? Now.AddHours(1),
             UpdatedAt = Now.AddMinutes(-1),
             UpdatedBy = ProjectLoopActors.Human
         });
 
         await db.SaveChangesAsync();
         return graph;
+    }
+
+    /// <summary>Removes every agent from a project so the allocation has zero usable builder slots.</summary>
+    private async Task RemoveAgentsAsync(TaskGraph graph)
+    {
+        await using var db = Database.CreateDbContext();
+        var agents = await db.Agents
+            .Where(agent => agent.ProjectId == graph.Project.Id)
+            .ToListAsync();
+        db.Agents.RemoveRange(agents);
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>Hires one same-role agent, the user-visible action that opens the zero-capacity role.</summary>
+    private async Task HireAgentAsync(TaskGraph graph)
+    {
+        await using var db = Database.CreateDbContext();
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            DisplayName = "Rehired Builder",
+            Initials = "RB",
+            Color = "#ffffff",
+            DeskIndex = 1
+        });
+        await db.SaveChangesAsync();
     }
 
     private async Task<IReadOnlyList<TaskItem>> AddReadyTasksAsync(TaskGraph graph, int count)

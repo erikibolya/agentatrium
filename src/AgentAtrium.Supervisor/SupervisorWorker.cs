@@ -79,6 +79,15 @@ public sealed class SupervisorWorker(
     public static readonly TimeSpan CapacityRefreshInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>
+    /// How often the worker runs the unstaffed diagnostic for a Running project that the roster
+    /// allocation gave zero builder slots. Without a pipeline such a project would never evaluate
+    /// its deadline or report why its Ready work cannot start. The interval bounds the extra
+    /// stop-gate query so an empty roster does not generate one per poll; the last reported wait is
+    /// reused between runs so the board never falls back to a misleading idle.
+    /// </summary>
+    public static readonly TimeSpan StaffingDiagnosticInterval = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Set by the current pass when one of its pipelines fails. A failed pipeline leaves the
     /// status at "error"; the final projection must not replace it with a benign idle result.
     /// The worker runs one pass at a time, so a single field is enough.
@@ -130,6 +139,17 @@ public sealed class SupervisorWorker(
     private IReadOnlyDictionary<Guid, int> _projectCapacities = new Dictionary<Guid, int>();
     private int _rosterTotal;
     private bool _hasProjectBreakdown;
+
+    /// <summary>
+    /// Last unstaffed diagnostic per eligible project. The entry is reused between diagnostic
+    /// intervals so a second pass inside the interval still projects the same waiting-for-role
+    /// status instead of overwriting it with idle. It is removed as soon as the project has a
+    /// usable agent or is no longer running.
+    /// </summary>
+    private readonly Dictionary<Guid, LoopOutcome> _staffingOutcomes = new();
+
+    /// <summary>When each eligible project's unstaffed diagnostic last ran, on the injected clock.</summary>
+    private readonly Dictionary<Guid, DateTimeOffset> _staffingDiagnosticAt = new();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -251,6 +271,7 @@ public sealed class SupervisorWorker(
         var starts = 0;
         var mayStart = true;
         var last = LoopOutcome.Idle;
+        var staffing = LoopOutcome.Idle;
 
         while (true)
         {
@@ -270,6 +291,18 @@ public sealed class SupervisorWorker(
                 await RefreshRosterAsync(eligible, cancellationToken);
 
                 var inFlightByProject = BuildBuilderCounts(inFlight);
+
+                // A Running project with zero usable agents never receives a builder pipeline, so
+                // its stop gates and unstaffed status would otherwise never run. The diagnostic is
+                // a dry builder lane: it evaluates the deadline/budget/failure gates and the exact
+                // no-work wait without claiming. It is rate-limited per project; the cached outcome
+                // keeps the status visible between runs.
+                staffing = Prefer(
+                    staffing,
+                    await RunStaffingDiagnosticsAsync(
+                        eligible,
+                        inFlightByProject,
+                        cancellationToken));
 
                 // The coordinator's lane width and the fair-share budget are the same number: the
                 // usable agents of the projects still eligible in this pass, plus any lane held by a
@@ -477,7 +510,10 @@ public sealed class SupervisorWorker(
         // left the status at "error"; the pool must not overwrite that with the idle result.
         if (!coordinator.HasInFlight && !_passHadFailure)
         {
-            state.SetStatus(StatusFor(last));
+            // A zero-capacity project only produced a diagnostic outcome, not a pipeline. Project
+            // the most informative of the two so a waiting-for-role project is not hidden by an
+            // idle pass (or by another project's generic no-work tick).
+            state.SetStatus(StatusFor(Prefer(last, staffing)));
         }
 
         events.NotifyChanged();
@@ -942,6 +978,92 @@ public sealed class SupervisorWorker(
                 "Could not read the agent roster for supervisor capacity; keeping the previous capacity {Capacity}.",
                 loop.Coordinator.Capacity);
         }
+    }
+
+    /// <summary>
+    /// Runs the bounded dry builder lane for every eligible project whose roster allocation is
+    /// zero and that holds no builder pipeline. A project with agents uses its normal builder
+    /// pipeline, which evaluates the gates and reports its own wait, so it is skipped here. The
+    /// first diagnostic after a project loses its last agent (or first becomes eligible) runs
+    /// immediately; later passes inside <see cref="StaffingDiagnosticInterval"/> reuse the last
+    /// outcome, which keeps the waiting-for-role status stable without a stop-gate query per poll.
+    /// A project that gains an agent removes both entries so the next pass uses the real builder
+    /// path at once.
+    /// </summary>
+    private async Task<LoopOutcome> RunStaffingDiagnosticsAsync(
+        IReadOnlyList<Guid> eligibleProjects,
+        IReadOnlyDictionary<Guid, int> inFlightByProject,
+        CancellationToken cancellationToken)
+    {
+        var outcome = LoopOutcome.Idle;
+        if (!_hasProjectBreakdown)
+        {
+            return outcome;
+        }
+
+        var eligible = eligibleProjects.ToHashSet();
+        foreach (var projectId in _staffingOutcomes.Keys.Where(id => !eligible.Contains(id)).ToArray())
+        {
+            _staffingOutcomes.Remove(projectId);
+            _staffingDiagnosticAt.Remove(projectId);
+        }
+
+        var now = time.GetUtcNow();
+        foreach (var projectId in eligibleProjects)
+        {
+            if (ProjectCapacity(projectId) > 0 ||
+                inFlightByProject.GetValueOrDefault(projectId) > 0)
+            {
+                // The normal builder pipeline owns this project's gates and wait reporting.
+                _staffingOutcomes.Remove(projectId);
+                _staffingDiagnosticAt.Remove(projectId);
+                continue;
+            }
+
+            if (_staffingDiagnosticAt.TryGetValue(projectId, out var lastAt) &&
+                now - lastAt < StaffingDiagnosticInterval)
+            {
+                if (_staffingOutcomes.TryGetValue(projectId, out var cached))
+                {
+                    outcome = Prefer(outcome, cached);
+                }
+
+                continue;
+            }
+
+            _staffingDiagnosticAt[projectId] = now;
+
+            try
+            {
+                var next = await loop.ExecuteStaffingDiagnosticAsync(
+                    projectId,
+                    cancellationToken);
+                _staffingOutcomes[projectId] = next;
+                outcome = Prefer(outcome, next);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // One project's diagnostic must not stop the other projects' builders. The next
+                // pass retries; the status shows the error instead of pretending the project idled.
+                _passHadFailure = true;
+                logger.LogError(
+                    ex,
+                    "The unstaffed diagnostic for project {ProjectId} failed; the pool keeps the other projects and retries on the next poll or signal.",
+                    projectId);
+                if (!loop.Coordinator.HasInFlight)
+                {
+                    state.SetStatus("error");
+                }
+
+                events.NotifyChanged();
+            }
+        }
+
+        return outcome;
     }
 
     /// <summary>

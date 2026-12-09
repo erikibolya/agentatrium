@@ -124,6 +124,95 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ExecuteStaffingDiagnostic_WithReadyWorkForAnUnstaffedRole_ReturnsWaitingForRoleWithoutClaiming()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.SingleAsync(row => row.Id == graph.Agent.Id);
+            db.Agents.Remove(agent);
+            await db.SaveChangesAsync();
+        }
+
+        var source = new RecordingWorkSource
+        {
+            // Would produce RanTask if the dry diagnostic wrongly asked for work.
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title)
+        };
+        var executor = new RecordingRunExecutor();
+        var loop = CreateLoop(source, new ManualTimeProvider(Now), executor: executor);
+
+        var outcome = await loop.ExecuteStaffingDiagnosticAsync(graph.Project.Id);
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Equal(LoopWaitKind.RoleStaffing, outcome.WaitKind);
+        Assert.NotNull(outcome.NoWorkDetail);
+        Assert.Contains(graph.Role.Name, outcome.NoWorkDetail);
+        Assert.Equal(0, source.Calls);
+        Assert.Empty(executor.Claims);
+
+        await using var verify = Database.CreateDbContext();
+        var loopRow = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loopRow.Status);
+        Assert.Null(loopRow.StopReason);
+
+        var task = await verify.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(0, task.Attempts);
+        Assert.Null(task.LeaseOwner);
+    }
+
+    [Fact]
+    public async Task ExecuteStaffingDiagnostic_WithAnExpiredDeadline_StopsTheLoopWithoutClaiming()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5),
+            deadlineAt: Now.AddMinutes(-1));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.SingleAsync(row => row.Id == graph.Agent.Id);
+            db.Agents.Remove(agent);
+            await db.SaveChangesAsync();
+        }
+
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title)
+        };
+        var executor = new RecordingRunExecutor();
+        var loop = CreateLoop(source, new ManualTimeProvider(Now), executor: executor);
+
+        var outcome = await loop.ExecuteStaffingDiagnosticAsync(graph.Project.Id);
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.Deadline, outcome.StopReason);
+        Assert.Equal(0, source.Calls);
+        Assert.Empty(executor.Claims);
+
+        await using var verify = Database.CreateDbContext();
+        var loopRow = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, loopRow.Status);
+        Assert.Equal(LoopStopReason.Deadline, loopRow.StopReason);
+        Assert.Equal(outcome.StopDetail, loopRow.StopDetail);
+
+        var task = await verify.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(0, task.Attempts);
+        Assert.Null(task.LeaseOwner);
+    }
+
+    [Fact]
     public async Task ExecuteOnce_WithAReadyTaskOnAFullWorker_WaitsForTheWorkerLaneInsteadOfStartingASession()
     {
         var graph = await SeedProjectWithLoopAsync(

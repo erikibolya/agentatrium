@@ -169,6 +169,20 @@ public sealed class SupervisorLoop(
         ExecuteLaneAsync(projectId, builderLane: true, cancellationToken);
 
     /// <summary>
+    /// Runs the builder lane as a diagnostic only: it evaluates the durable stop gates and projects
+    /// the exact no-work wait (for example a role with no agent) without asking the work source for
+    /// a claim and without starting an executor, lifecycle or reviewer. The pool uses it for a
+    /// Running project that the roster allocation gave zero builder slots, so the loop deadline is
+    /// still enforced and an unstaffed project is visible instead of silently idle. A zero-capacity
+    /// project cannot start a builder, so this must never be called for a project with usable
+    /// agents on a normal path.
+    /// </summary>
+    public Task<LoopOutcome> ExecuteStaffingDiagnosticAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        ExecuteLaneAsync(projectId, builderLane: true, cancellationToken, claimWork: false);
+
+    /// <summary>
     /// Runs only the review lane: stop gates and one due review, without claiming builder work. The
     /// worker uses this for crash recovery and for reviews that were already in Review when the
     /// pass started. A missing or backed-off review returns <see cref="LoopOutcome.NoWork"/> and
@@ -316,7 +330,8 @@ public sealed class SupervisorLoop(
     private async Task<LoopOutcome> ExecuteLaneAsync(
         Guid projectId,
         bool builderLane,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool claimWork = true)
     {
         // A deployment drain closes this gate before it pauses the durable rows. Returning Idle
         // here is not a stop: the row stays Running and the next process resumes the loop.
@@ -412,7 +427,7 @@ public sealed class SupervisorLoop(
             }
             else
             {
-                if (Coordinator.ActiveCount >= Coordinator.Capacity)
+                if (claimWork && Coordinator.ActiveCount >= Coordinator.Capacity)
                 {
                     logger.LogDebug(
                         "Project {ProjectId} already has {ActiveCount} of {Capacity} supervisor pipelines in flight; not claiming another.",
@@ -425,8 +440,11 @@ public sealed class SupervisorLoop(
                 // The work source is consulted even when a run is active: the durable invariant is at
                 // most one active run per task (ux_runs_active_task), not per project, so a project may
                 // execute several tasks at once. The in-flight count check below only decides between
-                // "wait" and "stop" when nothing is claimable, and is not a claim gate.
-                var work = await workSource.TryGetNextAsync(projectId, workerId, cancellationToken);
+                // "wait" and "stop" when nothing is claimable, and is not a claim gate. A diagnostic
+                // lane never asks for work at all, so it cannot claim or consume a ready row.
+                var work = claimWork
+                    ? await workSource.TryGetNextAsync(projectId, workerId, cancellationToken)
+                    : null;
                 if (work is not null)
                 {
                     if (work.ProjectId != projectId)
@@ -464,7 +482,7 @@ public sealed class SupervisorLoop(
                     // still alive cannot be removed by this pipeline's completion, and vice versa.
                     registration = Coordinator.Register(claim);
                 }
-                else if (Coordinator.ActiveCount > 0)
+                else if (claimWork && Coordinator.ActiveCount > 0)
                 {
                     logger.LogDebug(
                         "The queue is empty but another supervisor pipeline for project {ProjectId} is still in flight; polling again.",
