@@ -74,6 +74,8 @@ public static class DependencyInjection
         services.AddSingleton<LanguageSettingStore>();
         services.TryAddSingleton<AgentAtrium.Core.Localization.ILanguageSettingSource>(
             provider => provider.GetRequiredService<LanguageSettingStore>());
+        services.TryAddSingleton(provider => new ProjectCheckoutMutationGate(
+            provider.GetService<IWorktreeMutationAuthority>()));
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
 

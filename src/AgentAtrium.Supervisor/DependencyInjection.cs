@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -33,6 +34,13 @@ public static class DependencyInjection
             .Validate(
                 options => options.LeaseSeconds > 0,
                 "Supervisor:LeaseSeconds must be positive.")
+            .Validate(
+                options => options.SupervisorLeaseSeconds > 0,
+                "Supervisor:SupervisorLeaseSeconds must be positive.")
+            .Validate(
+                options => options.SupervisorLeaseRenewSeconds > 0
+                    && options.SupervisorLeaseRenewSeconds < options.SupervisorLeaseSeconds,
+                "Supervisor:SupervisorLeaseRenewSeconds must be positive and shorter than Supervisor:SupervisorLeaseSeconds.")
             .Validate(
                 options => options.RunTimeoutSeconds > 0,
                 "Supervisor:RunTimeoutSeconds must be positive.")
@@ -110,6 +118,13 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorSignal>();
         services.AddSingleton<SupervisorEvents>();
         services.AddSingleton<SupervisorRunCoordinator>();
+        // The durable singleton lease is the cross-process scheduling authority. Register the
+        // authority before the checkout gate is first resolved; the gate factory in infrastructure
+        // reads this service, so a passive instance cannot merge or sync.
+        services.AddSingleton<SupervisorLeaseService>();
+        services.TryAddSingleton<IWorktreeMutationAuthority>(
+            provider => provider.GetRequiredService<SupervisorLeaseService>());
+        services.AddHostedService(provider => provider.GetRequiredService<SupervisorLeaseService>());
         // The roster is the logical pool, but the worker cluster's effective session capacity is
         // the physical upper bound. Both are re-read on every refill so a hire or an operator
         // override applies without a restart.

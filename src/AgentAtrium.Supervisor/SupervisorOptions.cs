@@ -32,6 +32,19 @@ public sealed class SupervisorOptions
     /// <summary>How long a claimed task stays leased to this worker. Default 300 seconds.</summary>
     public int LeaseSeconds { get; set; } = 300;
 
+    /// <summary>
+    /// How long the durable single-supervisor lease remains valid without a renewal. Only the owner
+    /// may claim, stop, review, recover or merge; after this window another app process may take
+    /// over. Default 120 seconds.
+    /// </summary>
+    public int SupervisorLeaseSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// How often the supervisor lease is renewed and a passive instance retries acquisition. Must
+    /// be shorter than <see cref="SupervisorLeaseSeconds"/>; default 20 seconds.
+    /// </summary>
+    public int SupervisorLeaseRenewSeconds { get; set; } = 20;
+
     /// <summary>Upper bound for one OpenCode run. Default 1800 seconds.</summary>
     public int RunTimeoutSeconds { get; set; } = 1800;
 

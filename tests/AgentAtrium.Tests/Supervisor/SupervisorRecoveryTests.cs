@@ -513,6 +513,63 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         }
     }
 
+    [Fact]
+    public async Task RecoveryTimer_PassiveLease_DoesNotRecover_AndTheOwnerDoes()
+    {
+        var time = new ManualTimeProvider(Now);
+        var graph = await SeedGraphAsync(LoopStatus.Running);
+        var (taskId, runId) = await AddRunningTaskAsync(
+            graph,
+            "expired-passive",
+            leaseOwner: "dead-worker",
+            leaseUntil: Now.AddMinutes(-1),
+            withRun: true);
+
+        var state = new SupervisorState(time);
+        var options = Options.Create(new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            SupervisorLeaseSeconds = 60,
+            SupervisorLeaseRenewSeconds = 10
+        });
+        var lease = new SupervisorLeaseService(
+            Database.CreateFactory(),
+            options,
+            new AtriumInstance(time, "recovery-passive-instance"),
+            new SupervisorSignal(time),
+            state,
+            time,
+            NullLogger<SupervisorLeaseService>.Instance);
+        var timer = CreateRecoveryTimer(
+            CreateRecovery(time, state),
+            options,
+            time,
+            lease);
+
+        await timer.RunOnceAsync();
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                WorkItemStatus.Running,
+                (await db.TaskItems.AsNoTracking().SingleAsync(task => task.Id == taskId)).Status);
+            Assert.Equal(
+                RunStatus.Running,
+                (await db.Runs.AsNoTracking().SingleAsync(run => run.Id == runId)).Status);
+        }
+
+        Assert.True(await lease.TryAcquireAsync());
+        await timer.RunOnceAsync();
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Ready,
+            (await verify.TaskItems.AsNoTracking().SingleAsync(task => task.Id == taskId)).Status);
+        Assert.Equal(
+            RunStatus.Failed,
+            (await verify.Runs.AsNoTracking().SingleAsync(run => run.Id == runId)).Status);
+    }
+
     private SupervisorRecovery CreateRecovery(
         TimeProvider time,
         SupervisorState state,
@@ -529,12 +586,14 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
     private static SupervisorRecoveryTimer CreateRecoveryTimer(
         SupervisorRecovery recovery,
         IOptions<SupervisorOptions> options,
-        TimeProvider time) =>
+        TimeProvider time,
+        SupervisorLeaseService? lease = null) =>
         new(
             recovery,
             options,
             time,
-            NullLogger<SupervisorRecoveryTimer>.Instance);
+            NullLogger<SupervisorRecoveryTimer>.Instance,
+            lease: lease);
 
     private SupervisorWorker CreateWorker(
         SupervisorState state,

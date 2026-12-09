@@ -97,12 +97,16 @@ public sealed class ReviewDecisionCoordinator(
     SupervisorSignal signal,
     SupervisorEvents supervisorEvents,
     TimeProvider time,
-    ILogger<ReviewDecisionCoordinator> logger) : IReviewDecisionCoordinator
+    ILogger<ReviewDecisionCoordinator> logger,
+    ProjectCheckoutMutationGate? checkoutGate = null) : IReviewDecisionCoordinator
 {
     private const int FeedbackCapBytes = 4 * 1024;
     private const int StopDetailCapBytes = 4 * 1024;
     private const int ErrorCapBytes = 2000;
     private const int IntegrationDetailCapBytes = 2 * 1024;
+
+    private readonly ProjectCheckoutMutationGate _checkoutGate =
+        checkoutGate ?? ProjectCheckoutMutationGate.Shared;
 
     public const string TransitionedEventType = "task.transitioned";
 
@@ -690,6 +694,16 @@ public sealed class ReviewDecisionCoordinator(
                 $"Task '{task.Title}' is {task.Status}, not Review; the approval was not applied.");
         }
 
+        // Only the process that owns the durable supervisor lease may merge the shared checkout.
+        // A passive instance still serves the web UI, so a human request can reach it; refusing
+        // here is safer than racing the active supervisor's merge.
+        if (!_checkoutGate.CanMutate)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.InvalidState,
+                $"This app instance is not the active supervisor; run {context.Run.Id} was not approved or merged. Retry on the active instance.");
+        }
+
         if (context.Run.Status != RunStatus.Succeeded)
         {
             return ReviewDecisionOutcome.Failed(
@@ -1238,7 +1252,7 @@ public sealed class ReviewDecisionCoordinator(
         CancellationToken cancellationToken,
         string? recordedIntegrationCommitSha = null)
     {
-        using var lease = await ProjectCheckoutMutationGate.AcquireAsync(cancellationToken);
+        using var lease = await _checkoutGate.AcquireAsync(cancellationToken);
         return await worktrees.MergeIntoDefaultBranchAsync(
             project,
             run.BranchName!,

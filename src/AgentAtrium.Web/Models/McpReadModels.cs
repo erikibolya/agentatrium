@@ -244,7 +244,23 @@ public sealed record SupervisorRead(
     int MaxConcurrentRuns,
     DateTimeOffset? LastRecoveryAt,
     int? LastRecoveredCount,
-    string? LastRecoveryError);
+    string? LastRecoveryError,
+    SupervisorLeaseRead? Lease = null);
+
+/// <summary>
+/// Durable supervisor lease evidence: which process may schedule, and when a passive process may
+/// take over. A null lease means the host was built without the supervisor lease service.
+/// </summary>
+public sealed record SupervisorLeaseRead(
+    bool IsOwner,
+    string InstanceId,
+    string? OwnerId,
+    string? WorkerId,
+    DateTimeOffset? LeaseExpiresAt,
+    DateTimeOffset? AcquiredAt,
+    DateTimeOffset? ReleasedAt,
+    DateTimeOffset? UpdatedAt,
+    string? LastError = null);
 
 /// <summary>
 /// The durable per-project loop row together with the supervisor's active-task evidence.

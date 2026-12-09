@@ -602,6 +602,153 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(1, scheduler.Calls);
     }
 
+    [Fact]
+    public async Task RunPoolOnceAsync_WithTheLease_ClaimsLikeASingleInstance()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var lease = CreateLease(state, time, "single-instance");
+        Assert.True(await lease.TryAcquireAsync());
+
+        var source = new ScriptedWorkSource(call => call == 1 ? ClaimedWork(graph) : null);
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(state, time, source, executor: executor, lease: lease);
+
+        await worker.RunPoolOnceAsync();
+
+        Assert.Single(executor.Claims);
+        Assert.Equal(graph.Task.Id, executor.Claims[0].Task.Id);
+        Assert.True(state.Snapshot().Lease?.IsOwner);
+    }
+
+    [Fact]
+    public async Task RunPoolOnceAsync_WithTheLease_SchedulesTheDueReview()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        await SeedReviewTaskAsync(graph, Now.AddMinutes(-1));
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var lease = CreateLease(state, time, "review-owner");
+        Assert.True(await lease.TryAcquireAsync());
+
+        var reviewGate = new NoOpReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            new ScriptedWorkSource(_ => null),
+            reviewGate: reviewGate,
+            lease: lease);
+
+        await worker.RunPoolOnceAsync();
+
+        Assert.True(reviewGate.Calls > 0);
+    }
+
+    [Fact]
+    public async Task RunPoolOnceAsync_PassiveInstance_DoesNotClaimOrStopTheLoop()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var ownerState = new SupervisorState(time);
+        var passiveState = new SupervisorState(time);
+        var ownerLease = CreateLease(ownerState, time, "owner-instance");
+        var passiveLease = CreateLease(passiveState, time, "passive-instance");
+        Assert.True(await ownerLease.TryAcquireAsync());
+        Assert.False(await passiveLease.TryAcquireAsync());
+
+        // A due review is present as well; the passive instance must not start that reviewer.
+        await SeedReviewTaskAsync(graph, Now.AddMinutes(-1));
+        var reviewGate = new NoOpReviewGate();
+        var source = new ScriptedWorkSource(_ => ClaimedWork(graph));
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(
+            passiveState,
+            time,
+            source,
+            executor: executor,
+            reviewGate: reviewGate,
+            lease: passiveLease);
+
+        await worker.RunPoolOnceAsync();
+
+        Assert.Equal(0, source.Calls);
+        Assert.Empty(executor.Claims);
+        Assert.Equal(0, reviewGate.Calls);
+        Assert.Equal("passive", passiveState.Snapshot().Status);
+        Assert.False(passiveState.Snapshot().Lease?.IsOwner);
+        Assert.Equal("owner-instance", passiveState.Snapshot().Lease?.OwnerId);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+    }
+
+    [Fact]
+    public async Task ExpiredLease_NewOwnerClaims_AndTheOldOwnerStopsScheduling()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var oldState = new SupervisorState(time);
+        var newState = new SupervisorState(time);
+        var oldLease = CreateLease(oldState, time, "old-instance");
+        var newLease = CreateLease(newState, time, "new-instance");
+        Assert.True(await oldLease.TryAcquireAsync());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                UPDATE "SupervisorLeases"
+                SET "LeaseExpiresAt" = now() - interval '1 second'
+                WHERE "Id" = {SupervisorLease.SingletonId}
+                """);
+        }
+
+        Assert.False(await oldLease.RenewAsync());
+        Assert.True(await newLease.TryAcquireAsync());
+
+        var oldSource = new ScriptedWorkSource(_ => ClaimedWork(graph));
+        var oldWorker = CreateWorker(
+            oldState,
+            time,
+            oldSource,
+            executor: new RecordingRunExecutor(),
+            lease: oldLease);
+        await oldWorker.RunPoolOnceAsync();
+        Assert.Equal(0, oldSource.Calls);
+
+        var newSource = new ScriptedWorkSource(call => call == 1 ? ClaimedWork(graph) : null);
+        var newExecutor = new RecordingRunExecutor();
+        var newWorker = CreateWorker(newState, time, newSource, executor: newExecutor, lease: newLease);
+        await newWorker.RunPoolOnceAsync();
+
+        Assert.Single(newExecutor.Claims);
+        Assert.Equal(graph.Task.Id, newExecutor.Claims[0].Task.Id);
+    }
+
+    private SupervisorLeaseService CreateLease(
+        SupervisorState state,
+        TimeProvider time,
+        string instanceId)
+    {
+        var options = Options.Create(new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            SupervisorLeaseSeconds = 60,
+            SupervisorLeaseRenewSeconds = 10
+        });
+
+        return new SupervisorLeaseService(
+            Database.CreateFactory(),
+            options,
+            new AtriumInstance(time, instanceId),
+            new SupervisorSignal(time),
+            state,
+            time,
+            NullLogger<SupervisorLeaseService>.Instance);
+    }
+
     private async Task SetAgentErrorAsync(Guid agentId, string currentTask)
     {
         await using var db = Database.CreateDbContext();
@@ -631,7 +778,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         int capacity = 1,
         MaintenanceGate? maintenanceGate = null,
         IAutoBoostScheduler? autoBoost = null,
-        IReviewGate? reviewGate = null)
+        IReviewGate? reviewGate = null,
+        SupervisorLeaseService? lease = null)
     {
         var factory = Database.CreateFactory();
         // Existing burst tests assert the sequential one-shot behaviour; concurrency is covered
@@ -652,7 +800,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             state,
             supervisorOptions,
             time,
-            NullLogger<SupervisorLoop>.Instance);
+            NullLogger<SupervisorLoop>.Instance,
+            lease: lease);
         var recovery = new SupervisorRecovery(
             factory,
             taskQueue,
@@ -675,7 +824,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             NullLogger<SupervisorWorker>.Instance,
             new FixedSupervisorCapacity(capacity),
             maintenanceGate,
-            autoBoost: autoBoost);
+            autoBoost: autoBoost,
+            lease: lease);
     }
 
     private static WorkItem ClaimedWork(TaskGraph graph) =>

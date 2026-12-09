@@ -23,7 +23,8 @@ public sealed record LoopStatusResponse(
     int ProjectCapacity,
     IReadOnlyList<RoleCapacityResponse> Roles,
     LoopWorkerResponse Worker,
-    LoopPlatformHealthResponse? PlatformHealth = null)
+    LoopPlatformHealthResponse? PlatformHealth = null,
+    LoopSupervisorLeaseResponse? SupervisorLease = null)
 {
     public static LoopStatusResponse From(LoopStatusView status) => new(
         status.ProjectId,
@@ -93,8 +94,38 @@ public sealed record LoopStatusResponse(
                         .ToArray(),
                     health.NeedsAttention,
                     health.ClaimsBlocked)
+                : null,
+            status.Worker.Lease is { } lease
+                ? new LoopSupervisorLeaseResponse(
+                    lease.IsOwner,
+                    lease.InstanceId,
+                    lease.OwnerId,
+                    lease.WorkerId,
+                    lease.LeaseExpiresAt,
+                    lease.AcquiredAt,
+                    lease.ReleasedAt,
+                    lease.UpdatedAt,
+                    lease.State,
+                    lease.LastError)
                 : null);
 }
+
+/// <summary>
+/// Durable supervisor lease evidence on the loop status: only <see cref="IsOwner"/> may schedule work
+/// or mutate the shared checkout, and <see cref="LeaseExpiresAt"/> says when a passive process may
+/// take over.
+/// </summary>
+public sealed record LoopSupervisorLeaseResponse(
+    bool IsOwner,
+    string InstanceId,
+    string? OwnerId,
+    string? WorkerId,
+    DateTimeOffset? LeaseExpiresAt,
+    DateTimeOffset? AcquiredAt,
+    DateTimeOffset? ReleasedAt,
+    DateTimeOffset? UpdatedAt,
+    string State,
+    string? LastError = null);
 
 public sealed record LoopPlatformHealthResponse(
     string State,

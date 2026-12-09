@@ -96,6 +96,15 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Same(maintenanceGate, provider.GetRequiredService<MaintenanceGate>());
         Assert.NotNull(provider.GetRequiredService<MaintenanceCoordinator>());
         Assert.NotNull(provider.GetRequiredService<AtriumInstance>());
+
+        // The durable lease is a singleton hosted service and the checkout-mutation authority.
+        // The worker and recovery timer receive the same instance through DI.
+        var lease = provider.GetRequiredService<SupervisorLeaseService>();
+        Assert.Same(lease, provider.GetRequiredService<SupervisorLeaseService>());
+        Assert.Contains(provider.GetServices<IHostedService>(), service => ReferenceEquals(service, lease));
+        Assert.Same(lease, provider.GetRequiredService<IWorktreeMutationAuthority>());
+        var checkoutGate = provider.GetRequiredService<ProjectCheckoutMutationGate>();
+        Assert.False(checkoutGate.CanMutate);
         Assert.Contains(
             provider.GetServices<IHostedService>(),
             service => service is MaintenanceStartupService);
@@ -131,6 +140,8 @@ public sealed class SupervisorDependencyInjectionTests
             ["Supervisor:PollIntervalSeconds"] = "7",
             ["Supervisor:RecoveryIntervalSeconds"] = "9",
             ["Supervisor:LeaseSeconds"] = "11",
+            ["Supervisor:SupervisorLeaseSeconds"] = "101",
+            ["Supervisor:SupervisorLeaseRenewSeconds"] = "19",
             ["Supervisor:RunTimeoutSeconds"] = "13",
             ["Supervisor:VerifyTimeoutSeconds"] = "17",
             ["Supervisor:MaxLoopHours"] = "19",
@@ -151,6 +162,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(7, options.PollIntervalSeconds);
         Assert.Equal(9, options.RecoveryIntervalSeconds);
         Assert.Equal(11, options.LeaseSeconds);
+        Assert.Equal(101, options.SupervisorLeaseSeconds);
+        Assert.Equal(19, options.SupervisorLeaseRenewSeconds);
         Assert.Equal(13, options.RunTimeoutSeconds);
         Assert.Equal(17, options.VerifyTimeoutSeconds);
         Assert.Equal(19, options.MaxLoopHours);
@@ -175,6 +188,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(2, options.PollIntervalSeconds);
         Assert.Equal(60, options.RecoveryIntervalSeconds);
         Assert.Equal(300, options.LeaseSeconds);
+        Assert.Equal(120, options.SupervisorLeaseSeconds);
+        Assert.Equal(20, options.SupervisorLeaseRenewSeconds);
         Assert.Equal(1800, options.RunTimeoutSeconds);
         Assert.Equal(900, options.VerifyTimeoutSeconds);
         Assert.Equal(8, options.MaxLoopHours);
@@ -196,6 +211,11 @@ public sealed class SupervisorDependencyInjectionTests
     [InlineData("Supervisor:RecoveryIntervalSeconds", "0")]
     [InlineData("Supervisor:RecoveryIntervalSeconds", "-1")]
     [InlineData("Supervisor:LeaseSeconds", "0")]
+    [InlineData("Supervisor:SupervisorLeaseSeconds", "0")]
+    [InlineData("Supervisor:SupervisorLeaseSeconds", "-1")]
+    [InlineData("Supervisor:SupervisorLeaseRenewSeconds", "0")]
+    [InlineData("Supervisor:SupervisorLeaseRenewSeconds", "120")]
+    [InlineData("Supervisor:SupervisorLeaseRenewSeconds", "121")]
     [InlineData("Supervisor:RunTimeoutSeconds", "-5")]
     [InlineData("Supervisor:VerifyTimeoutSeconds", "0")]
     [InlineData("Supervisor:MaxLoopHours", "0")]

@@ -62,7 +62,8 @@ public sealed class SupervisorWorker(
     ISupervisorCapacity? capacity = null,
     MaintenanceGate? maintenanceGate = null,
     AttemptBudgetWatchdog? attemptWatchdog = null,
-    IAutoBoostScheduler? autoBoost = null) : BackgroundService
+    IAutoBoostScheduler? autoBoost = null,
+    SupervisorLeaseService? lease = null) : BackgroundService
 {
     /// <summary>
     /// The minimum number of pipelines one poll or signal may start. The real wake budget is the
@@ -159,6 +160,7 @@ public sealed class SupervisorWorker(
     {
         var workerId = options.Value.WorkerId;
         state.MarkAlive(workerId);
+        PublishLease();
         logger.LogInformation(
             "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, pooling one pipeline per roster agent and waking on control signals. Lease recovery runs on its own hosted timer.",
             workerId,
@@ -253,6 +255,15 @@ public sealed class SupervisorWorker(
     {
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
+
+        // Only the process that owns the durable lease may schedule. A passive instance still
+        // serves the web UI and API but must not claim, stop a loop, keep a loop alive or schedule a
+        // review. The lease timer wakes this worker when ownership changes.
+        if (lease is not null && HaltForPassiveLease())
+        {
+            return;
+        }
+
         _passHadFailure = false;
 
         // A deployment drain owns the loop state until the new process resumes. The pool pass must
@@ -731,6 +742,52 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
+    /// Returns <see langword="true"/> when this process is passive for scheduling. The lease
+    /// projection is published to the status first, and the passive status is written only when no
+    /// pipeline is still draining, so a leader that just lost the lease does not hide its active
+    /// work. A passive poll does not notify listeners when the status is already passive.
+    /// </summary>
+    private bool HaltForPassiveLease()
+    {
+        if (lease is null)
+        {
+            return false;
+        }
+
+        var snapshot = lease.Snapshot();
+        state.SetLease(snapshot);
+        if (snapshot.IsOwner)
+        {
+            return false;
+        }
+
+        var before = state.Snapshot().Status;
+        if (!loop.Coordinator.HasInFlight())
+        {
+            state.SetStatus("passive");
+        }
+
+        if (!string.Equals(before, state.Snapshot().Status, StringComparison.Ordinal))
+        {
+            events.NotifyChanged();
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Projects the live lease to the status without changing scheduling. The board reads owner and
+    /// expiry through the same <see cref="SupervisorSnapshot"/> as the rest of the worker state.
+    /// </summary>
+    private void PublishLease()
+    {
+        if (lease is not null)
+        {
+            state.SetLease(lease.Snapshot());
+        }
+    }
+
+    /// <summary>
     /// Returns <see langword="true"/> when a deployment drain blocks claims. The caller must not
     /// reconcile, restart a stopped loop or claim work; the loop row stays Running for the next
     /// process. A drain that starts while pipelines are already in flight does not cancel them; the
@@ -758,6 +815,34 @@ public sealed class SupervisorWorker(
     /// </summary>
     public async Task RunStartupAsync(CancellationToken stoppingToken = default)
     {
+        // A passive instance does not recover leases, reconcile agents or restart queue-empty loops.
+        // It tries once on startup in case no other instance is running; the hosted lease timer owns
+        // the periodic retry.
+        if (lease is not null)
+        {
+            if (!lease.IsOwner)
+            {
+                await lease.TryAcquireAsync(stoppingToken);
+            }
+
+            var snapshot = lease.Snapshot();
+            state.SetLease(snapshot);
+            if (!snapshot.IsOwner)
+            {
+                if (!loop.Coordinator.HasInFlight())
+                {
+                    state.SetStatus("passive");
+                }
+
+                events.NotifyChanged();
+                logger.LogInformation(
+                    "Supervisor {WorkerId} is passive; the scheduler lease is held by {OwnerId}.",
+                    options.Value.WorkerId,
+                    snapshot.OwnerId);
+                return;
+            }
+        }
+
         await RunRecoveryAsync(stoppingToken);
         await RunReconcileAsync(stoppingToken);
     }
@@ -873,6 +958,22 @@ public sealed class SupervisorWorker(
     {
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
+
+        // A one-shot tick is also a wake: a passive instance tries once before returning so a direct
+        // host tick can acquire an unowned lease. The periodic retry belongs to the hosted lease
+        // service.
+        if (lease is not null)
+        {
+            if (!lease.IsOwner)
+            {
+                await lease.TryAcquireAsync(cancellationToken);
+            }
+
+            if (HaltForPassiveLease())
+            {
+                return LoopOutcome.Idle;
+            }
+        }
 
         // A deployment drain owns the loop state until the new process resumes. Do not restart a
         // queue-empty loop or run reconciliation writes during the drain; no claim happens either.
