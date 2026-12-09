@@ -643,7 +643,55 @@ public sealed class ReviewDecisionCoordinator(
         // tried once; a failure of that retry is recorded after the integration and still trips the
         // guard on the next pass.
         var recordedIntegration = await LoadRecordedIntegrationAsync(run, cancellationToken);
-        var defaultHead = await TryReadDefaultBranchHeadAsync(project, cancellationToken);
+        var headRead = await ReadDefaultBranchHeadAsync(project, run, cancellationToken);
+        if (headRead.Failure is not null)
+        {
+            // A worker-backed checkout is not local, so an unreadable head means the guard cannot
+            // prove this is not the same stale merge. Fail closed instead of merging without the
+            // cap. This is recorded as a checkout-readiness (preflight) failure, which is
+            // deliberately not counted as a merge attempt: a worker outage must not permanently
+            // refuse the retry after the checkout is repaired.
+            if (automatic)
+            {
+                return await BlockAfterAutoMergeFailureAsync(
+                    context,
+                    reviewerPayload,
+                    reviewerApproval,
+                    headRead.Failure,
+                    recovery: null,
+                    cancellationToken: cancellationToken,
+                    decisionClaimToken: decisionClaimToken,
+                    errorCode: "DefaultBranchHeadUnavailable",
+                    stopReason: TaskStopReason.ReviewCheckoutNotReady,
+                    reasonCode: "ReviewCheckoutNotReady");
+            }
+
+            await EmitSafeAsync(
+                run.Id,
+                "review.preflight_failed",
+                new
+                {
+                    taskId = task.Id,
+                    actor,
+                    automatic,
+                    reason = "DefaultBranchHeadUnavailable",
+                    error = headRead.Failure,
+                    branch = run.BranchName,
+                    commitSha = run.CommitSha,
+                    defaultBranch = project.DefaultBranch,
+                    defaultBranchHead = (string?)null,
+                    attemptKey = (string?)null
+                },
+                CancellationToken.None);
+
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.PreflightFailed,
+                "The default branch head could not be read from the checkout that owns the project: " +
+                headRead.Failure +
+                " The worktree and branch were kept; repair the worker checkout and approve again.");
+        }
+
+        var defaultHead = headRead.Head;
         var attemptKey = BuildMergeAttemptKey(project, run, defaultHead);
         var maxRepeatedFailures = options.Value.MaxRepeatedMergeFailures;
         if (automatic && defaultHead is not null && maxRepeatedFailures > 0)
@@ -1519,40 +1567,66 @@ public sealed class ReviewDecisionCoordinator(
         sha.Length <= 12 ? sha : sha[..12];
 
     /// <summary>
-    /// Reads the local default-branch head through the configured command runner. A worker-owned
-    /// repository is not local, so an unavailable path is not an error: the repeated-failure guard
-    /// is then skipped and the worker-side merge preflight remains authoritative.
+    /// Reads the default-branch head from the checkout that owns the project. The worktree service
+    /// routes a worker-backed project to its worker, so the guard keys on the same head the merge
+    /// will target instead of a server-local clone. A worker read failure is returned as a typed
+    /// detail so the caller can fail closed; a server-local read failure keeps the historical
+    /// behaviour (no head, guard skipped) because the merge preflight reports the real problem.
     /// </summary>
-    private async Task<string?> TryReadDefaultBranchHeadAsync(
+    private async Task<DefaultBranchHeadRead> ReadDefaultBranchHeadAsync(
         Project project,
+        Run run,
         CancellationToken cancellationToken)
     {
+        var workerBacked = (run.WorkerId ?? project.DefaultWorkerId) is not null;
         if (string.IsNullOrWhiteSpace(project.RepoPath) ||
             string.IsNullOrWhiteSpace(project.DefaultBranch))
         {
-            return null;
+            return workerBacked
+                ? new DefaultBranchHeadRead(
+                    null,
+                    "The project has no repository path or default branch to read from its worker.")
+                : new DefaultBranchHeadRead(null, null);
         }
 
         try
         {
-            var result = await commands.RunAsync(
-                $"git rev-parse --verify \"refs/heads/{project.DefaultBranch.Trim()}\"",
-                project.RepoPath,
-                TimeSpan.FromSeconds(15),
-                environment: null,
-                cancellationToken);
+            var head = await worktrees.ResolveBranchHeadAsync(
+                project,
+                project.DefaultBranch.Trim(),
+                cancellationToken,
+                run.WorkerId);
 
-            return result.Succeeded && !string.IsNullOrWhiteSpace(result.Stdout)
-                ? result.Stdout.Trim()
-                : null;
+            if (!string.IsNullOrWhiteSpace(head))
+            {
+                return new DefaultBranchHeadRead(head.Trim(), null);
+            }
+
+            return workerBacked
+                ? new DefaultBranchHeadRead(
+                    null,
+                    $"The worker checkout has no local '{project.DefaultBranch.Trim()}' branch to use as the merge target.")
+                : new DefaultBranchHeadRead(null, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            if (workerBacked)
+            {
+                logger.LogWarning(
+                    ex,
+                    "The default-branch head for worker-backed project {ProjectId} could not be read; the review decision fails closed.",
+                    project.Id);
+                var reason = ex is WorktreeException worktreeFailure
+                    ? $"{worktreeFailure.Reason}: {ex.Message}"
+                    : ex.Message;
+                return new DefaultBranchHeadRead(null, reason);
+            }
+
             logger.LogDebug(
                 ex,
                 "The default-branch head for project {ProjectId} could not be read; the repeated-merge guard is skipped for this attempt.",
                 project.Id);
-            return null;
+            return new DefaultBranchHeadRead(null, null);
         }
     }
 
@@ -2482,6 +2556,13 @@ public sealed class ReviewDecisionCoordinator(
 
     /// <summary>A verified integration tip and when its event was recorded.</summary>
     private sealed record RecordedIntegration(string CommitSha, DateTimeOffset RecordedAt);
+
+    /// <summary>
+    /// The default-branch head for this attempt, or why a worker-owned head could not be read.
+    /// A failure is only set for a worker-backed project; a server-local miss keeps the legacy
+    /// skip-guard behaviour.
+    /// </summary>
+    private sealed record DefaultBranchHeadRead(string? Head, string? Failure);
 
     private sealed record MergeResolution(
         WorktreeMergeResult Merge,

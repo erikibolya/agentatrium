@@ -168,6 +168,11 @@ A merge conflict, a failed integration verify (build failure) and an unexpected 
 this guard. Repairing the default branch changes its head, so the key changes and one deliberate
 retry is allowed. A watchdog that simply reopens the same run cannot replay the stale base.
 
+The default head is read from the checkout that owns the project: a worker-backed project reads it
+with `git.resolveBranchHead` on its worker, never from a server-local clone. If the worker cannot
+return the head, the decision fails closed with `DefaultBranchHeadUnavailable` and a
+`ReviewCheckoutNotReady` stop rather than silently skipping the cap.
+
 `review.preflight_failed` is deliberately **not** part of that key. Cleaning a dirty checkout or
 checking out the default branch repairs the merge target without moving its head, so counting
 preflight events would permanently refuse the recovered checkout. The preflight failure already

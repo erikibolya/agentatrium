@@ -2824,6 +2824,13 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default) =>
             Inner.ResolveHeadAsync(handle, cancellationToken);
 
+        public virtual Task<string?> ResolveBranchHeadAsync(
+            Project project,
+            string branch,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
         public virtual Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
             string sourceBranch,
