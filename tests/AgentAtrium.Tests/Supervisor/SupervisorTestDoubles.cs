@@ -811,10 +811,14 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
 {
     private readonly object _gate = new();
     private int _recoveryCalls;
+    private int _unstaffedCalls;
     private int _failuresRemaining;
 
     /// <summary>Number of <see cref="RecoverExpiredAsync"/> attempts, including failed ones.</summary>
     public int RecoveryCalls => Volatile.Read(ref _recoveryCalls);
+
+    /// <summary>Number of <see cref="GetUnstaffedReadyAsync"/> reads, including diagnostic reads.</summary>
+    public int UnstaffedCalls => Volatile.Read(ref _unstaffedCalls);
 
     /// <summary>When positive, that many recovery attempts throw before reaching the real queue.</summary>
     public int FailuresRemaining
@@ -901,8 +905,11 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
 
     public Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
         Guid projectId,
-        CancellationToken cancellationToken = default) =>
-        inner.GetUnstaffedReadyAsync(projectId, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _unstaffedCalls);
+        return inner.GetUnstaffedReadyAsync(projectId, cancellationToken);
+    }
 
     public Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
         Guid projectId,
