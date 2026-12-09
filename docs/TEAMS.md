@@ -120,11 +120,18 @@ EF mappings:
 - `ux_roles_team_name`: raw-SQL unique index on `("TeamId", lower(btrim("Name")))
   WHERE "TeamId" IS NOT NULL`. Two different teams may both have a role named `Reviewer`; one
   team may not have two.
-- Names are stored exactly as typed; only comparison is case-insensitive. Role names are never
+- Names are stored with surrounding whitespace trimmed and otherwise exactly as typed; only
+  comparison is case-insensitive and uses the trimmed value. Role names are never
   translated. `Role.Name` keeps the existing `character varying(120)` column and the cap is
   1–120 characters, so no column change and no pre-existing name is shortened. `Role.AgentName`
-  (120), `Role.Model` (200), the prompt (`text`) and permissions (`text`) also keep their current
-  column sizes and meaning.
+  (120) and `Role.Model` (200) keep their current columns, and the prompt keeps `text`.
+- `Role.PermissionsJson` is already a `jsonb` column (`AtriumDbContext` line 133; the `Initial`
+  migration creates it as `jsonb`), not `text`. This slice keeps `jsonb` and changes no column.
+  Postgres `jsonb` normalises key order, whitespace, escapes and numeric spelling, so the stored
+  value is semantically equal to the validated object, never byte-identical to the editor text.
+  Validation therefore always operates on the parsed object (§6.3), and a round-trip read may
+  re-serialise the object; the UI never compares stored JSON against the textarea text. Duplicate
+  keys are rejected before the write because `jsonb` would otherwise keep the last value silently.
 
 ### 3.4 Integrity rules the database cannot express
 
@@ -241,6 +248,16 @@ team in §4.3. An active boost therefore continues to target the default team af
    same transaction as the `Projects` row and before any agent or task is inserted. The default
    Aria/Milo/Nova/Iris/Lina roster and every seeded demo agent are inserted with that team's
    `TeamId`. The seeded roles stay shared.
+5. Update the demo seed's task rows in the same change. `AtriumSeeder` inserts exactly ten demo
+   `TaskItem` rows when `IncludeDemoData` is true (`Scaffold the AgentAtrium solution`, `Set up
+   Postgres, EF Core and migrations`, `Wire the OpenCode event stream`, `Plan the supervisor loop`,
+   `Design the office view`, `Add the review gate`, `Review the database schema`, `Draft the
+   README`, `Write supervisor integration tests`, `Add budget guards`). Every one of them is
+   created with `TeamId = <default team id>` of the seeded project, including the `Done`,
+   `Review` and `Backlog` rows. Because `TaskItems.TeamId` is `NOT NULL` after §4.6, leaving any of
+   the ten without a team would make a fresh demo seed fail. The `IncludeDemoData = false` path
+   creates no task rows, so it needs no task backfill. The seeded demo roles are shared; no demo
+   task gets a team role.
 
 ### 4.7 What is preserved
 
@@ -257,12 +274,14 @@ team in §4.3. An active boost therefore continues to target the default team af
 ### 4.8 Down
 
 `Down`, in order: drop the agent, task and boost foreign keys, then their `TeamId` columns (the
-assignments are lost); set `Roles.TeamId = NULL`, then drop the role foreign key and column (team
-scope is lost and every role becomes shared); drop `ux_roles_shared_name`, `ux_roles_team_name` and
-the remaining team indexes; drop `Teams`; recreate `IX_Roles_Name`. The recreate fails with a clear
-message if two former team roles now share a name, and the whole `Down` rolls back; the operator
-renames or deletes those roles first. A successful downgrade loses every team assignment (agents,
-tasks, boosts) and every team role scope; take a backup before downgrading a real installation. The
+assignments are lost); drop `ux_roles_shared_name` and `ux_roles_team_name` **before** clearing
+`Roles.TeamId`, because a team role and a shared role may share a name and the still-active shared
+index would reject the update; then set `Roles.TeamId = NULL`, drop the role foreign key and column
+(team scope is lost and every role becomes shared); drop the remaining team indexes; drop `Teams`;
+recreate `IX_Roles_Name`. The recreate fails with a clear message if two former team roles now share
+a name, and the whole `Down` rolls back; the operator renames or deletes those roles first (the same
+pre-check and message as §4.1). A successful downgrade loses every team assignment (agents, tasks,
+boosts) and every team role scope; take a backup before downgrading a real installation. The
 document deliberately does not claim that the data repair is reversible.
 
 ## 5. Team CRUD
@@ -353,12 +372,18 @@ stays stable across renames.
 - Refused with `TeamInUse` while the team has any `AgentInstance` (including an inactive retained
   temporary agent), any `TaskItem` in any status, any `Role` (shared roles do not count), or any
   `TemporaryBoost`. The failure names the blocking counts; the UI offers Archive instead.
+  Blocking counts are returned on `TeamSettingsResult` as `BlockingAgentCount` (permanent and
+  active temporary agents), `BlockingRetainedAgentCount` (inactive retained temporary agents),
+  `BlockingTaskCount` (every status, including `Done` and `Cancelled`), `BlockingRoleCount` (team
+  roles only) and `BlockingBoostCount` (every status); the message lists each non-zero count by
+  name. The persisted-row count used by the guard is `AgentCount + RetainedAgentCount` from
+  §7.7, so the Settings card can never show a team as unstaffed while delete refuses it (§8.1).
 - Refused with the default/last-active rules from §5.3.
 - Otherwise hard-deletes the `Teams` row and re-reads the list. The team slug becomes free.
 - Team delete never deletes shared roles, agents, tasks or runs; the `TeamInUse` guard makes that
   impossible. A team with history is archived, not deleted.
 
-### 5.6 Agent hire and move
+### 5.6 Agent hire, move and editor
 
 - Hire (`HireAgentDialog`, Settings add-agent) requires a team. The team picker lists active
   teams; the default is the currently selected team on the board, otherwise the default team.
@@ -374,13 +399,46 @@ stays stable across renames.
   - The agent must have no active run (`Starting`, `Running`, `WaitingForApproval`) and no
     `ClaimedAgentId` reservation. Otherwise `AgentBusy`.
   - If the agent's role is a team role, the target must equal `role.TeamId`; a team role agent
-    cannot move between teams. To move it, first change the agent to a shared role or a role in
-    the target team.
+    cannot move between teams, and a mismatch is `AgentTeamMismatch`. To move it, first change the
+    agent to a shared role or a role in the target team.
   - The move changes `TeamId` only. Role, desk index, display fields, model override and run
     history stay. Desk uniqueness remains project-wide, so a move never needs a desk change.
   - An `AgentInstance` with `TemporaryBoostId` or `TemporaryUntil` set is not movable: the boost
     owns its team until the boost ends. Only a permanent roster agent (both fields null) can be
     moved. The UI shows `Temporary` and disables the move.
+
+Settings agent editor (`UpdateAgentAsync`). The existing Settings agent editor writes
+`agent.RoleId` directly (`ProjectSettingsService.UpdateAgentAsync`), so it is a second write path
+into role/team placement and must obey the same rules:
+
+- `AgentSettingsInput` gains `Guid? TeamId`. A `null` value keeps the current team for an API
+  caller; the editor always sends the selected team. When the role is a team role, the resolved
+  team must equal `role.TeamId`; otherwise `AgentTeamMismatch` and nothing is written.
+- Both `UpdateAgentAsync` and `MoveAgentAsync` call one shared validator
+  (`AgentPlacementValidator.ValidateAsync`) so their answers cannot drift. It enforces: the agent
+  belongs to the project; the target team exists, belongs to the project and is active; the role
+  exists; and `role.TeamId IS NULL || role.TeamId == targetTeamId`. A team role always forces its
+  own team, whatever the picker sent; a mismatch is `AgentTeamMismatch`.
+- The editor's role picker lists shared roles plus the team roles of the currently selected team
+  only (`AgentEditorRoleOption`), never another team's role. Selecting a team role sets and locks
+  the team. Selecting a shared role leaves the team editable. Changing the team while a team role
+  is selected clears the role selection and shows `ValidationRoleRequired`; the server refuses a
+  stale team-role/team pair with `AgentTeamMismatch`. The UI then re-reads the role list.
+- Changing the team through the editor is allowed only under the same busy/temporary rules as
+  `MoveAgentAsync`: no active run (`Starting`, `Running`, `WaitingForApproval`), no
+  `ClaimedAgentId`, and not a temporary agent. The source team may be archived; the target may not.
+  Editing only display fields, avatar, desk or model never requires an idle agent and never changes
+  the team.
+- Desk uniqueness stays project-wide (`NextFreeDeskAsync`, unique index on `ProjectId, DeskIndex`),
+  so a team edit never needs a different desk and a provided desk is validated against every team.
+- A team-role assignment that is valid now stays valid after a role edit because role scope is
+  immutable (§6.1); a shared role may be assigned in any team. Every write re-reads the roster and
+  returns the persisted `TeamId`, never an optimistic value.
+- The editor refuses `TeamArchived` when the target team was archived between load and save, and
+  `RoleGone` / `TeamGone` when either row disappeared. A failed edit changes nothing.
+
+There is no task role picker anywhere, so no `TaskItems.RoleId` is edited by a human after
+creation. `UpdatePriorityAsync`, retry, cancel and delegation never change role or team.
 
 ### 5.7 Exact failures
 
@@ -428,7 +486,7 @@ All role writes (shared and team) use one validator:
 | `AgentName` | Trimmed, 1–120 chars, `^[A-Za-z0-9][A-Za-z0-9._-]*$`. Passed to OpenCode exactly as stored. | `RoleAgentNameInvalid` |
 | `Model` | Optional. Blank becomes `NULL`. When set, max 200 chars and must parse with `OpenCodeModelRefParser` (`provider/id` plus optional `#variant`). | `RoleModelInvalid` |
 | `SystemPrompt` | Trimmed, 1–16,384 chars. Required: an empty prompt is never a valid role. | `RolePromptRequired`, `RolePromptTooLong` |
-| `PermissionsJson` | Trimmed, 2–4,096 bytes, valid JSON object, exactly the top-level keys `edit`, `shell`, `subagent` (all optional), each value one of `allow`, `ask`, `deny`. Unknown keys, arrays, `null` and non-string values are rejected. `{}` is valid and leaves OpenCode defaults. | `RolePermissionsInvalid` |
+| `PermissionsJson` | Parsed as a JSON object (the column is `jsonb`): after parsing, 2–4,096 bytes of compact UTF-8 JSON, exactly the top-level keys `edit`, `shell`, `subagent` (all optional), each value one of `allow`, `ask`, `deny`. Unknown keys, arrays, `null`, non-string values and duplicate keys are rejected. `{}` is valid and leaves OpenCode defaults. | `RolePermissionsInvalid` |
 
 Additional rules:
 
@@ -441,8 +499,11 @@ Additional rules:
   "deny"` and `subagent = "deny"`; missing keys count as `deny`. Saving `allow`/`ask` returns
   `RoleReviewerUnsafe`. This makes the read-only review intent explicit instead of relying only on
   the post-session worktree check.
-- `PermissionsJson` is stored exactly as the normalized JSON object with no reordering promise.
-  The UI pretty-prints it but stores the compact string.
+- `PermissionsJson` is validated and written as a parsed JSON object into the existing `jsonb`
+  column. Postgres normalises key order, whitespace and escapes, so the stored value is semantically
+  equal to the validated object, not byte-identical to the editor text. The UI pretty-prints it for
+  editing and never treats a re-serialised object as a change. The cap is measured on the compact
+  serialisation before the write.
 
 ### 6.4 Deletion
 
@@ -644,17 +705,110 @@ described in §8.6.
 - The review gate records the resolved reviewer role id/team in the existing payload; the
   payload schema stays `review/v1` with additive fields.
 
-### 7.7 Other reads
+#### 7.6.1 Manual task creation (`TaskService.CreateAsync`)
 
-- `DashboardSnapshot` agents carry `TeamId`, `TeamName`, `TeamColor`, `TeamIcon`,
-  `TeamArchived`; task cards carry `TeamId`, `TeamName`, `TeamColor`.
-- `DashboardService` reads `Teams` once per snapshot and never invents a team. A missing team for
-  an existing agent/task is a read failure (`TeamInvariantBroken`), not a fallback to the default
-  team.
+`TaskService.CreateAsync` is production code (`ITaskService`, registered in `Program.cs`) even
+though the shipped New request UI calls `ITaskIntakeService` instead. It must stamp a team or a
+future caller would violate `TaskItems.TeamId NOT NULL`.
+
+- `TaskCreateInput` gains `Guid? TeamId`. `TaskFormOptions`/`GetFormAsync` gain `Guid? teamId` and
+  list shared roles plus that team's team roles only; with `null` they use the project's default
+  team. An unknown or archived team yields no role options instead of another team's roles.
+- `CreateAsync` resolves the team before it checks `hasAgent`:
+  1. Load the role by id; a missing row is `RoleGone`.
+  2. If `role.TeamId` is set, the task team is that role's team. A supplied `TeamId` that differs is
+     `RoleTeamMismatch`; the server never silently moves the role or the task. The role's team must
+     still be active and in the project; otherwise `TeamArchived` or `TeamGone`.
+  3. If the role is shared, the team is the supplied `TeamId` or, when null, the project's default
+     team. The team must exist, belong to the project and be active; otherwise `TeamGone` or
+     `TeamArchived`.
+  4. The staffed-agent check adds `agent.TeamId == team.Id`, so an agent in another team cannot
+     make a team-role task look staffed. The existing `RoleMissingAgent` answer applies when only
+     another team has the role.
+- The new `TaskItem` is written with `TeamId` set once, `Status = Ready`, and the existing title,
+  description, acceptance, priority, attempts and budget validation unchanged. `TaskCreateResult`
+  keeps `Error` and gains an optional stable `Code` (`TeamGone`, `TeamArchived`,
+  `RoleTeamMismatch`) like `IntakeResult`; no other result shape changes.
+- The shipped composer still has no role picker (§8.6); this path is not wired into it by this
+  slice. A test covers the service directly so the second creation path cannot rot.
+
+#### 7.6.2 Autonomy goals (`AutonomySessionRunner`)
+
+`AutonomySessionRunner` also inserts a production `TaskItem` (the proposal goal). It is
+project-scoped, so it always uses the project's **default** team:
+
+- The goal is written with `TeamId = <default team id>`. If the project has no default team
+  (unreachable after §4.2), the session stops with the existing
+  `AutonomyStopReason.OrchestratorMissing` and no proposal or goal row is written.
+- The Orchestrator lookup adds `agent.TeamId == defaultTeam.Id` and resolves the goal role in the
+  same order as intake: a team role named `Orchestrator` in the default team first, then the shared
+  `Orchestrator`, both staffed by an agent in the default team. `TaskItems.RoleId` is that role id.
+  An Orchestrator staffed only in another team does not satisfy the session and yields the same
+  `OrchestratorMissing` stop; the human moves or hires one into the default team.
+- `WorkScope = AutonomyWorkScope.ForSession(...)`, the proposal ordinal and the unique
+  `ux_autonomy_proposals_session_ordinal` behaviour are unchanged. The goal is an ordinary task
+  afterwards and can never change team (§3.4 rule 5).
+
+#### 7.6.3 Every `TaskItem` creation site
+
+This table is exhaustive for the shipped code. A new creation site must add a row here and a test
+to §13 in the same change.
+
+| Site | Team written | Rule |
+|---|---|---|
+| `TaskIntakeService.CreateAsync` | selected team | §7.6; goal role is the team's Orchestrator. |
+| `RunLifecycle.CompleteDelegationAsync` (children) and `ReassignGoalAsync` | `claim.Task.TeamId` | §7.6; children cannot cross teams. |
+| `TaskService.CreateAsync` | resolved from role/`TeamId` | §7.6.1; shared role uses supplied/default team, team role locks its team. |
+| `AutonomySessionRunner` goal | project default team | §7.6.2; default-team Orchestrator only. |
+| `AtriumSeeder` demo tasks | project default team | §4.6 step 5; all ten demo rows, `IncludeDemoData` only. |
+
+### 7.7 Dashboard snapshot and read models
+
+`DashboardSnapshot` gains an additive, non-null-in-production collection `Teams`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `Id` | `Guid` | `Teams.Id`. |
+| `Name`, `Slug` | `string` | Stored values, untranslated. |
+| `Color`, `Icon`, `Description` | `string`, `string`, `string?` | Stored values; `Icon` is the icon key from §3.1. |
+| `IsDefault`, `Archived` | `bool` | `IsDefault`; `Archived = ArchivedAt IS NOT NULL`. |
+| `AgentCount` | `int` | Active roster agents in the team: permanent agents plus active temporary agents, the same predicate as `DashboardSnapshot.Agents` and `ProjectRoleCapacity` (`TemporaryUntil` null/future and the boost active). |
+| `RetainedAgentCount` | `int` | Inactive retained temporary agents in the team (`TemporaryUntil <= now` or the owning boost no longer active). They are not drawn by the board or office but they block team deletion (§5.5). |
+| `BusyAgentCount` | `int` | Active agents of the team that are busy under `ProjectRoleCapacity`'s definition: `TaskItems.Status = Running AND ClaimedAgentId = agent.Id`, or an active run (`Starting`, `Running`, `WaitingForApproval`). `0 <= BusyAgentCount <= AgentCount`. |
+| `RoleCount` | `int` | `Roles` rows with `TeamId = team.Id`; shared roles never count. |
+| `TaskCount` | `int` | Non-terminal tasks (`Backlog`, `Ready`, `Running`, `Review`, `Blocked`) with `TeamId = team.Id`. |
+
+Rules:
+
+- The record is `TeamCard` in `AgentAtrium.Web/Models/DashboardSnapshot.cs` and is declared as
+  `IReadOnlyList<TeamCard>? Teams = null` at the end of the `DashboardSnapshot` parameter list so
+  existing test fakes still compile. `DashboardService` always sets it; `null` is only the
+  old-fake/test state and is treated by the UI as `TeamInvariantBroken` (§8.4, §8.5), never as
+  "no teams".
+- The collection contains **every** team of the rendered project, including a team with zero
+  agents and archived teams. Order is fixed and server-side: default first, then active teams by
+  `Name` (ordinal case-insensitive, then `Id`), then archived teams by `Name` (then `Id`). The
+  board and office render this order; they never re-sort or filter.
+- Counts are project-scoped and computed from persisted rows in the same snapshot read group. The
+  service may use grouped SQL (`Roles` group by `TeamId`; `TaskItems` group by `TeamId`; retained
+  agents group by `TeamId`) or in-memory grouping over the rows it already loads; it must not issue
+  one query per team. `AgentCount`/`BusyAgentCount` reuse the already-loaded active agents.
+- A snapshot whose agent or task references a team id absent from `Teams` is a read failure with
+  the typed `TeamInvariantBroken`; the service never drops the row, substitutes the default team or
+  invents a `TeamCard`. The existing board/office read-state banner shows the failure and no group
+  is fabricated.
+- `AgentCard` gains `Guid? TeamId = null`, `string? TeamName = null`, `string? TeamColor = null`,
+  `string? TeamIcon = null`, `bool TeamArchived = false` as trailing optional parameters;
+  `TaskCard` gains `Guid? TeamId = null`, `string? TeamName = null`, `string? TeamColor = null`.
+  The dashboard fills them for every row.
 - `AgentQueryService`, `TaskQueryService`, MCP read models and the autonomy proposal read models
-  add the team name/id to their existing shapes as additive fields. MCP remains read-only.
-- The office and board read the same snapshot; the team grouping is a projection, never a second
-  source of truth.
+  add the team id/name to their existing shapes as additive fields with the same definitions. MCP
+  remains read-only.
+- The office and board read the same snapshot and the same `Teams` collection; team grouping and
+  counts are a projection, never a second source of truth. The office does not query teams.
+- Metrics and `ProjectRoleCapacity` keep their own read models (§7.2, §7.5) and are not derived
+  from `TeamCard`; they must agree with it for the same input, and the tests in §13 pin that
+  agreement.
 
 ## 8. UI flows
 
@@ -672,14 +826,22 @@ the role library.
 - List `data-testid="team-list"`: default team first, then active teams by `Name` (ordinal
   case-insensitive), then archived teams by `Name`. Each card is
   `data-testid="team-card"` with `data-team-id`, `data-default="true|false"`,
-  `data-archived="true|false"`. Counts are defined once: `team-agent-count` is permanent and
+  `data-archived="true|false"`. Counts are defined once: `team-agent-count` is permanent agents plus
   active temporary agents, `team-role-count` is team roles only (shared roles are not counted),
   `team-task-count` is non-terminal tasks (`Backlog`, `Ready`, `Running`, `Review`, `Blocked`).
-  They render through `Team.AgentCount`, `Team.RoleCount` and `Team.TaskCount`.
+  They render through `TeamCard.AgentCount`, `TeamCard.RoleCount` and `TeamCard.TaskCount`
+  (§7.7). The card additionally renders `team-retained-agent-count` only when
+  `RetainedAgentCount > 0`, labelled `Team.RetainedAgents(int)`: those retained temporary rows do
+  not count as active agents on the board but they do block `DeleteTeamAsync`, so the card explains
+  the guard instead of contradicting it. The team card and the board group always agree on
+  `AgentCount`, `BusyAgentCount`, `RoleCount` and `TaskCount` because both read the same
+  `TeamCard`.
 - Card content: icon (`data-testid="team-icon"`), colour swatch (`data-testid="team-color"`),
   name (`data-testid="team-name"`), slug (`data-testid="team-slug"`), description if present,
   badges `Default` (`team-default-badge`) and `Archived` (`team-archived-badge`), and counts
-  `team-agent-count`, `team-role-count`, `team-task-count`.
+  `team-agent-count`, `team-role-count`, `team-task-count`, plus `team-retained-agent-count` only
+  when retained temporary rows exist. The retained count is a separate, clearly labelled line so
+  the active count stays comparable with the board.
 - Card actions (`team-actions`): Edit (`team-edit`), Make default (`team-make-default`, hidden on
   the current default), Archive (`team-archive`, hidden on the default), Restore
   (`team-restore`, archived only), Delete (`team-delete`). Admin-only; non-admins see read-only
@@ -746,15 +908,19 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
 
 `ProjectPanel` (the shared 320 px left panel) changes from role grouping to team grouping:
 
-- Teams are ordered: default first, then active by name, then archived by name. Every team renders,
-  including a team with zero agents, so hiring into it is possible. If the snapshot has no team
-  (corrupt read), the panel shows `project-panel-team-empty` and never invents one.
+- Teams are ordered exactly as `DashboardSnapshot.Teams` (§7.7): default first, then active by
+  name, then archived by name. Every team renders, including a team with zero agents, so hiring
+  into it is possible. If `Teams` is `null` (old fake) or a referenced team is missing (corrupt
+  read), the panel shows `project-panel-team-empty` with the `TeamInvariantBroken` copy and never
+  invents one; it never re-sorts the server order.
 - Each group is `data-testid="project-panel-team-group"` with `data-team-id`,
   `data-archived="true|false"`, `aria-labelledby` pointing at `project-panel-team-title`. The
   heading renders the team icon, name, `Default`/`Archived` badge and counts:
-  `project-panel-team-agent-count` as `busy / total agents` (`Team.Capacity`),
-  `project-panel-team-role-count` (`Team.RoleCount`), `project-panel-team-task-count` as
-  non-terminal tasks (`Team.TaskCount`). Counts are rendered as text, not colour only.
+  `project-panel-team-agent-count` as `Team.Capacity(TeamCard.BusyAgentCount,
+  TeamCard.AgentCount)` (`busy / total active agents`), `project-panel-team-role-count`
+  (`TeamCard.RoleCount`), `project-panel-team-task-count` as non-terminal tasks
+  (`TeamCard.TaskCount`). `RetainedAgentCount` is not shown on the board. Counts are rendered as
+  text, not colour only.
 - Collapse control `project-panel-team-toggle` is a native button with `aria-expanded` and
   `aria-controls`. Collapsed state is per-browser, stored in `localStorage` key
   `atrium.board.collapsedTeams` as a JSON array of team ids; default expanded. An unknown id is
@@ -782,16 +948,24 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
 
 ### 8.5 Office grouping
 
-- The HTML floor roster (`office-floor-roster`) groups desks by team exactly like the board:
-  `office-team-group` with `data-team-id`, `data-archived`, heading `office-team-title` (icon,
-  name, badge), counts `office-team-count` (`Office.TeamCount(busy, total)`), and a native collapse
-  toggle `office-team-toggle` using the same `atrium.board.collapsedTeams` key. Collapsed hides that
-  group's `office-desk` list items only; the canvas still draws every desk.
-- The canvas draws every agent in the same desk order as today. Each desk plaque gains a team
-  marker (the team icon and colour) next to the role label, and a thin team-colour band separates
-  teams. Team colour never replaces the agent's own character colour. Geometry, hit rects and
-  selection rings are unchanged; no desk is hidden, moved or invented by collapse. Hiding a real
-  agent would violate "the office is a projection of the board".
+- The HTML floor roster (`office-floor-roster`) groups desks by team in the same order as
+  `DashboardSnapshot.Teams` (§7.7): `office-team-group` with `data-team-id`, `data-archived`,
+  heading `office-team-title` (icon, name, badge), counts `office-team-count`
+  (`Office.TeamCount(TeamCard.BusyAgentCount, TeamCard.AgentCount)`), and a native collapse toggle
+  `office-team-toggle` using the same `atrium.board.collapsedTeams` key. Within a group, desks keep
+  `DeskIndex`, then `Id` order. Collapsed hides that group's `office-desk` list items only; the
+  canvas still draws every desk. A `null` `Teams` collection renders the office read-failure state
+  and no invented group.
+- The canvas order is unchanged: every desk is drawn in `DeskIndex`, then `Id` order, exactly as
+  `OfficeFloor.BuildDesks` does today. Desks are **not** regrouped by team and the canvas draws
+  **no** team separator band, because a move can interleave teams by desk index and any band would
+  then claim a grouping the geometry does not have. Team identity on the canvas is per desk: the
+  plaque gains a team marker (`data-testid="office-desk-team"`, `data-team-id`,
+  `data-team-color`) with the team icon and colour next to the role label, and the desk's
+  `title`/aria label carries the team name. Team colour never replaces the agent's own character
+  colour. Geometry, hit rects, desk count and selection rings are unchanged; no desk is hidden,
+  moved or invented by collapse. Hiding a real agent would violate "the office is a projection of
+  the board".
 - Empty team in the roster: `office-team-agents-empty` (`No agents in this team.`). Empty office:
   the existing office empty state is unchanged. The office live/paused read badge is unchanged.
 - An archived team renders with its archived badge and the same counts; its agents are still drawn
@@ -832,6 +1006,19 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
   `agent-move-team` opening `agent-move-dialog` with `agent-team-select` (active teams only),
   `agent-move-save`, `agent-move-cancel`, `agent-move-error`. The control is disabled while the
   agent is busy or temporary, with a title explaining why.
+- The existing Settings agent editor gains a team field `agent-editor-team` (native select of the
+  project's active teams plus the agent's current team when it is archived, marked read-only) next
+  to the role field `agent-editor-role`. The role list contains shared roles plus the selected
+  team's team roles only; selecting a team role sets `agent-editor-team` to that team and disables
+  the select with the `Team.AgentTeamLocked` explanation. Selecting a shared role re-enables the
+  team select, and changing the team clears a selected team role and shows `ValidationRoleRequired`
+  until a role is chosen again. Both fields have `data-team-id` / `data-role-id` on the selected
+  option for tests.
+  Saving calls `UpdateAgentAsync`; busy `agent-editor-busy`, failure `agent-editor-error` with
+  `role="alert"` and `data-reason` from §5.7, success re-reads the row and shows the existing
+  success message. A temporary agent renders the team field disabled with
+  `Team.MoveAgentTemporary`; a busy agent may still edit display fields, but a team change is
+  disabled with `Team.MoveAgentBusy`.
 - `TemporaryBoostDialog` adds `boost-team` (active teams, preselected), and the preview/result
   lines name the team. A task-set boost lists only that team's tasks.
 
@@ -842,7 +1029,7 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
 | Settings teams | `team-list-loading` (`Loading teams…`), forms disabled | `team-empty` (`No teams yet. Create the first team.`) — unreachable after migration but implemented | `team-list-error` with `role="alert"` and `data-reason`; last good list kept; writes disabled |
 | Team roles | `team-roles-loading` | `team-roles-empty` (`This team has no roles yet.`) | `team-roles-error` with `data-reason` |
 | Shared role library | existing loading behavior | `settings-roles-empty` (`No shared roles.`) | `settings-roles-error` |
-| Board team group | not applicable (rendered from the snapshot) | `project-panel-team-empty` (no teams in snapshot) | the existing board `Paused` read state; no fabricated group |
+| Board team group | not applicable (rendered from the snapshot) | `project-panel-team-empty` (a corrupt read: `Teams` null or a referenced team missing) with the `Errors.TeamInvariantBroken` copy; never a fabricated group | the existing board `Paused` read state for a failed snapshot; no fabricated group |
 | Team with no agents | not applicable | `project-panel-team-agents-empty` | not applicable |
 | Office team roster | not applicable | `office-team-agents-empty` | existing office read state |
 | AI assistant | `team-ai-busy` | `team-ai-idle` before a brief | `team-ai-error` / `team-ai-unavailable` |
@@ -1040,11 +1227,11 @@ request.
 The shipped UI uses the type-safe catalog in `src/AgentAtrium.Web/Localization`
 (`EnglishText`/`CzechText`, `AtriumText` groups), not ad-hoc strings. Add a new `TeamText` group and
 extend the existing groups below; implement every row in both catalogs in the same change. The
-parity test (`docs/LOCALIZATION.md` §11) fails on a missing or extra member. The type-safe catalog
-is the shipped implementation: where `docs/LOCALIZATION.md` §10.1 still sketches a `.resx`
-migration, this document follows the shipped catalog and the existing `LocalizationCatalogTests`
-parity rule; do not add a `Resources` folder for this slice. Keys are stable and never localized;
-only the values are. Test IDs and `data-*` values are not translated. Every typed code in §5.7,
+parity test (`docs/LOCALIZATION.md` §11.1, `LocalizationCatalogTests`) fails on a missing or extra
+member. `docs/LOCALIZATION.md` §10.1 records the same shipped catalog and labels the `.resx` layout
+as the original design record, so the two documents agree; do not add a `Resources` folder for this
+slice. Keys are stable and never localized; only the values are. Test IDs and `data-*` values are
+not translated. Every typed code in §5.7,
 §6.3, §6.5, §7.6 and §9.4 has exactly one `Errors.*` row below, so no code can reach the UI without
 a localized message.
 
@@ -1114,6 +1301,9 @@ a localized message.
 | `Team.MoveAgentTemporary` | A temporary agent belongs to its boost. | Dočasný agent patří svému navýšení. |
 | `Team.HireInto` | Hire into team | Nabrat do týmu |
 | `Team.Capacity(int busy, int total)` | `{0} busy / 1 agent`; `{0} busy / {1} agents` | `{0} zaneprázdněno / 1 agent`; `{0} zaneprázdněno / {1} agenti`; `{0} zaneprázdněno / {1} agentů` |
+| `Team.RetainedAgents(int)` | `1 retained temporary agent`; `{0} retained temporary agents` | `1 pozdržený dočasný agent`; `{0} pozdržení dočasní agenti`; `{0} pozdržených dočasných agentů` |
+| `Team.AgentTeam` | Team | Tým |
+| `Team.AgentTeamLocked` | This role belongs to this team. | Tato role patří tomuto týmu. |
 
 ### 10.2 Role editor and assistant
 
@@ -1253,7 +1443,7 @@ Names are part of the automation contract and are never localized or renamed.
 
 | Area | Test IDs |
 |---|---|
-| Settings teams | `settings-teams`, `team-list`, `team-list-loading`, `team-list-error`, `team-empty`, `team-new`, `team-card`, `team-icon`, `team-color`, `team-name`, `team-slug`, `team-default-badge`, `team-archived-badge`, `team-agent-count`, `team-role-count`, `team-task-count`, `team-actions`, `team-edit`, `team-make-default`, `team-archive`, `team-restore`, `team-delete`, `team-message`, `team-error` |
+| Settings teams | `settings-teams`, `team-list`, `team-list-loading`, `team-list-error`, `team-empty`, `team-new`, `team-card`, `team-icon`, `team-color`, `team-name`, `team-slug`, `team-default-badge`, `team-archived-badge`, `team-agent-count`, `team-retained-agent-count`, `team-role-count`, `team-task-count`, `team-actions`, `team-edit`, `team-make-default`, `team-archive`, `team-restore`, `team-delete`, `team-message`, `team-error` |
 | Team dialog | `team-dialog`, `team-dialog-busy`, `team-dialog-error`, `team-name-input`, `team-slug-input`, `team-color-input`, `team-icon-input`, `team-description-input`, `team-preset-development`, `team-preset-marketing`, `team-preset-hr`, `team-preset-accounting`, `team-preset-custom`, `team-save`, `team-cancel` |
 | Team delete | `team-delete-dialog`, `team-delete-name`, `team-delete-error`, `team-delete-confirm`, `team-delete-cancel` |
 | Team roles | `team-roles`, `team-roles-loading`, `team-roles-error`, `team-roles-empty`, `team-role`, `team-role-new`, `team-role-ai`, `team-role-editor`, `role-scope`, `role-agent-count` |
@@ -1261,9 +1451,9 @@ Names are part of the automation contract and are never localized or renamed.
 | Role editor | `role-name-input`, `role-agent-name-input`, `role-model-input`, `role-prompt-input`, `role-permissions-input`, `role-save`, `role-cancel`, `role-delete`, `role-delete-dialog`, `role-delete-confirm`, `role-ai-draft`, `role-message`, `role-error` |
 | AI assistant | `team-ai-dialog`, `team-ai-brief`, `team-ai-context`, `team-ai-context-item`, `team-ai-generate`, `team-ai-cancel`, `team-ai-discard`, `team-ai-apply`, `team-ai-idle`, `team-ai-busy`, `team-ai-preview`, `team-ai-display-name`, `team-ai-agent-name`, `team-ai-prompt`, `team-ai-permissions`, `team-ai-error`, `team-ai-unavailable` |
 | Board left panel | `project-panel-team-group`, `project-panel-team-title`, `project-panel-team-toggle`, `project-panel-team-agent-count`, `project-panel-team-role-count`, `project-panel-team-task-count`, `project-panel-team-agents-empty`, `project-panel-team-archived`, `project-panel-team-empty` |
-| Office | `office-team-group`, `office-team-title`, `office-team-toggle`, `office-team-count`, `office-team-agents-empty` |
+| Office | `office-team-group`, `office-team-title`, `office-team-toggle`, `office-team-count`, `office-team-agents-empty`, `office-desk-team` |
 | Tasks | `new-task-team`, `new-task-teams-loading`, `new-task-teams-empty`, `new-task-teams-error`, `task-team` |
-| Hire and move | `hire-team`, `hire-role`, `hire-team-capacity`, `agent-team`, `agent-move-team`, `agent-move-dialog`, `agent-team-select`, `agent-move-save`, `agent-move-cancel`, `agent-move-error` |
+| Hire and move | `hire-team`, `hire-role`, `hire-team-capacity`, `agent-team`, `agent-move-team`, `agent-move-dialog`, `agent-team-select`, `agent-move-save`, `agent-move-cancel`, `agent-move-error`, `agent-editor-team`, `agent-editor-role`, `agent-editor-busy`, `agent-editor-error` |
 | Boost and metrics | `boost-team`, `metrics-team-filter` |
 
 Required data attributes:
@@ -1278,6 +1468,10 @@ Required data attributes:
 - `new-task-team` and `hire-team`: `data-selected-team-id`.
 - `new-task-team` options: `data-orchestrator="true|false"`; a `false` option is disabled.
 - `agent-team`: `data-team-id`.
+- `office-desk-team`: `data-team-id`, `data-team-color`.
+- `agent-editor-team`, `agent-editor-role`: the selected option carries `data-team-id` /
+  `data-role-id`; the team select is `disabled` when a team role locks it.
+- `team-retained-agent-count` is absent when the team has no retained temporary agents.
 
 ## 12. Non-goals
 
@@ -1321,8 +1515,8 @@ never only "the handler ran".
 6. `TeamsMigrationTests.Migrate_PreservesRunApprovalAndEventRows` — counts and sampled payloads of
    `Runs`, `RunEvents` and `Approvals` are identical before and after.
 7. `TeamsMigrationTests.Migrate_OnRealDemoSeed_PreservesRowsAndLeavesNoPendingMigrations` —
-   applies the real seed, migrates, asserts one default team, all agents staffed and no pending
-   migrations.
+   applies the real seed with demo data (ten demo tasks), migrates, asserts one default team,
+   every seeded agent and every demo task staffed with that team, and no pending migrations.
 8. `TeamsMigrationTests.Down_RemovesTeamSchemaAndReportsDuplicateRoleNames` — down on a clean
    upgrade succeeds; with two team roles named `Reviewer` it fails with the documented message
    and changes nothing.
@@ -1394,8 +1588,10 @@ never only "the handler ran".
 45. `BoardTeamPanelTests.SingleAgentRoleStillRendersTheOriginalPlainRow` — one-agent role and
    one-agent team keep the plain row with the role label; two agents group under the team and
    role heading.
-46. `OfficeTeamGroupingTests.RosterGroupsByTeamWithCountsAndKeepsEveryDesk` — collapse hides list
-   rows only; canvas payload still contains every desk; `office-team-count` and empty state.
+46. `OfficeTeamGroupingTests.RosterGroupsByTeamWithCountsAndKeepsEveryDesk` — the roster uses the
+   snapshot team order; collapse hides list rows only; the canvas payload still contains every
+   desk in `DeskIndex` order with no team band; each desk carries `office-desk-team` with its team
+   id/colour; `office-team-count` and the empty state.
 47. `TaskIntakeTeamTests.GoalGetsTheSelectedTeamAndItsTeamOrchestrator` — the composer sends the
    selected team; the persisted goal has that `TeamId` and the team's Orchestrator role id (team
    role preferred over shared); the goal title, description, attachments and budget are unchanged;
@@ -1462,6 +1658,46 @@ never only "the handler ran".
     dedicated agent's task header, never the resolved role's `SystemPrompt`, and the configured
     `AgentName` is never a role agent; setting it to `reviewer` yields `AssistantRoleUnsafe` before
     a session.
+69. `TaskCreateTeamTests.Create_StampsTheResolvedTeamAndRequiresAnAgentInThatTeam` — a shared role
+    with an explicit team and with `TeamId = null` (default team); a team role locks its own team
+    and a different team is `RoleTeamMismatch`; an agent in another team does not satisfy
+    `RoleMissingAgent`; `TeamGone` and `TeamArchived` write nothing; the persisted row has the
+    expected `TeamId`, `RoleId` and `Ready` status.
+70. `AutonomyTeamTests.Session_GoalGetsTheDefaultTeamAndItsOwnOrchestrator` — the proposal goal has
+    `TeamId = default team` and the default team's Orchestrator role id (team role preferred over
+    shared); an Orchestrator staffed only in another team yields the existing `OrchestratorMissing`
+    stop with no proposal or goal row.
+71. `AtriumSeederTests.SeedAsync_WithDemoData_AssignsEveryDemoTaskTheDefaultTeam` — all ten demo
+    `TaskItem` rows have the seeded project's default `TeamId`; the `IncludeDemoData = false` path
+    creates no task rows; a re-run leaves them unchanged.
+72. `ProjectSettingsAgentEditorTests.Update_UsesTheSharedPlacementRules` — editing can assign a
+    shared role to any active team; a team role from another team returns `AgentTeamMismatch` and
+    changes nothing; a valid team change writes `TeamId` and keeps desk, role, model and run
+    history; a busy or temporary agent cannot change team; the role options are the shared library
+    plus the selected team's roles only.
+73. `AgentEditorUiTests.TeamFieldFiltersRolesLocksATeamRoleAndShowsTypedErrors` — rendered
+    `agent-editor-team`/`agent-editor-role` options, the locked select for a team role, changing
+    the team clearing the role with `ValidationRoleRequired`, the
+    `Team.MoveAgentBusy`/`Team.MoveAgentTemporary` disabled states, `agent-editor-error` with
+    `data-reason`, and the persisted row after a successful save.
+74. `DashboardTeamProjectionTests.Snapshot_CarriesEveryTeamWithCountsOrderAndZeroAgentTeams` — the
+    `Teams` collection includes a zero-agent team and an archived team in default/active/archived
+    order; `AgentCount`, `BusyAgentCount`, `RoleCount` and `TaskCount` match persisted rows; a
+    shared role staffed in two teams is counted once per team; agents/tasks in another project are
+    excluded.
+75. `DashboardTeamProjectionTests.MissingTeamIsATypedReadFailureAndNeverADefaultTeam` — an agent
+    or task whose `TeamId` has no `Teams` row yields `TeamInvariantBroken`; the service does not
+    substitute the default team, and a null `Teams` collection renders the board read failure with
+    `project-panel-team-empty` instead of an empty group.
+76. `TeamSettingsServiceTests.RetainedTemporaryAgentIsShownOnTheCardAndBlocksDelete` — an inactive
+    retained temporary agent gives `AgentCount = 0`, `RetainedAgentCount = 1`; the settings card
+    renders `team-retained-agent-count`, the board renders `0 / 0`, and delete returns `TeamInUse`
+    with `BlockingRetainedAgentCount = 1`; the retained agent's own team is unchanged.
+77. `TeamsMigrationTests.Down_ClearsTeamScopeAfterDroppingTheSharedNameIndex` — with a team role
+    and a shared role sharing a name, `Down` drops `ux_roles_shared_name`/`ux_roles_team_name`
+    before clearing `TeamId`, so the clear does not violate the shared index; recreating
+    `IX_Roles_Name` then fails with the documented duplicate message and the whole `Down` rolls
+    back. With unique names, `Down` recreates `IX_Roles_Name` and loses only team scope.
 
 ## 14. Implementation map (for the later tasks)
 
@@ -1474,11 +1710,13 @@ never only "the handler ran".
 | Reviewer resolution | Specified | `Supervisor/ReviewGate.cs` role lookup |
 | Claim, count, wait predicate | Specified | `Infrastructure/Data/Queue/DapperTaskQueue.cs` |
 | Capacity, metrics and boosts | Specified | `ProjectRoleCapacity`, `MetricsService`, `TemporaryBoostPlanner` and its stores |
-| Settings UI | Specified | `Components/Pages/ProjectSettings.razor`, new team dialog/components |
-| Board and office grouping | Specified | `Components/Dashboard/ProjectPanel.razor`, `Components/Office/PixelOfficeView.razor`, `wwwroot/js/office-pixel.js` payload |
+| Settings UI | Specified | `Components/Pages/ProjectSettings.razor`, new team dialog/components, agent editor team/role fields |
+| Board and office grouping | Specified | `Components/Dashboard/ProjectPanel.razor`, `Components/Office/PixelOfficeView.razor`, `Components/Office/OfficeFloor.cs`, `wwwroot/js/office-pixel.js` payload |
+| Dashboard team read model | Specified | `Web/Models/DashboardSnapshot.cs` (`TeamCard`, `AgentCard`/`TaskCard` team fields), `Web/Services/DashboardService.cs` |
+| Task creation paths | Specified | `Web/Services/TaskService.cs`, `Web/Services/TaskIntakeService.cs`, `Supervisor/AutonomySessionRunner.cs`, `Supervisor/RunLifecycle.cs`, `Infrastructure/Data/AtriumSeeder.cs` |
 | Task intake and orchestration | Specified | `Web/Services/TaskIntakeService.cs`, `Web/Components/Pages/Home.razor`, `Supervisor/RunExecutor.cs`, `Supervisor/RunLifecycle.cs`, `Core/Delegation/TaskDelegation.cs` |
 | AI role assistant | Specified | new `Web/Services/RoleAssistantService.cs`, `Web/Services/WorkerOpenCodeRouter.cs`, `Core/OpenCode/IOpenCodeRunApi.cs`, `Core/Workers/WorkerProtocol.cs`, `Worker.Core/WorkerGitExecutor.cs`, `Worker.Core/WorkerCommandExecutor.cs`, a fake-server test harness |
-| Localization | Specified | `Web/Localization/EnglishText.cs`, `CzechText.cs` |
+| Localization | Specified | `Web/Localization/AtriumText.cs`, `EnglishText.cs`, `CzechText.cs`; `docs/LOCALIZATION.md` §10.1/§11.1 already records this catalog |
 | Tests | Specified | `tests/AgentAtrium.Tests/**`, then `docs/TESTING.md` rows |
 
 Do not implement this document in the documentation task. The implementation task must follow the

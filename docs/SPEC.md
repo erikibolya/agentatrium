@@ -518,8 +518,10 @@ specified in `docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
 - A delete is not one vague "delete everything" call. The service validates the actor, exact name
   and replacement, stops the loop, validates every recorded path, locks the project and its task
   rows, re-checks active work under the lock, fails only pending worker commands that name this
-  project, removes the rows child-first (`Approvals`, `RunEvents`, `Runs`, `TaskItems`, `Agents`,
-  `ProjectLoops`, `Projects`), restores the chosen replacement and commits. Only then does it
+  project, removes the rows child-first (`Approvals`, `RunEvents`, `Runs`, `TaskItems`,
+  `TemporaryBoostEvents`, `TemporaryBoosts`, `Agents`, the project's team-scoped `Roles`, `Teams`,
+  `ProjectLoops`, `Projects`; see `docs/TEAMS.md` §4.6), restores the chosen replacement and
+  commits. Only then does it
   remove the recorded worktrees, `atrium/` branches, evidence and intake folders. A cleanup
   failure after the row commit is reported with the failed paths; the project rows are already
   gone and the checkout is untouched.

@@ -1,7 +1,9 @@
 # AgentAtrium — localization: English and Czech
 
-Status: design contract for the EN/CS language modes. This document changes no code; it is the
-handoff for one implementation task. The product, API and database rules below are normative.
+Status: implementation contract for the EN/CS language modes. The shipped type-safe catalog is
+recorded in §10.1 and §11.1; the `.resx` layout there is the original design record, not the
+implementation. This document changes no code; the product, API and database rules below are
+normative.
 
 This document governs the shared header in `src/AgentAtrium.Web/Components/Layout/AppHeader.razor`
 and `src/AgentAtrium.Web/Components/Layout/AppNavigation.razor`, the Board, Office, Runs and run
@@ -124,6 +126,11 @@ served, and a lower-quality first entry masks a preferred later one.
 one place.
 
 ### 3.2 `AtriumAcceptLanguageProvider` rules
+
+The shipped implementation of these rules is `AtriumRequestCultureProvider` in
+`src/AgentAtrium.Web/Localization/AtriumRequestCultureProvider.cs`; it also folds in the explicit
+query and cookie precedence. The name `AtriumAcceptLanguageProvider` is the original design record
+only.
 
 `AtriumAcceptLanguageProvider : RequestCultureProvider` implements
 `DetermineProviderCultureResult(HttpContext)` as follows:
@@ -665,8 +672,28 @@ this boundary so a future test does not assume otherwise.
 
 ### 10.1 Catalog
 
+#### Shipped catalog (normative)
+
+The shipped implementation is the type-safe catalog in `src/AgentAtrium.Web/Localization`:
+`AtriumText` (abstract base), `EnglishText` (every key with its English value), `CzechText` (derives
+from `EnglishText` and overrides every key) and the static `UiText` accessor that resolves
+`AtriumText.For(CultureInfo.CurrentUICulture)`. Each area is a group class (`CommonText`,
+`BoardText`, `TeamText`, …) with one `virtual` string property per key; the Czech subclass
+overrides every member. The parity gate is `LocalizationCatalogTests` (§11.1). New strings are added
+as a property in the English group and its Czech override in the same change. The shipped code has
+**no** `.resx` file, **no** `IStringLocalizer` wiring and **no** `Resources` folder.
+
+The `.resx` layout described in the rest of §10.1 is the original design record and is **not** the
+implementation. It applies only if the project ever migrates to `.resx`; until then, do not add a
+`Resources` folder, a marker type or `AddLocalization` for this catalog. `docs/TEAMS.md` §10 follows
+the shipped catalog, and the two documents agree on that point.
+
+#### Original `.resx` design record (not implemented)
+
 The repository has **no** `Resources` folder, no `.resx` files and no `IStringLocalizer` wiring
-today; the files and registrations below are all new, like `UiFormat.cs` in §6.
+today; the files and registrations described here are the historical plan, like `UiFormat.cs` in
+§6, and are kept only so a future migration has a reference. They must not be added while the
+shipped catalog is in use.
 
 The layout only works if the resource base name matches the embedded resource name. The rule:
 ASP.NET Core's `ResourceManagerStringLocalizerFactory` composes the base name as
@@ -781,6 +808,19 @@ All tests below are required before this feature is merged. Add a row for each t
 
 ### 11.1 Catalog parity
 
+The shipped parity gate is `LocalizationCatalogTests` in `tests/AgentAtrium.Tests/Web/`:
+
+- Every public group property on `EnglishText` is overridden by a distinct Czech group type, and
+  every string property in each group is overridden with a non-empty Czech value; a missing or
+  extra member fails the theory.
+- Placeholder parity (`{0}`, `{1}`, `{count}`) is asserted per key; count methods are pinned for
+  0, 1, 2 and 5 in both languages.
+- `UiText` resolves `EnglishText`/`CzechText` from `CultureInfo.CurrentUICulture` and falls back to
+  English for an unknown culture.
+
+The `.resx` checks below are conditional and apply only if the project migrates off the shipped
+catalog; they are not a second gate today.
+
 - `UiStrings.resx` and `UiStrings.cs.resx` have exactly the same key set; no missing key, no extra
   key, no empty value. The parity test parses both files as XML; resolving through
   `IStringLocalizer` would pass on the English fallback and is not acceptable.
@@ -894,12 +934,16 @@ All tests below are required before this feature is merged. Add a row for each t
 - `src/AgentAtrium.Web/Components/Layout/AppHeader.razor`,
   `AppNavigation.razor`, `ThemeToggle.razor`, the new `LanguageToggle.razor`,
   `src/AgentAtrium.Web/Components/App.razor`, `_Imports.razor` and `Program.cs`.
-- New request-localization files: `src/AgentAtrium.Web/Localization/AtriumAcceptLanguageProvider.cs`
-  (§3.2), the custom `atrium-language` cookie and `LanguageSettings` providers (§3.1).
-- New localization files: `src/AgentAtrium.Web/Resources/UiStrings.cs` (marker, `namespace
-  AgentAtrium.Web`), `Resources/UiStrings.resx` (English), `Resources/UiStrings.cs.resx` (Czech) and
-  `src/AgentAtrium.Web/wwwroot/js/language.js` (the `atriumSetLanguageCookie` helper loaded from
-  `App.razor`).
+- Request-localization files (shipped): `src/AgentAtrium.Web/Localization/AtriumRequestCultureProvider.cs`
+  and `AtriumCulture.cs`, the custom `atrium-language` cookie and `LanguageSettings` providers
+  (§3.1, §3.2). The `AtriumAcceptLanguageProvider.cs` name in the §3.2 design record is not a
+  shipped file.
+- Localization files (shipped): `src/AgentAtrium.Web/Localization/AtriumText.cs` (`AtriumText`,
+  `UiText`, the English group classes), `EnglishText.cs` (the English values),
+  `CzechText.cs` (the Czech overrides), `AtriumCulture.cs` and `AtriumRequestCultureProvider.cs`,
+  plus `src/AgentAtrium.Web/wwwroot/js/language.js` (the `atriumSetLanguageCookie` helper loaded
+  from `App.razor`). The `Resources/UiStrings*` files in the `.resx` design record (§10.1) are not
+  shipped and must not be added while the type-safe catalog is the implementation.
 - `src/AgentAtrium.Web/Models/TaskTiming.cs`, `RunViews.cs` (`RunDisplay`), the new `DurationLabels.cs`
   (§6.2) and the new `UiFormat.cs`;
   `src/AgentAtrium.Web/Components/Office/OfficeDisplay.cs`, `PixelOfficeView.razor`, `DeskView.razor`
