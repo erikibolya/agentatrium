@@ -24,12 +24,15 @@ namespace AgentAtrium.Supervisor;
 /// because the executor and lifecycle must run against the exact durable attempt.
 /// </para>
 /// <para>
-/// The pipeline is <see cref="IRunExecutor.ExecuteAsync"/> followed by
+/// The builder pipeline is <see cref="IRunExecutor.ExecuteAsync"/> followed by
 /// <see cref="IRunLifecycle.ApplyAsync"/>. The executor persists the run, the
 /// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> success transition
 /// and the live <see cref="AgentState.Working"/> start state; the lifecycle applies the temporary
-/// M2 review completion, retry, blocking and the terminal agent state and cost. The loop only
-/// reports the resulting value.
+/// M2 review completion, retry, blocking and the terminal agent state and cost. The builder lane
+/// never starts the reviewer: a succeeded run is left in Review and the reviewer runs in a separate
+/// reserved review lane (<see cref="ReviewPendingRunAsync"/> or
+/// <see cref="ExecuteReviewOnceAsync"/>), so a multi-minute review cannot hold a builder slot.
+/// The loop only reports the resulting value.
 /// </para>
 /// <para>
 /// Before asking for work, a Running loop evaluates three stop gates in order: the
@@ -111,19 +114,184 @@ public sealed class SupervisorLoop(
     }
 
     /// <summary>
-    /// Runs one tick for an explicitly selected project. The worker uses this to schedule every
-    /// project whose loop is Running; the parameterless overload keeps the oldest-project default.
+    /// Runs one direct host tick for an explicitly selected project: the builder lane first, then
+    /// the reserved review lane when the builder left a succeeded run in
+    /// <see cref="WorkItemStatus.Review"/>. The result carries the reviewer result, as the old
+    /// single-call tick did.
     /// </summary>
+    /// <remarks>
+    /// The worker pool never calls this combined path for a builder pipeline. It runs
+    /// <see cref="ExecuteBuilderOnceAsync"/> and the reviewer as separate pipelines, so a blocking
+    /// review can never hold a builder slot. This overload exists for a direct one-shot host tick
+    /// and for tests that drive the whole claim -> run -> review path in one call.
+    /// </remarks>
     public async Task<LoopOutcome> ExecuteOnceAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)
+    {
+        var builder = await ExecuteBuilderOnceAsync(projectId, cancellationToken);
+
+        if (builder.Kind == LoopOutcomeKind.RanTask &&
+            builder.LifecycleResult?.Action == RunLifecycleAction.ReviewPending &&
+            builder.RunOutcome is { Succeeded: true } runOutcome &&
+            builder.Work?.Claim is { } claim)
+        {
+            // The builder pipeline has already completed and released its in-flight registration.
+            // The exact claim and run outcome are handed to the review lane, so the reviewer sees
+            // the same task, run and retained worktree.
+            var review = await ReviewPendingRunAsync(claim, runOutcome, cancellationToken);
+            return builder.WithReview(review.Review ?? ReviewGateResult.Skipped);
+        }
+
+        if (builder.Kind == LoopOutcomeKind.NoWork && builder.WaitKind == LoopWaitKind.Review)
+        {
+            // The builder lane found no claimable work and refused to stop because a review is due.
+            // A direct tick still advances that review, exactly as the old single-call tick did.
+            var review = await ExecuteReviewOnceAsync(projectId, cancellationToken);
+            if (review.Review is not null)
+            {
+                return review;
+            }
+        }
+
+        return builder;
+    }
+
+    /// <summary>
+    /// Runs only the builder lane: stop gates, one claim, the executor and the lifecycle. It never
+    /// starts a reviewer. A succeeded run is left in <see cref="WorkItemStatus.Review"/> for the
+    /// caller's reserved review lane (<see cref="ReviewPendingRunAsync"/>); a builder tick with no
+    /// claimable work never writes a QueueEmpty stop while a due review exists.
+    /// </summary>
+    public Task<LoopOutcome> ExecuteBuilderOnceAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        ExecuteLaneAsync(projectId, builderLane: true, cancellationToken);
+
+    /// <summary>
+    /// Runs only the review lane: stop gates and one due review, without claiming builder work. The
+    /// worker uses this for crash recovery and for reviews that were already in Review when the
+    /// pass started. A missing or backed-off review returns <see cref="LoopOutcome.NoWork"/> and
+    /// never stops the project.
+    /// </summary>
+    public Task<LoopOutcome> ExecuteReviewOnceAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        ExecuteLaneAsync(projectId, builderLane: false, cancellationToken);
+
+    /// <summary>
+    /// Runs the reviewer for a completed builder run in the reserved reviewer lane. The builder
+    /// pipeline has already released its slot; this method only reserves the single reviewer slot
+    /// and calls the gate with the exact claim and run outcome the executor produced. When another
+    /// review already holds the lane, no session starts and the caller keeps the run queued.
+    /// </summary>
+    public async Task<LoopOutcome> ReviewPendingRunAsync(
+        TaskClaim claim,
+        RunOutcome runOutcome,
+        CancellationToken cancellationToken = default)
+    {
+        // The pending reviewer may run after another lane already moved the task: a human cancel,
+        // an automatic retry or a lease recovery. The durable Review row is the source of truth;
+        // do not start a reviewer session for a task that has left Review. A missing row falls
+        // through to the gate, which re-loads the run and task before starting a session.
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            var status = await db.TaskItems
+                .AsNoTracking()
+                .Where(task => task.Id == claim.TaskId)
+                .Select(task => (WorkItemStatus?)task.Status)
+                .SingleOrDefaultAsync(cancellationToken);
+
+            if (status is { } current && current != WorkItemStatus.Review)
+            {
+                logger.LogInformation(
+                    "Queued reviewer for run {RunId} task {TaskId} was skipped because the task is {Status}, not Review.",
+                    runOutcome.RunId,
+                    claim.TaskId,
+                    current);
+                return LoopOutcome.Reviewed(
+                    ReviewGateResult.Skipped,
+                    "The task left Review; no reviewer was started.");
+            }
+        }
+
+        if (!Coordinator.TryBeginReview())
+        {
+            logger.LogInformation(
+                "The reviewer lane is busy; run {RunId} task {TaskId} stays queued for the review lane.",
+                runOutcome.RunId,
+                claim.TaskId);
+            return LoopOutcome.WaitingForReview(
+                "The reviewer lane is busy; the completed run stays in Review for the review scheduler.");
+        }
+
+        try
+        {
+            logger.LogInformation(
+                "Reviewing completed run {RunId} task {TaskId} in the reserved review lane.",
+                runOutcome.RunId,
+                claim.TaskId);
+
+            ReviewGateResult result;
+            try
+            {
+                result = await reviewGate.ReviewAsync(runOutcome, claim, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // A reviewer infrastructure failure must not invent an approval or take the pool
+                // down. The task stays in Review and the typed error is visible in the log.
+                logger.LogError(
+                    ex,
+                    "The reviewer gate for run {RunId} task {TaskId} threw; the task stays in Review without a new verdict.",
+                    runOutcome.RunId,
+                    claim.TaskId);
+                result = new ReviewGateResult(
+                    ReviewGateOutcome.Error,
+                    null,
+                    null,
+                    "ReviewGateException",
+                    ex.GetType().Name + ": " + ex.Message,
+                    null);
+            }
+
+            logger.LogInformation(
+                "Reviewed completed run {RunId}: {Outcome} ({ErrorCode}).",
+                runOutcome.RunId,
+                result.Outcome,
+                result.ErrorCode);
+
+            return LoopOutcome.Reviewed(
+                result,
+                "The review gate advanced the task; polling again.");
+        }
+        finally
+        {
+            Coordinator.EndReview();
+        }
+    }
+
+    /// <summary>
+    /// The shared tick body for the two lanes. The claim gate still serialises the stop gates and
+    /// the one claim; the executor, lifecycle and reviewer run outside it. The builder lane may
+    /// claim one task and never reviews; the review lane may advance one due review and never
+    /// claims builder work.
+    /// </summary>
+    private async Task<LoopOutcome> ExecuteLaneAsync(
+        Guid projectId,
+        bool builderLane,
+        CancellationToken cancellationToken)
     {
         // A deployment drain closes this gate before it pauses the durable rows. Returning Idle
         // here is not a stop: the row stays Running and the next process resumes the loop.
         if (maintenanceGate?.ClaimsBlocked == true)
         {
             logger.LogDebug(
-                "Deployment drain active; project {ProjectId} will not claim work.",
+                "Deployment drain active; project {ProjectId} will not claim or review work.",
                 projectId);
             return LoopOutcome.Idle;
         }
@@ -134,7 +302,7 @@ public sealed class SupervisorLoop(
         if (loop.Status is LoopStatus.Paused or LoopStatus.Stopped)
         {
             logger.LogDebug(
-                "Project {ProjectId} loop is {Status}; the supervisor will not claim work.",
+                "Project {ProjectId} loop is {Status}; the supervisor will not claim or review work.",
                 projectId,
                 loop.Status);
             return LoopOutcome.Idle;
@@ -159,7 +327,7 @@ public sealed class SupervisorLoop(
             if (loop.Status is LoopStatus.Paused or LoopStatus.Stopped)
             {
                 logger.LogDebug(
-                    "Project {ProjectId} loop is {Status}; the supervisor will not claim work.",
+                    "Project {ProjectId} loop is {Status}; the supervisor will not claim or review work.",
                     projectId,
                     loop.Status);
                 return LoopOutcome.Idle;
@@ -170,7 +338,7 @@ public sealed class SupervisorLoop(
             if (maintenanceGate?.ClaimsBlocked == true)
             {
                 logger.LogDebug(
-                    "Deployment drain became active; project {ProjectId} will not claim work.",
+                    "Deployment drain became active; project {ProjectId} will not claim or review work.",
                     projectId);
                 return LoopOutcome.Idle;
             }
@@ -188,29 +356,38 @@ public sealed class SupervisorLoop(
                 return await StopAsync(projectId, decision, now, cancellationToken);
             }
 
-            // A reviewer gets its own lane and must not starve behind a full builder pool or a
-            // Ready queue. Reserve it under the claim gate, then advance it after the gate is
-            // released so a multi-minute review never blocks claims. One reviewer at a time keeps
-            // the worker's reserved lane honest.
-            reviewToAdvance = await FindReviewToAdvanceAsync(projectId, cancellationToken);
-            if (reviewToAdvance is not null && !Coordinator.TryBeginReview())
+            if (!builderLane)
             {
-                // Another tick is already reviewing. This tick can still claim builder work.
-                reviewToAdvance = null;
-            }
+                // A reviewer gets its own lane and must not starve behind a full builder pool or a
+                // Ready queue. Reserve it under the claim gate, then advance it after the gate is
+                // released so a multi-minute review never blocks claims. One reviewer at a time
+                // keeps the worker's reserved lane honest.
+                reviewToAdvance = await FindReviewToAdvanceAsync(projectId, cancellationToken);
+                if (reviewToAdvance is not null && !Coordinator.TryBeginReview())
+                {
+                    // Another tick is already reviewing. This tick has nothing else to do.
+                    reviewToAdvance = null;
+                }
 
-            if (reviewToAdvance is null && Coordinator.ActiveCount >= Coordinator.Capacity)
-            {
-                logger.LogDebug(
-                    "Project {ProjectId} already has {ActiveCount} of {Capacity} supervisor pipelines in flight; not claiming another.",
-                    projectId,
-                    Coordinator.ActiveCount,
-                    Coordinator.Capacity);
-                return LoopOutcome.NoWork;
+                if (reviewToAdvance is null)
+                {
+                    logger.LogDebug(
+                        "No review is due for project {ProjectId}; the review lane has nothing to advance.",
+                        projectId);
+                    return LoopOutcome.NoWork;
+                }
             }
-
-            if (reviewToAdvance is null)
+            else
             {
+                if (Coordinator.ActiveCount >= Coordinator.Capacity)
+                {
+                    logger.LogDebug(
+                        "Project {ProjectId} already has {ActiveCount} of {Capacity} supervisor pipelines in flight; not claiming another.",
+                        projectId,
+                        Coordinator.ActiveCount,
+                        Coordinator.Capacity);
+                    return LoopOutcome.NoWork;
+                }
 
                 // The work source is consulted even when a run is active: the durable invariant is at
                 // most one active run per task (ux_runs_active_task), not per project, so a project may
@@ -349,15 +526,17 @@ public sealed class SupervisorLoop(
                     return LoopOutcome.WaitingForDependency(deferredDetail);
                 }
 
-                // A review may already be in flight on another tick (the reviewer slot is taken) or
-                // backed off after an infrastructure failure. Either way this is not an empty
-                // queue; the wait below keeps the loop Running.
+                // A review may already be in flight on another tick (the reviewer slot is taken),
+                // backed off after an infrastructure failure, or waiting for the human. Either way
+                // this is not an empty queue; the loop stays Running and the reserved review lane
+                // is what advances it.
                 if (await HasReviewTaskAsync(projectId, cancellationToken))
                 {
                     logger.LogDebug(
-                        "Project {ProjectId} has a reviewer-approved task in Review; the loop stays Running for the human decision.",
+                        "Project {ProjectId} has a task in Review; the loop stays Running for the review lane or the human decision.",
                         projectId);
-                    return LoopOutcome.WaitingForReview("Waiting for a human review decision.");
+                    return LoopOutcome.WaitingForReview(
+                        "A review is due; the reserved review lane will advance it.");
                 }
 
                 // The active count was checked under the claim gate above, so no pipeline can be
@@ -419,6 +598,9 @@ public sealed class SupervisorLoop(
                 run.Id,
                 result.Outcome,
                 result.ErrorCode);
+            return LoopOutcome.Reviewed(
+                result,
+                "The review gate advanced the task; polling again.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -431,14 +613,13 @@ public sealed class SupervisorLoop(
                 "The review advance for run {RunId} task {TaskId} failed; the next tick will retry.",
                 run.Id,
                 run.TaskId);
+            return LoopOutcome.WaitingForReview(
+                "The review gate failed; the next tick will retry.");
         }
         finally
         {
             Coordinator.EndReview();
         }
-
-        return LoopOutcome.WaitingForReview(
-            "The review gate advanced the task; polling again.");
     }
 
     /// <summary>
@@ -758,68 +939,25 @@ public sealed class SupervisorLoop(
                 }
             }
 
-            // The temporary auto-complete policy is the only path that skips the reviewer. In the
-            // normal gate the lifecycle leaves the task in Review and the reviewer runs here, in
-            // the run's retained worktree, before the human sees the card.
-            var review = ReviewGateResult.Skipped;
-            if (lifecycleResult.Action == RunLifecycleAction.ReviewPending && runOutcome.Succeeded)
-            {
-                if (!Coordinator.TryBeginReview())
-                {
-                    // One reviewer at a time uses the worker's reserved lane. This run stays in
-                    // Review and the next tick's review scheduler picks it up; starting a second
-                    // session here would queue both behind the builders.
-                    logger.LogInformation(
-                        "The reviewer lane is busy; run {RunId} task {TaskId} stays in Review for the review scheduler.",
-                        runOutcome.RunId,
-                        claim.TaskId);
-                }
-                else
-                {
-                    try
-                    {
-                        review = await reviewGate.ReviewAsync(runOutcome, claim, cancellationToken);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        // A reviewer infrastructure failure must not take the loop down or invent an
-                        // approval. The task stays in Review and the failure is visible in the log;
-                        // the gate normally records its own typed error before returning.
-                        logger.LogError(
-                            ex,
-                            "The reviewer gate for run {RunId} task {TaskId} threw; the task stays in Review without a new verdict.",
-                            runOutcome.RunId,
-                            claim.TaskId);
-                        review = new ReviewGateResult(
-                            ReviewGateOutcome.Error,
-                            null,
-                            null,
-                            "ReviewGateException",
-                            ex.GetType().Name + ": " + ex.Message,
-                            null);
-                    }
-                    finally
-                    {
-                        Coordinator.EndReview();
-                    }
-                }
-            }
-
+            // The reviewer is not started here. The builder pipeline is about to release its slot;
+            // a succeeded run is left in Review and the worker runs the reviewer in the reserved
+            // review lane. Starting it inline would hold a builder slot for the whole review and
+            // reduce builder concurrency for no benefit. The skipped result preserves the outcome
+            // contract that a ran task always carries a reviewer result.
             logger.LogInformation(
-                "Task {TaskId} attempt {Attempt} finished the pipeline: run {RunId} is {RunStatus} ({FailureReason}), lifecycle {Action}, review {Review}.",
+                "Task {TaskId} attempt {Attempt} finished the builder pipeline: run {RunId} is {RunStatus} ({FailureReason}), lifecycle {Action}. A due reviewer runs in the reserved review lane.",
                 work.TaskId,
                 claim.Attempt,
                 runOutcome.RunId?.ToString() ?? "none",
                 runOutcome.Status?.ToString() ?? "not started",
                 runOutcome.FailureReason,
-                lifecycleResult.Action,
-                review.Outcome);
+                lifecycleResult.Action);
 
-            return LoopOutcome.RanTask(work, runOutcome, lifecycleResult, review);
+            return LoopOutcome.RanTask(
+                work,
+                runOutcome,
+                lifecycleResult,
+                ReviewGateResult.Skipped);
         }
         finally
         {
