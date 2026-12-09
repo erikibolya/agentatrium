@@ -50,6 +50,9 @@ public sealed class WorkerCommandService(
     // protects the heartbeat statements from a malformed or hostile list.
     private const int MaxActiveCommandIds = 1024;
 
+    private const string ExpiredCommandError =
+        "The worker command expired before a worker claimed it; the waiter that enqueued it is gone.";
+
     // The board asks a worker for its live OpenCode state every few seconds for the whole run.
     // Completed reads are telemetry, not evidence, so keep only a short window: a few minutes of
     // history is enough to diagnose the last refresh without growing the queue without bound.
@@ -75,6 +78,7 @@ public sealed class WorkerCommandService(
         ArgumentNullException.ThrowIfNull(payload);
 
         var commandId = Guid.CreateVersion7();
+        DateTimeOffset expiresAt;
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
             var worker = await db.Workers
@@ -93,6 +97,7 @@ public sealed class WorkerCommandService(
             }
 
             var now = time.GetUtcNow();
+            expiresAt = now + timeout;
             if (kind == WorkerCommandKinds.OpenCodeLive)
             {
                 // The live read is a recurring poll; prune its completed receipts before this one
@@ -107,12 +112,15 @@ public sealed class WorkerCommandService(
                 Kind = kind,
                 PayloadJson = JsonSerializer.Serialize(payload, JsonOptions),
                 Status = WorkerCommandStatus.Pending,
-                CreatedAt = now
+                CreatedAt = now,
+                ExpiresAt = expiresAt
             });
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        var deadline = time.GetUtcNow() + timeout;
+        // The persisted deadline is the one the waiter enforces. A crash or a cancelled waiter can
+        // therefore leave a Pending row that a worker must never execute later.
+        var deadline = expiresAt;
         try
         {
             while (true)
@@ -173,12 +181,32 @@ public sealed class WorkerCommandService(
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
                 var now = time.GetUtcNow();
 
+                // Expired rows can never be executed. Settle them conditionally (only while they
+                // are still Pending) so a result posted by a worker that was already running is
+                // never overwritten. This is the per-worker half of the maintenance sweep; it
+                // catches a command whose enqueuing waiter disappeared between two ticks.
+                var expired = await db.WorkerCommands
+                    .Where(command =>
+                        command.WorkerId == workerId &&
+                        command.Status == WorkerCommandStatus.Pending &&
+                        command.ExpiresAt != null &&
+                        command.ExpiresAt <= now)
+                    .ExecuteUpdateAsync(
+                        setters => setters
+                            .SetProperty(command => command.Status, WorkerCommandStatus.Failed)
+                            .SetProperty(command => command.Error, ExpiredCommandError)
+                            .SetProperty(command => command.FailureReason, WorkerCommandFailureReason.WorkerCommandExpired)
+                            .SetProperty(command => command.CompletedAt, now)
+                            .SetProperty(command => command.LeaseUntil, (DateTimeOffset?)null),
+                        ct);
+
                 var command = await db.WorkerCommands
                     .FromSqlInterpolated(
                         $"""
                         SELECT * FROM "WorkerCommands"
                         WHERE "WorkerId" = {workerId}
                           AND "Status" = {"Pending"}
+                          AND ("ExpiresAt" IS NULL OR "ExpiresAt" > {now})
                         ORDER BY "CreatedAt"
                         LIMIT 1
                         FOR UPDATE SKIP LOCKED
@@ -187,7 +215,15 @@ public sealed class WorkerCommandService(
 
                 if (command is null)
                 {
-                    await transaction.RollbackAsync(CancellationToken.None);
+                    if (expired > 0)
+                    {
+                        await transaction.CommitAsync(CancellationToken.None);
+                    }
+                    else
+                    {
+                        await transaction.RollbackAsync(CancellationToken.None);
+                    }
+
                     return null;
                 }
 
@@ -208,9 +244,12 @@ public sealed class WorkerCommandService(
     }
 
     /// <summary>
-    /// Fails every pending command whose worker has been silent past the online window and every
-    /// running command whose lease has expired. The typed failure reason and the later audit row are
-    /// the recovery evidence; a repeated pass finds nothing and writes nothing.
+    /// Fails every pending command that reached its absolute deadline, every pending command whose
+    /// worker has been silent past the online window, and every running command whose lease has
+    /// expired or whose worker is offline. Unlike the waiter path, this pass needs no caller, so a
+    /// server restart cannot leave a command for a later worker to execute. Every terminal write is
+    /// conditional on the row still being in the state the pass observed: a result the worker posts
+    /// concurrently wins and keeps its <c>Completed</c> status.
     /// </summary>
     public async Task<IReadOnlyList<StaleWorkerCommand>> FailStaleCommandsAsync(
         CancellationToken cancellationToken = default)
@@ -220,11 +259,15 @@ public sealed class WorkerCommandService(
         var offlineCutoff = now - WorkerCommandTimeouts.WorkerOfflineAfter;
 
         var candidates = await db.WorkerCommands
+            .AsNoTracking()
             .Include(command => command.Worker)
             .Where(command =>
                 (command.Status == WorkerCommandStatus.Pending ||
                  command.Status == WorkerCommandStatus.Running) &&
-                ((command.Status == WorkerCommandStatus.Running &&
+                ((command.Status == WorkerCommandStatus.Pending &&
+                  command.ExpiresAt != null &&
+                  command.ExpiresAt <= now) ||
+                 (command.Status == WorkerCommandStatus.Running &&
                   command.LeaseUntil != null &&
                   command.LeaseUntil < now) ||
                  command.Worker.LastSeenAt == null ||
@@ -235,6 +278,9 @@ public sealed class WorkerCommandService(
         var failed = new List<StaleWorkerCommand>(candidates.Count);
         foreach (var command in candidates)
         {
+            var expiredBeforeClaim = command.Status == WorkerCommandStatus.Pending &&
+                command.ExpiresAt is { } expires &&
+                expires <= now;
             var leaseExpired = command.Status == WorkerCommandStatus.Running &&
                 command.LeaseUntil is { } lease &&
                 lease < now;
@@ -246,6 +292,10 @@ public sealed class WorkerCommandService(
             {
                 reason = WorkerCommandFailureReason.CommandLeaseExpired;
             }
+            else if (expiredBeforeClaim)
+            {
+                reason = WorkerCommandFailureReason.WorkerCommandExpired;
+            }
             else if (heartbeatStale)
             {
                 reason = WorkerCommandFailureReason.WorkerOffline;
@@ -255,18 +305,20 @@ public sealed class WorkerCommandService(
                 continue;
             }
 
-            command.Status = WorkerCommandStatus.Failed;
-            command.FailureReason = reason;
-            command.Error = Cap(reason == WorkerCommandFailureReason.CommandLeaseExpired
-                ? $"The worker command lease expired at {command.LeaseUntil?.ToString("O") ?? "an unknown time"}."
-                : $"The worker command was abandoned: worker '{command.Worker.Name}' has not sent a heartbeat since {command.Worker.LastSeenAt?.ToString("O") ?? "never"} (deadline {offlineCutoff:O}).");
-            command.CompletedAt = now;
-            command.LeaseUntil = null;
+            var error = Cap(reason switch
+            {
+                WorkerCommandFailureReason.WorkerCommandExpired =>
+                    $"The worker command expired at {command.ExpiresAt?.ToString("O") ?? "an unknown time"} before a worker claimed it.",
+                WorkerCommandFailureReason.CommandLeaseExpired =>
+                    $"The worker command lease expired at {command.LeaseUntil?.ToString("O") ?? "an unknown time"}.",
+                _ =>
+                    $"The worker command was abandoned: worker '{command.Worker.Name}' has not sent a heartbeat since {command.Worker.LastSeenAt?.ToString("O") ?? "never"} (deadline {offlineCutoff:O})."
+            });
 
             // Record the recovery evidence through the idempotent audit store before changing the
             // command row. A concurrent instance that already recorded this key is a no-op instead
             // of a unique violation that would abort the whole tick. If the process dies between
-            // the audit and the command save, the next tick re-reads the still-pending command,
+            // the audit and the command update, the next tick re-reads the still-stale command,
             // the audit key is already present and the command state is applied.
             await audits.RecordAsync(
                 new PlatformMaintenanceAction
@@ -275,11 +327,30 @@ public sealed class WorkerCommandService(
                     WorkerId = command.WorkerId,
                     WorkerCommandId = command.Id,
                     Reason = reason.ToString(),
-                    Detail = $"Command '{command.Kind}' could not finish because its worker was offline or its lease expired.",
+                    Detail = reason == WorkerCommandFailureReason.WorkerCommandExpired
+                        ? $"Command '{command.Kind}' expired before a worker claimed it."
+                        : $"Command '{command.Kind}' could not finish because its worker was offline or its lease expired.",
                     IdempotencyKey = $"worker-command.stale:{command.Id}",
                     CreatedAt = now
                 },
                 cancellationToken);
+
+            // The update repeats the observed predicate in its WHERE clause. If the worker claimed
+            // or completed the row in the meantime (or renewed the lease, or came back online), the
+            // update affects no row and the live result stays authoritative.
+            var applied = await FailCommandIfStillStaleAsync(
+                db,
+                command.Id,
+                reason,
+                error,
+                now,
+                offlineCutoff,
+                cancellationToken);
+
+            if (applied == 0)
+            {
+                continue;
+            }
 
             failed.Add(new StaleWorkerCommand(
                 command.Id,
@@ -289,12 +360,45 @@ public sealed class WorkerCommandService(
                 now));
         }
 
-        if (failed.Count > 0)
-        {
-            await db.SaveChangesAsync(cancellationToken);
-        }
-
         return failed;
+    }
+
+    private static Task<int> FailCommandIfStillStaleAsync(
+        AtriumDbContext db,
+        Guid commandId,
+        WorkerCommandFailureReason reason,
+        string error,
+        DateTimeOffset now,
+        DateTimeOffset offlineCutoff,
+        CancellationToken cancellationToken)
+    {
+        var rows = db.WorkerCommands.Where(command => command.Id == commandId);
+        var stale = reason switch
+        {
+            WorkerCommandFailureReason.WorkerCommandExpired => rows.Where(command =>
+                command.Status == WorkerCommandStatus.Pending &&
+                command.ExpiresAt != null &&
+                command.ExpiresAt <= now),
+            WorkerCommandFailureReason.CommandLeaseExpired => rows.Where(command =>
+                command.Status == WorkerCommandStatus.Running &&
+                command.LeaseUntil != null &&
+                command.LeaseUntil < now),
+            _ => rows.Where(command =>
+                (command.Status == WorkerCommandStatus.Pending ||
+                 command.Status == WorkerCommandStatus.Running) &&
+                db.Workers.Any(worker =>
+                    worker.Id == command.WorkerId &&
+                    (worker.LastSeenAt == null || worker.LastSeenAt < offlineCutoff)))
+        };
+
+        return stale.ExecuteUpdateAsync(
+            setters => setters
+                .SetProperty(command => command.Status, WorkerCommandStatus.Failed)
+                .SetProperty(command => command.Error, error)
+                .SetProperty(command => command.FailureReason, (WorkerCommandFailureReason?)reason)
+                .SetProperty(command => command.CompletedAt, now)
+                .SetProperty(command => command.LeaseUntil, (DateTimeOffset?)null),
+            cancellationToken);
     }
 
     public async Task<bool> CompleteAsync(

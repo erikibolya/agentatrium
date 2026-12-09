@@ -1,3 +1,4 @@
+using System.Data.Common;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
@@ -5,6 +6,7 @@ using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -279,7 +281,165 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         Assert.Null(row.FailureReason);
     }
 
-    private async Task<Guid> InsertPendingCommandAsync(Guid workerId, DateTimeOffset createdAt)
+    [Fact]
+    public async Task EnqueueAndWait_PersistsTheDeadlineAndNextRefusesTheExpiredCommand()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FrozenTimerTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        using var stopWaiting = new CancellationTokenSource();
+
+        var wait = commands.EnqueueAndWaitAsync(
+            workerId,
+            "test.slow",
+            new { },
+            TimeSpan.FromMinutes(1),
+            stopWaiting.Token);
+
+        // The timer proves the waiter already inserted the row and parked before its deadline.
+        await clock.TimerCreated.WaitAsync(TimeSpan.FromSeconds(5));
+        await using (var before = Database.CreateDbContext())
+        {
+            var pending = await before.WorkerCommands.AsNoTracking().SingleAsync();
+            Assert.Equal(WorkerCommandStatus.Pending, pending.Status);
+            Assert.Equal(start + TimeSpan.FromMinutes(1), pending.ExpiresAt);
+        }
+
+        clock.UtcNow = start.AddMinutes(2);
+        var claimed = await commands.NextAsync(workerId);
+
+        Assert.Null(claimed);
+        await using (var after = Database.CreateDbContext())
+        {
+            var row = await after.WorkerCommands.AsNoTracking().SingleAsync();
+            Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+            Assert.Equal(WorkerCommandFailureReason.WorkerCommandExpired, row.FailureReason);
+            Assert.Contains("expired", row.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.NotNull(row.CompletedAt);
+            Assert.Null(row.LeaseUntil);
+        }
+
+        stopWaiting.Cancel();
+        var outcome = await Record.ExceptionAsync(
+            () => wait.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(
+            outcome is WorkerCommandFailedException or OperationCanceledException,
+            outcome?.ToString() ?? "The waiter completed successfully after its command expired.");
+    }
+
+    [Fact]
+    public async Task ExpiredPendingCommand_IsFailedByTheMaintenanceSweepEvenWithALiveWorker()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var audits = new PlatformMaintenanceAuditStore(factory);
+        var commands = new WorkerCommandService(factory, clock, audits);
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertPendingCommandAsync(
+            workerId,
+            start.AddMinutes(-2),
+            expiresAt: start.AddMinutes(-1));
+
+        var failed = await commands.FailStaleCommandsAsync();
+
+        var stale = Assert.Single(failed);
+        Assert.Equal(commandId, stale.CommandId);
+        Assert.Equal(WorkerCommandFailureReason.WorkerCommandExpired, stale.Reason);
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+            Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+            Assert.Equal(WorkerCommandFailureReason.WorkerCommandExpired, row.FailureReason);
+            Assert.Contains("expired", row.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(start, row.CompletedAt);
+            Assert.Null(row.LeaseUntil);
+            var audit = await db.PlatformMaintenanceActions.AsNoTracking().SingleAsync();
+            Assert.Equal(PlatformMaintenanceActionKinds.StaleWorkerCommandFailed, audit.Kind);
+            Assert.Equal(nameof(WorkerCommandFailureReason.WorkerCommandExpired), audit.Reason);
+        }
+    }
+
+    [Fact]
+    public async Task LivePendingCommand_WithAFutureDeadline_IsStillClaimable()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertPendingCommandAsync(
+            workerId,
+            start,
+            expiresAt: start.AddMinutes(5));
+
+        var claimed = await commands.NextAsync(workerId);
+
+        Assert.NotNull(claimed);
+        Assert.Equal(commandId, claimed!.Id);
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync();
+        Assert.Equal(WorkerCommandStatus.Running, row.Status);
+        Assert.Null(row.FailureReason);
+    }
+
+    [Fact]
+    public async Task CompletionThatRacesTheExpirySweep_KeepsTheCompletedResult()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var gate = new TerminalUpdateGate();
+        var factory = Database.CreateRetryingFactory(
+            builder => builder.AddInterceptors(gate));
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = Guid.CreateVersion7();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.WorkerCommands.Add(new WorkerCommand
+            {
+                Id = commandId,
+                WorkerId = workerId,
+                Kind = "test.echo",
+                PayloadJson = "{}",
+                Status = WorkerCommandStatus.Running,
+                CreatedAt = start.AddMinutes(-20),
+                StartedAt = start.AddMinutes(-20),
+                LeaseUntil = start.AddMinutes(-1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var sweep = commands.FailStaleCommandsAsync();
+        await gate.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The worker finishes after the sweep read the expired lease but before its terminal write.
+        Assert.True(await commands.CompleteAsync(
+            workerId,
+            commandId,
+            new WorkerCommandResultRequest(true, """{"value":42}""", null)));
+
+        gate.Release();
+        var failed = await sweep.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(failed);
+        await using var after = Database.CreateDbContext();
+        var row = await after.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Completed, row.Status);
+        Assert.Equal("""{"value": 42}""", row.ResultJson);
+        Assert.Null(row.FailureReason);
+    }
+
+    private async Task<Guid> InsertPendingCommandAsync(
+        Guid workerId,
+        DateTimeOffset createdAt,
+        DateTimeOffset? expiresAt = null)
     {
         var commandId = Guid.CreateVersion7();
         await using var db = Database.CreateDbContext();
@@ -290,7 +450,8 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
             Kind = "test.echo",
             PayloadJson = "{}",
             Status = WorkerCommandStatus.Pending,
-            CreatedAt = createdAt
+            CreatedAt = createdAt,
+            ExpiresAt = expiresAt
         });
         await db.SaveChangesAsync();
         return commandId;
@@ -336,5 +497,99 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
             created.Token,
             new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
         return created.Worker!.Id;
+    }
+
+    /// <summary>
+    /// A clock whose delays never fire. The enqueueing waiter stays parked while the test advances
+    /// absolute time, so the expired claim path is reached without the waiter's own timeout racing
+    /// it. Cancelling the waiter ends the test cleanly.
+    /// </summary>
+    private sealed class FrozenTimerTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private readonly TaskCompletionSource _timerCreated =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public DateTimeOffset UtcNow { get; set; } = start;
+
+        public Task TimerCreated => _timerCreated.Task;
+
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object? state,
+            TimeSpan dueTime,
+            TimeSpan period)
+        {
+            _timerCreated.TrySetResult();
+            return new NeverTimer();
+        }
+
+        private sealed class NeverTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Dispose()
+            {
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// Holds the sweep at its terminal command UPDATE so the test can commit a worker result in the
+    /// window between the candidate read and the failure write. It matches only the update that
+    /// carries a FailureReason and no ResultJson, which is the maintenance write.
+    /// </summary>
+    private sealed class TerminalUpdateGate : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource _entered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _gateTaken;
+
+        public Task Entered => _entered.Task;
+
+        public void Release() => _release.TrySetResult();
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            await HoldAsync(command, cancellationToken);
+            return result;
+        }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            await HoldAsync(command, cancellationToken);
+            return result;
+        }
+
+        private async Task HoldAsync(DbCommand command, CancellationToken cancellationToken)
+        {
+            if (Interlocked.CompareExchange(ref _gateTaken, 1, 0) != 0)
+            {
+                return;
+            }
+
+            if (!command.CommandText.Contains("\"FailureReason\"", StringComparison.Ordinal) ||
+                command.CommandText.Contains("\"ResultJson\"", StringComparison.Ordinal))
+            {
+                Interlocked.Exchange(ref _gateTaken, 0);
+                return;
+            }
+
+            _entered.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken);
+        }
     }
 }

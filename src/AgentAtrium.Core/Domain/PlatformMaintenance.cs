@@ -16,6 +16,12 @@ public enum WorkerCommandFailureReason
     CommandLeaseExpired,
 
     /// <summary>
+    /// The command's absolute deadline passed before a worker claimed it. The waiter that enqueued
+    /// it is gone (for example after a server restart), so the command must not run later.
+    /// </summary>
+    WorkerCommandExpired,
+
+    /// <summary>
     /// The worker instance that claimed the command no longer reports it as active. The worker
     /// restarted, lost the claim response or shut down between the claim and the result.
     /// </summary>

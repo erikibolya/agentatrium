@@ -416,6 +416,15 @@ public sealed class WorkerCommand
     public WorkerCommandFailureReason? FailureReason { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Absolute deadline for the command to be claimed and executed. The enqueueing waiter and the
+    /// worker claim share it, so a command left behind by a crashed server cannot run after its
+    /// caller is gone. Null is a legacy row enqueued before the deadline was persisted; such a row
+    /// stays claimable and is covered by the heartbeat and lease sweep instead.
+    /// </summary>
+    public DateTimeOffset? ExpiresAt { get; set; }
+
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset? LeaseUntil { get; set; }
