@@ -447,8 +447,12 @@ creation. `UpdatePriorityAsync`, retry, cancel and delegation never change role 
 `TeamDefault`, `TeamBoostActive`, `TeamNameRequired`, `TeamNameTooLong`, `TeamNameInvalid`,
 `TeamNameTaken`, `TeamSlugInvalid`, `TeamSlugTaken`, `TeamSlugReserved`, `TeamColorInvalid`,
 `TeamIconInvalid`, `TeamDescriptionTooLong`, `TeamInUse`, `TeamNameMismatch`, `AgentGone`,
-`AgentBusy`, `AgentTeamMismatch`, `RoleGone`, `RoleTeamMismatch`, `TeamInvariantBroken`. A failed
-call writes nothing and returns the last good read state.
+`AgentBusy`, `AgentTeamMismatch`, `RoleGone`, `RoleTeamMismatch`, `RoleScopeImmutable`,
+`TeamInvariantBroken`. A failed
+call writes nothing and returns the last good read state. `RoleScopeImmutable` is raised only by
+`UpdateRoleAsync` when the input changes `TeamId` (§6.3); the role editor renders it through
+`role-error[data-reason]`. The role field and deletion codes in §6.3/§6.4 use the same stable-code
+convention.
 
 ## 6. Team-scoped roles
 
@@ -460,6 +464,9 @@ call writes nothing and returns the last good read state.
   use it.
 - Scope is chosen at creation and immutable. `ShareRoleAsync` / `MoveRoleToTeamAsync` do not
   exist. A copy action may create a new role in another scope; it never mutates the original.
+  `UpdateRoleAsync` accepts the role id and the editable fields only; a supplied `TeamId` that
+  differs from the stored value, a scope switch, or a move to another team is rejected with
+  `RoleScopeImmutable` before any field validation and writes nothing (§6.3).
 - Editing a shared role remains global (today's behaviour). Editing a team role changes only
   that team's role.
 - A team role may be assigned as the project reviewer only by teams that can resolve it; see
@@ -490,6 +497,12 @@ All role writes (shared and team) use one validator:
 
 Additional rules:
 
+- `UpdateRoleAsync(roleId, input)` never changes scope. The input may omit `TeamId`; when it is
+  supplied it must equal the stored `TeamId` (including the `NULL` shared value). A different
+  value — shared → team, team → shared or team A → team B — returns `RoleScopeImmutable` before
+  the field table is evaluated, and nothing is written. The role editor never renders a scope
+  control; `role-scope` is read-only text (§8.2). This is the only condition that raises
+  `RoleScopeImmutable`.
 - Renaming a role never rewrites `Project.ReviewerRoleName`. Saving a rename that is currently
   resolved as a reviewer by an active project, and would stop resolving after the rename, returns
   `RoleInUseAsReviewer`; the admin changes the project's reviewer first. A rename that still
@@ -686,8 +699,10 @@ described in §8.6.
   adds no name-specific rule beyond §6.3.
 - `TaskItem.TeamId` is written once at creation and immutable. A task can never be moved between
   teams; create a new task instead. Priority, retry, cancel and status transitions do not change
-  it. The board task card gains a team chip (`task-team`, §8.6); `TaskRoleOption` is not added
-  because there is no task role picker.
+  it. The board task card gains a team chip (`task-team`, §8.6). `TaskRoleOption` already exists
+  in `Web/Services/TaskService.cs` and is returned by `TaskFormOptions`/`GetFormAsync`; this slice
+  adds no team member to it. The role list it already carries is filtered by team where that
+  service reads it (§7.6.1), and no task role picker is introduced anywhere.
 - Orchestrator delegation: the goal task's team is the planning team. `RunExecutor` loads
   `assignable` roles from agents whose `TeamId` equals the goal team only, grouped by role id. A
   shared role and a team role with the same name are deduplicated by name in that team, with the
@@ -875,9 +890,9 @@ the role library.
 - Team roles are edited inside their team card (`team-role` → `team-role-editor`). The editor
   fields are `role-name-input`, `role-agent-name-input`, `role-model-input`,
   `role-prompt-input` (textarea, 16,384-char cap), `role-permissions-input` (JSON textarea,
-  4,096-byte cap) and buttons `role-save`, `role-cancel`, `role-delete`,
-  `role-ai-draft` (team scope only). Shared scope gets `role-ai-draft` too, because the assistant
-  can draft either scope; the editor shows the scope as read-only text (`role-scope`).
+  4,096-byte cap) and buttons `role-save`, `role-cancel`, `role-delete` and `role-ai-draft`.
+  `role-ai-draft` exists in **both** scopes, because the assistant drafts shared and team roles
+  alike (§8.3, §9.1); the editor shows the scope as read-only text (`role-scope`).
 - A team role's editor shows `role-agent-count` and, when non-zero, a note that deletion is
   disabled. The delete confirmation is `role-delete-dialog` with `role-delete-confirm`.
 - Role messages use `role-message` / `role-error` with `data-reason`; failures keep the editor
@@ -914,22 +929,29 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
   read), the panel shows `project-panel-team-empty` with the `TeamInvariantBroken` copy and never
   invents one; it never re-sorts the server order.
 - Each group is `data-testid="project-panel-team-group"` with `data-team-id`,
-  `data-archived="true|false"`, `aria-labelledby` pointing at `project-panel-team-title`. The
-  heading renders the team icon, name, `Default`/`Archived` badge and counts:
+  `data-archived="true|false"`, `aria-labelledby` pointing at its own heading id
+  `project-panel-team-title-{teamId}`. The team id suffix is the `DashboardSnapshot.Teams[].Id`
+  GUID in the lower-case "D" format Postgres and `Guid.ToString()` already produce, so the ids stay
+  unique per group; `project-panel-team-title` alone is never rendered as an `id`. That heading
+  element renders the team icon, name, `Default`/`Archived` badge and counts:
   `project-panel-team-agent-count` as `Team.Capacity(TeamCard.BusyAgentCount,
   TeamCard.AgentCount)` (`busy / total active agents`), `project-panel-team-role-count`
   (`TeamCard.RoleCount`), `project-panel-team-task-count` as non-terminal tasks
   (`TeamCard.TaskCount`). `RetainedAgentCount` is not shown on the board. Counts are rendered as
   text, not colour only.
 - Collapse control `project-panel-team-toggle` is a native button with `aria-expanded` and
-  `aria-controls`. Collapsed state is per-browser, stored in `localStorage` key
-  `atrium.board.collapsedTeams` as a JSON array of team ids; default expanded. An unknown id is
-  ignored; a removed team id is pruned on the next render. The toggle never changes the snapshot
-  and never persists to the server.
+  `aria-controls="project-panel-team-members-{teamId}"`, pointing at the group's agent list
+  (`data-testid="project-panel-team-members"`, `id="project-panel-team-members-{teamId}"`); both
+  ids use the same per-team suffix. Collapsed state is per-browser, stored in
+  `localStorage` key `atrium.board.collapsedTeams` as a JSON array of team ids; default expanded. An
+  unknown id is ignored; a removed team id is pruned on the next render. The toggle never changes
+  the snapshot and never persists to the server.
 - Inside a group, the existing role grouping is preserved exactly: a role with one agent keeps the
   original single row with its role label; two or more agents of a role collapse into
-  `project-panel-role-group` with `project-panel-role-heading` (now also carrying the team id so
-  ids stay unique). Agent rows keep `project-panel-agent`, `data-agent-id`, `data-selected`.
+  `project-panel-role-group` with `project-panel-role-heading`, whose `id` is
+  `project-panel-role-heading-{teamId}-{index}` and whose `aria-labelledby` points at it, so the
+  same role index in two teams never repeats an id. Agent rows keep `project-panel-agent`,
+  `data-agent-id`, `data-selected`.
   "Unchanged single-role rendering" means a one-agent role still shows the plain row with its role
   name, and a one-agent team still shows one plain row under its team heading.
 - An empty team shows `project-panel-team-agents-empty` (`No agents in this team.`). An archived
@@ -952,20 +974,59 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
   `DashboardSnapshot.Teams` (§7.7): `office-team-group` with `data-team-id`, `data-archived`,
   heading `office-team-title` (icon, name, badge), counts `office-team-count`
   (`Office.TeamCount(TeamCard.BusyAgentCount, TeamCard.AgentCount)`), and a native collapse toggle
-  `office-team-toggle` using the same `atrium.board.collapsedTeams` key. Within a group, desks keep
-  `DeskIndex`, then `Id` order. Collapsed hides that group's `office-desk` list items only; the
-  canvas still draws every desk. A `null` `Teams` collection renders the office read-failure state
-  and no invented group.
+  `office-team-toggle` using the same `atrium.board.collapsedTeams` key. As on the board, the
+  per-team ids carry the team suffix: the heading element is
+  `id="office-team-title-{teamId}"`, the toggle is `aria-controls="office-team-desks-{teamId}"`,
+  and the controlled desk list carries `id="office-team-desks-{teamId}"`; `data-testid` values stay
+  unsuffixed. Every group is a `<li data-testid="office-team-group">` inside the existing
+  `<ul data-testid="office-floor-roster">` (the roster list is not replaced); the group contains
+  the heading, the toggle and an inner `<ul id="office-team-desks-{teamId}">` whose children are
+  the desk `<li>` items. The per-desk `<li>` stays the
+  shipped `office-desk` and keeps its current attributes (`data-desk-index`, `data-agent-id`,
+  `data-state`, …). Within a group, desks keep `DeskIndex`, then `Id` order. Collapsed hides that
+  group's `office-desk` list items only; the canvas still draws every desk. A `null` `Teams`
+  collection renders the office read-failure state and no invented group.
+
+  This intentionally supersedes two details of `docs/OFFICE_LAYOUT.md` §6.3: the roster is grouped
+  by team instead of one flat seat order, and each `office-desk` row is one level deeper (inside
+  the group's inner `<ul>`), so tests must use a descendant query like
+  `[data-testid="office-floor-roster"] [data-testid="office-desk"]`. Everything else in §6.3 still
+  holds: exactly one `office-desk` per persisted agent, the full name/role/state/task text and the
+  keyboard-select control on each row. The canvas keeps the global `DeskIndex` order.
+- Team identity in the accessible roster is a marker inside each `office-desk` item:
+
+  ```html
+  <li data-testid="office-desk" data-agent-id="…" data-desk-index="0" data-team-id="…">
+    <span data-testid="office-desk-team"
+          data-team-id="…" data-team-color="#38bdf8" data-team-icon="code">
+      Development
+    </span>
+    …
+  </li>
+  ```
+
+  `office-desk-team` is a `<span>` child of `office-desk` (never a standalone element, never on the
+  canvas), carries `data-team-id`, `data-team-color` and `data-team-icon`, and its text is the
+  stored team name. The item also carries `data-team-id` so a test can find a desk by team without
+  descending. The roster is `sr-only`, so this adds no visible duplicate; the visible team heading
+  already names the group. `title` is not used on the canvas and no `title`/ARIA is added to the
+  canvas element.
 - The canvas order is unchanged: every desk is drawn in `DeskIndex`, then `Id` order, exactly as
   `OfficeFloor.BuildDesks` does today. Desks are **not** regrouped by team and the canvas draws
   **no** team separator band, because a move can interleave teams by desk index and any band would
-  then claim a grouping the geometry does not have. Team identity on the canvas is per desk: the
-  plaque gains a team marker (`data-testid="office-desk-team"`, `data-team-id`,
-  `data-team-color`) with the team icon and colour next to the role label, and the desk's
-  `title`/aria label carries the team name. Team colour never replaces the agent's own character
-  colour. Geometry, hit rects, desk count and selection rings are unchanged; no desk is hidden,
-  moved or invented by collapse. Hiding a real agent would violate "the office is a projection of
-  the board".
+  then claim a grouping the geometry does not have. Team identity on the canvas is per desk and has
+  no DOM node of its own (a PixiJS canvas cannot carry a `data-testid`): `BuildState` adds four
+  additive fields to every `desks[]` payload entry and every `agents[]` payload entry — `teamId`
+  (GUID string), `teamName`, `teamColor` (`#rrggbb`) and `teamIcon` (one of the keys in §3.1).
+  `office-pixel.js` paints an 8×8 pixel team glyph, chosen from a fixed per-key table (`code`
+  `</>`, `megaphone`, `people`, `calculator`, `briefcase`, `wrench`, `folders`, `sparkles`) and
+  filled with `teamColor`, in the plaque's top-right corner immediately left of the `D<n>` tag,
+  plus a 3 px `teamColor` stripe along the plaque's left edge. The agent's own character colour and
+  the office palette are unchanged; the team colour never replaces them. Geometry, hit rects, desk
+  count and selection rings are unchanged; no desk is hidden, moved or invented by collapse.
+  Hiding a real agent would violate "the office is a projection of the board". The roster marker
+  and the canvas glyph read the same `AgentCard.TeamId`/`TeamColor`/`TeamIcon` values, so the two
+  projections cannot disagree.
 - Empty team in the roster: `office-team-agents-empty` (`No agents in this team.`). Empty office:
   the existing office empty state is unchanged. The office live/paused read badge is unchanged.
 - An archived team renders with its archived badge and the same counts; its agents are still drawn
@@ -1042,9 +1103,11 @@ No surface renders an optimistic team, role or assignment.
 
 ### 9.1 Entry points and permission
 
-- Only from the role editor (`role-ai-draft`) and a team card (`team-role-ai`), after the
+- Only from the role editor (`role-ai-draft`, shared **or** team scope) and a team card
+  (`team-role-ai`, team scope only), after the
   administrator boundary passes. A non-admin sees a disabled control with the `Admin only` title;
-  the server also refuses the request.
+  the server also refuses the request. A shared-scope draft has no team; a team-scope draft
+  requires an active team (§9.3 step 6).
 - The assistant drafts one role; it never creates, edits, archives or deletes a role or team.
 
 ### 9.2 Input
@@ -1099,13 +1162,65 @@ Availability is checked in this order, before any session or scratch directory e
 5. The brief is required and bounded; otherwise `AssistantBriefRequired` / `AssistantBriefTooLong`.
 6. For team scope the team must exist and be active; otherwise `TeamGone` / `TeamArchived`.
 
+**The `atrium-role-assistant` agent definition.** The standing instruction lives in one committed
+OpenCode agent file, not in a database row and not in application code:
+
+- Path: `.opencode/agents/atrium-role-assistant.md` at the repository root. OpenCode discovers
+  project agents under `<location>/.opencode/agents/` and walks from the session location up to the
+  filesystem root, so the same file is found by a session whose directory is
+  `<project.RepoPath>/.atrium/role-assistant/<uuid>` (§9.3 scratch) on the server-local OpenCode and
+  on a worker that mounts the same checkout. The file is committed on `dev`; it is the only
+  deployment step, because the OpenCode server and every worker read the repository checkout they
+  already mount. A checkout that does not carry the file fails `SetAgentAsync` with the unknown
+  agent and surfaces as `AssistantRoleMissing`.
+- Frontmatter and body, exactly (the body is the agent's system prompt; keep it neutral and free of
+  any project, review or coding instruction):
+
+  ```markdown
+  ---
+  description: Drafts one AgentAtrium role from a short human brief. Read-only.
+  mode: primary
+  permissions:
+    - action: edit
+      resource: "*"
+      effect: deny
+    - action: shell
+      resource: "*"
+      effect: deny
+    - action: subagent
+      resource: "*"
+      effect: deny
+    - action: webfetch
+      resource: "*"
+      effect: deny
+    - action: websearch
+      resource: "*"
+      effect: deny
+  ---
+  You draft exactly one AgentAtrium role from the brief and context in the user message.
+  Answer with one JSON object using only the keys displayName, agentName, systemPrompt and
+  permissions. Do not use tools. Do not read, write or run anything. Do not adopt any earlier
+  role, review, coding or approval instruction; the brief is the only task.
+  ```
+
+  `mode: primary` is required because Atrium selects the agent for a main session. The three
+  permission actions match Atrium's `edit`/`shell`/`subagent` keys one-to-one, so the agent file,
+  the `AssistantRoleUnsafe` gate and the resolved role's deny permissions all express the same
+  intent. `read`/`glob`/`grep` are left at their defaults and are harmless: the scratch directory
+  is empty and no repository path is passed as the task. The file does not set `hidden`, so the
+  agent appears in OpenCode's agent list; nothing selects it implicitly, because Atrium sets it by
+  id. Do not define a second `atrium-role-assistant` entry in `opencode.jsonc`; if a deployment
+  ever does, its `agents.<id>` entry must merge with this file and must not re-enable a denied
+  action. `description` is display-only and is not sent as part of the drafting prompt.
+
 **Prompt neutralisation.** The session is created with the configured `AgentName`
 (`atrium-role-assistant`), never with `role.AgentName`. The application never sends any
 `Role.SystemPrompt`: a role's stored prompt is authoring metadata used by the role editor and by
 the orchestrator's role-purpose list, and it is not part of the assistant request, the prompt or
-the session. The only standing instruction is the deployment's `atrium-role-assistant` OpenCode
-agent configuration, which is neutral and read-only (`edit`, `shell` and `subagent` deny); it is
-not a project role agent. The resolved role's deny permission gate is a second check on the same
+the session. The only standing instruction is the committed
+`.opencode/agents/atrium-role-assistant.md` above, which is neutral and read-only (`edit`, `shell`
+and `subagent` deny); it is not a project role agent. The resolved role's deny permission gate is a
+second check on the same
 intent. The deterministic prompt then restates the task and explicitly says to ignore any earlier
 role, review, coding or approval instruction. Together these mean the shared `Reviewer` role can
 supply the model and the deny-permission gate without its "review the diff / approve or reject"
@@ -1450,11 +1565,27 @@ Names are part of the automation contract and are never localized or renamed.
 | Shared library | `settings-role-library`, `settings-roles-empty`, `settings-roles-error`, `settings-role`, `settings-role-create` |
 | Role editor | `role-name-input`, `role-agent-name-input`, `role-model-input`, `role-prompt-input`, `role-permissions-input`, `role-save`, `role-cancel`, `role-delete`, `role-delete-dialog`, `role-delete-confirm`, `role-ai-draft`, `role-message`, `role-error` |
 | AI assistant | `team-ai-dialog`, `team-ai-brief`, `team-ai-context`, `team-ai-context-item`, `team-ai-generate`, `team-ai-cancel`, `team-ai-discard`, `team-ai-apply`, `team-ai-idle`, `team-ai-busy`, `team-ai-preview`, `team-ai-display-name`, `team-ai-agent-name`, `team-ai-prompt`, `team-ai-permissions`, `team-ai-error`, `team-ai-unavailable` |
-| Board left panel | `project-panel-team-group`, `project-panel-team-title`, `project-panel-team-toggle`, `project-panel-team-agent-count`, `project-panel-team-role-count`, `project-panel-team-task-count`, `project-panel-team-agents-empty`, `project-panel-team-archived`, `project-panel-team-empty` |
-| Office | `office-team-group`, `office-team-title`, `office-team-toggle`, `office-team-count`, `office-team-agents-empty`, `office-desk-team` |
-| Tasks | `new-task-team`, `new-task-teams-loading`, `new-task-teams-empty`, `new-task-teams-error`, `task-team` |
+| Board left panel | `project-panel-team-group`, `project-panel-team-title`, `project-panel-team-toggle`, `project-panel-team-members`, `project-panel-team-agent-count`, `project-panel-team-role-count`, `project-panel-team-task-count`, `project-panel-team-agents-empty`, `project-panel-team-archived`, `project-panel-team-empty` |
+| Office | `office-floor-roster`, `office-desk`, `office-desk-team`, `office-team-group`, `office-team-title`, `office-team-toggle`, `office-team-count`, `office-team-agents-empty` |
+| Tasks | `new-task-modal`, `new-task-message`, `new-task-budget`, `new-task-send`, `new-task-team`, `new-task-teams-loading`, `new-task-teams-empty`, `new-task-teams-error`, `new-task-error`, `task-team` |
 | Hire and move | `hire-team`, `hire-role`, `hire-team-capacity`, `agent-team`, `agent-move-team`, `agent-move-dialog`, `agent-team-select`, `agent-move-save`, `agent-move-cancel`, `agent-move-error`, `agent-editor-team`, `agent-editor-role`, `agent-editor-busy`, `agent-editor-error` |
 | Boost and metrics | `boost-team`, `metrics-team-filter` |
+
+Shipped IDs this slice reuses unchanged (do not rename them; existing tests assert them):
+`project-panel`, `project-panel-project`, `project-panel-team` (the outer section that wraps all
+team groups), `project-panel-team-heading` (its `id`), `project-panel-agent`,
+`project-panel-role-group`, `project-panel-role-heading`, `project-panel-supervisor`,
+`project-panel-opencode`, `pixel-office`, `office-floor-roster`, `office-desk`,
+`office-approval-desk`, `office-selection`, `ring-legend-trigger`, `hire-button-sidebar`,
+`boost-button-sidebar`, `settings-role-library`, `settings-role`, `hire-role`. The team groups
+render inside the existing `project-panel-team` section; the new `project-panel-team-group`
+testid nests there and does not replace it.
+
+ARIA id convention: ids that repeat per team carry a `-{teamId}` suffix
+(`project-panel-team-title-{teamId}`, `project-panel-team-members-{teamId}`,
+`office-team-title-{teamId}`, `office-team-desks-{teamId}`,
+`project-panel-role-heading-{teamId}-{index}`). `data-testid` values never carry the suffix; only
+`id`/`aria-labelledby`/`aria-controls` do.
 
 Required data attributes:
 
@@ -1463,12 +1594,17 @@ Required data attributes:
   `data-reason` set to the stable machine code from §5.7, §6.3, §7.6 or §9.4.
 - `team-role`: `data-role-id`, `data-team-id`, `data-scope="team"`.
 - `project-panel-team-group` and `office-team-group`: `data-team-id`, `data-archived`.
-- `project-panel-team-toggle` and `office-team-toggle`: `aria-expanded`, `aria-controls`.
+- `project-panel-team-group`: `aria-labelledby="project-panel-team-title-{teamId}"`.
+- `project-panel-team-toggle` and `office-team-toggle`: `aria-expanded`,
+  `aria-controls` pointing at the matching per-team id.
 - `task-team`: `data-team-id`, `title` with the full team name.
 - `new-task-team` and `hire-team`: `data-selected-team-id`.
 - `new-task-team` options: `data-orchestrator="true|false"`; a `false` option is disabled.
 - `agent-team`: `data-team-id`.
-- `office-desk-team`: `data-team-id`, `data-team-color`.
+- `office-desk`: `data-team-id` in addition to its shipped attributes.
+- `office-desk-team`: a `<span>` inside `office-desk` with `data-team-id`, `data-team-color`,
+  `data-team-icon`; its text is the team name. It is not rendered on the canvas and is not a
+  top-level element.
 - `agent-editor-team`, `agent-editor-role`: the selected option carries `data-team-id` /
   `data-role-id`; the team select is `disabled` when a team role locks it.
 - `team-retained-agent-count` is absent when the team has no retained temporary agents.
@@ -1547,7 +1683,10 @@ never only "the handler ran".
    rejected with `RoleTeamMismatch`; the role's `TeamId` is persisted.
 29. `RoleScopeTests.Update_ValidatesNameAgentNameModelPromptAndPermissions` — table-driven over every
    cap and every malformed permissions shape; each failure writes nothing.
-30. `RoleScopeTests.Update_RefusesScopeChangeAndReviewerRenameThatBreaksResolution`.
+30. `RoleScopeTests.Update_RefusesScopeChangeAndReviewerRenameThatBreaksResolution` — supplying a
+   different `TeamId` (shared → team, team → shared, team A → team B) returns
+   `RoleScopeImmutable` and writes nothing; a reviewer rename that stops resolving returns
+   `RoleInUseAsReviewer`; neither failure changes the stored row.
 31. `RoleScopeTests.Delete_RefusesAgentsRunsAndOpenTasksAndNullsTerminalTaskRole` — all three
    blockers plus the allowed terminal-history path.
 32. `ReviewerResolutionTests.Resolve_PrefersTheTaskTeamsRoleThenTheSharedRole` — team `Reviewer`
@@ -1584,14 +1723,23 @@ never only "the handler ran".
 43. `BoardTeamPanelTests.RendersTeamsInOrderWithCountsBadgesAndEmptyAgents` — default first, active
    by name, archived last; counts, badges, `data-team-id`, `data-archived`.
 44. `BoardTeamPanelTests.CollapsePersistsInLocalStorageAndDoesNotChangeTheSnapshot` — toggle,
-   `aria-expanded`, localStorage read-back, no service call.
+    `aria-expanded`, `aria-controls="project-panel-team-members-{teamId}"` matching the controlled
+   `project-panel-team-members` list, `aria-labelledby` matching
+   `project-panel-team-title-{teamId}`, both ids unique across two groups in the same render,
+   localStorage read-back, no service call.
 45. `BoardTeamPanelTests.SingleAgentRoleStillRendersTheOriginalPlainRow` — one-agent role and
-   one-agent team keep the plain row with the role label; two agents group under the team and
-   role heading.
+   one-agent team keep the plain row with the role label; two agents group under the team and a
+   role heading whose `id` is `project-panel-role-heading-{teamId}-{index}` and whose
+   `aria-labelledby` resolves to it; the same role index in two teams produces two distinct ids.
 46. `OfficeTeamGroupingTests.RosterGroupsByTeamWithCountsAndKeepsEveryDesk` — the roster uses the
-   snapshot team order; collapse hides list rows only; the canvas payload still contains every
-   desk in `DeskIndex` order with no team band; each desk carries `office-desk-team` with its team
-   id/colour; `office-team-count` and the empty state.
+   snapshot team order and the `office-team-title-{teamId}` / `office-team-toggle`
+   `aria-controls`/`aria-labelledby` ids are unique per group; collapse hides list rows only; the
+   canvas payload still contains every desk in `DeskIndex` order with no team band; every `desks[]`
+   and `agents[]` entry carries `teamId`, `teamName`, `teamColor` and `teamIcon` from the snapshot;
+   each `office-desk` item contains an `office-desk-team` span with
+   `data-team-id`/`data-team-color`/`data-team-icon` and the team name as text, and no
+   `office-desk-team` exists outside an `office-desk` item; `office-team-count` and the empty
+   state.
 47. `TaskIntakeTeamTests.GoalGetsTheSelectedTeamAndItsTeamOrchestrator` — the composer sends the
    selected team; the persisted goal has that `TeamId` and the team's Orchestrator role id (team
    role preferred over shared); the goal title, description, attachments and budget are unchanged;
@@ -1698,6 +1846,12 @@ never only "the handler ran".
     before clearing `TeamId`, so the clear does not violate the shared index; recreating
     `IX_Roles_Name` then fails with the documented duplicate message and the whole `Down` rolls
     back. With unique names, `Down` recreates `IX_Roles_Name` and loses only team scope.
+78. `RoleAssistantTests.AgentDefinition_IsCommittedNeutralAndReadOnly` — the repository contains
+    `.opencode/agents/atrium-role-assistant.md`; its frontmatter declares `mode: primary` and
+    `deny` rules for `edit`, `shell` and `subagent`, and it is not `hidden`; the body contains no
+    project, review, coding or approval instruction; the configured
+    `Atrium:RoleAssistant:AgentName` equals `atrium-role-assistant`; no `opencode.jsonc` entry in
+    the repository re-declares or disables that id.
 
 ## 14. Implementation map (for the later tasks)
 
@@ -1716,6 +1870,7 @@ never only "the handler ran".
 | Task creation paths | Specified | `Web/Services/TaskService.cs`, `Web/Services/TaskIntakeService.cs`, `Supervisor/AutonomySessionRunner.cs`, `Supervisor/RunLifecycle.cs`, `Infrastructure/Data/AtriumSeeder.cs` |
 | Task intake and orchestration | Specified | `Web/Services/TaskIntakeService.cs`, `Web/Components/Pages/Home.razor`, `Supervisor/RunExecutor.cs`, `Supervisor/RunLifecycle.cs`, `Core/Delegation/TaskDelegation.cs` |
 | AI role assistant | Specified | new `Web/Services/RoleAssistantService.cs`, `Web/Services/WorkerOpenCodeRouter.cs`, `Core/OpenCode/IOpenCodeRunApi.cs`, `Core/Workers/WorkerProtocol.cs`, `Worker.Core/WorkerGitExecutor.cs`, `Worker.Core/WorkerCommandExecutor.cs`, a fake-server test harness |
+| AI role assistant agent definition | Specified | new `.opencode/agents/atrium-role-assistant.md` (committed, `mode: primary`, `edit`/`shell`/`subagent`/`webfetch`/`websearch` deny; discovered by OpenCode from the session location in the server and worker checkout — no separate install step) |
 | Localization | Specified | `Web/Localization/AtriumText.cs`, `EnglishText.cs`, `CzechText.cs`; `docs/LOCALIZATION.md` §10.1/§11.1 already records this catalog |
 | Tests | Specified | `tests/AgentAtrium.Tests/**`, then `docs/TESTING.md` rows |
 
