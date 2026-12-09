@@ -61,7 +61,11 @@ public static class WorkerApi
                 return Results.Unauthorized();
             }
 
-            await commands.ExtendLeasesAsync(result.WorkerId, cancellationToken);
+            await commands.ExtendLeasesAsync(
+                result.WorkerId,
+                request.WorkerInstanceId,
+                request.ActiveCommandIds,
+                cancellationToken);
             return Results.Ok(result);
         });
 

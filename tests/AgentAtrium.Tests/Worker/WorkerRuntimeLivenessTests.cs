@@ -44,6 +44,189 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task WorkerRuntime_ReportsItsInstanceAndOwnedCommandsOnHeartbeat()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new BlockingOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ExecutorAbandonGrace = TimeSpan.FromMilliseconds(250),
+            ShutdownTimeout = TimeSpan.FromSeconds(5)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var instance = api.LastHeartbeatRequest!.WorkerInstanceId;
+        Assert.NotNull(instance);
+        Assert.NotEqual(Guid.Empty, instance);
+        Assert.Empty(api.LastHeartbeatRequest.ActiveCommandIds ?? []);
+
+        var command = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"owned"}""");
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await runtime.HeartbeatNowAsync();
+        Assert.Equal(instance, api.LastHeartbeatRequest!.WorkerInstanceId);
+        Assert.NotNull(api.LastHeartbeatRequest.ActiveCommandIds);
+        Assert.Equal(command.Id, Assert.Single(api.LastHeartbeatRequest.ActiveCommandIds));
+
+        executor.ReleaseAll();
+        var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(result.Success);
+
+        // The id is removed after the result is posted, so a heartbeat can never renew a finished
+        // command or keep claiming it as active.
+        await WaitForNoActiveCommandsAsync(runtime, api);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_RenewsCommandsItClaimedButHasNotStarted()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new BlockingOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            // One consumer means the second claimed command waits in the lane queue while the
+            // first still runs. It is owned from the claim, so the heartbeat must renew it.
+            OpenCodeConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var running = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/one","title":"running"}""");
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(5));
+        var queued = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/two","title":"queued"}""");
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        Guid[] active = [];
+        while (DateTime.UtcNow < deadline)
+        {
+            await runtime.HeartbeatNowAsync();
+            active = api.LastHeartbeatRequest!.ActiveCommandIds?.ToArray() ?? [];
+            if (active.Contains(running.Id) && active.Contains(queued.Id))
+            {
+                break;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Contains(running.Id, active);
+        Assert.Contains(queued.Id, active);
+        Assert.False(api.IsCompleted(queued.Id));
+
+        executor.ReleaseAll();
+        Assert.True((await api.WaitForResultAsync(running.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(queued.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_GeneratesANewInstanceIdOnEveryStart()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new NoOpExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5)
+        };
+
+        var config = new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(config);
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var first = api.LastHeartbeatRequest!.WorkerInstanceId;
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        await runtime.StartAsync(config);
+        await WaitForNewHeartbeatAsync(api, first);
+        Assert.NotNull(api.LastHeartbeatRequest!.WorkerInstanceId);
+        Assert.NotEqual(first, api.LastHeartbeatRequest.WorkerInstanceId);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async Task WaitForNoActiveCommandsAsync(
+        WorkerRuntime runtime,
+        QueueWorkerApiClient api)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            await runtime.HeartbeatNowAsync();
+            if (api.LastHeartbeatRequest?.ActiveCommandIds is not { Count: > 0 })
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Fail("The runtime kept reporting a completed command as active.");
+    }
+
+    private static async Task WaitForNewHeartbeatAsync(QueueWorkerApiClient api, Guid? previous)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (api.LastHeartbeatRequest is { WorkerInstanceId: { } current } &&
+                current != previous)
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Fail("The restarted runtime did not send a heartbeat with a new instance id.");
+    }
+
+    [Fact]
     public async Task WorkerRuntime_KeepsLanesIndependentWhenACommandHangs()
     {
         using var directory = new TemporaryDirectory();

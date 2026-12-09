@@ -86,6 +86,13 @@ public sealed class WorkerRuntime : IAsyncDisposable
     private bool _acceptStatus;
     private bool _cleanupDeferred;
 
+    // The ownership epoch the server compares against the commands it has marked Running. It is
+    // regenerated on every StartAsync, so a restarted process cannot renew the previous process's
+    // commands. The set holds commands claimed and not yet finished, including ones still waiting
+    // in a lane queue, because those are owned by this instance and will execute.
+    private Guid _workerInstanceId;
+    private readonly ConcurrentDictionary<Guid, byte> _activeCommandIds = new();
+
     public WorkerRuntime(
         Func<WorkerConfig, IWorkerApiClient>? clientFactory = null,
         Func<WorkerConfig, IWorkerCommandExecutor>? executorFactory = null,
@@ -112,6 +119,10 @@ public sealed class WorkerRuntime : IAsyncDisposable
         // A host can hand over per-start options (for example the saved lane width); the
         // constructor options remain the fallback for tests and embedded runtimes.
         _options = runtimeOptions ?? _defaultOptions;
+        // Every runtime start is a new ownership epoch. A new instance id makes the server fail the
+        // commands a previous process left Running instead of renewing them forever.
+        _workerInstanceId = Guid.CreateVersion7();
+        _activeCommandIds.Clear();
         _acceptStatus = true;
         _config = config.Clone();
 
@@ -351,20 +362,27 @@ public sealed class WorkerRuntime : IAsyncDisposable
                     continue;
                 }
 
-                var family = WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson);
-                var lane = lanes.First(candidate => candidate.Lane == family);
+                // Ownership starts at the claim, before the lane handoff: a heartbeat that races
+                // the queue must renew the command, not fail it as abandoned. The lane consumer
+                // removes the id once the result is posted (or the command is cancelled).
+                TrackCommand(command.Id);
                 try
                 {
+                    var family = WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson);
+                    var lane = lanes.First(candidate => candidate.Lane == family);
+
                     // A bounded queue is backpressure, not execution: the loop keeps claiming as
                     // long as this lane has room, independent of how long its commands run.
                     await lane.Queue.Writer.WriteAsync(command, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
+                    EndCommandTracking(command.Id);
                     break;
                 }
                 catch (Exception ex)
                 {
+                    EndCommandTracking(command.Id);
                     SetStatus(Status with
                     {
                         State = WorkerRuntimeState.Error,
@@ -419,6 +437,12 @@ public sealed class WorkerRuntime : IAsyncDisposable
                         ActiveCommand = null,
                         LastError = ex.Message
                     });
+                }
+                finally
+                {
+                    // The result was posted (or the attempt failed, timed out or was cancelled).
+                    // From here the server must not renew this command on our behalf.
+                    EndCommandTracking(command.Id);
                 }
             }
         }
@@ -669,6 +693,12 @@ public sealed class WorkerRuntime : IAsyncDisposable
             ? $"{deadline.TotalMinutes:0.##} minutes"
             : $"{deadline.TotalSeconds:0.##} seconds";
 
+    private void TrackCommand(Guid commandId) => _activeCommandIds[commandId] = 0;
+
+    private void EndCommandTracking(Guid commandId) => _activeCommandIds.TryRemove(commandId, out _);
+
+    private Guid[] SnapshotActiveCommandIds() => _activeCommandIds.Keys.ToArray();
+
     private void BeginCommand(string kind)
     {
         int count;
@@ -712,6 +742,10 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             _activeCommands = 0;
         }
+
+        // A stopped runtime no longer owns them; the next start is a new instance and the server
+        // fails whatever the old process left Running.
+        _activeCommandIds.Clear();
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -766,7 +800,9 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 hardware,
                 WorkerBuildInfo.BuildCommit,
                 Math.Clamp(config.HeartbeatSeconds, 1, 3600),
-                OpenCodeLaneWidth + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth);
+                OpenCodeLaneWidth + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth,
+                _workerInstanceId,
+                SnapshotActiveCommandIds());
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
             ApplyRosterCapacity(response.AgentCapacity);

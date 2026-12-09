@@ -23,6 +23,17 @@ public sealed record WorkerPathMapping(
 /// The worker's latest hardware probe. A null value means an older worker that does not probe yet;
 /// the server keeps any profile it already knows instead of inventing one.
 /// </param>
+/// <param name="WorkerInstanceId">
+/// A stable id generated when the worker runtime starts. It is the ownership epoch for
+/// <paramref name="ActiveCommandIds"/>: a heartbeat from a new instance is what fails the commands
+/// the previous instance left <c>Running</c>. A null value means an older worker that does not
+/// track ownership; the server keeps extending every running command for it.
+/// </param>
+/// <param name="ActiveCommandIds">
+/// Exactly the command ids this worker instance has claimed and not yet finished. Null from an
+/// older worker; an empty list from a worker that sends <paramref name="WorkerInstanceId"/> means
+/// no command is active, so any other <c>Running</c> row for the worker is abandoned.
+/// </param>
 public sealed record WorkerHeartbeatRequest(
     string? MachineName,
     string? OperatingSystem,
@@ -32,7 +43,9 @@ public sealed record WorkerHeartbeatRequest(
     WorkerHardwareProfile? Hardware = null,
     string? BuildCommit = null,
     int? HeartbeatSeconds = null,
-    int OpenCodeLaneCapacity = 0);
+    int OpenCodeLaneCapacity = 0,
+    Guid? WorkerInstanceId = null,
+    IReadOnlyList<Guid>? ActiveCommandIds = null);
 
 /// <summary>The authoritative worker identity returned after a heartbeat.</summary>
 /// <param name="AgentCapacity">
