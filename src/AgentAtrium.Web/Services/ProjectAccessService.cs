@@ -189,7 +189,7 @@ public sealed class ProjectAccessService(
         var account = await db.Accounts
             .AsNoTracking()
             .SingleOrDefaultAsync(row => row.Id == accountId, cancellationToken);
-        if (account is null)
+        if (account is null || account.DeactivatedAt is not null)
         {
             return ProjectAccessDecision.Denied(ProjectAccessError.NotAuthenticated, projectId);
         }
@@ -288,12 +288,12 @@ public sealed class ProjectAccessService(
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var role = await db.Accounts
+        var account = await db.Accounts
             .AsNoTracking()
             .Where(row => row.Id == accountId)
-            .Select(row => (AccountRole?)row.Role)
+            .Select(row => new { row.Role, row.DeactivatedAt })
             .SingleOrDefaultAsync(cancellationToken);
-        return role == AccountRole.Admin;
+        return account is { DeactivatedAt: null, Role: AccountRole.Admin };
     }
 
     public async Task<Guid?> GetAccountIdAsync(CancellationToken cancellationToken = default)
@@ -322,12 +322,17 @@ public sealed class ProjectAccessService(
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var role = await db.Accounts
+        var account = await db.Accounts
             .AsNoTracking()
             .Where(row => row.Id == accountId)
-            .Select(row => (AccountRole?)row.Role)
+            .Select(row => new { row.Role, row.DeactivatedAt })
             .SingleOrDefaultAsync(cancellationToken);
-        if (role == AccountRole.Admin)
+        if (account is null || account.DeactivatedAt is not null)
+        {
+            return new HashSet<Guid>();
+        }
+
+        if (account.Role == AccountRole.Admin)
         {
             return null;
         }

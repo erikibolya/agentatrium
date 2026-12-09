@@ -439,6 +439,8 @@ public sealed class DashboardService(
             : await access.CheckAsync(project.Id, ProjectCapability.Read, cancellationToken);
         var canManage = projectAccess?.IsAdmin ?? true;
         var canReview = projectAccess?.CanReview ?? true;
+        var canSubmitTask = access is null ||
+            (await access.CheckAsync(project.Id, ProjectCapability.SubmitTask, cancellationToken)).Allowed;
 
         return (new DashboardSnapshot(
             project.Id,
@@ -454,7 +456,8 @@ public sealed class DashboardService(
             TemporaryBoosts: boostSummaries,
             CanManage: canManage,
             CanReview: canReview,
-            ProjectSync: syncState?.Get(project.Id)),
+            ProjectSync: syncState?.Get(project.Id),
+            CanSubmitTask: canSubmitTask),
             activeWorkers);
     }
 

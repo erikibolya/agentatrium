@@ -153,6 +153,7 @@ public static class ReviewDisplay
             return decision switch
             {
                 ReviewDecisionKind.Approve => UiText.Review.AutoApproved,
+                ReviewDecisionKind.RequestChanges => UiText.Review.AutoRetried,
                 _ => UiText.Review.AutoRetried
             };
         }
@@ -160,6 +161,7 @@ public static class ReviewDisplay
         return decision switch
         {
             ReviewDecisionKind.Approve => UiText.Review.ApprovedByHuman,
+            ReviewDecisionKind.RequestChanges => UiText.Review.ChangesRequestedByHuman,
             _ => UiText.Review.RejectedByHuman
         };
     }
@@ -167,6 +169,7 @@ public static class ReviewDisplay
     public static string DecisionTone(ReviewDecisionKind decision) => decision switch
     {
         ReviewDecisionKind.Approve => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        ReviewDecisionKind.RequestChanges => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
         _ => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"
     };
 

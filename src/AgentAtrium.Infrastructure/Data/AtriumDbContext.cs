@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Security;
 using AgentAtrium.Core.Localization;
 using Microsoft.EntityFrameworkCore;
@@ -34,6 +35,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<TemporaryBoostEvent> TemporaryBoostEvents => Set<TemporaryBoostEvent>();
     public DbSet<RemediationChat> RemediationChats => Set<RemediationChat>();
     public DbSet<RemediationChatMessage> RemediationChatMessages => Set<RemediationChatMessage>();
+    public DbSet<KnowledgeDocument> KnowledgeDocuments => Set<KnowledgeDocument>();
+    public DbSet<KnowledgeCitation> KnowledgeCitations => Set<KnowledgeCitation>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -51,6 +54,19 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.IsBootstrapAdmin).HasDefaultValue(false);
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.HasIndex(x => x.NormalizedEmail).IsUnique();
+
+            // The account itself is never deleted by administration; deactivation only revokes
+            // sign-in and keeps every project, task and run row. The actor is recorded and the
+            // account is set to null instead of cascading if that administrator is later removed.
+            entity.HasOne(x => x.DeactivatedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.DeactivatedByAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(x => x.RoleChangedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.RoleChangedByAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<ProjectMembership>(entity =>
@@ -236,6 +252,14 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasOne(x => x.OwnerAccount)
                 .WithMany()
                 .HasForeignKey(x => x.OwnerAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            // The creator is audit evidence for a human-submitted task. It is deliberately
+            // separate from ownership so a later reassignment cannot rewrite who submitted it.
+            entity.HasIndex(x => x.CreatedByAccountId);
+            entity.HasOne(x => x.CreatedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.CreatedByAccountId)
                 .OnDelete(DeleteBehavior.SetNull);
 
             entity.HasIndex(x => x.AutonomySessionId);
@@ -680,6 +704,74 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .HasConversion(pausedProjectIds, pausedProjectIdsComparer)
                 .IsRequired()
                 .HasDefaultValueSql("'[]'::jsonb");
+        });
+
+        modelBuilder.Entity<KnowledgeDocument>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Scope).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Key).HasMaxLength(160).IsRequired();
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Body).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.ApprovedBy).HasMaxLength(120);
+            entity.Property(x => x.RejectionReason).HasMaxLength(2000);
+            entity.Property(x => x.EmbeddingStatus).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.EmbeddingContentHash).HasMaxLength(64);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            entity.HasIndex(x => new { x.ProjectId, x.Scope, x.RoleId, x.Key })
+                .HasDatabaseName("ix_knowledge_documents_scope_key");
+            entity.HasIndex(x => new { x.ProjectId, x.Status, x.UpdatedAt })
+                .HasDatabaseName("ix_knowledge_documents_project_status");
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Role)
+                .WithMany()
+                .HasForeignKey(x => x.RoleId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            // Both self references are optional history links. They must be configured explicitly
+            // or EF would infer one navigation as the inverse of the other.
+            entity.HasOne(x => x.Supersedes)
+                .WithMany()
+                .HasForeignKey(x => x.SupersedesDocumentId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(x => x.SupersededBy)
+                .WithMany()
+                .HasForeignKey(x => x.SupersededByDocumentId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<KnowledgeCitation>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Scope).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Excerpt).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.HasIndex(x => new { x.RunId, x.DocumentId })
+                .IsUnique()
+                .HasDatabaseName("ux_knowledge_citations_run_document");
+            entity.HasIndex(x => new { x.RunId, x.CreatedAt })
+                .HasDatabaseName("ix_knowledge_citations_run_created");
+
+            entity.HasOne(x => x.Run)
+                .WithMany(x => x.KnowledgeCitations)
+                .HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Document)
+                .WithMany(x => x.Citations)
+                .HasForeignKey(x => x.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

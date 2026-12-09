@@ -24,7 +24,13 @@ public enum ReviewFindingSeverity
 public enum ReviewDecisionKind
 {
     Approve,
-    Reject
+    Reject,
+
+    /// <summary>
+    /// A human asks for more work. Like a reject it is a decision record, not a direct status
+    /// write: the supervisor coordinator returns the task to the queue with the feedback.
+    /// </summary>
+    RequestChanges
 }
 
 /// <summary>The actors that can write a review decision.</summary>

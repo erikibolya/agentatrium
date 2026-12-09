@@ -57,6 +57,72 @@ public sealed class TaskServiceTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task CreateAsync_RecordsTheAuthenticatedCreatorAndTheProject()
+    {
+        await Database.SeedAsync();
+        Guid projectId;
+        Guid programmerRoleId;
+        Guid accountId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            projectId = await db.Projects.Select(project => project.Id).SingleAsync();
+            programmerRoleId = await db.Roles
+                .Where(role => role.Name == "Programmer")
+                .Select(role => role.Id)
+                .SingleAsync();
+
+            var account = new Account
+            {
+                DisplayName = "Member",
+                Email = "member@example.test",
+                NormalizedEmail = "member@example.test",
+                PasswordHash = "not-used-by-this-test",
+                SecurityStamp = Guid.NewGuid().ToString("N")
+            };
+            db.Accounts.Add(account);
+            db.ProjectMemberships.Add(new ProjectMembership
+            {
+                ProjectId = projectId,
+                Account = account,
+                CanReview = false
+            });
+            await db.SaveChangesAsync();
+            accountId = account.Id;
+        }
+
+        var access = new ProjectAccessService(
+            Database.CreateFactory(),
+            new FixedCurrentAccount(accountId));
+        var service = new TaskService(Database.CreateFactory(), TimeProvider.System, access);
+        var result = await service.CreateAsync(projectId, new TaskCreateInput
+        {
+            Title = "Member task",
+            Description = "Submitted by a project member.",
+            AcceptanceCriteria = "The row records the creator and project.",
+            RoleId = programmerRoleId,
+            Priority = 2,
+            BudgetUsd = 4m
+        });
+
+        Assert.True(result.Succeeded, result.Error);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == result.TaskId);
+        Assert.Equal(projectId, task.ProjectId);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(accountId, task.CreatedByAccountId);
+        Assert.Equal(accountId, task.OwnerAccountId);
+    }
+
+    private sealed class FixedCurrentAccount(Guid accountId) : ICurrentAccount
+    {
+        public Task<CurrentAccountIdentity?> GetAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<CurrentAccountIdentity?>(
+                new CurrentAccountIdentity(accountId, IsMachine: false));
+    }
+
+    [Fact]
     public async Task CreateAsync_RejectsANegativeTaskBudget()
     {
         await Database.SeedAsync();
