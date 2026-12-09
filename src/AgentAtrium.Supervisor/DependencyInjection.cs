@@ -118,6 +118,7 @@ public static class DependencyInjection
         services.AddSingleton<AttemptBudgetWatchdog>();
         services.AddSingleton<AgentStateReconciler>();
         services.AddSingleton<SupervisorKeepAlive>();
+        services.AddSingleton<BudgetReservationStore>();
         services.AddSingleton<SupervisorLoop>();
         services.AddSingleton<AutonomySessionRunner>();
         services.TryAddSingleton<MaintenanceDrainStore>();

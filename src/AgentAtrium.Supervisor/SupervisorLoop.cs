@@ -40,7 +40,9 @@ namespace AgentAtrium.Supervisor;
 /// <see cref="SupervisorOptions.MaxConsecutiveFailures"/> terminal runs that started at or after
 /// <see cref="ProjectLoop.StartedAt"/>. The first exhausted gate wins and is persisted once through
 /// <see cref="ProjectLoopStore.TryStopAsync"/> with the supervisor actor and a human-readable
-/// detail.
+/// detail. The budget gate also counts the live <see cref="BudgetReservation"/> rows of in-flight
+/// builder runs, and a builder claim takes its own reservation before the work source is asked for
+/// work, so concurrent claims cannot all pass the same terminal-spend snapshot.
 /// </para>
 /// <para>
 /// A queue with only tasks held back by a retry backoff is not empty. When the work source returns
@@ -69,7 +71,8 @@ public sealed class SupervisorLoop(
     TimeProvider time,
     ILogger<SupervisorLoop> logger,
     SupervisorRunCoordinator? coordinator = null,
-    MaintenanceGate? maintenanceGate = null)
+    MaintenanceGate? maintenanceGate = null,
+    BudgetReservationStore? budgets = null)
 {
     /// <summary>
     /// The shared claim/in-flight coordinator. The worker starts several
@@ -79,6 +82,14 @@ public sealed class SupervisorLoop(
     /// </summary>
     public SupervisorRunCoordinator Coordinator { get; } =
         coordinator ?? new SupervisorRunCoordinator(state);
+
+    /// <summary>
+    /// The durable reservation ledger behind the project/daily budget gate. A builder claim takes
+    /// a reservation before the work source is asked for work, and the lifecycle releases it when
+    /// the terminal cost is persisted.
+    /// </summary>
+    private readonly BudgetReservationStore _budgets =
+        budgets ?? new BudgetReservationStore(factory, options, time);
     /// <summary>Run statuses that have ended; only these count for budgets and failure streaks.</summary>
     private static readonly RunStatus[] TerminalRunStatuses =
     [
@@ -235,18 +246,30 @@ public sealed class SupervisorLoop(
             claim.ProjectId,
             time.GetUtcNow(),
             cancellationToken);
-        if (projectBudget.Decision.Exhausted)
+        if (projectBudget.TerminalDecision.Exhausted)
         {
             logger.LogWarning(
                 "Run {RunId} task {TaskId} is ready for review, but the project budget is exhausted; the reviewer was not started: {Detail}",
                 runOutcome.RunId,
                 claim.TaskId,
-                projectBudget.Decision.Detail);
+                projectBudget.TerminalDecision.Detail);
             return await StopAsync(
                 claim.ProjectId,
-                new StopDecision(LoopStopReason.BudgetExhausted, projectBudget.Decision.Detail),
+                new StopDecision(LoopStopReason.BudgetExhausted, projectBudget.TerminalDecision.Detail),
                 time.GetUtcNow(),
                 cancellationToken);
+        }
+
+        if (projectBudget.Decision.Exhausted)
+        {
+            // The headroom is reserved for in-flight builder runs. That is temporary; keep the
+            // completed run in Review and retry the reviewer after those runs settle.
+            logger.LogInformation(
+                "Run {RunId} task {TaskId} is ready for review, but the budget headroom is reserved by in-flight builder runs; the reviewer waits: {Detail}",
+                runOutcome.RunId,
+                claim.TaskId,
+                projectBudget.Decision.Detail);
+            return LoopOutcome.WaitingForReview(projectBudget.Decision.Detail);
         }
 
         var taskBudget = await EvaluateTaskBudgetAsync(claim.TaskId, cancellationToken);
@@ -437,14 +460,58 @@ public sealed class SupervisorLoop(
                     return LoopOutcome.NoWork;
                 }
 
+                // Take the budget reservation before asking for work. The project/daily gate above
+                // only saw the spend that was already terminal; the reservation is what makes a
+                // concurrent claim unable to pass the same gate with the same headroom.
+                BudgetReservationTicket? budgetTicket = null;
+                if (claimWork)
+                {
+                    var admission = await _budgets.TryReserveAsync(projectId, cancellationToken);
+                    if (!admission.Acquired)
+                    {
+                        if (admission.TerminalExhausted)
+                        {
+                            // Terminal spend crossed the limit between the stop gate and this
+                            // admission (another process persisted a run). This is the existing
+                            // durable budget stop.
+                            return await StopAsync(
+                                projectId,
+                                new StopDecision(LoopStopReason.BudgetExhausted, admission.Decision.Detail),
+                                now,
+                                cancellationToken);
+                        }
+
+                        // The headroom is committed to in-flight builder runs. That is temporary:
+                        // wait for the reservations to settle instead of writing a budget stop that
+                        // a human would have to clear even when the runs finish below the limit.
+                        logger.LogDebug(
+                            "Project {ProjectId} has no free budget headroom for another claim; {Detail}",
+                            projectId,
+                            admission.Decision.Detail);
+                        return LoopOutcome.WaitingForBudget(admission.Decision.Detail);
+                    }
+
+                    budgetTicket = admission.Ticket;
+                }
+
                 // The work source is consulted even when a run is active: the durable invariant is at
                 // most one active run per task (ux_runs_active_task), not per project, so a project may
                 // execute several tasks at once. The in-flight count check below only decides between
                 // "wait" and "stop" when nothing is claimable, and is not a claim gate. A diagnostic
                 // lane never asks for work at all, so it cannot claim or consume a ready row.
-                var work = claimWork
-                    ? await workSource.TryGetNextAsync(projectId, workerId, cancellationToken)
-                    : null;
+                WorkItem? work;
+                try
+                {
+                    work = claimWork
+                        ? await workSource.TryGetNextAsync(projectId, workerId, cancellationToken)
+                        : null;
+                }
+                catch
+                {
+                    await ReleaseBudgetTicketAsync(budgetTicket);
+                    throw;
+                }
+
                 if (work is not null)
                 {
                     if (work.ProjectId != projectId)
@@ -458,6 +525,7 @@ public sealed class SupervisorLoop(
                             work.TaskId,
                             work.ProjectId,
                             projectId);
+                        await ReleaseBudgetTicketAsync(budgetTicket);
                         return LoopOutcome.Idle;
                     }
 
@@ -470,8 +538,34 @@ public sealed class SupervisorLoop(
                             "Work source returned task {TaskId} for project {ProjectId} without a claim; nothing was executed.",
                             work.TaskId,
                             work.ProjectId);
+                        await ReleaseBudgetTicketAsync(budgetTicket);
                         return LoopOutcome.Idle;
                     }
+
+                    if (budgetTicket is { } ticket &&
+                        !await _budgets.AttachAsync(ticket, claim, cancellationToken))
+                    {
+                        // Without the reservation the run would spend budget that the gate did not
+                        // account for. Do not start it; the claim itself will be recovered by its
+                        // lease, exactly like any other interrupted claim.
+                        logger.LogWarning(
+                            "The budget reservation {ReservationId} for task {TaskId} attempt {Attempt} could not be bound; no run was started.",
+                            ticket.Id,
+                            claim.TaskId,
+                            claim.Attempt);
+                        await ReleaseBudgetTicketAsync(ticket);
+                        return await StopAsync(
+                            projectId,
+                            new StopDecision(
+                                LoopStopReason.BudgetExhausted,
+                                "The budget reservation for the claimed task could not be persisted; no run was started."),
+                            now,
+                            cancellationToken);
+                    }
+
+                    // Ownership transferred to the run; the lifecycle releases it on every terminal
+                    // outcome and lease recovery collects it after a crash.
+                    budgetTicket = null;
 
                     claimedWork = work;
                     claimed = claim;
@@ -486,6 +580,9 @@ public sealed class SupervisorLoop(
                 {
                     // The in-flight set is project-scoped: a pipeline running in another project is
                     // not this project's work and must not hold this project's QueueEmpty stop open.
+                    // The work source returned nothing, so this tick holds no claim: return the
+                    // budget it reserved and let the in-flight pipelines own theirs.
+                    await ReleaseBudgetTicketAsync(budgetTicket);
                     logger.LogDebug(
                         "The queue is empty but a supervisor pipeline for project {ProjectId} is still in flight; polling again.",
                         projectId);
@@ -493,6 +590,7 @@ public sealed class SupervisorLoop(
                 }
                 else
                 {
+                    await ReleaseBudgetTicketAsync(budgetTicket);
 
                 // A Ready row can also be unclaimable because its role has no agent at all. That
                 // is not an empty queue and not a claim race: say which role must be hired so the
@@ -658,18 +756,30 @@ public sealed class SupervisorLoop(
                 projectId,
                 time.GetUtcNow(),
                 cancellationToken);
-            if (projectBudget.Decision.Exhausted)
+            if (projectBudget.TerminalDecision.Exhausted)
             {
                 logger.LogWarning(
                     "Run {RunId} task {TaskId} is ready for review, but the project budget is exhausted; the reviewer was not started: {Detail}",
                     run.Id,
                     run.TaskId,
-                    projectBudget.Decision.Detail);
+                    projectBudget.TerminalDecision.Detail);
                 return await StopAsync(
                     projectId,
-                    new StopDecision(LoopStopReason.BudgetExhausted, projectBudget.Decision.Detail),
+                    new StopDecision(LoopStopReason.BudgetExhausted, projectBudget.TerminalDecision.Detail),
                     time.GetUtcNow(),
                     cancellationToken);
+            }
+
+            if (projectBudget.Decision.Exhausted)
+            {
+                // The headroom is reserved for in-flight builder runs; retry this review later
+                // instead of persisting a durable budget stop for a temporary condition.
+                logger.LogInformation(
+                    "Run {RunId} task {TaskId} is ready for review, but the budget headroom is reserved by in-flight builder runs; the reviewer waits: {Detail}",
+                    run.Id,
+                    run.TaskId,
+                    projectBudget.Decision.Detail);
+                return LoopOutcome.WaitingForReview(projectBudget.Decision.Detail);
             }
 
             var taskBudget = await EvaluateTaskBudgetAsync(run.TaskId, cancellationToken);
@@ -749,15 +859,25 @@ public sealed class SupervisorLoop(
         }
 
         var budgetGate = await ReadProjectBudgetGateAsync(projectId, now, cancellationToken);
-        if (budgetGate.Decision.Exhausted)
+        if (budgetGate.TerminalDecision.Exhausted)
         {
             logger.LogDebug(
                 "Stop gate reached for project {ProjectId}: {Gate} budget exhausted ({Spent} of {Limit}).",
                 projectId,
-                budgetGate.Decision.Gate,
-                budgetGate.Decision.SpentUsd,
-                budgetGate.Decision.LimitUsd);
-            return new StopDecision(LoopStopReason.BudgetExhausted, budgetGate.Decision.Detail);
+                budgetGate.TerminalDecision.Gate,
+                budgetGate.TerminalDecision.SpentUsd,
+                budgetGate.TerminalDecision.LimitUsd);
+            return new StopDecision(LoopStopReason.BudgetExhausted, budgetGate.TerminalDecision.Detail);
+        }
+
+        if (budgetGate.Decision.Exhausted)
+        {
+            // The claim admission below reports this as a wait, not a stop. Log it once here so a
+            // fully reserved project is distinguishable from an empty queue.
+            logger.LogDebug(
+                "Project {ProjectId} has no claim headroom left: {Detail}",
+                projectId,
+                budgetGate.Decision.Detail);
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -832,15 +952,44 @@ public sealed class SupervisorLoop(
         }
 
         logger.LogDebug(
-            "Stop gates open for project {ProjectId} at {Now}: spent {TotalSpent}, spent today {SpentToday}, terminal runs considered {TerminalCount}, failures in that streak {FailureCount}.",
+            "Stop gates open for project {ProjectId} at {Now}: spent {TotalSpent}, reserved {Reserved}, spent today {SpentToday}, reserved today {ReservedToday}, terminal runs considered {TerminalCount}, failures in that streak {FailureCount}.",
             projectId,
             now,
             budgetGate.TotalSpentUsd,
+            budgetGate.ReservedUsd,
             budgetGate.SpentTodayUsd,
+            budgetGate.ReservedTodayUsd,
             recentCount,
             recentFailureCount);
 
         return null;
+    }
+
+    /// <summary>
+    /// Releases a reservation that never reached a claim. A release failure is logged, not thrown:
+    /// the pending row expires after <see cref="BudgetReservationStore.PendingLifetime"/> and the
+    /// next admission collects it, while the loop's own outcome must still be reported.
+    /// </summary>
+    private async Task ReleaseBudgetTicketAsync(BudgetReservationTicket? ticket)
+    {
+        if (ticket is not { } value)
+        {
+            return;
+        }
+
+        try
+        {
+            // Use the non-cancelled token: a shutdown must not leave a pending reservation
+            // behind when the claim was never taken.
+            await _budgets.ReleaseAsync(value, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Budget reservation {ReservationId} could not be released; it expires or is collected by the next admission.",
+                value.Id);
+        }
     }
 
     /// <summary>
@@ -863,7 +1012,13 @@ public sealed class SupervisorLoop(
 
         if (budget is null)
         {
-            return new BudgetGateReading(LoopBudgetDecision.None, 0m, 0m);
+            return new BudgetGateReading(
+                LoopBudgetDecision.None,
+                LoopBudgetDecision.None,
+                0m,
+                0m,
+                0m,
+                0m);
         }
 
         var terminalRuns = db.Runs
@@ -886,13 +1041,35 @@ public sealed class SupervisorLoop(
                 .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
         }
 
-        var decision = LoopBudgetCalculator.Evaluate(
+        var reserved = await _budgets.ReadOutstandingAsync(
+            projectId,
+            now,
+            cancellationToken: cancellationToken);
+
+        // Terminal spend alone decides a durable budget stop. Outstanding reservations also count
+        // for admission and for the live poll, but they are temporary: a project whose headroom is
+        // fully reserved must wait for its runs to settle, not stop until a human restarts it.
+        var terminalDecision = LoopBudgetCalculator.Evaluate(
             totalSpent,
             budget.BudgetUsd,
             spentToday,
             budget.DailyBudgetUsd);
 
-        return new BudgetGateReading(decision, totalSpent, spentToday);
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpent,
+            reserved.TotalUsd,
+            budget.BudgetUsd,
+            spentToday,
+            reserved.TodayUsd,
+            budget.DailyBudgetUsd);
+
+        return new BudgetGateReading(
+            decision,
+            terminalDecision,
+            totalSpent,
+            reserved.TotalUsd,
+            spentToday,
+            reserved.TodayUsd);
     }
 
     /// <summary>
@@ -1062,11 +1239,11 @@ public sealed class SupervisorLoop(
                     budgetNow,
                     cancellationToken);
 
-                if (projectGate.Decision.Exhausted)
+                if (projectGate.TerminalDecision.Exhausted)
                 {
                     await StopAsync(
                         claim.ProjectId,
-                        new StopDecision(LoopStopReason.BudgetExhausted, projectGate.Decision.Detail),
+                        new StopDecision(LoopStopReason.BudgetExhausted, projectGate.TerminalDecision.Detail),
                         budgetNow,
                         cancellationToken);
                 }
@@ -1423,8 +1600,11 @@ public sealed class SupervisorLoop(
     /// </summary>
     private readonly record struct BudgetGateReading(
         LoopBudgetDecision Decision,
+        LoopBudgetDecision TerminalDecision,
         decimal TotalSpentUsd,
-        decimal SpentTodayUsd);
+        decimal ReservedUsd,
+        decimal SpentTodayUsd,
+        decimal ReservedTodayUsd);
 
     /// <summary>Stable UTC text for persisted stop details and logs.</summary>
     private static string FormatUtc(DateTimeOffset value) =>

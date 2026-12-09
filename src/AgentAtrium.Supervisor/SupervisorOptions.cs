@@ -111,4 +111,15 @@ public sealed class SupervisorOptions
     /// never a fabricated approval.
     /// </summary>
     public string ReviewerRoleName { get; set; } = "Reviewer";
+
+    /// <summary>
+    /// Estimated maximum cost of one builder run held against the project and daily budgets from
+    /// claim until the terminal cost is persisted. The reservation is capped by the remaining
+    /// headroom, so a run can still start near the limit; the live poll raises the reservation to
+    /// the observed cost. Zero or a negative value falls back to the default. Default 1.00.
+    /// </summary>
+    public decimal BudgetReservationUsd { get; set; } = DefaultBudgetReservationUsd;
+
+    /// <summary>The fallback estimate used when <see cref="BudgetReservationUsd"/> is not positive.</summary>
+    public const decimal DefaultBudgetReservationUsd = 1.00m;
 }

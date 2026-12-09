@@ -75,7 +75,8 @@ public sealed class RunExecutor(
     TimeProvider time,
     ILogger<RunExecutor> logger,
     ILanguageSettingSource? language = null,
-    IKnowledgeService? knowledge = null) : IRunExecutor
+    IKnowledgeService? knowledge = null,
+    BudgetReservationStore? budgets = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
@@ -85,6 +86,14 @@ public sealed class RunExecutor(
     private static readonly TimeSpan EvidenceTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan InterruptTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// The durable builder reservation ledger. The live poll raises its own reservation to the
+    /// accrued cost and counts the other in-flight reservations, so a run cannot spend budget that
+    /// a concurrent claim already accounted for.
+    /// </summary>
+    private readonly BudgetReservationStore _budgets =
+        budgets ?? new BudgetReservationStore(factory, options, time);
 
     /// <summary>Only terminal runs count for budgets, matching the supervisor's project gate.</summary>
     private static readonly RunStatus[] TerminalRunStatuses =
@@ -2408,10 +2417,22 @@ public sealed class RunExecutor(
             .Select(task => task.BudgetUsd)
             .SingleOrDefaultAsync(cancellationToken);
 
+        // Count this run's live cost exactly once: raise its own reservation to the accrued cost
+        // (so other ticks and processes see it), then add only the other active reservations.
+        await _budgets.TrueUpAsync(claim, liveCostUsd, cancellationToken);
+        var reserved = await _budgets.ReadOutstandingAsync(
+            claim.ProjectId,
+            time.GetUtcNow(),
+            claim.TaskId,
+            claim.Attempt,
+            cancellationToken);
+
         return LoopBudgetCalculator.Evaluate(
             totalSpent + liveCostUsd,
+            reserved.OthersUsd,
             project.BudgetUsd,
             spentToday + liveCostUsd,
+            reserved.OthersTodayUsd,
             project.DailyBudgetUsd,
             taskSpent + liveCostUsd,
             taskBudget);

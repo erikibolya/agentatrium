@@ -73,6 +73,17 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         var projectIndexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "Projects");
         Assert.Contains("ix_projects_archived_at", projectIndexes.Keys);
         Assert.Contains("IS NULL", projectIndexes["ix_projects_archived_at"], StringComparison.Ordinal);
+
+        Assert.True(await SchemaCatalog.TableExistsAsync(temp.ConnectionString, "BudgetReservations"));
+        var reservationIndexes = await SchemaCatalog.IndexesAsync(
+            temp.ConnectionString,
+            "BudgetReservations");
+        Assert.Contains("ux_budget_reservations_task_attempt", reservationIndexes.Keys);
+        Assert.Contains("ix_budget_reservations_project_started", reservationIndexes.Keys);
+        Assert.Contains(
+            "UNIQUE",
+            reservationIndexes["ux_budget_reservations_task_attempt"],
+            StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

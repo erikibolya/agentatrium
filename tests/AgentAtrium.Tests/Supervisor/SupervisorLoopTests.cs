@@ -2634,6 +2634,331 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(expectedTaskId, call.TaskId);
     }
 
+    [Fact]
+    public async Task ExecuteBuilderOnce_WithBudgetForOneRun_StartsTheSingleRunAndReservesIt()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            attempts: 1,
+            budgetUsd: 1m);
+        await SetClaimLeaseAsync(graph.Task);
+        var claim = TestClaim.For(graph.Task);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim)
+        };
+        var executor = new GatedRunExecutor();
+        var loop = CreateLoop(source, new ManualTimeProvider(Now), executor);
+        loop.Coordinator.SetCapacity(2);
+
+        var tick = loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+        executor.ReleaseAll();
+        var outcome = await tick.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        var executed = Assert.Single(executor.Claims);
+        Assert.Equal(graph.Task.Id, executed.TaskId);
+
+        await using var db = Database.CreateDbContext();
+        var reservation = await db.BudgetReservations.AsNoTracking().SingleAsync();
+        Assert.Equal(graph.Project.Id, reservation.ProjectId);
+        Assert.Equal(graph.Task.Id, reservation.TaskId);
+        Assert.Equal(1, reservation.Attempt);
+        Assert.Equal(1m, reservation.AmountUsd);
+        Assert.Null(reservation.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task ExecuteBuilderOnce_WithTwoConcurrentClaimsAndBudgetForOne_StartsOnlyOneRun()
+    {
+        // S23: both ticks could pass the terminal-spend gate before either run cost was persisted.
+        // The first claim reserves the whole budget, so the second tick must wait, not claim.
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            attempts: 1,
+            budgetUsd: 1m);
+        await SetClaimLeaseAsync(graph.Task);
+        var secondTask = await AddRunningTaskAsync(graph, "Second concurrent task");
+        var firstClaim = TestClaim.For(graph.Task);
+        var secondClaim = TestClaim.For(secondTask);
+        var pending = new Queue<WorkItem>(
+        [
+            new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, firstClaim),
+            new WorkItem(secondTask.Id, graph.Project.Id, secondTask.Title, secondClaim)
+        ]);
+        var source = new CallbackWorkSource(() =>
+            Task.FromResult(pending.Count > 0 ? pending.Dequeue() : null));
+        var executor = new GatedRunExecutor();
+        var loop = CreateLoop(source, new ManualTimeProvider(Now), executor);
+        loop.Coordinator.SetCapacity(2);
+
+        var first = loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var second = await loop.ExecuteBuilderOnceAsync(graph.Project.Id)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.NoWork, second.Kind);
+        Assert.Equal(LoopWaitKind.Budget, second.WaitKind);
+        Assert.Contains("project budget", second.NoWorkDetail, StringComparison.Ordinal);
+        Assert.Equal(1, executor.StartedCount);
+        Assert.Equal(1, executor.MaxConcurrent);
+        Assert.DoesNotContain(executor.Claims, claim => claim.TaskId == secondTask.Id);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            // One reservation fills the $1 budget; the second task was never claimed or run.
+            var reservation = await db.BudgetReservations.AsNoTracking().SingleAsync();
+            Assert.Equal(graph.Task.Id, reservation.TaskId);
+            Assert.Equal(1, reservation.Attempt);
+            Assert.Equal(1m, reservation.AmountUsd);
+
+            var loopRow = await db.ProjectLoops.AsNoTracking().SingleAsync();
+            Assert.Equal(LoopStatus.Running, loopRow.Status);
+            Assert.Null(loopRow.StopReason);
+            Assert.False(await db.Runs.AnyAsync(run => run.TaskId == secondTask.Id));
+        }
+
+        executor.ReleaseAll();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, executor.StartedCount);
+    }
+
+    [Fact]
+    public async Task ExecuteBuilderOnce_WithTwoConcurrentClaimsAndDailyBudgetForOne_WaitsOnTheDailyReservation()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            attempts: 1,
+            budgetUsd: 100m,
+            dailyBudgetUsd: 1m);
+        await SetClaimLeaseAsync(graph.Task);
+        var secondTask = await AddRunningTaskAsync(graph, "Second daily-budget task");
+        var pending = new Queue<WorkItem>(
+        [
+            new WorkItem(
+                graph.Task.Id,
+                graph.Project.Id,
+                graph.Task.Title,
+                TestClaim.For(graph.Task)),
+            new WorkItem(
+                secondTask.Id,
+                graph.Project.Id,
+                secondTask.Title,
+                TestClaim.For(secondTask))
+        ]);
+        var source = new CallbackWorkSource(() =>
+            Task.FromResult(pending.Count > 0 ? pending.Dequeue() : null));
+        var executor = new GatedRunExecutor();
+        var loop = CreateLoop(source, new ManualTimeProvider(Now), executor);
+        loop.Coordinator.SetCapacity(2);
+
+        var first = loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var second = await loop.ExecuteBuilderOnceAsync(graph.Project.Id)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.NoWork, second.Kind);
+        Assert.Equal(LoopWaitKind.Budget, second.WaitKind);
+        Assert.Contains("daily budget", second.NoWorkDetail, StringComparison.Ordinal);
+        Assert.Equal(1, executor.StartedCount);
+
+        await using var db = Database.CreateDbContext();
+        var reservation = await db.BudgetReservations.AsNoTracking().SingleAsync();
+        Assert.Equal(graph.Task.Id, reservation.TaskId);
+        Assert.Equal(1m, reservation.AmountUsd);
+        Assert.Equal(LoopStatus.Running, (await db.ProjectLoops.AsNoTracking().SingleAsync()).Status);
+
+        executor.ReleaseAll();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Theory]
+    [InlineData(RunStatus.Succeeded)]
+    [InlineData(RunStatus.Failed)]
+    [InlineData(RunStatus.Cancelled)]
+    public async Task ExecuteOnce_WhenTheRunEndsTerminal_ReleasesItsBudgetReservation(RunStatus status)
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            attempts: 1,
+            budgetUsd: 1m);
+        await SetClaimLeaseAsync(graph.Task);
+        var claim = TestClaim.For(graph.Task);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim)
+        };
+        using var started = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var startedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = new TerminalRunGatedExecutor(
+            Database.CreateFactory(),
+            graph.Agent.Id,
+            status,
+            1m,
+            startedSignal,
+            releaseSignal);
+        var time = new ManualTimeProvider(Now);
+        var loop = CreateLoop(source, time, executor, CreateRealLifecycle(time));
+
+        var tick = loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+        await startedSignal.Task.WaitAsync(started.Token);
+        releaseSignal.TrySetResult();
+        var outcome = await tick.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(status, outcome.RunOutcome!.Status);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.BudgetReservations.AnyAsync());
+        var run = await db.Runs.AsNoTracking().SingleAsync();
+        Assert.Equal(status, run.Status);
+        Assert.Equal(1m, run.CostUsd);
+        var spent = await db.Runs.AsNoTracking().SumAsync(row => row.CostUsd + row.ReviewCostUsd);
+        Assert.Equal(1m, spent);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhenATaskCapBlocksTheClaim_ReleasesTheBuilderReservation()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            attempts: 2,
+            budgetUsd: 100m);
+        await AddRunAsync(graph, RunStatus.Succeeded, 2m, Now.AddMinutes(-20), attempt: 1);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+            task.BudgetUsd = 2m;
+            task.LeaseOwner = WorkerId;
+            task.LeaseUntil = Now.AddMinutes(10);
+            await db.SaveChangesAsync();
+
+            graph.Task.BudgetUsd = 2m;
+            graph.Task.LeaseOwner = WorkerId;
+            graph.Task.LeaseUntil = Now.AddMinutes(10);
+        }
+
+        var claim = TestClaim.For(graph.Task, attempt: 2);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim)
+        };
+        var executor = new RecordingRunExecutor();
+        var time = new ManualTimeProvider(Now);
+
+        var outcome = await CreateLoop(source, time, executor, CreateRealLifecycle(time))
+            .ExecuteOnceAsync();
+
+        Assert.Empty(executor.Claims);
+        Assert.Equal(RunFailureReason.BudgetExhausted, outcome.RunOutcome!.FailureReason);
+        Assert.Equal(TaskStopReason.BudgetExhausted, outcome.LifecycleResult!.StopReason);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.False(await verify.BudgetReservations.AnyAsync());
+        var blocked = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, blocked.Status);
+        Assert.Equal(TaskStopReason.BudgetExhausted, blocked.StopReason);
+        Assert.Equal(LoopStatus.Running, (await verify.ProjectLoops.AsNoTracking().SingleAsync()).Status);
+    }
+
+    private async Task SetClaimLeaseAsync(TaskItem task)
+    {
+        await using var db = Database.CreateDbContext();
+        var row = await db.TaskItems.SingleAsync(item => item.Id == task.Id);
+        row.LeaseOwner = WorkerId;
+        row.LeaseUntil = Now.AddMinutes(10);
+        await db.SaveChangesAsync();
+
+        task.LeaseOwner = WorkerId;
+        task.LeaseUntil = Now.AddMinutes(10);
+    }
+
+    private async Task<TaskItem> AddRunningTaskAsync(TaskGraph graph, string title)
+    {
+        await using var db = Database.CreateDbContext();
+        var task = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = title,
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Running,
+            Priority = 3,
+            Attempts = 1,
+            AgentAttempts = 1,
+            MaxAttempts = 3,
+            AvailableAt = Now,
+            LeaseOwner = WorkerId,
+            LeaseUntil = Now.AddMinutes(10)
+        };
+
+        db.TaskItems.Add(task);
+        await db.SaveChangesAsync();
+        return task;
+    }
+
+    /// <summary>
+    /// A gated executor that persists one terminal run row, like the real executor does before it
+    /// returns. The gate proves the reservation exists while the run is in flight.
+    /// </summary>
+    private sealed class TerminalRunGatedExecutor(
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid agentId,
+        RunStatus status,
+        decimal costUsd,
+        TaskCompletionSource started,
+        TaskCompletionSource release) : IRunExecutor
+    {
+        public async Task<RunOutcome> ExecuteAsync(
+            TaskClaim claim,
+            CancellationToken cancellationToken = default)
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(cancellationToken);
+
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            var endedAt = DateTimeOffset.UtcNow;
+            var run = new Run
+            {
+                TaskId = claim.TaskId,
+                AgentInstanceId = agentId,
+                Status = status,
+                Attempt = claim.Attempt,
+                StartedAt = endedAt.AddMinutes(-1),
+                EndedAt = endedAt,
+                CostUsd = costUsd,
+                FailureReason = status == RunStatus.Failed
+                    ? RunFailureReason.OpenCodeFailed.ToString()
+                    : null
+            };
+            db.Runs.Add(run);
+            await db.SaveChangesAsync(cancellationToken);
+
+            return RunOutcome.FromRun(run);
+        }
+    }
+
     private SupervisorLoop CreateLoop(
         IWorkSource source,
         TimeProvider time,

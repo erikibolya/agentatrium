@@ -715,12 +715,21 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var claim = await ClaimAsync(graph);
         await ExpireLeaseAsync(graph.Task.Id);
         await AddActiveRunAsync(graph, claim.Attempt);
+        await AddBudgetReservationAsync(graph, claim.Attempt);
         await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
 
         var now = DateTimeOffset.UtcNow;
         var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, now);
 
         Assert.Equal(1, recovered);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            // The crashed run is failed by recovery, so its reservation must not keep the budget
+            // held after the task is requeued on the infrastructure budget.
+            Assert.False(await verify.BudgetReservations.AnyAsync());
+        }
+
         var stored = await ReadTaskAsync(graph.Task.Id);
         Assert.Equal(WorkItemStatus.Ready, stored.Status);
         Assert.Null(stored.LeaseOwner);
@@ -1345,6 +1354,22 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var claim = await Queue.TryClaimAsync(graph.Project.Id, "worker-1", TimeSpan.FromMinutes(10));
         Assert.NotNull(claim);
         return claim;
+    }
+
+    private async Task AddBudgetReservationAsync(TaskGraph graph, int attempt)
+    {
+        await using var db = Database.CreateDbContext();
+        db.BudgetReservations.Add(new BudgetReservation
+        {
+            ProjectId = graph.Project.Id,
+            TaskId = graph.Task.Id,
+            Attempt = attempt,
+            LeaseOwner = "worker-1",
+            AmountUsd = 1m,
+            StartedAt = DateTimeOffset.UtcNow,
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
     }
 
     /// <summary>

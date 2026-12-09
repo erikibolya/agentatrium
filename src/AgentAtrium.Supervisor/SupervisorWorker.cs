@@ -1191,6 +1191,7 @@ public sealed class SupervisorWorker(
         LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.RoleStaffing => "waiting for role",
         LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.WorkerCapacity => "waiting for worker lane",
         LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.Review => "waiting for review",
+        LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.Budget => "waiting for budget",
         LoopOutcomeKind.NoWork when outcome.NoWorkDetail is not null => "waiting for retry",
         LoopOutcomeKind.NoWork => "waiting",
         LoopOutcomeKind.Stopped => $"stopped ({outcome.StopReason})",

@@ -21,6 +21,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<Run> Runs => Set<Run>();
     public DbSet<RunReviewCost> RunReviewCosts => Set<RunReviewCost>();
     public DbSet<ReviewAttempt> ReviewAttempts => Set<ReviewAttempt>();
+    public DbSet<BudgetReservation> BudgetReservations => Set<BudgetReservation>();
     public DbSet<OpenCodeSessionOwner> OpenCodeSessionOwners => Set<OpenCodeSessionOwner>();
     public DbSet<RunEvent> RunEvents => Set<RunEvent>();
     public DbSet<Approval> Approvals => Set<Approval>();
@@ -529,6 +530,30 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany()
                 .HasForeignKey(x => x.WorkerId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<BudgetReservation>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.LeaseOwner).HasMaxLength(200);
+            entity.Property(x => x.AmountUsd).HasPrecision(18, 4);
+            entity.Property(x => x.StartedAt).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+
+            // One reservation per exact claim. Concurrent inserts for the same task/attempt cannot
+            // both win; an unbound row has a null key and PostgreSQL keeps those distinct.
+            entity.HasIndex(x => new { x.TaskId, x.Attempt })
+                .IsUnique()
+                .HasDatabaseName("ux_budget_reservations_task_attempt");
+            entity.HasIndex(x => new { x.ProjectId, x.StartedAt })
+                .HasDatabaseName("ix_budget_reservations_project_started");
+
+            // Only the project is a hard foreign key. TaskId is the claim snapshot; a task deleted
+            // while its reservation is settling must not turn recovery cleanup into a FK failure.
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<RunEvent>(entity =>
