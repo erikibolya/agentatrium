@@ -43,6 +43,18 @@ public sealed class Project
     /// <summary>The role used for read-only reviews in this project. Empty falls back to Supervisor options.</summary>
     public string ReviewerRoleName { get; set; } = "Reviewer";
 
+    /// <summary>
+    /// The project kill switch for automatic recovery. It does not block a human Retry; it only
+    /// stops the coordinator from creating a recovery on its own. Defaults to enabled.
+    /// </summary>
+    public bool AutoRecoveryEnabled { get; set; } = true;
+
+    /// <summary>
+    /// The maximum number of recoveries one task may start inside a rolling 24 hours. Zero means
+    /// no automatic recovery for the project's tasks; a human Retry is never affected.
+    /// </summary>
+    public int RecoveryDailyCap { get; set; } = 2;
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     /// <summary>
