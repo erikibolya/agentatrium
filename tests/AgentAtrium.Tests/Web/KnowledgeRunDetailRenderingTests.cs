@@ -1,0 +1,185 @@
+using System.Net;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Knowledge;
+using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Renders the real run detail page through <see cref="HtmlRenderer"/> after the knowledge service
+/// persisted citations for the run. The assertions target the rendered markup, not the service
+/// result: the citation section, scope labels, titles and excerpts are visible evidence.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class KnowledgeRunDetailRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task RunDetail_RendersPersistedKnowledgeCitations()
+    {
+        KnowledgeGraph graph;
+        await using (var seed = Database.CreateDbContext())
+        {
+            graph = await KnowledgeTestSupport.SeedGraphAsync(seed);
+        }
+
+        var service = KnowledgeTestSupport.CreateService(Database.CreateFactory());
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            service,
+            graph.ProjectId,
+            KnowledgeScope.Role,
+            graph.BuilderRoleId,
+            "Rendered role guideline",
+            "The rendered role excerpt says run-the-suite.");
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            service,
+            graph.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Rendered project knowledge",
+            "The rendered project excerpt says deploy-through-the-gate.");
+
+        var context = await service.BuildPromptContextAsync(graph.ProjectId, graph.BuilderRoleId);
+        await service.RecordCitationsAsync(graph.RunId, graph.ProjectId, context);
+
+        var html = await RenderAsync<RunDetailPage>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Id"] = graph.RunId });
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"run-knowledge-citations\"", html);
+        Assert.Contains("Knowledge citations", rendered);
+        Assert.Contains("Rendered role guideline", rendered);
+        Assert.Contains("Rendered project knowledge", rendered);
+        Assert.Contains("Role guideline", rendered);
+        Assert.Contains("Project knowledge", rendered);
+        Assert.Contains("run-the-suite", rendered);
+        Assert.Contains("deploy-through-the-gate", rendered);
+        Assert.Contains("data-testid=\"run-knowledge-citation\"", html);
+        Assert.Equal(2, CountOccurrences(html, "data-testid=\"run-knowledge-citation\""));
+    }
+
+    [Fact]
+    public async Task RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection()
+    {
+        KnowledgeGraph graph;
+        await using (var seed = Database.CreateDbContext())
+        {
+            graph = await KnowledgeTestSupport.SeedGraphAsync(seed);
+        }
+
+        var html = await RenderAsync<RunDetailPage>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Id"] = graph.RunId });
+
+        Assert.DoesNotContain("data-testid=\"run-knowledge-citations\"", html);
+        Assert.DoesNotContain("Knowledge citations", WebUtility.HtmlDecode(html));
+    }
+
+    private async Task<string> RenderAsync<TComponent>(
+        RecordingNavigationManager navigation,
+        Dictionary<string, object?> parameters)
+        where TComponent : IComponent
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddRazorComponents();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(Database.CreateFactory());
+        services.AddSingleton<RunQueryService>();
+        services.AddSingleton<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
+        services.AddSingleton<IOpenCodeClient>(new OfflineOpenCodeClient());
+        services.AddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddSingleton(new SupervisorState(TimeProvider.System));
+        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
+        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+        services.AddSingleton(new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System));
+        services.AddSingleton<ITaskQueue>(new DapperTaskQueue(Database.CreateFactory()));
+        services.AddSingleton<LoopControlService>();
+        services.AddSingleton<IAutonomySessionService, StubAutonomySessionService>();
+        services.AddSingleton<IReviewService, StubReviewService>();
+        services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
+        services.AddSingleton<ITaskService>(new StubTaskService());
+        services.AddSingleton<ITaskRetryService>(new StubTaskRetryService());
+        services.AddSingleton<DashboardService>();
+        services.AddSingleton<IDashboardService>(services => services.GetRequiredService<DashboardService>());
+        services.AddSingleton<NavigationManager>(navigation);
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var view = ParameterView.FromDictionary(parameters);
+            var output = await renderer.RenderComponentAsync<TComponent>(view);
+            return output.ToHtmlString();
+        });
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
+    }
+
+    private sealed class RecordingNavigationManager : NavigationManager
+    {
+        public RecordingNavigationManager(string uri = "http://localhost/") => Initialize(uri, uri);
+
+        protected override void NavigateToCore(string uri, bool forceLoad)
+        {
+        }
+    }
+
+    private sealed class TestWebHostEnvironment : IWebHostEnvironment
+    {
+        public string ApplicationName { get; set; } = "AgentAtrium.Tests";
+        public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+        public string WebRootPath { get; set; } = string.Empty;
+        public string EnvironmentName { get; set; } = "Development";
+        public string ContentRootPath { get; set; } = string.Empty;
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+
+    private sealed class OfflineOpenCodeClient : IOpenCodeClient
+    {
+        public Task<OpenCodeHealth> GetHealthAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new OpenCodeHealth(false, null, "offline"));
+
+        public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<OpenCodeSessionTranscript>(
+                new OpenCodeSessionNotFoundException(sessionId));
+    }
+}

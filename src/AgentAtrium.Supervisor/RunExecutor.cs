@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Localization;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
@@ -67,7 +68,8 @@ public sealed class RunExecutor(
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<RunExecutor> logger,
-    ILanguageSettingSource? language = null) : IRunExecutor
+    ILanguageSettingSource? language = null,
+    IKnowledgeService? knowledge = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
@@ -214,6 +216,8 @@ public sealed class RunExecutor(
                 RunFailureReason.PromptFailed,
                 "The task prompt could not be rendered: " + prompt.Error);
         }
+
+        await PersistCitationsAsync(run.Id, project.Id, prompt.Knowledge, cancellationToken);
 
         await UpdateRunAsync(run.Id, row => row.PromptText = prompt.Text, cancellationToken);
         await EmitSafeAsync(
@@ -621,6 +625,7 @@ public sealed class RunExecutor(
         var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
         var outputLanguage = await ResolveOutputLanguageAsync("orchestrator", cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(project.Id, role.Id, cancellationToken);
 
         string prompt;
         try
@@ -637,6 +642,7 @@ public sealed class RunExecutor(
                     .Select(candidate => new OrchestratorRoleOption(candidate.Name, candidate.Purpose))
                     .ToArray(),
                 ExistingTasks = existingTasks,
+                KnowledgeContext = knowledge?.Text,
                 OutputLanguage = outputLanguage
             });
         }
@@ -648,6 +654,7 @@ public sealed class RunExecutor(
                 "The orchestrator prompt could not be rendered: " + ex.Message);
         }
 
+        await PersistCitationsAsync(run.Id, project.Id, knowledge, cancellationToken);
         await UpdateRunAsync(run.Id, row => row.PromptText = prompt, cancellationToken);
         await EmitSafeAsync(
             run.Id,
@@ -1082,6 +1089,36 @@ public sealed class RunExecutor(
     }
 
     /// <summary>
+    /// A temporary agent may run only while its boost is active, and a task-set boost's agent may
+    /// run only one of the tasks captured at start. Permanent agents are always eligible. This is
+    /// the executor-side mirror of the queue claim guard; the executor must not pick a different
+    /// temporary agent than the queue would have allowed.
+    /// </summary>
+    private static bool IsAgentEligibleForTask(
+        AgentInstance agent,
+        TemporaryBoost? boost,
+        Guid taskId,
+        DateTimeOffset now)
+    {
+        if (agent.TemporaryUntil is { } until && until <= now)
+        {
+            return false;
+        }
+
+        if (agent.TemporaryBoostId is not { } boostId)
+        {
+            return true;
+        }
+
+        return boost is not null
+            && boost.Id == boostId
+            && boost.Status == TemporaryBoostStatus.Active
+            && (boost.ExpiresAt is null || boost.ExpiresAt > now)
+            && (boost.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto
+                || boost.TaskSetTaskIds.Contains(taskId));
+    }
+
+    /// <summary>
     /// Chooses an agent for the claimed task and inserts the run row in a single transaction.
     /// </summary>
     /// <remarks>
@@ -1116,7 +1153,8 @@ public sealed class RunExecutor(
                     $"SELECT pg_advisory_xact_lock(hashtextextended({roleLock}, 0))",
                     token);
 
-                var candidates = await db.Agents
+                var boostNow = time.GetUtcNow();
+                var allCandidates = await db.Agents
                     .AsNoTracking()
                     .Where(row => row.ProjectId == claim.ProjectId && row.RoleId == role.Id)
                     .Select(row => new AgentCandidate(
@@ -1127,6 +1165,39 @@ public sealed class RunExecutor(
                              run.Status == RunStatus.Running ||
                              run.Status == RunStatus.WaitingForApproval))))
                     .ToListAsync(token);
+
+                // A projection that contains an entity can silently drop Include(); load the
+                // boost rows separately so the task-set guard is real, not dependent on a null nav.
+                var candidateBoostIds = allCandidates
+                    .Select(candidate => candidate.Agent.TemporaryBoostId)
+                    .Where(id => id is not null)
+                    .Select(id => id!.Value)
+                    .Distinct()
+                    .ToArray();
+                var candidateBoosts = candidateBoostIds.Length == 0
+                    ? new Dictionary<Guid, TemporaryBoost>()
+                    : await db.TemporaryBoosts
+                        .AsNoTracking()
+                        .Where(boost => candidateBoostIds.Contains(boost.Id))
+                        .ToDictionaryAsync(boost => boost.Id, token);
+
+                // The queue reserves an agent only while it is allowed to claim the task. If a boost
+                // is stopped or expires between that claim and this assignment, the claim is
+                // already in flight: keep the reserved temporary agent so its run can finish
+                // instead of failing the human's task with AgentMissing. Cleanup retains the row
+                // for exactly this window.
+                var claimedAgentId = claim.Task.ClaimedAgentId;
+                var candidates = allCandidates
+                    .Where(candidate =>
+                        candidate.Agent.Id == claimedAgentId
+                        || IsAgentEligibleForTask(
+                            candidate.Agent,
+                            candidate.Agent.TemporaryBoostId is { } boostId
+                                ? candidateBoosts.GetValueOrDefault(boostId)
+                                : null,
+                            claim.TaskId,
+                            boostNow))
+                    .ToList();
 
                 if (candidates.Count == 0)
                 {
@@ -1574,6 +1645,7 @@ public sealed class RunExecutor(
         CancellationToken cancellationToken)
     {
         var outputLanguage = await ResolveOutputLanguageAsync("builder", cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(project.Id, task.RoleId, cancellationToken);
 
         try
         {
@@ -1596,14 +1668,67 @@ public sealed class RunExecutor(
                 AutonomyRules = task.AutonomySessionId is null
                     ? null
                     : AutonomyPrompt.Rules,
+                KnowledgeContext = knowledge?.Text,
                 OutputLanguage = outputLanguage
             });
 
-            return new PromptResult(text, null);
+            return new PromptResult(text, null, knowledge);
         }
         catch (ArgumentException ex)
         {
-            return new PromptResult(null, ex.Message);
+            return new PromptResult(null, ex.Message, knowledge);
+        }
+    }
+
+    /// <summary>
+    /// Loads the bounded knowledge block for one prompt. Knowledge is evidence, not a prerequisite:
+    /// a read failure is logged and the run continues without it instead of failing the task.
+    /// </summary>
+    private async Task<KnowledgePromptContext?> BuildKnowledgeAsync(
+        Guid projectId,
+        Guid? roleId,
+        CancellationToken cancellationToken)
+    {
+        if (knowledge is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var context = await knowledge.BuildPromptContextAsync(projectId, roleId, cancellationToken);
+            return context.HasContent ? context : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex,
+                "Knowledge for project {ProjectId} could not be read; the prompt continues without it.",
+                projectId);
+            return null;
+        }
+    }
+
+    /// <summary>Persists the citation evidence for a run; a citation failure never fails the run.</summary>
+    private async Task PersistCitationsAsync(
+        Guid runId,
+        Guid projectId,
+        KnowledgePromptContext? context,
+        CancellationToken cancellationToken)
+    {
+        if (knowledge is null || context is null || context.Citations.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledge.RecordCitationsAsync(runId, projectId, context, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex,
+                "Knowledge citations for run {RunId} could not be persisted; the run continues.",
+                runId);
         }
     }
 
@@ -2861,7 +2986,10 @@ public sealed class RunExecutor(
         public string? Error { get; set; }
     }
 
-    private sealed record PromptResult(string? Text, string? Error);
+    private sealed record PromptResult(
+        string? Text,
+        string? Error,
+        KnowledgePromptContext? Knowledge = null);
 
     private sealed record SessionResult(OpenCodeCreatedSession? Session, RunOutcome? Outcome);
 

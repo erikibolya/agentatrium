@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace AgentAtrium.Infrastructure.Data.Migrations
 {
     /// <inheritdoc />
-    public partial class AddKnowledge : Migration
+    public partial class AddKnowledgeCuration : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)

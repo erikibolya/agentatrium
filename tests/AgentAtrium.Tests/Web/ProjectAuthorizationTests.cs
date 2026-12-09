@@ -66,7 +66,23 @@ public sealed class ProjectAuthorizationTests(PostgresFixture fixture) : IAsyncL
             HttpStatusCode.Forbidden,
             (await memberClient.PostAsync($"/api/loop/{shared.ProjectId}/start", content: null)).StatusCode);
 
+        // A temporary boost is roster management: reading it uses project read access, but
+        // previewing or starting one needs the HireAgent capability, which is admin-only here.
+        Assert.Equal(
+            HttpStatusCode.OK,
+            (await memberClient.GetAsync($"/api/boost/{shared.ProjectId}")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.Forbidden,
+            (await memberClient.GetAsync(
+                $"/api/boost/{shared.ProjectId}/preview?mode=duration&roleId={Guid.NewGuid()}&count=1")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await memberClient.GetAsync($"/api/boost/{hidden.ProjectId}")).StatusCode);
+
         using var adminClient = await SignInAsync("admin@example.test");
+        Assert.Equal(
+            HttpStatusCode.OK,
+            (await adminClient.GetAsync($"/api/boost/{hidden.ProjectId}")).StatusCode);
         Assert.Equal(
             HttpStatusCode.OK,
             (await adminClient.GetAsync($"/api/loop/{shared.ProjectId}")).StatusCode);
@@ -152,6 +168,10 @@ public sealed class ProjectAuthorizationTests(PostgresFixture fixture) : IAsyncL
             $"/api/runs/{runId}/review/decision",
             new ReviewDecisionRequest("approve", null));
         Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        var refusedChanges = await readerClient.PostAsJsonAsync(
+            $"/api/runs/{runId}/review/decision",
+            new ReviewDecisionRequest("request-changes", "The reader cannot request changes."));
+        Assert.Equal(HttpStatusCode.Forbidden, refusedChanges.StatusCode);
 
         using var reviewerClient = await SignInAsync("reviewer@example.test");
         var reviewerView = await reviewerClient.GetFromJsonAsync<ReviewResponse>(
@@ -166,11 +186,20 @@ public sealed class ProjectAuthorizationTests(PostgresFixture fixture) : IAsyncL
             new ReviewDecisionRequest("approve", null));
         Assert.Equal(HttpStatusCode.BadRequest, accepted.StatusCode);
 
+        var changes = await reviewerClient.PostAsJsonAsync(
+            $"/api/runs/{runId}/review/decision",
+            new ReviewDecisionRequest("request-changes", "Please add the missing test."));
+        Assert.Equal(HttpStatusCode.BadRequest, changes.StatusCode);
+
         using var adminClient = await SignInAsync("admin@example.test");
         var adminDecision = await adminClient.PostAsJsonAsync(
             $"/api/runs/{runId}/review/decision",
             new ReviewDecisionRequest("reject", "Reject is validated by the coordinator."));
         Assert.Equal(HttpStatusCode.BadRequest, adminDecision.StatusCode);
+        var adminChanges = await adminClient.PostAsJsonAsync(
+            $"/api/runs/{runId}/review/decision",
+            new ReviewDecisionRequest("request-changes", "Request changes is validated by the coordinator."));
+        Assert.Equal(HttpStatusCode.BadRequest, adminChanges.StatusCode);
 
         // A member may create a task in the shared project; a non-member may not.
         var factory = _fixture.CreateFactory();
@@ -188,6 +217,85 @@ public sealed class ProjectAuthorizationTests(PostgresFixture fixture) : IAsyncL
         await using var db = _fixture.CreateDbContext();
         Assert.True(await db.TaskItems.AnyAsync(task =>
             task.ProjectId == project.ProjectId && task.Title == "Member task"));
+    }
+
+    [Fact]
+    public async Task Member_SubmitsATaskThroughTheHttpSurface_AndTheProjectAndCreatorArePersisted()
+    {
+        var member = await CreateAccountAsync("Member", "member@example.test", AccountRole.User);
+        var stranger = await CreateAccountAsync("Stranger", "stranger@example.test", AccountRole.User);
+        var admin = await CreateAccountAsync("Admin", "admin@example.test", AccountRole.Admin);
+        var shared = await SeedProjectAsync("Shared project");
+        var hidden = await SeedProjectAsync("Hidden project");
+        await AddMembershipAsync(shared.ProjectId, member.Id, canReview: false);
+
+        using var memberClient = await SignInAsync("member@example.test");
+        var created = await memberClient.PostAsJsonAsync(
+            $"/api/projects/{shared.ProjectId}/tasks",
+            new TaskSubmitRequest(
+                "Member task",
+                "A member submits this directly.",
+                "The task is persisted as Ready with the creator.",
+                shared.RoleId,
+                Priority: 2,
+                MaxAttempts: 3,
+                BudgetUsd: 1.25m));
+
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var body = await created.Content.ReadFromJsonAsync<TaskResponse>();
+        Assert.NotNull(body);
+        Assert.Equal(shared.ProjectId, body!.ProjectId);
+        Assert.Equal("Ready", body.Status);
+        Assert.Equal(2, body.Priority);
+        Assert.Equal(1.25m, body.BudgetUsd);
+        Assert.Equal(member.Id, body.CreatedByAccountId);
+
+        var read = await memberClient.GetAsync($"/api/projects/{shared.ProjectId}/tasks/{body.Id}");
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+
+        await using (var db = _fixture.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == body.Id);
+            Assert.Equal(shared.ProjectId, task.ProjectId);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Equal(member.Id, task.CreatedByAccountId);
+            Assert.Equal(member.Id, task.OwnerAccountId);
+        }
+
+        // A non-member cannot read or create in the shared project, and a member cannot reach
+        // another project's tasks. Both get 404, never a project-existence confirmation.
+        using var strangerClient = await SignInAsync("stranger@example.test");
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await strangerClient.GetAsync($"/api/projects/{shared.ProjectId}/tasks/{body.Id}")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await strangerClient.PostAsJsonAsync(
+                $"/api/projects/{shared.ProjectId}/tasks",
+                new TaskSubmitRequest(
+                    "Forged task",
+                    "A stranger must not write here.",
+                    "No row is created.",
+                    shared.RoleId))).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await memberClient.PostAsJsonAsync(
+                $"/api/projects/{hidden.ProjectId}/tasks",
+                new TaskSubmitRequest(
+                    "Forged project task",
+                    "Another project's id must not be writable.",
+                    "No row is created.",
+                    hidden.RoleId))).StatusCode);
+
+        using var adminClient = await SignInAsync("admin@example.test");
+        var adminCreated = await adminClient.PostAsJsonAsync(
+            $"/api/projects/{hidden.ProjectId}/tasks",
+            new TaskSubmitRequest(
+                "Admin task",
+                "The administrator may submit to any project.",
+                "The row is persisted.",
+                hidden.RoleId));
+        Assert.Equal(HttpStatusCode.OK, adminCreated.StatusCode);
     }
 
     [Fact]

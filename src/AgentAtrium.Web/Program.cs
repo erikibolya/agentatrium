@@ -94,10 +94,13 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
                 }
 
                 var account = await accounts.FindByIdAsync(accountId, context.HttpContext.RequestAborted);
-                if (account is null || !string.Equals(account.SecurityStamp, stamp, StringComparison.Ordinal))
+                if (account is null
+                    || account.DeactivatedAt is not null
+                    || !string.Equals(account.SecurityStamp, stamp, StringComparison.Ordinal))
                 {
-                    // Password changes and sign-out-everywhere rotate the stamp, so every old
-                    // cookie stops working on its next request.
+                    // Password changes, deactivation and sign-out-everywhere rotate the stamp or
+                    // set the deactivation marker, so every old cookie stops working on its next
+                    // request.
                     context.RejectPrincipal();
                     await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
                 }
@@ -172,6 +175,7 @@ builder.Services.AddAtriumLocalization();
 builder.Services.AddScoped<ICurrentAccount, AtriumCurrentAccount>();
 builder.Services.AddScoped<IProjectAccess, ProjectAccessService>();
 builder.Services.AddScoped<ProjectMembershipService>();
+builder.Services.AddScoped<AdminUserService>();
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<IDashboardService>(services => services.GetRequiredService<DashboardService>());
 builder.Services.AddScoped<ProjectLifecycleService>();
@@ -192,6 +196,10 @@ builder.Services.AddScoped<IAutonomySessionReviewService>(
     services => services.GetRequiredService<AutonomySessionReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<TemporaryBoostService>();
+builder.Services.AddSingleton<TemporaryBoostAutoScheduler>();
+builder.Services.AddSingleton<AgentAtrium.Supervisor.IAutoBoostScheduler>(
+    services => services.GetRequiredService<TemporaryBoostAutoScheduler>());
+builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
@@ -225,6 +233,24 @@ builder.Services.AddSingleton<IWorktreeService>(services => services.GetRequired
 builder.Services.AddSingleton<ProcessCommandRunner>();
 builder.Services.AddSingleton<WorkerCommandRunner>();
 builder.Services.AddSingleton<ICommandRunner>(services => services.GetRequiredService<WorkerCommandRunner>());
+
+// Platform-owned checkout sync. It inspects and repairs each worker's integration checkout,
+// pushes a fresh auto-sync branch and opens (or supersedes) its pull request through the worker's
+// forge credentials. No local watchdog script participates in this path.
+builder.Services.AddOptions<ProjectSyncOptions>()
+    .Bind(builder.Configuration.GetSection(ProjectSyncOptions.SectionName))
+    .Validate(
+        options => options.PollIntervalSeconds > 0,
+        "ProjectSync:PollIntervalSeconds must be positive.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<WorkerProjectCheckoutService>();
+builder.Services.AddSingleton<IProjectCheckoutSyncService>(
+    services => services.GetRequiredService<WorkerProjectCheckoutService>());
+builder.Services.AddSingleton<IAutoSyncForge, WorkerAutoSyncForge>();
+builder.Services.AddSingleton<ProjectSyncStateStore>();
+builder.Services.AddSingleton<ProjectSyncService>();
+builder.Services.AddHostedService(
+    services => services.GetRequiredService<ProjectSyncService>());
 
 var app = builder.Build();
 
@@ -321,6 +347,10 @@ app.MapAuthApi();
 // All human-facing control surfaces require the cookie. The maintenance API is a machine surface
 // and checks its own deployment key; the worker API checks per-worker bearer tokens.
 app.MapLoopApi();
+app.MapTemporaryBoostApi();
+
+// The deployment drain is called by the image deployer before a restart and by a new process at
+// startup. It pauses every project loop app-wide and reports the work that is still live.
 app.MapMaintenanceApi();
 
 // Checkout preflight and explicit repair for the shared project checkout. The review gate refuses
@@ -330,10 +360,16 @@ app.MapProjectSyncApi();
 // Administrator-only project sharing and revocation. The group re-checks the admin role on every
 // call; the project page only renders the same controls after the same check.
 app.MapProjectMembershipApi();
+app.MapTaskApi();
+
+// Administrator-only account administration: paginated users, global role changes and
+// deactivation. A regular user is refused by the same server-side check on every call.
+app.MapAdminUserApi();
 
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
 app.MapAutonomyReportApi();
+app.MapKnowledgeApi();
 
 // The autonomy session review page is the only human decision surface: it reads the persisted
 // report and posts approve / request changes / reject for one feature at a time. It sits behind

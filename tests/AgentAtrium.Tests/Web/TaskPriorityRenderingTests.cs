@@ -460,6 +460,12 @@ public sealed class TaskPriorityRenderingTests
             CancellationToken cancellationToken = default) =>
             Task.FromResult(TaskCreateResult.Failed("Not used by the priority rendering test."));
 
+        public Task<TaskReadResult?> GetAsync(
+            Guid projectId,
+            Guid taskId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<TaskReadResult?>(null);
+
         public Task<TaskPriorityResult> UpdatePriorityAsync(
             Guid projectId,
             Guid taskId,

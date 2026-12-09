@@ -138,7 +138,9 @@ public sealed class HardwareAwareSupervisorCapacity(
             .AsNoTracking()
             .CountAsync(
                 agent => agent.Project.ArchivedAt == null
-                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now),
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                    && (agent.TemporaryBoostId == null
+                        || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active),
                 cancellationToken);
 
         roster = Math.Max(1, roster);
@@ -248,9 +250,16 @@ public sealed class HardwareAwareSupervisorCapacity(
 /// Per-role capacity as the board shows it: how many agents of a role exist and how many of them
 /// are currently busy with a queued task. It is a read model, not a limit a human can edit.
 /// </summary>
-public sealed record RoleCapacityView(string Role, int Agents, int Busy)
+public sealed record RoleCapacityView(
+    string Role,
+    int Agents,
+    int Busy,
+    int TemporaryAgents = 0)
 {
     public int Available => Math.Max(0, Agents - Busy);
+
+    /// <summary>Permanent roster agents only; a boost never changes this number.</summary>
+    public int PermanentAgents => Math.Max(0, Agents - TemporaryAgents);
 }
 
 /// <summary>
@@ -268,8 +277,15 @@ public static class ProjectRoleCapacity
         var agents = await db.Agents
             .AsNoTracking()
             .Where(agent => agent.ProjectId == projectId
-                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt))
-            .Select(agent => new { agent.Id, Role = agent.Role.Name })
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt)
+                && (agent.TemporaryBoostId == null
+                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
+            .Select(agent => new
+            {
+                agent.Id,
+                Role = agent.Role.Name,
+                IsTemporary = agent.TemporaryBoostId != null
+            })
             .ToListAsync(cancellationToken);
 
         var busyAgentIds = await db.TaskItems
@@ -301,7 +317,8 @@ public static class ProjectRoleCapacity
             .Select(group => new RoleCapacityView(
                 group.Key,
                 group.Count(),
-                group.Count(agent => busy.Contains(agent.Id))))
+                group.Count(agent => busy.Contains(agent.Id)),
+                group.Count(agent => agent.IsTemporary)))
             .ToArray();
     }
 }

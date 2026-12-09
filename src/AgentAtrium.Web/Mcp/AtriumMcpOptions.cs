@@ -105,6 +105,7 @@ public sealed class AtriumMcpOptions
         "/settings",
         "/workers",
         "/metrics",
+        "/admin",
         "/autonomy",
         "/Error",
         "/not-found",

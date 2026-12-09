@@ -1155,6 +1155,34 @@ public sealed class GitWorktreeService : IWorktreeService
 
         var repositoryPath = ResolveRepositoryPath(project);
         var defaultBranch = project.DefaultBranch!.Trim();
+
+        // A local remote-tracking ref is only as fresh as the last fetch. Merging it without
+        // refreshing first hides a remote that advanced (including after this platform's own
+        // auto-sync PR merged), so inspect again only after the worker has fetched the remote.
+        var remote = await ResolveDefaultRemoteAsync(repositoryPath, defaultBranch, cancellationToken);
+        if (remote is not null)
+        {
+            var fetch = await FetchRemoteAsync(repositoryPath, remote, cancellationToken);
+            if (!fetch.Succeeded)
+            {
+                return new ProjectSyncResult(
+                    ProjectSyncOutcome.Blocked,
+                    ProjectSyncBlocker.RemoteUnavailable,
+                    $"Could not refresh '{remote}' before synchronizing '{defaultBranch}': {fetch.Detail}",
+                    before,
+                    before,
+                    [],
+                    [],
+                    [],
+                    [],
+                    []);
+            }
+
+            // The merge decision and the reported Before/After must describe the refreshed remote,
+            // never the remote-tracking ref from a previous tick.
+            before = await InspectCheckoutAsync(project, cancellationToken);
+        }
+
         var merged = false;
         var conflicts = new List<string>();
 
@@ -1162,6 +1190,12 @@ public sealed class GitWorktreeService : IWorktreeService
             before.UpstreamRef is { Length: > 0 } upstreamRef)
         {
             var mergeMessage = $"chore: sync {defaultBranch} with {DisplayRemoteRef(upstreamRef)}";
+            var mergeArguments = before.State == ProjectCheckoutState.BehindRemote
+                // A strictly-behind checkout has no local work to preserve. Fast-forward it instead
+                // of inventing a merge commit, which would leave the checkout one commit ahead and
+                // produce an empty auto-sync pull request on every remote change.
+                ? new List<string> { "merge", "--ff-only", upstreamRef }
+                : new List<string> { "merge", "--no-ff", "--no-edit", "-m", mergeMessage, upstreamRef };
             GitResult merge;
             try
             {
@@ -1170,7 +1204,7 @@ public sealed class GitWorktreeService : IWorktreeService
                 // timeout; a timeout is cleaned up before the typed blocker escapes.
                 merge = await RunGitAsync(
                     repositoryPath,
-                    ["merge", "--no-ff", "--no-edit", "-m", mergeMessage, upstreamRef],
+                    mergeArguments,
                     CancellationToken.None);
             }
             catch (Exception ex) when (ex is WorktreeException or IOException)
@@ -1229,6 +1263,8 @@ public sealed class GitWorktreeService : IWorktreeService
         IReadOnlyList<string> created = [];
         IReadOnlyList<string> backups = [];
         IReadOnlyList<string> openPullRequests = [];
+        IReadOnlyList<string> activeBranches = [];
+        IReadOnlyList<string> activeRemoteBranches = [];
 
         if (replaceStaleAutoSyncBranches)
         {
@@ -1246,6 +1282,8 @@ public sealed class GitWorktreeService : IWorktreeService
                 created = replacement.Created;
                 backups = replacement.Backups;
                 openPullRequests = replacement.OpenPullRequests;
+                activeBranches = replacement.Active;
+                activeRemoteBranches = replacement.ActiveRemote;
             }
             else if (!replacement.Succeeded)
             {
@@ -1259,7 +1297,9 @@ public sealed class GitWorktreeService : IWorktreeService
                     replacement.Created,
                     replacement.Backups,
                     replacement.OpenPullRequests,
-                    []);
+                    [],
+                    replacement.Active,
+                    replacement.ActiveRemote);
             }
             else
             {
@@ -1267,6 +1307,8 @@ public sealed class GitWorktreeService : IWorktreeService
                 created = replacement.Created;
                 backups = replacement.Backups;
                 openPullRequests = replacement.OpenPullRequests;
+                activeBranches = replacement.Active;
+                activeRemoteBranches = replacement.ActiveRemote;
             }
         }
 
@@ -1294,7 +1336,9 @@ public sealed class GitWorktreeService : IWorktreeService
                 created,
                 backups,
                 openPullRequests,
-                conflicts);
+                conflicts,
+                activeBranches,
+                activeRemoteBranches);
         }
 
         var outcome = replaced.Count > 0 || created.Count > 0
@@ -1310,7 +1354,9 @@ public sealed class GitWorktreeService : IWorktreeService
             ProjectSyncOutcome.AutoSyncBranchReplaced =>
                 $"Replaced {replaced.Count} stale auto-sync branch(es) with {created.Count} fresh branch(es) from '{defaultBranch}'. Backups: {string.Join(", ", backups)}.",
             ProjectSyncOutcome.Synchronized =>
-                $"Merged '{DisplayRemoteRef(before.UpstreamRef!)}' into '{defaultBranch}'. The checkout is ready for review merges.",
+                before.State == ProjectCheckoutState.BehindRemote
+                    ? $"Fast-forwarded '{defaultBranch}' to '{DisplayRemoteRef(before.UpstreamRef!)}'. The checkout is ready for review merges."
+                    : $"Merged '{DisplayRemoteRef(before.UpstreamRef!)}' into '{defaultBranch}'. The checkout is ready for review merges.",
             ProjectSyncOutcome.NoRemote =>
                 "No remote-tracking default branch exists; nothing was synchronized.",
             _ =>
@@ -1329,8 +1375,247 @@ public sealed class GitWorktreeService : IWorktreeService
             created,
             backups,
             openPullRequests,
-            conflicts);
+            conflicts,
+            activeBranches,
+            activeRemoteBranches);
     }
+
+    /// <summary>
+    /// Pushes a local branch to <c>origin</c> without force. The local tip must still equal
+    /// <paramref name="expectedCommitSha"/>, so a branch that moved after inspection is never
+    /// published silently.
+    /// </summary>
+    public async Task<string> PushBranchAsync(
+        Project project,
+        string branch,
+        string expectedCommitSha,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedCommitSha);
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        var tip = await ResolveRefShaAsync(repositoryPath, $"refs/heads/{branch}", cancellationToken);
+        if (!string.Equals(tip, expectedCommitSha, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.StaleCommit,
+                $"The local branch '{branch}' is at '{tip ?? "(missing)"}', not the inspected commit '{expectedCommitSha}'.");
+        }
+
+        var push = await RunGitAsync(
+            repositoryPath,
+            ["push", "origin", $"refs/heads/{branch}:refs/heads/{branch}"],
+            cancellationToken,
+            TimeSpan.FromMinutes(5));
+
+        if (!push.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git push failed for '{branch}'",
+                push);
+        }
+
+        return tip!;
+    }
+
+    /// <summary>
+    /// Returns the tip of a remote branch on <c>origin</c>, or <see langword="null"/> when the
+    /// branch is already gone. A network or credential failure is a typed command failure.
+    /// </summary>
+    public async Task<string?> ResolveRemoteBranchShaAsync(
+        Project project,
+        string branch,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        var result = await RunGitAsync(
+            repositoryPath,
+            ["ls-remote", "--heads", "origin", $"refs/heads/{branch}"],
+            cancellationToken,
+            TimeSpan.FromMinutes(5));
+
+        if (!result.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"Could not read remote branch '{branch}'",
+                result);
+        }
+
+        var line = result.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault();
+
+        return line?.Split('\t', 2)[0];
+    }
+
+    /// <summary>
+    /// Creates a local <c>atrium-backup/*</c> branch at <paramref name="sourceRef"/> and returns its
+    /// name. The backup is the restore point before a stale auto-sync branch is superseded.
+    /// </summary>
+    public async Task<string> CreateBackupBranchAsync(
+        Project project,
+        string sourceRef,
+        string label,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceRef);
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        var normalizedLabel = string.IsNullOrWhiteSpace(label)
+            ? "auto-sync"
+            : label.Replace('/', '-').Trim('-');
+
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            var suffix = attempt == 0
+                ? string.Empty
+                : $"-{attempt.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            var candidate = $"{BuildBackupBranchName(normalizedLabel)}{suffix}";
+            var exists = await RunGitAsync(
+                repositoryPath,
+                ["show-ref", "--verify", "--quiet", $"refs/heads/{candidate}"],
+                cancellationToken);
+            if (exists.Succeeded)
+            {
+                continue;
+            }
+
+            var create = await RunGitAsync(
+                repositoryPath,
+                ["branch", candidate, sourceRef],
+                cancellationToken);
+            if (!create.Succeeded)
+            {
+                throw Failure(
+                    WorktreeFailureReason.CommandFailed,
+                    $"Could not create backup branch '{candidate}'",
+                    create);
+            }
+
+            return candidate;
+        }
+
+        throw new WorktreeException(
+            WorktreeFailureReason.CommandFailed,
+            $"Could not create a unique backup branch for '{normalizedLabel}'.");
+    }
+
+    /// <summary>
+    /// Deletes a remote branch on <c>origin</c> only after <paramref name="backupBranch"/> exists
+    /// both locally and on the remote. It is the hard guard for "never delete without a backup".
+    /// </summary>
+    public async Task DeleteRemoteBranchAsync(
+        Project project,
+        string branch,
+        string backupBranch,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupBranch);
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        var localBackup = await ResolveRefShaAsync(
+            repositoryPath,
+            $"refs/heads/{backupBranch}",
+            cancellationToken);
+        var remoteBackup = await ResolveRemoteBranchShaAsync(project, backupBranch, cancellationToken);
+        if (localBackup is null || remoteBackup is null)
+        {
+            var missing = localBackup is null && remoteBackup is null
+                ? "locally or on origin"
+                : localBackup is null
+                    ? "locally"
+                    : "on origin";
+            throw new WorktreeException(
+                WorktreeFailureReason.CommandFailed,
+                $"Refusing to delete remote branch '{branch}': backup '{backupBranch}' is missing {missing}.");
+        }
+
+        var delete = await RunGitAsync(
+            repositoryPath,
+            ["push", "origin", "--delete", $"refs/heads/{branch}"],
+            cancellationToken,
+            TimeSpan.FromMinutes(5));
+
+        if (!delete.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"Could not delete remote branch '{branch}'",
+                delete);
+        }
+    }
+
+    private async Task<string?> ResolveDefaultRemoteAsync(
+        string repositoryPath,
+        string defaultBranch,
+        CancellationToken cancellationToken)
+    {
+        var configured = await RunGitAsync(
+            repositoryPath,
+            ["config", "--get", $"branch.{defaultBranch}.remote"],
+            cancellationToken);
+        var remote = configured.Succeeded ? configured.StandardOutput.Trim() : string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(remote) &&
+            !string.Equals(remote, ".", StringComparison.Ordinal))
+        {
+            return remote;
+        }
+
+        var remotes = await RunGitAsync(repositoryPath, ["remote"], cancellationToken);
+        if (remotes.Succeeded &&
+            remotes.StandardOutput
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Contains("origin", StringComparer.Ordinal))
+        {
+            return "origin";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Refreshes (and prunes) one remote so every later comparison uses the current remote default.
+    /// The fetch is bounded like a push and never prompts for credentials.
+    /// </summary>
+    private async Task<RemoteFetchResult> FetchRemoteAsync(
+        string repositoryPath,
+        string remote,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var fetch = await RunGitAsync(
+                repositoryPath,
+                ["fetch", "--prune", remote],
+                cancellationToken,
+                TimeSpan.FromMinutes(5));
+
+            return fetch.Succeeded
+                ? new RemoteFetchResult(true, null)
+                : new RemoteFetchResult(
+                    false,
+                    string.IsNullOrWhiteSpace(fetch.StandardError)
+                        ? fetch.StandardOutput.Trim()
+                        : fetch.StandardError.Trim());
+        }
+        catch (WorktreeException ex)
+        {
+            return new RemoteFetchResult(false, ex.Message);
+        }
+    }
+
+    private readonly record struct RemoteFetchResult(bool Succeeded, string? Detail);
 
     private async Task<UpstreamTracking?> ResolveUpstreamAsync(
         string repositoryPath,
@@ -1445,6 +1730,8 @@ public sealed class GitWorktreeService : IWorktreeService
         var created = new List<string>();
         var backups = new List<string>();
         var openPullRequests = new List<string>();
+        var active = new List<string>();
+        var activeRemote = new List<string>();
         var head = checkout.HeadSha;
         if (string.IsNullOrWhiteSpace(head))
         {
@@ -1465,6 +1752,7 @@ public sealed class GitWorktreeService : IWorktreeService
             if (string.Equals(tip, head, StringComparison.OrdinalIgnoreCase))
             {
                 freshExists = true;
+                active.Add(branch);
                 continue;
             }
 
@@ -1550,8 +1838,20 @@ public sealed class GitWorktreeService : IWorktreeService
                 $"refs/remotes/{remote}",
                 cancellationToken);
 
-            if (remoteSha is null || string.Equals(remoteSha, head, StringComparison.OrdinalIgnoreCase))
+            if (remoteSha is null)
             {
+                continue;
+            }
+
+            if (string.Equals(remoteSha, head, StringComparison.OrdinalIgnoreCase))
+            {
+                // A remote branch already at the current default head is the active auto-sync
+                // branch, not a stale one. Reuse it instead of creating a duplicate PR.
+                if (!activeRemote.Contains(remote, StringComparer.Ordinal))
+                {
+                    activeRemote.Add(remote);
+                }
+
                 continue;
             }
 
@@ -1565,7 +1865,12 @@ public sealed class GitWorktreeService : IWorktreeService
         // second branch (and a second PR) until a human closes or supersedes the old one.
         if (openPullRequests.Count > 0)
         {
-            return AutoSyncReplacement.BlockedByOpenPullRequests(replaced, backups, openPullRequests);
+            return AutoSyncReplacement.BlockedByOpenPullRequests(
+                replaced,
+                backups,
+                openPullRequests,
+                active,
+                activeRemote);
         }
 
         // The external sync needs a branch only when the local default is ahead of its remote.
@@ -1588,9 +1893,10 @@ public sealed class GitWorktreeService : IWorktreeService
             }
 
             created.Add(fresh);
+            active.Add(fresh);
         }
 
-        return AutoSyncReplacement.Success(replaced, created, backups);
+        return AutoSyncReplacement.Success(replaced, created, backups, active, activeRemote);
     }
 
     /// <summary>
@@ -2722,32 +3028,40 @@ public sealed class GitWorktreeService : IWorktreeService
         IReadOnlyList<string> Replaced,
         IReadOnlyList<string> Created,
         IReadOnlyList<string> Backups,
-        IReadOnlyList<string> OpenPullRequests)
+        IReadOnlyList<string> OpenPullRequests,
+        IReadOnlyList<string> Active,
+        IReadOnlyList<string> ActiveRemote)
     {
         public static AutoSyncReplacement Success(
             List<string> replaced,
             List<string> created,
-            List<string> backups) =>
-            new(true, null, replaced, created, backups, []);
+            List<string> backups,
+            List<string> active,
+            List<string> activeRemote) =>
+            new(true, null, replaced, created, backups, [], active, activeRemote);
 
         public static AutoSyncReplacement Failed(
             string error,
             List<string>? replaced = null,
             List<string>? created = null,
             List<string>? backups = null) =>
-            new(false, error, replaced ?? [], created ?? [], backups ?? [], []);
+            new(false, error, replaced ?? [], created ?? [], backups ?? [], [], [], []);
 
         public static AutoSyncReplacement BlockedByOpenPullRequests(
             List<string> replaced,
             List<string> backups,
-            List<string> openPullRequests) =>
+            List<string> openPullRequests,
+            List<string> active,
+            List<string> activeRemote) =>
             new(
                 false,
                 "A stale auto-sync branch still exists on the remote, so its pull request may still be open.",
                 replaced,
                 [],
                 backups,
-                openPullRequests);
+                openPullRequests,
+                active,
+                activeRemote);
     }
 
     private readonly record struct WorktreeRootSelection(string Path, bool IsDefault);

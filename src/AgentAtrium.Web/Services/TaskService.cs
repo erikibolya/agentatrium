@@ -32,6 +32,25 @@ public sealed record TaskCreateResult(bool Succeeded, Guid? TaskId, string? Erro
     public static TaskCreateResult Failed(string error) => new(false, null, error);
 }
 
+/// <summary>
+/// One persisted task as the member-facing HTTP surface returns it. The project and the creator
+/// are read back from the row, never from the request, so a forged form field cannot reassign them.
+/// </summary>
+public sealed record TaskReadResult(
+    Guid Id,
+    Guid ProjectId,
+    Guid? RoleId,
+    string Title,
+    string Description,
+    string AcceptanceCriteria,
+    WorkItemStatus Status,
+    int Priority,
+    int MaxAttempts,
+    decimal? BudgetUsd,
+    Guid? CreatedByAccountId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset AvailableAt);
+
 /// <summary>Why a board priority change did or did not persist.</summary>
 public enum TaskPriorityOutcome
 {
@@ -84,6 +103,11 @@ public interface ITaskService
     Task<TaskCreateResult> CreateAsync(
         Guid projectId,
         TaskCreateInput input,
+        CancellationToken cancellationToken = default);
+
+    Task<TaskReadResult?> GetAsync(
+        Guid projectId,
+        Guid taskId,
         CancellationToken cancellationToken = default);
 
     Task<TaskPriorityResult> UpdatePriorityAsync(
@@ -197,8 +221,13 @@ public sealed class TaskService(
             return TaskCreateResult.Failed(UiText.Messages.RoleGone);
         }
 
+        var activeAt = DateTimeOffset.UtcNow;
         var hasAgent = await db.Agents.AsNoTracking().AnyAsync(
-            agent => agent.ProjectId == projectId && agent.RoleId == role.Id,
+            agent => agent.ProjectId == projectId
+                && agent.RoleId == role.Id
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt)
+                && (agent.TemporaryBoostId == null
+                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active),
             cancellationToken);
         if (!hasAgent)
         {
@@ -206,6 +235,9 @@ public sealed class TaskService(
                 UiText.Messages.RoleMissingAgent);
         }
 
+        // The project comes from the caller's active project, and the creator is the authenticated
+        // account. Neither is accepted from the form body; the server writes both for audit.
+        var creatorId = access is null ? null : await access.GetAccountIdAsync(cancellationToken);
         var now = time.GetUtcNow();
         var task = new TaskItem
         {
@@ -219,6 +251,8 @@ public sealed class TaskService(
             Attempts = 0,
             MaxAttempts = input.MaxAttempts,
             BudgetUsd = input.BudgetUsd,
+            OwnerAccountId = creatorId,
+            CreatedByAccountId = creatorId,
             CreatedAt = now,
             AvailableAt = now
         };
@@ -227,6 +261,38 @@ public sealed class TaskService(
         await db.SaveChangesAsync(cancellationToken);
 
         return TaskCreateResult.Created(task.Id);
+    }
+
+    public async Task<TaskReadResult?> GetAsync(
+        Guid projectId,
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            // A non-member gets the same answer as an unknown project.
+            return null;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.Id == taskId && task.ProjectId == projectId)
+            .Select(task => new TaskReadResult(
+                task.Id,
+                task.ProjectId,
+                task.RoleId,
+                task.Title,
+                task.Description,
+                task.AcceptanceCriteria,
+                task.Status,
+                task.Priority,
+                task.MaxAttempts,
+                task.BudgetUsd,
+                task.CreatedByAccountId,
+                task.CreatedAt,
+                task.AvailableAt))
+            .SingleOrDefaultAsync(cancellationToken);
     }
 
     public async Task<TaskPriorityResult> UpdatePriorityAsync(

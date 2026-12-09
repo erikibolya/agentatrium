@@ -1,5 +1,6 @@
 using System.Text;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Localization;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
@@ -41,7 +42,8 @@ public sealed class ReviewGate(
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<ReviewGate> logger,
-    ILanguageSettingSource? language = null) : IReviewGate
+    ILanguageSettingSource? language = null,
+    IKnowledgeService? knowledge = null) : IReviewGate
 {
     /// <summary>Event written after every reviewer pass, including a typed failure.</summary>
     public const string CompletedEventType = "review.completed";
@@ -841,6 +843,7 @@ public sealed class ReviewGate(
             AcceptanceCriteria = context.Task.AcceptanceCriteria,
             Attempt = context.Run.Attempt,
             CommitSha = context.Run.CommitSha,
+            KnowledgeContext = await LoadKnowledgeAsync(context, cancellationToken),
             BranchName = context.Run.BranchName,
             DiffStat = context.Run.DiffStat,
             RunSummary = context.Run.Summary,
@@ -851,6 +854,40 @@ public sealed class ReviewGate(
             VerifyStderr = context.Run.VerifyStderr,
             OutputLanguage = outputLanguage
         });
+    }
+
+    /// <summary>
+    /// Reads the reviewer's bounded knowledge block and persists its citations. A read or write
+    /// failure is logged and never blocks the review; the reviewer prompt is evidence-based anyway.
+    /// </summary>
+    private async Task<string?> LoadKnowledgeAsync(GateContext context, CancellationToken cancellationToken)
+    {
+        if (knowledge is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var block = await knowledge.BuildPromptContextAsync(
+                context.Project.Id,
+                context.ReviewerRole?.Id,
+                cancellationToken);
+            if (!block.HasContent)
+            {
+                return null;
+            }
+
+            await knowledge.RecordCitationsAsync(context.Run.Id, context.Project.Id, block, cancellationToken);
+            return block.Text;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex,
+                "Reviewer knowledge for run {RunId} could not be read; the review continues without it.",
+                context.Run.Id);
+            return null;
+        }
     }
 
     private static string? DescribeOpenCodeFailure(OpenCodeMessages? messages, OpenCodeStats? stats)

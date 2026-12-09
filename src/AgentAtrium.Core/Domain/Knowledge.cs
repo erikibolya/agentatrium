@@ -20,7 +20,10 @@ public enum KnowledgeStatus
     Proposed = 0,
     Active = 1,
     Superseded = 2,
-    Archived = 3
+    Archived = 3,
+
+    /// <summary>Used by the document store; a rejected proposal is kept as history.</summary>
+    Rejected = 4
 }
 
 /// <summary>Where a knowledge entry came from. Source task/run ids are recorded when applicable.</summary>

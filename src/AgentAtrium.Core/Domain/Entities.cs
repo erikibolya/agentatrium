@@ -61,6 +61,7 @@ public sealed class Project
 
     public List<AgentInstance> Agents { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
+    public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
     public List<ProjectMembership> Memberships { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
@@ -158,6 +159,15 @@ public sealed class AgentInstance
     /// capacity, claim and display read filters expired temporary agents.
     /// </summary>
     public DateTimeOffset? TemporaryUntil { get; set; }
+
+    /// <summary>
+    /// The temporary boost that created this externalist. Null on the permanent roster; a non-null
+    /// value keeps the agent out of the hiring projection, the permanent cost baseline and every
+    /// permanent-roster count. The boost row is retained as audit history.
+    /// </summary>
+    public Guid? TemporaryBoostId { get; set; }
+    public TemporaryBoost? TemporaryBoost { get; set; }
+
     public List<Run> Runs { get; set; } = [];
 }
 
@@ -245,10 +255,18 @@ public sealed class TaskItem
 
     /// <summary>
     /// The account that owns this task. It is backfilled together with its project to the
-    /// bootstrap admin; per-project permissions arrive in a later slice.
+    /// bootstrap admin; a task submitted by a project member records that member here as well.
     /// </summary>
     public Guid? OwnerAccountId { get; set; }
     public Account? OwnerAccount { get; set; }
+
+    /// <summary>
+    /// The human account that created this task, when it came from a board submission or the
+    /// chat intake. Null for supervisor/orchestrator-created work. This is the audit trail that
+    /// survives a later ownership change; the project is always the task's <see cref="ProjectId"/>.
+    /// </summary>
+    public Guid? CreatedByAccountId { get; set; }
+    public Account? CreatedByAccount { get; set; }
 
     /// <summary>
     /// The autonomy session that created this task, when it came from an autonomy proposal. The
@@ -300,6 +318,7 @@ public sealed class Run
     public string? Summary { get; set; }
     public List<RunEvent> Events { get; set; } = [];
     public List<Approval> Approvals { get; set; } = [];
+    public List<KnowledgeCitation> KnowledgeCitations { get; set; } = [];
 }
 
 public sealed class RunEvent
@@ -330,6 +349,12 @@ public sealed class WorkerNode
     public string CapabilitiesJson { get; set; } = "[]";
     public string PathMappingsJson { get; set; } = "[]";
 
+    /// <summary>
+    /// The worker's reported OpenCode lane width as run + review + live sessions. Zero means the
+    /// worker has not reported it; a temporary boost then uses the conservative default.
+    /// </summary>
+    public int OpenCodeLaneCapacity { get; set; }
+
     /// <summary>The last hardware profile the worker reported, serialized as JSON. Null until a probe.</summary>
     public string? HardwareProfileJson { get; set; }
 
@@ -344,7 +369,6 @@ public sealed class WorkerNode
 
     /// <summary>When the hardware profile was last refreshed.</summary>
     public DateTimeOffset? HardwareProbedAt { get; set; }
-
     public DateTimeOffset? LastSeenAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? RevokedAt { get; set; }

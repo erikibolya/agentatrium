@@ -117,12 +117,21 @@ else
                                     <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> @UiText.Board.Search
                                     <span class="hidden rounded border border-[#334155] px-1 py-0.5 font-mono text-[9px] text-[#64748b] sm:inline">Ctrl K</span>
                                 </button>
-                                <button type="button"
-                                        data-testid="new-task-button"
-                                        class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
-                                        @onclick="OpenNewTaskAsync">
-                                    <span class="text-[15px] leading-none">+</span> @UiText.Board.NewTask
-                                </button>
+                                @if (CanSubmitTask)
+                                {
+                                    <button type="button"
+                                            data-testid="submit-task-button"
+                                            class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-semibold text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
+                                            @onclick="OpenSubmitTaskAsync">
+                                        <span class="text-[15px] leading-none">+</span> @UiText.Board.SubmitTask
+                                    </button>
+                                    <button type="button"
+                                            data-testid="new-task-button"
+                                            class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
+                                            @onclick="OpenNewTaskAsync">
+                                        <span class="text-[15px] leading-none">+</span> @UiText.Board.NewTask
+                                    </button>
+                                }
                             </div>
                         </div>
                     </section>
@@ -579,11 +588,19 @@ else
             </div>
         }
 
+        @if (_showSubmitTask && Snapshot.ProjectId is { } submitProjectId)
+        {
+            <SubmitTaskDialog ProjectId="submitProjectId"
+                              OnClose="CloseSubmitTaskAsync"
+                              OnCreated="OnTaskSubmittedAsync" />
+        }
+
         @if (_showHire && _hireSettings is not null)
         {
             <HireAgentDialog ProjectName="@Snapshot.ProjectName"
                              Roles="_hireSettings.Roles"
                              Agents="_hireSettings.Agents"
+                             TemporaryAgents="_hireSettings.TemporaryAgents ?? []"
                              Busy="@_hireBusy"
                              Error="@_hireError"
                              OnHire="HireAgentAsync"
@@ -614,12 +631,17 @@ else
         }
         else if (_showBoost && _boostSettings is not null)
         {
-            <TemporaryBoostDialog ProjectId="@(_boostSettings.ProjectId)"
-                                 ProjectName="@Snapshot.ProjectName"
+            <TemporaryBoostDialog ProjectName="@Snapshot.ProjectName"
                                  Roles="_boostSettings.Roles"
+                                 ReadyTasks="ReadyTasks"
+                                 ActiveBoost="@_boostActive"
+                                 Preview="@_boostPreview"
+                                 PreviewBusy="@_boostPreviewBusy"
                                  Busy="@_boostBusy"
                                  Error="@_boostError"
+                                 OnPreview="PreviewBoostAsync"
                                  OnStart="StartBoostAsync"
+                                 OnStop="StopBoostAsync"
                                  OnClose="CloseBoostAsync" />
         }
         else if (_showBoost)
@@ -700,13 +722,17 @@ else
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
     private bool _showNewTask;
+    private bool _showSubmitTask;
     private bool _showSearch;
     private TaskSearchDialog? _searchDialog;
     private bool _showHire;
     private bool _showBoost;
     private bool _boostBusy;
     private bool _boostLoading;
+    private bool _boostPreviewBusy;
     private ProjectSettingsView? _boostSettings;
+    private TemporaryBoostActiveStatus? _boostActive;
+    private TemporaryBoostPreviewResult? _boostPreview;
     private string? _boostError;
     private string? _boostMessage;
     private bool _hireLoading;
@@ -746,6 +772,9 @@ else
     /// <summary>Only an administrator may hire, boost or change the loop from the board.</summary>
     private bool CanManage => _snapshot?.CanManage == true;
 
+    /// <summary>A member may submit a task to a project it can read; the server re-checks it.</summary>
+    private bool CanSubmitTask => _snapshot?.CanSubmitTask == true;
+
     private string PageTitleText => _view switch
     {
         "office" => "AgentAtrium — " + UiText.Nav.Office,
@@ -767,6 +796,10 @@ else
 
     private int InFlight => _snapshot?.Tasks.Count(t =>
         t.Status is WorkItemStatus.Running or WorkItemStatus.Review) ?? 0;
+
+    /// <summary>The Ready tasks a TaskSet boost can snapshot or a human can select.</summary>
+    private IReadOnlyList<TaskCard> ReadyTasks =>
+        _snapshot?.Tasks.Where(task => task.Status == WorkItemStatus.Ready).ToArray() ?? [];
 
     private int NeedsYou => _snapshot?.Tasks.Count(t =>
         t.Status is WorkItemStatus.Review or WorkItemStatus.Blocked) ?? 0;
@@ -1577,8 +1610,11 @@ else
         _boostError = null;
         _boostMessage = null;
         _boostSettings = null;
+        _boostActive = null;
+        _boostPreview = null;
         _showBoost = true;
         _boostBusy = false;
+        _boostPreviewBusy = false;
         _boostLoading = true;
         StateHasChanged();
 
@@ -1592,6 +1628,19 @@ else
             if (_boostSettings is null)
             {
                 _boostError = "The roles could not be read.";
+                return;
+            }
+
+            if (Snapshot.ProjectId is { } id && _boostSettings.Roles.Count > 0)
+            {
+                var service = Services.GetService<TemporaryBoostService>()
+                    ?? throw new InvalidOperationException("Temporary boost is not registered.");
+                _boostActive = await service.GetActiveAsync(id);
+                var role = _boostSettings.Roles[0];
+                await LoadBoostPreviewAsync(
+                    id,
+                    service,
+                    new TemporaryBoostInput(role.Id, 2, 30));
             }
         }
         catch (Exception)
@@ -1612,9 +1661,54 @@ else
     {
         _showBoost = false;
         _boostLoading = false;
+        _boostPreviewBusy = false;
         _boostSettings = null;
         _boostError = null;
+        _boostActive = null;
+        _boostPreview = null;
         return Task.CompletedTask;
+    }
+
+    /// <summary>Reads one estimate without creating agents; every input change refreshes it.</summary>
+    public async Task PreviewBoostAsync(TemporaryBoostInput input)
+    {
+        if (Snapshot.ProjectId is not { } projectId || _boostPreviewBusy)
+        {
+            return;
+        }
+
+        var service = Services.GetService<TemporaryBoostService>();
+        if (service is null)
+        {
+            _boostError = "Temporary boost is not registered.";
+            return;
+        }
+
+        _boostPreviewBusy = true;
+        StateHasChanged();
+        try
+        {
+            await LoadBoostPreviewAsync(projectId, service, input);
+        }
+        catch (Exception)
+        {
+            _boostError = "The estimate could not be read.";
+        }
+        finally
+        {
+            _boostPreviewBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadBoostPreviewAsync(
+        Guid projectId,
+        TemporaryBoostService service,
+        TemporaryBoostInput input)
+    {
+        var preview = await service.PreviewAsync(projectId, input.ToRequest());
+        _boostPreview = preview;
+        _boostError = preview.CanStart ? null : preview.Error;
     }
 
     public async Task StartBoostAsync(TemporaryBoostInput input)
@@ -1632,20 +1726,84 @@ else
         {
             var service = Services.GetService<TemporaryBoostService>()
                 ?? throw new InvalidOperationException("Temporary boost is not registered.");
-            var result = await service.StartAsync(projectId, input.RoleId, input.Count, input.Minutes);
+            var result = await service.StartAsync(projectId, input.ToRequest());
+            if (!result.Succeeded || result.Boost is null)
+            {
+                _boostError = result.Error ?? result.Preview.Error;
+                _boostPreview = result.Preview;
+                return;
+            }
+
+            _boostPreview = result.Preview;
+            _boostActive = await service.GetActiveAsync(projectId);
+            var until = result.Boost.ExpiresAt is { } expires
+                ? $" until {expires.ToLocalTime():HH:mm}"
+                : $" for {result.Boost.TaskSetSize} snapshotted task(s)";
+            _boostMessage = $"{result.Boost.GrantedAgents} temporary externalist(s) started{until}.";
+            if (result.Boost.Warning is { } warning)
+            {
+                _boostMessage += $" {warning}";
+            }
+
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            _boostError = "The temporary boost could not be started.";
+        }
+        finally
+        {
+            _boostBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// Stops every active boost in the project immediately; in-flight runs keep their sessions.
+    /// The status card is an aggregate, so the single Stop action must target all of them rather
+    /// than only the first boost the aggregate happened to expose.
+    /// </summary>
+    public async Task StopBoostAsync()
+    {
+        if (_boostBusy || Snapshot.ProjectId is not { } projectId)
+        {
+            return;
+        }
+
+        _boostBusy = true;
+        _boostError = null;
+        StateHasChanged();
+        try
+        {
+            var service = Services.GetService<TemporaryBoostService>()
+                ?? throw new InvalidOperationException("Temporary boost is not registered.");
+            var result = await service.StopAsync(
+                projectId,
+                null,
+                AgentAtrium.Core.Domain.TemporaryBoostActors.Human);
             if (!result.Succeeded)
             {
                 _boostError = result.Error;
                 return;
             }
 
-            _showBoost = false;
-            _boostMessage = $"{result.Count} temporary externalist(s) started until {result.Until:HH:mm}.";
+            _boostActive = null;
+            _boostMessage = result.Boosts.Count == 0
+                ? "No active boost was running."
+                : $"Stopped {result.Boosts.Sum(boost => boost.GrantedAgents)} temporary externalist(s).";
             await RefreshAsync();
+
+            if (_boostSettings is { Roles.Count: > 0 } settings)
+            {
+                await LoadBoostPreviewAsync(
+                    projectId,
+                    service,
+                    new TemporaryBoostInput(settings.Roles[0].Id, 2, 30));
+            }
         }
         catch (Exception)
         {
-            _boostError = "The temporary boost could not be started.";
+            _boostError = "The temporary boost could not be stopped.";
         }
         finally
         {
@@ -1854,6 +2012,40 @@ else
         }
         catch (InvalidOperationException)
         {
+        }
+    }
+
+    /// <summary>
+    /// Opens the direct task form. The form always uses the board's active project; it has no
+    /// project field for a browser to forge.
+    /// </summary>
+    public void OpenSubmitTaskAsync()
+    {
+        _taskError = null;
+        _taskMessage = null;
+        _boardError = null;
+        _showSubmitTask = true;
+    }
+
+    public Task CloseSubmitTaskAsync()
+    {
+        _showSubmitTask = false;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Closes the form, re-reads the board and reports the persisted task.</summary>
+    public async Task OnTaskSubmittedAsync(Guid taskId)
+    {
+        _showSubmitTask = false;
+        _taskMessage = UiText.Board.TaskSubmitted;
+        await RefreshAsync();
+
+        if (_snapshot?.Tasks.FirstOrDefault(task => task.Id == taskId && task.ParentTaskId is null) is { } created)
+        {
+            _boardTab = TabOf(created);
+            _selectedTaskId = created.Id;
+            StateHasChanged();
+            _pendingScrollTaskId = created.Id;
         }
     }
 
