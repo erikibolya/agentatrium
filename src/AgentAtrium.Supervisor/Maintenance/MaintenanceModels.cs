@@ -41,6 +41,32 @@ public sealed record MaintenanceReviewSession(
     string ProjectName,
     Guid RunId);
 
+/// <summary>
+/// One task holding a live review-decision claim: an approve, reject, integration or post-merge
+/// prune is in flight. The claim is written before the merge and, for an approve, cleared only
+/// after the worktree prune, so a restart cannot interrupt the shared checkout mid-decision.
+/// </summary>
+public sealed record MaintenanceDecisionClaim(
+    Guid TaskId,
+    string TaskTitle,
+    Guid ProjectId,
+    string ProjectName,
+    WorkItemStatus TaskStatus,
+    DateTimeOffset ClaimUntil);
+
+/// <summary>
+/// One non-terminal worker command that a worker can still claim or execute (a live pending
+/// expiry or a live running lease). The deploy drain is app-wide, so every live command counts:
+/// a restart can make a worker duplicate a non-idempotent merge, reset or remove.
+/// </summary>
+public sealed record MaintenanceWorkerCommand(
+    Guid CommandId,
+    string Kind,
+    WorkerCommandStatus Status,
+    string WorkerName,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset? LeaseUntil);
+
 /// <summary>The live drain report returned by the status and drain endpoints.</summary>
 public sealed record MaintenanceStatusView(
     string State,
@@ -57,10 +83,14 @@ public sealed record MaintenanceStatusView(
     bool ClaimsBlocked,
     int ActiveRunCount,
     int ReviewerSessionCount,
+    int DecisionClaimCount,
+    int WorkerCommandCount,
     int InitialActiveRunCount,
     int InitialReviewerSessionCount,
     IReadOnlyList<MaintenanceActiveRun> ActiveRuns,
     IReadOnlyList<MaintenanceReviewSession> ReviewerSessions,
+    IReadOnlyList<MaintenanceDecisionClaim> DecisionClaims,
+    IReadOnlyList<MaintenanceWorkerCommand> WorkerCommands,
     IReadOnlyList<Guid> PausedProjectIds,
     IReadOnlyList<string> RemainingWork)
 {
@@ -72,15 +102,26 @@ public sealed record MaintenanceStatusView(
 
     public bool IsResumed => State == nameof(MaintenanceDrainState.Resumed);
 
-    /// <summary>No live run or review session remains, regardless of the durable row state.</summary>
-    public bool HasDrainedWork => ActiveRunCount == 0 && ReviewerSessionCount == 0;
+    /// <summary>
+    /// No live run, reviewer session, decision claim or worker command remains, regardless of the
+    /// durable row state. Ready is only honest when this is true.
+    /// </summary>
+    public bool HasDrainedWork =>
+        ActiveRunCount == 0 &&
+        ReviewerSessionCount == 0 &&
+        DecisionClaimCount == 0 &&
+        WorkerCommandCount == 0;
 
     public static MaintenanceStatusView Idle(
         bool claimsBlocked,
         int activeRunCount,
         int reviewerSessionCount,
+        int decisionClaimCount,
+        int workerCommandCount,
         IReadOnlyList<MaintenanceActiveRun> activeRuns,
-        IReadOnlyList<MaintenanceReviewSession> reviewerSessions) =>
+        IReadOnlyList<MaintenanceReviewSession> reviewerSessions,
+        IReadOnlyList<MaintenanceDecisionClaim> decisionClaims,
+        IReadOnlyList<MaintenanceWorkerCommand> workerCommands) =>
         new(
             nameof(MaintenanceStatusState.Idle),
             null,
@@ -96,18 +137,25 @@ public sealed record MaintenanceStatusView(
             claimsBlocked,
             activeRunCount,
             reviewerSessionCount,
+            decisionClaimCount,
+            workerCommandCount,
             0,
             0,
             activeRuns,
             reviewerSessions,
+            decisionClaims,
+            workerCommands,
             [],
-            BuildRemainingWork(activeRuns, reviewerSessions));
+            BuildRemainingWork(activeRuns, reviewerSessions, decisionClaims, workerCommands));
 
     internal static IReadOnlyList<string> BuildRemainingWork(
         IReadOnlyList<MaintenanceActiveRun> activeRuns,
-        IReadOnlyList<MaintenanceReviewSession> reviewerSessions)
+        IReadOnlyList<MaintenanceReviewSession> reviewerSessions,
+        IReadOnlyList<MaintenanceDecisionClaim> decisionClaims,
+        IReadOnlyList<MaintenanceWorkerCommand> workerCommands)
     {
-        var remaining = new List<string>(activeRuns.Count + reviewerSessions.Count);
+        var remaining = new List<string>(
+            activeRuns.Count + reviewerSessions.Count + decisionClaims.Count + workerCommands.Count);
 
         foreach (var run in activeRuns)
         {
@@ -128,6 +176,28 @@ public sealed record MaintenanceStatusView(
             remaining.Add(string.Create(
                 CultureInfo.InvariantCulture,
                 $"review session for task '{review.TaskTitle}' in project '{review.ProjectName}' (run {review.RunId})"));
+        }
+
+        foreach (var claim in decisionClaims)
+        {
+            remaining.Add(string.Create(
+                CultureInfo.InvariantCulture,
+                $"review decision for task '{claim.TaskTitle}' in project '{claim.ProjectName}' (task {claim.TaskStatus}, claim {claim.TaskId} expires {claim.ClaimUntil:O})"));
+        }
+
+        foreach (var command in workerCommands)
+        {
+            var deadline = command.Status == WorkerCommandStatus.Running
+                ? command.LeaseUntil is { } lease
+                    ? string.Create(CultureInfo.InvariantCulture, $"lease expires {lease:O}")
+                    : "no lease deadline (legacy row)"
+                : command.ExpiresAt is { } expires
+                    ? string.Create(CultureInfo.InvariantCulture, $"expires {expires:O}")
+                    : "no expiry (legacy row)";
+
+            remaining.Add(string.Create(
+                CultureInfo.InvariantCulture,
+                $"worker command {command.CommandId} ({command.Kind}, {command.Status}) for worker '{command.WorkerName}' {deadline}"));
         }
 
         return remaining;

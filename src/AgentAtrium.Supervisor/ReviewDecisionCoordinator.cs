@@ -789,9 +789,7 @@ public sealed class ReviewDecisionCoordinator(
                         "StopReason" = NULL,
                         "StopDetail" = NULL,
                         "LeaseOwner" = NULL,
-                        "LeaseUntil" = NULL,
-                        "DecisionClaimToken" = NULL,
-                        "DecisionClaimUntil" = NULL
+                        "LeaseUntil" = NULL
                     WHERE "Id" = {task.Id}
                       AND "Status" = {"Review"}
                       AND "Attempts" = {run.Attempt}
@@ -875,7 +873,21 @@ public sealed class ReviewDecisionCoordinator(
             },
             CancellationToken.None);
 
-        var prune = await PruneAsync(run, project, CancellationToken.None);
+        // The decision row is already committed, but the shared checkout is not done mutating
+        // until the worktree and branch are pruned. Keep the durable decision claim through the
+        // prune so the deploy drain counts this whole window as live work; a restart between the
+        // decision row and the prune would otherwise leave the checkout mid-cleanup. A crash here
+        // leaves the claim to expire, exactly like an interrupted merge.
+        PruneOutcome prune;
+        try
+        {
+            prune = await PruneAsync(run, project, CancellationToken.None);
+        }
+        finally
+        {
+            await ReleaseDecisionClaimAsync(task.Id, decisionClaimToken, CancellationToken.None);
+        }
+
         payload = payload with
         {
             WorktreePruned = prune.WorktreePruned,
@@ -1024,8 +1036,9 @@ public sealed class ReviewDecisionCoordinator(
     }
 
     /// <summary>
-    /// A claim must outlive the longest autonomous merge (every integration attempt plus its
-    /// verify command) with headroom, or an expired claim would let a reject into a running merge.
+    /// A claim must outlive the longest autonomous merge and its post-merge prune (every
+    /// integration attempt plus its verify command) with headroom, or an expired claim would let a
+    /// reject into a running merge and the deploy drain stop counting the prune as live work.
     /// </summary>
     private TimeSpan DecisionClaimDuration()
     {
