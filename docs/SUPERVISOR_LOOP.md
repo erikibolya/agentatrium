@@ -751,10 +751,12 @@ For a loop that is `Running`, the checks run in this fixed order:
 2. **Deadline.** If `DeadlineAt` is set and `now >= DeadlineAt`, stop with `Deadline`. A null
    deadline is not a stop.
 3. **Project budget**, then **daily budget.** Sum the persisted cost of terminal runs
-   (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) joined through `TaskItems.ProjectId`; the daily
-   gate uses terminal runs whose `StartedAt` is in the current UTC day. Stop with
-   `BudgetExhausted` if spend is greater than or equal to the limit. The project gate is checked
-   before the daily gate, so a loop that exhausts both reports the project reason.
+   (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) joined through `TaskItems.ProjectId` plus the
+   live builder `BudgetReservations`; the daily gate uses terminal runs and reservations whose
+   `StartedAt` is in the current UTC day. Stop with `BudgetExhausted` only when terminal spend
+   itself is at or above the limit; when live reservations consume the remaining headroom the loop
+   waits with `NoWork` / `Budget` instead of persisting a stop. The project gate is checked before
+   the daily gate, so a loop that exhausts both reports the project reason.
 4. **Repeated failure.** Consider the newest `MaxConsecutiveFailures` terminal runs that started at
    or after `ProjectLoop.StartedAt`, ordered by `EndedAt ?? StartedAt` descending then id. If the
    full set is failures (`Failed`, `TimedOut`, `Cancelled`), stop with `RepeatedFailure`.
@@ -769,9 +771,10 @@ For a loop that is `Running`, the checks run in this fixed order:
    only restarts `QueueEmpty`). It is independent of `MaxConsecutiveFailures`: when that gate is
    disabled with a non-positive value, the no-progress guard still runs.
 6. **Claim / no-work checks.** Under the claim gate, advance a due review first (it has its own
-   reserved lane); otherwise refuse a builder claim when the builder pool is full; call the
-   work source; if nothing is claimable, distinguish in-flight work, an active run, a retry
-   backoff, a due-but-unclaimed race and Review work (§4.4).
+   reserved lane); otherwise refuse a builder claim when the builder pool is full; take a durable
+   budget reservation (bind it to the exact claim or return it when the work source finds nothing);
+   call the work source; if nothing is claimable, distinguish in-flight work, an active run, a
+   retry backoff, a due-but-unclaimed race, reserved budget and Review work (§4.4).
 7. **QueueEmpty.** Only when there is no claimable Ready row, no active run, no in-flight pipeline,
    no retry backoff, no actionable Review task and no reviewer-approved work waiting for a human:
    `TryStopAsync` writes `Stopped`, `QueueEmpty`, a detail and the supervisor actor in one
@@ -1017,20 +1020,30 @@ Source: `SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`, `SupervisorCapacit
 ### 5.4 Project and daily USD budgets
 
 - **Spend basis.** The project gate sums `Runs.CostUsd + Runs.ReviewCostUsd` for terminal
-  runs (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) whose task belongs to the project. The
-  daily gate sums terminal runs whose `StartedAt` is in the current UTC day
+  runs (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) whose task belongs to the project, plus the
+  live `BudgetReservations` of in-flight builder runs. The daily gate does the same for terminal
+  runs and reservations whose `StartedAt` is in the current UTC day
   (`[dayStart, dayStart + 1 day)`). The sums are decimal throughout (`LoopBudgetCalculator`),
   never `double`.
-- **Equality is exhausted.** The gate stops when `spent >= limit`, not only when strictly above.
+- **Equality is exhausted.** The gate stops when `spent + reserved >= limit`, not only when
+  strictly above.
 - **Zero is valid.** A project or daily budget of `0` is a hard "no spend" limit and stops
   immediately (even with zero spend). A daily budget of `null` disables the daily gate.
 - **Negative is invalid and exhausted.** A negative project or daily limit is treated as an
   exhausted budget stop with an explicit "invalid (negative)" detail. No work may start under a
   nonsensical limit.
 - **Precedence.** Project is evaluated before daily; a loop that exhausts both reports the project
-  reason. The first budget decision is persisted as `BudgetExhausted` with the limit and spend.
-- **Per-tick, not atomic.** The check is a snapshot before the claim; concurrent supervisors can
-  slightly overshoot a just-under-limit check. The intended deployment is one worker per project.
+  reason. The first terminal-spend budget decision is persisted as `BudgetExhausted` with the limit
+  and spend. A fully reserved project waits with `NoWork` / `Budget` instead of persisting a stop;
+  only terminal spend itself is a durable stop.
+- **Reserved at claim time.** `BudgetReservationStore.TryReserveAsync` takes a row under a
+  per-project advisory lock before the work source is asked for work; the amount is
+  `Supervisor:BudgetReservationUsd` capped by the remaining project and daily headroom. The row is
+  bound to the exact `(TaskId, Attempt)` claim before the pipeline registers. The lifecycle
+  releases it on success, failure, timeout, cancellation and a run-less budget block; lease
+  recovery deletes a crashed run's row; an unbound ticket expires after two minutes. A reservation
+  is an estimate, not a cap: the live poll raises its own row to the accrued cost and still
+  interrupts at the real limit.
 - **Not the source of truth.** `AgentInstance.CostToday` is a display cache and is not used for
   the gate. It is not updated by lease recovery and is not a daily rollover ledger.
 - **Reviewer cost is budgeted.** A reviewer session's cost is written to
@@ -1045,9 +1058,11 @@ Source: `SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`, `SupervisorCapacit
   reviewer; a task-only cap blocks that task and leaves the project loop Running. It does not
   raise a separate alert.
 
-Source: `LoopBudgetCalculator.cs`, `LoopBudgetCalculatorTests.cs`, `SupervisorLoop.cs`
-(`EvaluateStopConditionsAsync`), `ReviewModels.cs` (`ReviewApprovalPayload.CostUsd`),
-`ReviewGate.cs` (`PersistReviewCostAsync`).
+Source: `LoopBudgetCalculator.cs`, `BudgetReservationStore.cs`, `LoopBudgetCalculatorTests.cs`,
+`SupervisorLoopTests.cs` (reservation admission), `RunExecutorTests.cs` (live poll),
+`SupervisorLoop.cs` (`EvaluateStopConditionsAsync`), `RunLifecycle.cs` (release),
+`ReviewModels.cs` (`ReviewApprovalPayload.CostUsd`), `ReviewGate.cs`
+(`PersistReviewCostAsync`).
 
 ### 5.5 Repeated-failure streak
 

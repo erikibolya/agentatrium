@@ -647,6 +647,16 @@ public sealed class DapperTaskQueue(
           AND "Status" = 'Running';
         """;
 
+    /// <summary>
+    /// Drops the builder budget reservation left by a crashed run. Recovery owns the terminal
+    /// decision (the orphan run becomes Failed, or a Succeeded run moves the task to Review), so
+    /// the estimate must not keep holding project/daily headroom after the task is recovered.
+    /// </summary>
+    private const string ReleaseBudgetReservationsSql = """
+        DELETE FROM "BudgetReservations"
+        WHERE "TaskId" = @taskId;
+        """;
+
     /// <inheritdoc />
     public async Task<TaskClaim?> TryClaimAsync(
         Guid projectId,
@@ -988,6 +998,15 @@ public sealed class DapperTaskQueue(
 
                 foreach (var task in expired)
                 {
+                    // Recovery is the terminal decision for this claim; a leftover reservation
+                    // would keep the budget held despite the run being failed or reviewed.
+                    await connection.ExecuteAsync(
+                        new CommandDefinition(
+                            ReleaseBudgetReservationsSql,
+                            new { taskId = task.Id },
+                            transaction,
+                            cancellationToken: cancellationToken));
+
                     var latestRun = await connection.QuerySingleOrDefaultAsync<LatestRunRow>(
                         new CommandDefinition(
                             SelectLatestRunSql,

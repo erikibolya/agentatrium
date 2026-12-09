@@ -533,6 +533,50 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("AutonomySessions");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.BudgetReservation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("AmountUsd")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<int?>("Attempt")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LeaseOwner")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("TaskId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId", "StartedAt")
+                        .HasDatabaseName("ix_budget_reservations_project_started");
+
+                    b.HasIndex("TaskId", "Attempt")
+                        .IsUnique()
+                        .HasDatabaseName("ux_budget_reservations_task_attempt");
+
+                    b.ToTable("BudgetReservations");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeCitation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2298,6 +2342,17 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Project");
 
                     b.Navigation("Schedule");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.BudgetReservation", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Project");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.KnowledgeCitation", b =>

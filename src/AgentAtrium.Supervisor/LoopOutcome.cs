@@ -49,7 +49,13 @@ public enum LoopWaitKind
     /// scope. The queue cannot claim it yet; the loop stays Running until that earlier work
     /// finishes.
     /// </summary>
-    Dependency
+    Dependency,
+
+    /// <summary>
+    /// The project's remaining project or daily budget is held by in-flight builder reservations.
+    /// The loop stays Running; the reservation settles when those runs persist their terminal cost.
+    /// </summary>
+    Budget
 }
 
 /// <summary>Result of one <see cref="SupervisorLoop.ExecuteOnceAsync"/> tick.</summary>
@@ -196,6 +202,22 @@ public sealed record LoopOutcome
             null,
             detail,
             waitKind: LoopWaitKind.Dependency);
+
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick whose remaining project or daily budget is held
+    /// by in-flight builder reservations. The loop stays Running; the next tick retries after the
+    /// reservation is released.
+    /// </summary>
+    public static LoopOutcome WaitingForBudget(string detail) =>
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            waitKind: LoopWaitKind.Budget);
 
     public static LoopOutcome RanTask(
         WorkItem work,

@@ -2336,6 +2336,64 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_LiveBudget_CountsOtherInFlightBuilderReservations()
+    {
+        // S23: two claims can otherwise spend the same headroom before either persists cost. A
+        // reservation held by another active builder must be part of this run's live gate.
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
+        var seeded = await SeedAsync(
+            repo,
+            claimed: true,
+            configureProject: project => project.BudgetUsd = 0.02m);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var otherTask = new TaskItem
+            {
+                ProjectId = seeded.Project.Id,
+                RoleId = seeded.Role.Id,
+                Title = "Another in-flight builder",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Running,
+                Attempts = 1,
+                AgentAttempts = 1,
+                MaxAttempts = 3,
+                AvailableAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+            };
+            db.TaskItems.Add(otherTask);
+            db.BudgetReservations.Add(new BudgetReservation
+            {
+                ProjectId = seeded.Project.Id,
+                TaskId = otherTask.Id,
+                Attempt = 1,
+                LeaseOwner = "other-worker",
+                AmountUsd = 0.01m,
+                StartedAt = DateTimeOffset.UtcNow,
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            settings: Settings(leaseSeconds: 1));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.BudgetExhausted, outcome.FailureReason);
+        Assert.Contains("project budget", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("reserved by in-flight builder runs", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(0.01m, stored.Run.CostUsd);
+    }
+
+    [Fact]
     public async Task Execute_ThroughTheSupervisorLoop_MidRunTaskBudgetStopPersistsRunTaskAndAgentButLeavesTheLoopRunning()
     {
         using var repo = new ToyRepoFixture();

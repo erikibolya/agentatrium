@@ -52,7 +52,8 @@ public sealed class RunLifecycle(
     IRunEventSink events,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
-    ILogger<RunLifecycle> logger) : IRunLifecycle
+    ILogger<RunLifecycle> logger,
+    BudgetReservationStore? budgets = null) : IRunLifecycle
 {
     /// <summary>Event emitted for every applied task transition.</summary>
     public const string TransitionedEventType = "task.transitioned";
@@ -66,6 +67,9 @@ public sealed class RunLifecycle(
     /// <summary>Task stop details are capped like run feedback (4 KB).</summary>
     internal const int StopDetailCapBytes = 4 * 1024;
 
+    private readonly BudgetReservationStore _budgets =
+        budgets ?? new BudgetReservationStore(factory, options, time);
+
     /// <summary>
     /// Applies <paramref name="outcome"/> to <paramref name="claim"/>'s task and the run's agent.
     /// The returned result describes what was written; the method never throws for a stale claim
@@ -78,6 +82,19 @@ public sealed class RunLifecycle(
     {
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentNullException.ThrowIfNull(claim);
+
+        // The executor persists the terminal status and cost before it returns. Releasing the
+        // builder reservation here - before any task transition - means a concurrent gate can
+        // never double count the estimate and the terminal cost. A run-less budget block has no
+        // cost, so its reservation is released too.
+        if (outcome.Status is null
+            or RunStatus.Succeeded
+            or RunStatus.Failed
+            or RunStatus.TimedOut
+            or RunStatus.Cancelled)
+        {
+            await ReleaseBudgetReservationAsync(claim, cancellationToken);
+        }
 
         if (outcome.Succeeded)
         {
@@ -1736,6 +1753,31 @@ public sealed class RunLifecycle(
         }
 
         return Encoding.UTF8.GetString(bytes, 0, length) + marker;
+    }
+
+    /// <summary>
+    /// Releases the exact claim's builder reservation. It is best-effort and idempotent: a stale
+    /// or missing row is already released, and a transient database failure must not turn a
+    /// terminal run into an exception. The next project admission also collects terminal rows.
+    /// </summary>
+    private async Task ReleaseBudgetReservationAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Do not let a shutdown cancellation skip the release: the terminal cost is already
+            // persisted and the reservation would otherwise keep the budget held until cleanup.
+            await _budgets.ReleaseClaimAsync(claim, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "The budget reservation for task {TaskId} attempt {Attempt} could not be released; the next admission collects it.",
+                claim.TaskId,
+                claim.Attempt);
+        }
     }
 
     /// <summary>
