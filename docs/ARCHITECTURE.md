@@ -156,9 +156,12 @@ The HTTP surface mirrors the service: `GET /api/loop/{projectId}` and `POST /api
 
 ### 3.6b Temporary capacity boosts
 
-A boost is project-scoped and never edits the permanent roster. `TemporaryBoost` has two modes:
+A boost is project-scoped and never edits the permanent roster. `TemporaryBoost` has three modes:
 `Duration` ends at `ExpiresAt`; `TaskSet` stores an immutable task-id snapshot and ends when every
-snapshot task is `Done`, `Blocked` or `Cancelled`, or when a human stops it. Temporary externalists
+snapshot task is `Done`, `Blocked` or `Cancelled`; `Auto` takes only a bounded duration and a
+`Ceiling` — no role or count — and keeps adding externalists only for roles that have claimable work
+without an available agent. A duration, task-set and auto boost all end when a human stops them.
+Temporary externalists
 are ordinary `AgentInstances` with `TemporaryBoostId`, `TemporaryUntil` and a role/avatar/desk;
 every permanent-roster read (hiring projection, metrics, project directory, desk allocation)
 excludes them, while the queue still counts active ones as real capacity.
@@ -171,6 +174,16 @@ a capped request starts the safe maximum with a visible warning instead of openi
 than the worker can serve. The PostgreSQL claim and `RunExecutor` both reject a temporary agent for a
 task outside its task-set snapshot, and the claim also checks the boost status/`ExpiresAt`, so a
 stopped or expired boost stops new claims immediately while in-flight runs finish.
+
+The durable auto scheduler (`TemporaryBoostAutoScheduler`, backed by
+`TemporaryBoostService.ReconcileAutoAsync`) runs on every supervisor/worker wake and on the reaper's
+bounded interval under `pg_advisory_xact_lock('temporary-boost-auto')`. It reads the project's
+claimable demand once per pass, subtracts the idle agents of each role, and hands that deficit to the
+active auto boosts in creation order, capped by each boost's remaining `Ceiling`. The worker lane,
+per-project temporary and fair-share counters are updated in memory after every creation, so two
+active boosts in one project can never spend the same free lane. An auto boost stops creating at its
+deadline or human stop; in-flight runs may finish, and cleanup removes the expired/stopped
+externalists from capacity and the office.
 
 `TemporaryBoostReaper` evaluates persisted rows at startup and every 15 seconds. Ending a boost
 writes its status and audit events, deletes temporary agents with no run history (releasing desks),

@@ -58,7 +58,8 @@ public sealed class SupervisorWorker(
     ILogger<SupervisorWorker> logger,
     ISupervisorCapacity? capacity = null,
     MaintenanceGate? maintenanceGate = null,
-    AttemptBudgetWatchdog? attemptWatchdog = null) : BackgroundService
+    AttemptBudgetWatchdog? attemptWatchdog = null,
+    IAutoBoostScheduler? autoBoost = null) : BackgroundService
 {
     /// <summary>
     /// The minimum number of pipelines one poll or signal may start. The real wake budget is the
@@ -220,6 +221,10 @@ public sealed class SupervisorWorker(
             return;
         }
 
+        // Elastic capacity is decided before the roster is read: a role that became waitable since
+        // the last wake receives its externalist now, so the same pass can claim its task. The
+        // pass is idempotent and serialised by the service; a failure is already logged there.
+        await ReconcileAutoBoostAsync(cancellationToken);
         await RefreshRosterAsync(cancellationToken);
         await PreparePoolPassAsync(cancellationToken);
 
@@ -590,6 +595,33 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
+    /// Runs one elastic-capacity pass. The scheduler implementation owns its own error handling and
+    /// database lock; a host without an auto scheduler (tests, host-only wiring) skips it.
+    /// </summary>
+    private async Task ReconcileAutoBoostAsync(CancellationToken stoppingToken)
+    {
+        if (autoBoost is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await autoBoost.ReconcileAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Auto temporary-boost scheduling failed; the worker keeps the other pipelines and retries on the next wake.");
+        }
+    }
+
+    /// <summary>
     /// Runs one agent-state reconciliation attempt. A failure is logged and retried on the next
     /// tick; it never stops the worker or rolls back a task transition.
     /// </summary>
@@ -679,6 +711,9 @@ public sealed class SupervisorWorker(
         {
             return LoopOutcome.Idle;
         }
+
+        // A one-shot tick is also a wake: elastic roles are staffed before this project executes.
+        await ReconcileAutoBoostAsync(cancellationToken);
 
         // Exhausted Ready rows are blocked before the claim and keep-alive reads, so the board
         // never looks idle while an unclaimable task waits.

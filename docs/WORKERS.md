@@ -207,11 +207,13 @@ The cap is enforced in four places:
   total pool at the sum of the online workers' effective capacities (or the roster when no worker
   is online). Two workers add capacity independently; a revoked worker stops counting. An online
   worker without a profile contributes the conservative default.
-- **Boosts.** A temporary boost adds logical agents for one role, but the service counts every
-  active agent that resolves to the worker, across all projects sharing it, and reduces the
-  requested count to the worker's remaining capacity. It refuses a boost when the worker is already
-  full, and serializes simultaneous boosts for the same worker with an advisory lock. The boost
-  dialog shows the cap and the available slots before the operator starts it.
+- **Boosts.** A temporary boost adds logical agents (one fixed role, a task-set snapshot, or the
+  auto mode's role-by-role demand), but the service counts every active agent that resolves to the
+  worker, across all projects sharing it, and reduces the requested count to the worker's remaining
+  capacity after the reviewer/live reserve. It refuses a boost when the worker is already full, and
+  serializes simultaneous boosts (and the auto scheduler's wake/reaper passes) with an advisory
+  lock. The boost dialog shows the cap, the available slots and the active/free work lanes before
+  and while the operator runs it.
 
 ## Tray app
 

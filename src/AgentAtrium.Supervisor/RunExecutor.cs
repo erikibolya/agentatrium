@@ -1114,7 +1114,7 @@ public sealed class RunExecutor(
             && boost.Id == boostId
             && boost.Status == TemporaryBoostStatus.Active
             && (boost.ExpiresAt is null || boost.ExpiresAt > now)
-            && (boost.Mode == TemporaryBoostMode.Duration
+            && (boost.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto
                 || boost.TaskSetTaskIds.Contains(taskId));
     }
 

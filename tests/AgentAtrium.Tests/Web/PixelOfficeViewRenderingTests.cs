@@ -456,6 +456,40 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.True(hired);
     }
 
+    [Fact]
+    public async Task TemporaryExternalist_CarriesTheTemporaryMarkerInTheCanvasPayloadAndRoster()
+    {
+        var temporary = new AgentCard(
+            Guid.NewGuid(),
+            "Externist 7",
+            "Programmer",
+            "EX7",
+            "#fbbf24",
+            AgentState.Idle,
+            null,
+            DeskIndex: 7,
+            StateChangedAt: OfficeTestSupport.Now,
+            CostToday: 0m,
+            IsTemporary: true,
+            TemporaryBoostId: Guid.NewGuid());
+        var snapshot = OfficeTestSupport.CreateSnapshot(
+            agents: [.. OfficeTestSupport.CreateAgents(), temporary]);
+
+        await using var host = await PixelOfficeHost.StartAsync(snapshot, OfficeTestSupport.Now, "live", null);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+
+        var init = Assert.Single(host.Js.Module.CallsFor("init"));
+        var payload = OfficeTestSupport.Parse(init.Args?[1]);
+        var desk = payload.GetProperty("desks").EnumerateArray()
+            .Single(row => row.GetProperty("agentId").GetString() == temporary.Id.ToString());
+        Assert.True(desk.GetProperty("temporary").GetBoolean());
+
+        var html = host.Html;
+        Assert.Contains("data-temporary=\"true\"", html);
+        Assert.Contains("data-desk-temporary", html);
+        Assert.Contains("Temporary externalist", html);
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         var count = 0;

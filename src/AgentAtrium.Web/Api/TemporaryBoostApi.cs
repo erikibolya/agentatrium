@@ -45,6 +45,7 @@ public static class TemporaryBoostApi
             Guid? roleId,
             int? count,
             int? minutes,
+            int? ceiling,
             Guid[]? taskId,
             bool? snapshot,
             HttpContext context,
@@ -61,22 +62,38 @@ public static class TemporaryBoostApi
             {
                 return Results.BadRequest(new TemporaryBoostErrorResponse(
                     "validation",
-                    "mode must be 'duration' or 'taskset'."));
+                    "mode must be 'duration', 'taskset' or 'auto'."));
             }
 
-            if (roleId is not { } selectedRole || count is not { } selectedCount)
+            TemporaryBoostStartRequest request;
+            if (parsedMode == TemporaryBoostMode.Auto)
             {
-                return Results.BadRequest(new TemporaryBoostErrorResponse(
-                    "validation",
-                    "roleId and count are required."));
+                if (ceiling is null)
+                {
+                    return Results.BadRequest(new TemporaryBoostErrorResponse(
+                        "validation",
+                        "ceiling is required for auto mode."));
+                }
+
+                request = TemporaryBoostStartRequest.Auto(minutes ?? 30, ceiling.Value);
+            }
+            else
+            {
+                if (roleId is not { } selectedRole || count is not { } selectedCount)
+                {
+                    return Results.BadRequest(new TemporaryBoostErrorResponse(
+                        "validation",
+                        "roleId and count are required."));
+                }
+
+                request = new TemporaryBoostStartRequest(
+                    parsedMode,
+                    [new TemporaryBoostRoleRequest(selectedRole, selectedCount)],
+                    minutes ?? 30,
+                    taskId is { Length: > 0 } ? taskId : null,
+                    snapshot ?? (taskId is not { Length: > 0 }));
             }
 
-            var request = new TemporaryBoostStartRequest(
-                parsedMode,
-                [new TemporaryBoostRoleRequest(selectedRole, selectedCount)],
-                minutes ?? 30,
-                taskId is { Length: > 0 } ? taskId : null,
-                snapshot ?? (taskId is not { Length: > 0 }));
             var preview = await boosts.PreviewAsync(projectId, request, cancellationToken);
             return preview.Error is null && preview.CanStart
                 ? Results.Ok(TemporaryBoostPreviewResponse.From(preview))
@@ -100,10 +117,10 @@ public static class TemporaryBoostApi
             {
                 return Results.BadRequest(new TemporaryBoostErrorResponse(
                     "validation",
-                    "mode must be 'duration' or 'taskset'."));
+                    "mode must be 'duration', 'taskset' or 'auto'."));
             }
 
-            if (request.Roles is not { Count: > 0 })
+            if (mode != TemporaryBoostMode.Auto && request.Roles is not { Count: > 0 })
             {
                 return Results.BadRequest(new TemporaryBoostErrorResponse(
                     "validation",
@@ -112,13 +129,14 @@ public static class TemporaryBoostApi
 
             var start = new TemporaryBoostStartRequest(
                 mode,
-                request.Roles
+                request.Roles?
                     .Select(role => new TemporaryBoostRoleRequest(role.RoleId, role.Count))
-                    .ToArray(),
+                    .ToArray() ?? [],
                 request.Minutes ?? 30,
                 request.TaskIds,
                 request.SnapshotClaimableTasks ?? request.TaskIds is not { Count: > 0 },
-                string.IsNullOrWhiteSpace(request.Actor) ? TemporaryBoostActors.Human : request.Actor);
+                string.IsNullOrWhiteSpace(request.Actor) ? TemporaryBoostActors.Human : request.Actor,
+                request.Ceiling);
             var result = await boosts.StartAsync(projectId, start, cancellationToken);
             return result.Succeeded
                 ? Results.Ok(new TemporaryBoostStartResponse(
@@ -179,6 +197,10 @@ public static class TemporaryBoostApi
             case "tasks":
                 mode = TemporaryBoostMode.TaskSet;
                 return true;
+            case "auto":
+            case "elastic":
+                mode = TemporaryBoostMode.Auto;
+                return true;
             default:
                 return false;
         }
@@ -187,11 +209,12 @@ public static class TemporaryBoostApi
 
 public sealed record TemporaryBoostApiRequest(
     string? Mode,
-    IReadOnlyList<TemporaryBoostRoleApiRequest> Roles,
+    IReadOnlyList<TemporaryBoostRoleApiRequest>? Roles,
     int? Minutes = null,
     IReadOnlyList<Guid>? TaskIds = null,
     bool? SnapshotClaimableTasks = null,
-    string? Actor = null);
+    string? Actor = null,
+    int? Ceiling = null);
 
 public sealed record TemporaryBoostRoleApiRequest(Guid RoleId, int Count);
 
@@ -221,7 +244,9 @@ public sealed record TemporaryBoostPreviewResponse(
     int EstimatedMinutes,
     decimal EstimatedCostUsd,
     bool Capped,
-    string? Warning)
+    string? Warning,
+    int? Ceiling,
+    int WaitingTasks)
 {
     public static TemporaryBoostPreviewResponse From(TemporaryBoostPreviewResult preview) =>
         new(
@@ -244,7 +269,9 @@ public sealed record TemporaryBoostPreviewResponse(
             preview.EstimatedMinutes,
             preview.EstimatedCostUsd,
             preview.Capped,
-            preview.Warning);
+            preview.Warning,
+            preview.Ceiling,
+            preview.WaitingTasks);
 }
 
 public sealed record TemporaryBoostStatusResponse(
@@ -253,6 +280,7 @@ public sealed record TemporaryBoostStatusResponse(
     string Status,
     int RequestedAgents,
     int GrantedAgents,
+    int? Ceiling,
     IReadOnlyList<TemporaryBoostRoleResponse> Roles,
     int TaskSetSize,
     int? RemainingTaskSetTasks,
@@ -271,6 +299,7 @@ public sealed record TemporaryBoostStatusResponse(
             view.Status.ToString(),
             view.RequestedAgents,
             view.GrantedAgents,
+            view.Ceiling,
             view.Roles.Select(TemporaryBoostRoleResponse.From).ToArray(),
             view.TaskSetSize,
             view.RemainingTaskSetTasks,
