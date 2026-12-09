@@ -1659,3 +1659,24 @@ it before returning or mutating anything.
 | Repeating an identical proposal is idempotent, while changed content under the same title creates a new revision proposal | `KnowledgeCurationServiceTests.IdenticalProposal_IsIdempotent_ButChangedContentCreatesRevisionProposal` | ✅ |
 | A body with a token or a private URL is rejected and nothing is persisted | `KnowledgeCurationServiceTests.BodyWithTokenOrPrivateUrl_IsRejected` | ✅ |
 | Markdown is sanitized before it reaches the entry and version rows | `KnowledgeCurationServiceTests.Propose_SanitizesMarkdownBeforeStorage` | ✅ |
+
+## 11. Knowledge embeddings and hybrid retrieval
+
+The embedding client is OpenAI-compatible and targets a local Ollama model by default, but it is
+disabled by default. Tests inject a fake HTTP handler or a fake `IEmbeddingClient`; no test calls a
+network endpoint. A provider failure is a typed `EmbeddingFailureKind` on the result and on the
+entry, never an exception out of a write or a search.
+
+| Behaviour | Test(s) | Status |
+|---|---|---|
+| The infrastructure registers a disabled `nomic-embed-text` client by default, and the curation and retrieval services resolve without a model host | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersKnowledgeWithDisabledEmbeddingsByDefault` | ✅ |
+| A disabled client returns a typed `Disabled` condition without touching the host; an unreachable host, timeout, server error, dimension mismatch and model mismatch are typed conditions too | `HttpEmbeddingClientTests.Disabled_ReturnsTypedConditionWithoutCallingTheHost` / `UnreachableHost_ReturnsTypedCondition` / `Timeout_ReturnsTypedCondition` / `ServerError_ReturnsTypedProviderCondition` / `DimensionMismatch_ReturnsTypedCondition` / `ModelMismatch_ReturnsTypedCondition` | ✅ |
+| Proposals and approvals still work with embeddings disabled or with no client at all; the active entry stores the `Disabled` condition and full-text search still finds it | `KnowledgeEmbeddingTests.EmbeddingsDisabled_ProposalsStillWork_AndApprovalStoresTheTypedCondition` / `EmbeddingClientAbsent_ApprovalStillWorksAndStoresTheDisabledCondition` | ✅ |
+| Approval stores a portable `real[]` vector, its model and `EmbeddedAt`; an unreachable provider or dimension mismatch leaves the active entry stored with a typed condition | `KnowledgeEmbeddingTests.Approval_EmbedsTheEntryAndPersistsAPortableVectorModelAndTimestamp` / `UnreachableProvider_LeavesTheEntryActiveWithATypedConditionAndFullTextSearch` / `DimensionMismatch_IsStoredAsATypedCondition_AndTheEntryStaysActive` | ✅ |
+| An active edit re-embeds only when the content hash changes; an unchanged edit keeps the existing vector and does not call the provider | `KnowledgeEmbeddingTests.ActiveEdit_ReembedsOnlyWhenTheContentHashChanges` | ✅ |
+| Hybrid retrieval returns a full-text-only entry and a vector-only entry in a stable order, and a below-threshold vector is excluded | `KnowledgeRetrievalServiceTests.Hybrid_ReturnsFullTextOnlyAndVectorOnlyEntries_InStableOrder` | ✅ |
+| Tag, scope and role filters apply to the fused result | `KnowledgeRetrievalServiceTests.TagAndScopeFilters_ApplyToBothSignals` | ✅ |
+| A query in project A never returns project B's entry, even when B's vector would match | `KnowledgeRetrievalServiceTests.Query_CannotReturnAnotherProjectsEntries` | ✅ |
+| A stored dimension mismatch or model mismatch is reported as a typed condition and full-text hits are still returned | `KnowledgeRetrievalServiceTests.DimensionMismatch_IsATypedConditionAndFullTextStillReturns` / `ModelMismatch_IsATypedConditionAndFullTextStillReturns` | ✅ |
+| A disabled provider during retrieval reports `Disabled` and still returns full-text hits; an unreachable provider reports `Unreachable` | `KnowledgeRetrievalServiceTests.DisabledProvider_ReturnsFullTextWithATypedCondition` / `UnreachableProvider_ReturnsFullTextWithATypedCondition` | ✅ |
+| The migration adds the portable vector, model, status, failure and timestamp columns to `KnowledgeEntries` | `KnowledgeSchemaTests.FreshDatabase_AppliesKnowledgeMigrationWithoutPendingMigrations` | ✅ |

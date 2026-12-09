@@ -2,6 +2,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace AgentAtrium.Infrastructure.Knowledge;
 
@@ -13,7 +14,9 @@ namespace AgentAtrium.Infrastructure.Knowledge;
 /// </summary>
 public sealed class KnowledgeCurationService(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider timeProvider) : IKnowledgeCurationService
+    TimeProvider timeProvider,
+    IEmbeddingClient? embeddings = null,
+    ILogger<KnowledgeCurationService>? logger = null) : IKnowledgeCurationService
 {
     private const float SearchTitleSimilarityThreshold = 0.3f;
 
@@ -144,17 +147,27 @@ public sealed class KnowledgeCurationService(
             }
         }
 
+        var newContentHash = KnowledgeContent.ComputeHash(normalizedTitle, body, tags);
+        var contentChanged = !string.Equals(entry.ContentHash, newContentHash, StringComparison.Ordinal);
+
         entry.Title = title;
         entry.NormalizedTitle = normalizedTitle;
         entry.Body = body;
         entry.Tags = tags;
         entry.ReviewAfter = request.ReviewAfter;
         entry.UpdatedAt = now;
-        entry.ContentHash = KnowledgeContent.ComputeHash(normalizedTitle, body, tags);
+        entry.ContentHash = newContentHash;
         entry.Version += 1;
 
         AppendVersion(db, entry, KnowledgeVersionKind.Edited, actor.Name, now);
         AppendAudit(db, entry, KnowledgeAuditAction.Edited, actor, now);
+
+        // Only an active entry is retrievable, and only changed content invalidates its vector.
+        // An unchanged edit keeps the existing vector and does not call the provider again.
+        if (entry.Status == KnowledgeStatus.Active && contentChanged)
+        {
+            await TryEmbedAsync(entry, cancellationToken);
+        }
 
         await db.SaveChangesAsync(cancellationToken);
         return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
@@ -209,6 +222,10 @@ public sealed class KnowledgeCurationService(
             entry.Version += 1;
             AppendVersion(db, entry, KnowledgeVersionKind.Approved, actor.Name, now);
             AppendAudit(db, entry, KnowledgeAuditAction.Approved, actor, now, relatedEntryId: superseded?.Id);
+
+            // Activation makes the entry retrievable. Embed once here; a provider failure is a
+            // typed condition on the row, never a reason to reject the approval.
+            await TryEmbedAsync(entry, ct);
 
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
@@ -605,6 +622,120 @@ public sealed class KnowledgeCurationService(
                             : x.NormalizedTitle == entry.NormalizedTitle))
             .OrderByDescending(x => x.UpdatedAt)
             .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    private async Task<bool> TryEmbedAsync(
+        KnowledgeEntry entry,
+        CancellationToken cancellationToken)
+    {
+        if (embeddings is null)
+        {
+            ApplyEmbeddingFailure(
+                entry,
+                EmbeddingFailureKind.Disabled,
+                "No embedding client is configured.");
+            return false;
+        }
+
+        if (!embeddings.Enabled)
+        {
+            ApplyEmbeddingFailure(
+                entry,
+                EmbeddingFailureKind.Disabled,
+                "The embedding provider is disabled.");
+            return false;
+        }
+
+        var text = BuildEmbeddingText(entry);
+        try
+        {
+            var result = await embeddings.EmbedAsync(text, cancellationToken);
+            if (!result.Succeeded)
+            {
+                var failure = result.Failure ?? new EmbeddingFailure(
+                    EmbeddingFailureKind.InvalidResponse,
+                    "The embedding provider returned no result.");
+                ApplyEmbeddingFailure(entry, failure.Kind, failure.Message);
+                return false;
+            }
+
+            if (result.Vectors.Count != 1)
+            {
+                ApplyEmbeddingFailure(
+                    entry,
+                    EmbeddingFailureKind.InvalidResponse,
+                    $"The embedding provider returned {result.Vectors.Count} vectors for one entry.");
+                return false;
+            }
+
+            var vector = result.Vectors[0].ToArray();
+            if (vector.Length == 0)
+            {
+                ApplyEmbeddingFailure(
+                    entry,
+                    EmbeddingFailureKind.InvalidResponse,
+                    "The embedding provider returned an empty vector.");
+                return false;
+            }
+
+            if (embeddings.Dimensions > 0 && vector.Length != embeddings.Dimensions)
+            {
+                ApplyEmbeddingFailure(
+                    entry,
+                    EmbeddingFailureKind.DimensionMismatch,
+                    $"The embedding provider returned {vector.Length} dimensions; {embeddings.Dimensions} are configured.");
+                return false;
+            }
+
+            entry.EmbeddingVector = vector;
+            entry.EmbeddingModel = embeddings.Model;
+            entry.EmbeddingStatus = "Ready";
+            entry.EmbeddingFailure = null;
+            entry.EmbeddingError = null;
+            entry.EmbeddedAt = timeProvider.GetUtcNow();
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(
+                ex,
+                "Knowledge entry {EntryId} could not be embedded; the entry stays stored and retrieval falls back to full text.",
+                entry.Id);
+            ApplyEmbeddingFailure(
+                entry,
+                EmbeddingFailureKind.Unreachable,
+                "The embedding provider failed: " + ex.Message);
+            return false;
+        }
+    }
+
+    private void ApplyEmbeddingFailure(
+        KnowledgeEntry entry,
+        EmbeddingFailureKind kind,
+        string message)
+    {
+        entry.EmbeddingVector = null;
+        entry.EmbeddingModel = null;
+        entry.EmbeddedAt = null;
+        entry.EmbeddingStatus = kind.ToString();
+        entry.EmbeddingFailure = kind;
+        entry.EmbeddingError = message;
+
+        logger?.LogWarning(
+            "Knowledge entry {EntryId} embedding is {Kind}: {Message}. The entry stays stored and retrieval falls back to full text.",
+            entry.Id,
+            kind,
+            message);
+    }
+
+    private static string BuildEmbeddingText(KnowledgeEntry entry)
+    {
+        var tags = entry.Tags.Count == 0 ? string.Empty : "\n" + string.Join(", ", entry.Tags);
+        return entry.Title + "\n\n" + entry.Body + tags;
     }
 
     private static void SupersedeRow(

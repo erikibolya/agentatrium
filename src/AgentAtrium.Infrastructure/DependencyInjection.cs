@@ -152,9 +152,23 @@ public static class DependencyInjection
         // Project knowledge is a durable, project-scoped store. Prompt construction is bounded and
         // deterministic; embeddings are optional and a disabled/unreachable provider degrades to
         // full-text instead of failing a run.
-        services.Configure<KnowledgeOptions>(configuration.GetSection(KnowledgeOptions.SectionName));
+        // Knowledge retrieval fuses PostgreSQL full-text with optional portable vectors.
+        services.Configure<KnowledgeRetrievalOptions>(
+            configuration.GetSection(KnowledgeRetrievalOptions.SectionName));
         services.Configure<KnowledgeEmbeddingOptions>(
             configuration.GetSection(KnowledgeEmbeddingOptions.SectionName));
+        services.AddHttpClient<IEmbeddingClient, HttpEmbeddingClient>((sp, client) =>
+        {
+            var embeddingOptions = sp.GetRequiredService<IOptions<KnowledgeEmbeddingOptions>>().Value;
+            if (Uri.TryCreate(embeddingOptions.BaseUrl, UriKind.Absolute, out var baseUrl))
+            {
+                client.BaseAddress = baseUrl;
+            }
+
+            client.Timeout = TimeSpan.FromSeconds(Math.Max(1, embeddingOptions.TimeoutSeconds));
+        });
+        services.AddScoped<IKnowledgeRetrievalService, KnowledgeRetrievalService>();
+        services.Configure<KnowledgeOptions>(configuration.GetSection(KnowledgeOptions.SectionName));
         services.AddHttpClient<IEmbeddingProvider, HttpEmbeddingProvider>((sp, client) =>
         {
             var embeddingOptions = sp.GetRequiredService<IOptions<KnowledgeEmbeddingOptions>>().Value;

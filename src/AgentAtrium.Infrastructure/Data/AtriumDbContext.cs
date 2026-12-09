@@ -862,6 +862,15 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Author).HasMaxLength(KnowledgeLimits.MaxAuthorLength).IsRequired();
             entity.Property(x => x.ApprovedBy).HasMaxLength(KnowledgeLimits.MaxApprovedByLength);
             entity.Property(x => x.ContentHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.EmbeddingVector).HasColumnType("real[]");
+            entity.Property(x => x.EmbeddingModel).HasMaxLength(200);
+            entity.Property(x => x.EmbeddingStatus)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired()
+                .HasDefaultValue("NotRequested");
+            entity.Property(x => x.EmbeddingFailure).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.EmbeddingError).HasMaxLength(2000);
             entity.Property(x => x.Pinned).HasDefaultValue(false);
             entity.Property(x => x.Version).HasDefaultValue(1);
             entity.Property(x => x.CreatedAt).IsRequired();

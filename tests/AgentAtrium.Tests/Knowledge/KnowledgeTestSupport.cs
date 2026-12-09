@@ -65,6 +65,55 @@ internal sealed class FakeEmbeddingHandler : HttpMessageHandler
     }
 }
 
+/// <summary>
+/// A scriptable in-process embedding client. It never touches the network, records every batch
+/// call, and can be switched to a typed failure to exercise the fallback paths.
+/// </summary>
+internal sealed class FakeKnowledgeEmbeddingClient : IEmbeddingClient
+{
+    private readonly Func<string, IReadOnlyList<float>> _vectorFactory;
+
+    public FakeKnowledgeEmbeddingClient(
+        Func<string, IReadOnlyList<float>>? vectorFactory = null,
+        int dimensions = 2)
+    {
+        _vectorFactory = vectorFactory ?? (_ => new[] { 1f, 0f });
+        Dimensions = dimensions;
+    }
+
+    public bool Enabled { get; set; } = true;
+    public string Model { get; set; } = "fake-embedding";
+    public int Dimensions { get; set; }
+    public EmbeddingFailureKind? Failure { get; set; }
+    public int Calls { get; private set; }
+    public List<string> Inputs { get; } = [];
+
+    public Task<EmbeddingResult> EmbedAsync(
+        IReadOnlyList<string> texts,
+        CancellationToken cancellationToken = default)
+    {
+        Calls++;
+        Inputs.AddRange(texts);
+
+        if (!Enabled)
+        {
+            return Task.FromResult(EmbeddingResult.Fail(
+                EmbeddingFailureKind.Disabled,
+                "The fake embedding client is disabled."));
+        }
+
+        if (Failure is { } failure && failure != EmbeddingFailureKind.None)
+        {
+            return Task.FromResult(EmbeddingResult.Fail(failure, "The fake embedding client failed."));
+        }
+
+        var vectors = texts
+            .Select(text => (IReadOnlyList<float>)_vectorFactory(text).ToArray())
+            .ToArray();
+        return Task.FromResult(EmbeddingResult.Ok(vectors));
+    }
+}
+
 internal static class KnowledgeTestSupport
 {
     public static KnowledgeService CreateService(
@@ -83,6 +132,18 @@ internal static class KnowledgeTestSupport
                 MaxBodyBytes = 64 * 1024,
                 CitationExcerptChars = 280
             }));
+    }
+
+    public static KnowledgeCurationService CreateCurationService(
+        IDbContextFactory<AtriumDbContext> factory,
+        IEmbeddingClient? embeddings = null,
+        TimeProvider? time = null)
+    {
+        return new KnowledgeCurationService(
+            factory,
+            time ?? TimeProvider.System,
+            embeddings,
+            NullLogger<KnowledgeCurationService>.Instance);
     }
 
     public static HttpEmbeddingProvider CreateHttpEmbeddingProvider(

@@ -23,14 +23,38 @@ public sealed class KnowledgeEmbeddingOptions
     /// <summary>When false the provider is never called and every read uses full-text selection.</summary>
     public bool Enabled { get; set; }
 
-    /// <summary>Absolute endpoint, or a path relative to the configured HttpClient base address.</summary>
+    /// <summary>OpenAI-compatible base URL. The default is a local Ollama OpenAI-compatible endpoint.</summary>
+    public string BaseUrl { get; set; } = "http://localhost:11434/v1";
+
+    /// <summary>Absolute endpoint, or a path relative to the configured base address.</summary>
     public string Endpoint { get; set; } = "/embeddings";
 
     /// <summary>The model name sent to the provider.</summary>
     public string Model { get; set; } = "nomic-embed-text";
 
+    /// <summary>Expected vector width. 0 disables the client-side dimension check.</summary>
+    public int Dimensions { get; set; } = 768;
+
+    /// <summary>Optional bearer token for a hosted OpenAI-compatible endpoint.</summary>
+    public string? ApiKey { get; set; }
+
     /// <summary>Per-call timeout in seconds.</summary>
     public int TimeoutSeconds { get; set; } = 10;
+}
+
+/// <summary>Bounded hybrid retrieval settings. The defaults are safe for a small local install.</summary>
+public sealed class KnowledgeRetrievalOptions
+{
+    public const string SectionName = "Knowledge:Retrieval";
+
+    /// <summary>Minimum cosine similarity for a stored vector to enter the vector candidate set.</summary>
+    public double SimilarityThreshold { get; set; } = 0.35;
+
+    /// <summary>Maximum rows read from each signal before fusion.</summary>
+    public int CandidateLimit { get; set; } = 100;
+
+    /// <summary>Maximum hits returned to the caller regardless of the requested limit.</summary>
+    public int MaxResults { get; set; } = 50;
 }
 
 /// <summary>One embedding vector returned by a provider.</summary>
