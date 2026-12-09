@@ -217,6 +217,159 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_AutonomyOneTaskPlan_WhenTheSessionEnded_BlocksWithoutReassigningOrRequeueing()
+    {
+        var graph = await SeedGraphAsync();
+        var (session, proposal) = await AttachAutonomyAsync(graph);
+        var claim = await ClaimAsync(graph);
+        var endedAt = Clock.AddMinutes(-5);
+        await SetAutonomySessionEndedAsync(
+            session.Id,
+            AutonomySessionStatus.Completed,
+            AutonomyStopReason.EndTimeReached,
+            endedAt);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.12m);
+        var originalTitle = graph.Task.Title;
+        var originalRoleId = graph.Task.RoleId;
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "One specialist task",
+            "Do the whole request.",
+            "The specialist completes and verifies it.",
+            1,
+            3);
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "One specialist can own this.",
+            CompletesTask = true,
+            DelegatedTasks = [spec]
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Blocked, result.ToStatus);
+        Assert.Equal(TaskStopReason.AutonomySessionEnded, result.StopReason);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.12m, result.CostAddedUsd);
+        Assert.Contains("already Completed", result.Detail, StringComparison.Ordinal);
+        Assert.Contains("no task was reassigned or created", result.Detail, StringComparison.Ordinal);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.AutonomySessionEnded, task.StopReason);
+        Assert.Equal(originalTitle, task.Title);
+        Assert.Equal(originalRoleId, task.RoleId);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Null(task.ClaimedAgentId);
+        Assert.Equal(session.Id, task.AutonomySessionId);
+        Assert.Equal(proposal.Id, task.AutonomyProposalId);
+        Assert.Equal(1, task.Attempts);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            Assert.False(await verify.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+
+            // The terminal session is the audit record: the refusal never rewrites it.
+            var savedSession = await verify.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+            Assert.Equal(AutonomySessionStatus.Completed, savedSession.Status);
+            Assert.Equal(AutonomyStopReason.EndTimeReached, savedSession.StopReason);
+            Assert.Equal(endedAt, savedSession.EndedAt);
+            Assert.Equal("the persisted end reason", savedSession.Error);
+        }
+
+        var events = await ReadEventsAsync(run.Id);
+        Assert.DoesNotContain(events, row => row.Type == "task.reassigned");
+        var transition = Assert.Single(events, row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal("Blocked", payload.RootElement.GetProperty("to").GetString());
+        Assert.Equal("AutonomySessionEnded", payload.RootElement.GetProperty("reason").GetString());
+        Assert.Equal(TaskStopReason.AutonomySessionEnded.ToString(), payload.RootElement.GetProperty("stopReason").GetString());
+        Assert.Equal(session.Id, payload.RootElement.GetProperty("autonomySessionId").GetGuid());
+        Assert.Equal("Completed", payload.RootElement.GetProperty("autonomySessionStatus").GetString());
+
+        // The blocked task is not a Ready row the queue can claim outside the session.
+        Assert.Null(await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "ended-session-worker",
+            TimeSpan.FromMinutes(1)));
+    }
+
+    [Fact]
+    public async Task Apply_AutonomyMultiTaskPlan_WhenTheSessionEnded_BlocksWithoutCreatingAChild()
+    {
+        var graph = await SeedGraphAsync();
+        var (session, proposal) = await AttachAutonomyAsync(graph);
+        var claim = await ClaimAsync(graph);
+        var endedAt = Clock.AddMinutes(-5);
+        await SetAutonomySessionEndedAsync(
+            session.Id,
+            AutonomySessionStatus.Cancelled,
+            AutonomyStopReason.StoppedByHuman,
+            endedAt);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.2m);
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "First autonomy child",
+            "Do part one.",
+            "Part one is done.",
+            2,
+            3);
+        var second = spec with { Title = "Second autonomy child" };
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "Split into two tasks.",
+            CompletesTask = true,
+            DelegatedTasks = [spec, second]
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.AutonomySessionEnded, result.StopReason);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.2m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.AutonomySessionEnded, task.StopReason);
+        Assert.Contains("planned 2 task(s)", task.StopDetail, StringComparison.Ordinal);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            Assert.False(await verify.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+
+            // No child was created and neither the proposal nor the session audit changed.
+            var savedProposal = await verify.AutonomyProposals.AsNoTracking().SingleAsync(row => row.Id == proposal.Id);
+            Assert.Equal(AutonomyProposalStatus.Submitted, savedProposal.Status);
+            Assert.Null(savedProposal.DecidedAt);
+
+            var savedSession = await verify.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+            Assert.Equal(AutonomySessionStatus.Cancelled, savedSession.Status);
+            Assert.Equal(AutonomyStopReason.StoppedByHuman, savedSession.StopReason);
+            Assert.Equal(endedAt, savedSession.EndedAt);
+            Assert.Equal("the persisted end reason", savedSession.Error);
+        }
+
+        var events = await ReadEventsAsync(run.Id);
+        Assert.DoesNotContain(events, row => row.Type == "task.delegated");
+        Assert.Single(events, row => row.Type == RunLifecycle.TransitionedEventType);
+
+        Assert.Null(await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "ended-session-worker",
+            TimeSpan.FromMinutes(1)));
+    }
+
+    [Fact]
     public async Task Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce()
     {
         var graph = await SeedGraphAsync();
@@ -1382,6 +1535,25 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         graph.Task.AutonomyProposalId = proposal.Id;
         graph.Task.WorkScope = AutonomyWorkScope.ForSession(session.Id);
         return (session, proposal);
+    }
+
+    private async Task SetAutonomySessionEndedAsync(
+        Guid sessionId,
+        AutonomySessionStatus status,
+        AutonomyStopReason reason,
+        DateTimeOffset endedAt)
+    {
+        await using var db = Database.CreateDbContext();
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "AutonomySessions"
+            SET "Status" = {status.ToString()},
+                "StopReason" = {reason.ToString()},
+                "EndedAt" = {endedAt},
+                "Error" = {"the persisted end reason"}
+            WHERE "Id" = {sessionId}
+            """);
+        Assert.Equal(1, rows);
     }
 
     private async Task<TaskClaim> ClaimAsync(TaskGraph graph)

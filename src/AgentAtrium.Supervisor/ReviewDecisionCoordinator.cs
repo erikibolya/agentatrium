@@ -24,6 +24,12 @@ public enum ReviewDecisionFailure
     MergeFailed,
     PreflightFailed,
     Validation,
+
+    /// <summary>
+    /// The decision would requeue work into an autonomy session that is already terminal. The
+    /// stopped session must not create a new run, so the task stays in Review for a human.
+    /// </summary>
+    SessionEnded,
     Unexpected
 }
 
@@ -1898,6 +1904,27 @@ public sealed class ReviewDecisionCoordinator(
         CancellationToken cancellationToken)
     {
         var task = context.Task;
+
+        // Reject and request changes return the task to Ready unless the attempt budget is spent.
+        // A terminal autonomy session must never receive that Ready row: the supervisor would
+        // claim it outside the session envelope and start a new run. The feature stays in Review
+        // for the autonomy decision page, where approve/reject do not create runs.
+        if (!TaskAttemptBudget.IsAgentBudgetExhausted(task.AgentAttempts, task.MaxAttempts) &&
+            context.AutonomySession is { } autonomySession &&
+            !AutonomySessionStateMachine.AcceptsNewWork(autonomySession.Status))
+        {
+            logger.LogWarning(
+                "Review decision {Decision} for run {RunId} task {TaskId} was refused: autonomy session {SessionId} is already {Status}.",
+                decision,
+                context.Run.Id,
+                task.Id,
+                autonomySession.Id,
+                autonomySession.Status);
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.SessionEnded,
+                $"Autonomy session {autonomySession.Id} is {autonomySession.Status}; the feature was not returned to the queue because the stopped session must not create new runs. The task stays in Review for a human decision.");
+        }
+
         var claimToken = Guid.CreateVersion7();
         if (!await TryClaimDecisionAsync(context, claimToken, cancellationToken))
         {
@@ -2358,6 +2385,8 @@ public sealed class ReviewDecisionCoordinator(
             .AsNoTracking()
             .Include(row => row.Task)
             .ThenInclude(task => task.Project)
+            .Include(row => row.Task)
+            .ThenInclude(task => task.AutonomySession)
             .SingleOrDefaultAsync(row => row.Id == runId, cancellationToken);
 
         return run is null ? null : new ReviewContext(run);
@@ -2476,6 +2505,8 @@ public sealed class ReviewDecisionCoordinator(
         public TaskItem Task => Run.Task;
 
         public Project Project => Run.Task.Project;
+
+        public AutonomySession? AutonomySession => Run.Task.AutonomySession;
     }
 
     private sealed record ApprovalSet(Approval? Review, Approval? Decision);

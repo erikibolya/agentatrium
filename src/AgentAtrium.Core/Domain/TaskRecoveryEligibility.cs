@@ -105,6 +105,7 @@ public static class TaskRecoveryEligibility
         taskStopReason is TaskStopReason.BudgetExhausted
             or TaskStopReason.HumanBlocked
             or TaskStopReason.ReviewerConfigFailed
+            or TaskStopReason.AutonomySessionEnded
         || loopStopReason is LoopStopReason.BudgetExhausted
             or LoopStopReason.Deadline
             or LoopStopReason.StoppedByHuman

@@ -422,6 +422,7 @@ public sealed class CzechTaskText : TaskText
     public override string Infrastructure => "Infrastruktura";
     public override string BlockedMaxAttempts => "Maximální počet pokusů";
     public override string BudgetExhaustedStop => "Rozpočet vyčerpán";
+    public override string AutonomySessionEnded => "Autonomní relace skončila";
     public override string MaxAttemptsStop => "Maximální počet pokusů";
     public override string Assigned => "Přiřazeno {0}";
     public override string NotStarted => "Nezahájeno";
@@ -1418,6 +1419,7 @@ public sealed class CzechStatusText : StatusText
     public override string StopEmptyDiff => "Prázdný diff";
     public override string StopSessionDirectory => "Adresář relace";
     public override string StopReviewMergeFailed => "Sloučení selhalo";
+    public override string StopAutonomySessionEnded => "Autonomní relace skončila";
     public override string StopReviewCheckoutNotReady => "Checkout není připraven";
     public override string StopReviewerConfigFailed => "Konfigurace recenze zablokována";
     public override string StopNone => "Zastaveno";
