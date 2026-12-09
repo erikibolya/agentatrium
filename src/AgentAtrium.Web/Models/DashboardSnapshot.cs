@@ -22,6 +22,7 @@ public sealed record DashboardSnapshot(
     string? OpenCodeWorkerName = null,
     DateTimeOffset? OpenCodeWorkerFetchedAt = null,
     bool OpenCodeWorkerStale = false,
+    bool OpenCodeProbeDelayed = false,
     IReadOnlyList<TemporaryBoostSummary>? TemporaryBoosts = null,
     bool CanManage = true,
     bool CanReview = true,
