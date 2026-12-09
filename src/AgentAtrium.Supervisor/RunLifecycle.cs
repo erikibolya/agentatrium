@@ -1674,10 +1674,11 @@ public sealed class RunLifecycle(
 
     /// <summary>
     /// Maps the run's failure reason to the task's stop reason. Reasons without a dedicated
-    /// <see cref="TaskStopReason"/> (Unexpected, LeaseLost, LeaseExpired, SupersededByMigration)
-    /// only block when the attempt budget is exhausted, so MaxAttempts is the truthful stop
-    /// reason; the run's own FailureReason keeps the precise cause. A cancelled run with no
-    /// failure reason blocks as Cancelled.
+    /// <see cref="TaskStopReason"/> (Unexpected, SupersededByMigration) only block when the attempt
+    /// budget is exhausted, so MaxAttempts is the truthful stop reason; the run's own FailureReason
+    /// keeps the precise cause. Lease expiry and lease loss never reach this mapping: they are
+    /// infrastructure and are handled by the separate infrastructure budget. A cancelled run with
+    /// no failure reason blocks as Cancelled.
     /// </summary>
     public static TaskStopReason MapStopReason(RunFailureReason reason, RunStatus? status) =>
         reason switch

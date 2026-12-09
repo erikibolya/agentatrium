@@ -46,10 +46,13 @@ public sealed record LoopMaintenanceDecision(
 /// <summary>
 /// The deterministic recovery policy for stopped project loops. It restarts only the two shapes a
 /// dead worker or an empty queue left behind: a queue-empty stop with claimable work, or a typed
-/// infrastructure stop whose last terminal runs are <c>LeaseExpired</c>/<c>Infrastructure</c>.
-/// Repeated failure, no-progress, budget, deadline and review-merge gates stay stopped and are
-/// reported as Needs Attention with their typed reason; a deliberate human stop stays stopped with
-/// its typed reason but is a normal state, not a fault.
+/// infrastructure stop whose last terminal runs are infrastructure-shaped
+/// (<c>LeaseExpired</c>/<c>LeaseLost</c>/<c>Timeout</c>/<c>Infrastructure</c>). A repeated-failure
+/// stop is restarted only when its durable run evidence is likewise infrastructure-only, which
+/// lets platform maintenance recover a loop already stopped by a worker outage under the old
+/// classification. A genuine repeated failure, no-progress, budget, deadline and review-merge gate
+/// stays stopped and is reported as Needs Attention with its typed reason; a deliberate human stop
+/// stays stopped with its typed reason but is a normal state, not a fault.
 /// </summary>
 public static class LoopMaintenancePolicy
 {
@@ -76,10 +79,18 @@ public static class LoopMaintenancePolicy
                 "The loop is paused; platform maintenance never resumes a human or deploy pause.");
         }
 
-        // Every deliberate safety gate wins over an infrastructure reading. A genuine repeated
-        // failure, no-progress window, budget or deadline stop is never restarted by maintenance.
+        // Every deliberate safety gate wins over an infrastructure reading, except that a
+        // repeated-failure stop is re-examined against the durable run evidence: under the old
+        // classification a worker outage could stop the loop after lease expiries, and those runs
+        // must stay recoverable by maintenance. A genuine repeated failure has no infrastructure
+        // evidence and stays stopped.
         switch (stopReason)
         {
+            case LoopStopReason.RepeatedFailure when lastTerminalRunsAreInfrastructure:
+                return new LoopMaintenanceDecision(
+                    LoopMaintenanceDisposition.RestartInfrastructure,
+                    LoopStopReason.RepeatedFailure.ToString(),
+                    "The loop is stopped after repeated terminal failures, but its last terminal runs were lease-expiry, lease-loss, timeout or infrastructure failures; maintenance restarts it on the infrastructure budget.");
             case LoopStopReason.RepeatedFailure:
                 return Attention(
                     LoopStopReason.RepeatedFailure,

@@ -1009,7 +1009,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
-    public async Task Apply_LeaseLostWhileTheClaimStillOwnsTheTask_RetriesNormally()
+    public async Task Apply_LeaseLostWhileTheClaimStillOwnsTheTask_RetriesOnTheInfrastructureBudget()
     {
         var graph = await SeedGraphAsync();
         var claim = await ClaimAsync(graph);
@@ -1024,6 +1024,9 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
 
+        // A lost lease is infrastructure, like an expired one: the normal agent attempt is given
+        // back and the separate infrastructure budget advances. Only repeated infrastructure
+        // failures block the task.
         Assert.Equal(RunLifecycleAction.Retried, result.Action);
         Assert.True(result.AgentUpdated);
 
@@ -1031,6 +1034,8 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(WorkItemStatus.Ready, task.Status);
         Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
         Assert.Null(task.LeaseOwner);
+        Assert.Equal(0, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
 
         Assert.Equal(SeedCost + 0.2m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
     }
@@ -1166,7 +1171,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(TaskStopReason.SessionDirectory, RunLifecycle.MapStopReason(RunFailureReason.SessionDirectory, RunStatus.Failed));
         Assert.Equal(TaskStopReason.HumanBlocked, RunLifecycle.MapStopReason(RunFailureReason.AgentMissing, null));
         Assert.Equal(TaskStopReason.MaxAttempts, RunLifecycle.MapStopReason(RunFailureReason.Unexpected, RunStatus.Failed));
-        Assert.Equal(TaskStopReason.MaxAttempts, RunLifecycle.MapStopReason(RunFailureReason.LeaseLost, RunStatus.Failed));
+        Assert.Equal(TaskStopReason.MaxAttempts, RunLifecycle.MapStopReason(RunFailureReason.SupersededByMigration, RunStatus.Failed));
         Assert.Equal(TaskStopReason.Cancelled, RunLifecycle.MapStopReason(RunFailureReason.None, RunStatus.Cancelled));
     }
 

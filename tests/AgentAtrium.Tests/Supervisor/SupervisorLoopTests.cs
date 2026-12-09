@@ -1311,6 +1311,54 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(Now, row.UpdatedAt);
     }
 
+    [Theory]
+    [InlineData(RunFailureReason.LeaseExpired)]
+    [InlineData(RunFailureReason.LeaseLost)]
+    public async Task ExecuteOnce_WithThreeLeaseInfrastructureFailures_KeepsTheLoopRunning(
+        RunFailureReason reason)
+    {
+        // A worker outage leaves three recovered leases behind while the loop still has an active
+        // run. Lease expiry/loss is infrastructure, so it must not consume the repeated-failure
+        // streak and stop the project; the task infrastructure budget owns the retry.
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            addActiveRun: true);
+        await AddFailedRunsAsync(graph, reason, count: 3);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.NotEqual(LoopStopReason.RepeatedFailure, outcome.StopReason);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithThreeGenuineAgentFailures_StopsWithRepeatedFailure()
+    {
+        // The infrastructure exclusion must not widen: a task-attributable failure such as a
+        // failed verify still stops the loop after the configured streak.
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        await AddFailedRunsAsync(graph, RunFailureReason.VerifyFailed, count: 3);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.RepeatedFailure, outcome.StopReason);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Equal(LoopStopReason.RepeatedFailure, row.StopReason);
+    }
+
     [Fact]
     public async Task ExecuteOnce_TwoFailuresThenSuccessThenTwoFailures_DoesNotStop()
     {
@@ -2158,6 +2206,33 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
                 Attempt = index + 1,
                 StartedAt = startedAt,
                 EndedAt = IsTerminal(status) ? startedAt.AddSeconds(30) : null
+            });
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>Adds failed runs with one persisted failure reason in oldest-to-newest order.</summary>
+    private async Task AddFailedRunsAsync(
+        TaskGraph graph,
+        RunFailureReason reason,
+        int count)
+    {
+        await using var db = Database.CreateDbContext();
+
+        for (var index = 0; index < count; index++)
+        {
+            var startedAt = Now.AddMinutes(-(count - index + 1));
+
+            db.Runs.Add(new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Failed,
+                FailureReason = reason.ToString(),
+                Attempt = index + 1,
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddSeconds(30)
             });
         }
 

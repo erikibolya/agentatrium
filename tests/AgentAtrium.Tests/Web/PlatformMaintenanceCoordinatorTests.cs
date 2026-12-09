@@ -315,6 +315,33 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
     }
 
+    [Theory]
+    [InlineData(RunFailureReason.LeaseExpired)]
+    [InlineData(RunFailureReason.LeaseLost)]
+    public async Task RepeatedFailureStopWithOnlyLeaseInfrastructureRuns_RestartsInsteadOfNeedingAttention(
+        RunFailureReason reason)
+    {
+        // Under the old classification a worker outage could stop a loop with RepeatedFailure
+        // after lease expiries. The durable run evidence is infrastructure-only, so platform
+        // maintenance must recover the loop instead of raising the attention banner.
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.RepeatedFailure,
+            WorkItemStatus.Ready);
+        await AddTerminalRunsAsync(graph, reason, reason, reason);
+        var coordinator = CreateCoordinator();
+
+        var result = await coordinator.RunTickAsync();
+
+        Assert.Equal(1, result.LoopsRecovered);
+        Assert.Equal(0, result.LoopsNeedingAttention);
+        Assert.Equal(LoopStatus.Running, await LoopStatusAsync(graph.ProjectId));
+        var action = Assert.Single(await AuditRowsAsync());
+        Assert.Equal(PlatformMaintenanceActionKinds.LoopRecovered, action.Kind);
+        Assert.Equal(LoopStopReason.RepeatedFailure.ToString(), action.Reason);
+    }
+
     [Fact]
     public async Task NoProgressGate_StaysStoppedWithTypedReason()
     {
