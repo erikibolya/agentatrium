@@ -159,5 +159,9 @@ public sealed record LoopProjectShareResponse(
 
 public sealed record LoopErrorResponse(string Error, string? Message);
 
-/// <summary>Request body for the project review-mode switch.</summary>
-public sealed record ReviewModeRequest(string? Mode);
+/// <summary>
+/// Request body for the project review-mode switch. <see cref="Mode"/> is the desired mode.
+/// <see cref="ExpectedMode"/> is optional: when present the switch only applies if the persisted
+/// project mode still matches it, so a stale client cannot overwrite another admin's change.
+/// </summary>
+public sealed record ReviewModeRequest(string? Mode, string? ExpectedMode = null);

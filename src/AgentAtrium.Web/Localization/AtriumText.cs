@@ -457,6 +457,7 @@ public class LoopText
     public virtual string ActiveRuns => "{0} / {1} active";
     public virtual string ReviewModeNotChanged => "The review mode was not changed.";
     public virtual string ReviewModeFailed => "The review mode switch failed. Reload and try again.";
+    public virtual string ReviewModeChangedWhileApplying => "The review mode changed while the switch was being applied; it is now {0}. Reload and try again.";
     public virtual string ActionNotApplied => "The {0} action was not applied.";
     public virtual string ActionFailed => "The {0} action failed. Reload and try again.";
     public virtual string CouldNotRead => "Could not read the supervisor loop.";
