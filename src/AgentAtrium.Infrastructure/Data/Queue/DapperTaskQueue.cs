@@ -560,11 +560,38 @@ public sealed class DapperTaskQueue(
         """;
 
     private const string SelectLatestRunSql = """
-        SELECT "Status", "AgentInstanceId", "CommitSha"
+        SELECT "Id", "Status", "AgentInstanceId", "CommitSha", "CostUsd", "Summary"
         FROM "Runs"
         WHERE "TaskId" = @taskId
         ORDER BY "Attempt" DESC, "StartedAt" DESC, "Id" DESC
         LIMIT 1;
+        """;
+
+    /// <summary>
+    /// The lifecycle's durable marker for a successful builder run that stays in Review. Lease
+    /// recovery writes the same marker for a committed success whose lifecycle never ran, so a
+    /// recovered Review carries the same evidence as a normal builder success.
+    /// </summary>
+    private const string ReviewPendingEventType = "review.pending";
+
+    private static readonly string ReviewPendingMarkerExistsSql = $"""
+        SELECT EXISTS (
+            SELECT 1
+            FROM "RunEvents"
+            WHERE "RunId" = @runId
+              AND "Type" = '{ReviewPendingEventType}'
+        );
+        """;
+
+    private const string AddRecoveredAgentCostSql = """
+        UPDATE "Agents"
+        SET "CostToday" = "CostToday" + @cost
+        WHERE "Id" = @agentId;
+        """;
+
+    private static readonly string RecordRecoveredReviewPendingSql = $"""
+        INSERT INTO "RunEvents" ("Id", "RunId", "Type", "PayloadJson", "CreatedAt")
+        VALUES (@id, @runId, '{ReviewPendingEventType}', CAST(@payload AS jsonb), @createdAt);
         """;
 
     private const string TaskSucceededToReviewSql = """
@@ -1004,7 +1031,10 @@ public sealed class DapperTaskQueue(
                     {
                         // A run finished successfully just before its executor could commit the
                         // task transition. Success wins over expiry: move the task to Review and
-                        // never requeue a task whose latest run succeeded.
+                        // never requeue a task whose latest run succeeded. The lifecycle may never
+                        // have run in this crash window, so recovery writes its review-pending
+                        // marker and agent cost below instead of leaving the Review without the
+                        // evidence a normal builder success carries.
                         //
                         // Only a builder success qualifies: it records the commit in the same
                         // transaction as Running -> Review, so this recovery path sees a commit.
@@ -1031,6 +1061,70 @@ public sealed class DapperTaskQueue(
                                 new { taskId = task.Id },
                                 transaction,
                                 cancellationToken: cancellationToken));
+
+                        // A crash between the executor's success transaction and the lifecycle left
+                        // the task Running without the review-pending evidence. Apply the same
+                        // durable marker and agent cost the lifecycle would have written, and use
+                        // the marker as the idempotency record: a run that already has it (the
+                        // lifecycle committed before this recovery, or a second recovery) gets no
+                        // second cost. The marker, task transition and cost share this transaction,
+                        // so a failed marker insert rolls the cost and transition back.
+                        var markerExists = await connection.ExecuteScalarAsync<bool>(
+                            new CommandDefinition(
+                                ReviewPendingMarkerExistsSql,
+                                new { runId = latestRun.Id },
+                                transaction,
+                                cancellationToken: cancellationToken));
+
+                        var costAdded = 0m;
+
+                        if (!markerExists)
+                        {
+                            var agentRows = await connection.ExecuteAsync(
+                                new CommandDefinition(
+                                    AddRecoveredAgentCostSql,
+                                    new
+                                    {
+                                        agentId = latestRun.AgentInstanceId,
+                                        cost = latestRun.CostUsd
+                                    },
+                                    transaction,
+                                    cancellationToken: cancellationToken));
+
+                            costAdded = agentRows == 1 ? latestRun.CostUsd : 0m;
+
+                            var detail =
+                                $"Run {latestRun.Id} succeeded before its lease expired; recovery moved the task to Review for the M3 reviewer gate.";
+
+                            await connection.ExecuteAsync(
+                                new CommandDefinition(
+                                    RecordRecoveredReviewPendingSql,
+                                    new
+                                    {
+                                        id = Guid.CreateVersion7(),
+                                        runId = latestRun.Id,
+                                        payload = JsonSerializer.Serialize(
+                                            new
+                                            {
+                                                taskId = task.Id,
+                                                status = WorkItemStatus.Review.ToString(),
+                                                actor = "supervisor",
+                                                reason = ReviewPendingEventType,
+                                                detail,
+                                                attempt = task.Attempts,
+                                                runId = latestRun.Id,
+                                                agentId = latestRun.AgentInstanceId,
+                                                costUsd = costAdded,
+                                                commitSha = latestRun.CommitSha,
+                                                summary = latestRun.Summary,
+                                                recovered = true
+                                            },
+                                            EventJsonOptions),
+                                        createdAt = now
+                                    },
+                                    transaction,
+                                    cancellationToken: cancellationToken));
+                        }
 
                         await ResetRecoveredAgentAsync(
                             connection,
@@ -1362,8 +1456,11 @@ public sealed class DapperTaskQueue(
 
     private sealed class LatestRunRow
     {
+        public Guid Id { get; set; }
         public string? Status { get; set; }
         public Guid AgentInstanceId { get; set; }
         public string? CommitSha { get; set; }
+        public decimal CostUsd { get; set; }
+        public string? Summary { get; set; }
     }
 }

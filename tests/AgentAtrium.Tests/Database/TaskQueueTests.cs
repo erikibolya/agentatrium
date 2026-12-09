@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
@@ -797,6 +798,63 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task RecoverExpired_WhenTheLatestRunSucceededWithACommit_RecordsTheReviewPendingMarkerAndAgentCostOnce()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+
+        const string commitSha = "0123456789abcdef0123456789abcdef01234567";
+        const decimal runCost = 0.25m;
+        var run = await AddActiveRunAsync(
+            graph,
+            claim.Attempt,
+            RunStatus.Succeeded,
+            commitSha,
+            runCost);
+        var initialCost = (await ReadAgentAsync(graph.Agent.Id)).CostToday;
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var now = DateTimeOffset.UtcNow;
+        var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, now);
+
+        Assert.Equal(1, recovered);
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, stored.Status);
+
+        // The recovered Review must carry the same durable evidence as a normal builder success:
+        // the review-pending marker and the run's agent cost, applied exactly once.
+        var marker = Assert.Single(await ReadEventsAsync(run.Id));
+        Assert.Equal("review.pending", marker.Type);
+
+        using (var payload = JsonDocument.Parse(marker.PayloadJson))
+        {
+            Assert.Equal(graph.Task.Id, payload.RootElement.GetProperty("taskId").GetGuid());
+            Assert.Equal("Review", payload.RootElement.GetProperty("status").GetString());
+            Assert.Equal("supervisor", payload.RootElement.GetProperty("actor").GetString());
+            Assert.Equal("review.pending", payload.RootElement.GetProperty("reason").GetString());
+            Assert.Equal(claim.Attempt, payload.RootElement.GetProperty("attempt").GetInt32());
+            Assert.Equal(run.Id, payload.RootElement.GetProperty("runId").GetGuid());
+            Assert.Equal(graph.Agent.Id, payload.RootElement.GetProperty("agentId").GetGuid());
+            Assert.Equal(runCost, payload.RootElement.GetProperty("costUsd").GetDecimal());
+            Assert.Equal(commitSha, payload.RootElement.GetProperty("commitSha").GetString());
+            Assert.True(payload.RootElement.GetProperty("recovered").GetBoolean());
+        }
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(initialCost + runCost, agent.CostToday);
+
+        // A second recovery sees the task in Review (no expired lease) and the committed marker,
+        // so neither the task nor the agent is changed and the cost is not added again.
+        var second = await Queue.RecoverExpiredAsync(graph.Project.Id, now.AddMinutes(1));
+        Assert.Equal(0, second);
+        Assert.Single(await ReadEventsAsync(run.Id));
+        Assert.Equal(initialCost + runCost, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+    }
+
+    [Fact]
     public async Task RecoverExpired_WhenTheLatestSucceededRunHasNoCommit_RequeuesTheOrchestratorGoalInsteadOfReview()
     {
         // The orchestrator crash window (R5): the run is marked Succeeded in its own transaction
@@ -807,7 +865,12 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var claim = await ClaimAsync(graph);
         Assert.Equal(1, claim.Attempt);
         await ExpireLeaseAsync(graph.Task.Id);
-        await AddActiveRunAsync(graph, claim.Attempt, RunStatus.Succeeded);
+        var succeededRun = await AddActiveRunAsync(
+            graph,
+            claim.Attempt,
+            RunStatus.Succeeded,
+            costUsd: 0.2m);
+        var initialCost = (await ReadAgentAsync(graph.Agent.Id)).CostToday;
         await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
 
         var now = DateTimeOffset.UtcNow;
@@ -836,6 +899,9 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Null(run.CommitSha);
         Assert.Null(run.FailureReason);
 
+        // Without a commit this is not a review-pending success: no marker and no agent cost.
+        Assert.Empty(await ReadEventsAsync(succeededRun.Id));
+
         // No child task was invented by recovery; the plan is replayed by the next run instead.
         Assert.Single(await ReadTasksAsync(graph.Project.Id));
 
@@ -843,6 +909,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
         Assert.Equal(now, agent.StateChangedAt!.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(initialCost, agent.CostToday);
 
         // Next tick: the backoff holds the goal briefly, then the same task is claimable again.
         Assert.Null(await Queue.TryClaimAsync(
@@ -1414,7 +1481,8 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         TaskGraph graph,
         int attempt,
         RunStatus status = RunStatus.Running,
-        string? commitSha = null)
+        string? commitSha = null,
+        decimal costUsd = 0m)
     {
         await using var db = Database.CreateDbContext();
         var run = new Run
@@ -1426,10 +1494,21 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
             Attempt = attempt,
             CommitSha = commitSha,
             WorktreePath = "/tmp/agentatrium-tests/worktree",
-            BranchName = "feat/test"
+            BranchName = "feat/test",
+            CostUsd = costUsd
         };
         db.Runs.Add(run);
         await db.SaveChangesAsync();
         return run;
+    }
+
+    private async Task<List<RunEvent>> ReadEventsAsync(Guid runId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.RunId == runId)
+            .OrderBy(row => row.CreatedAt)
+            .ToListAsync();
     }
 }
