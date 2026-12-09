@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
@@ -105,6 +106,51 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
             agentCommand.Id,
             new WorkerCommandResultRequest(true, "null", null)));
         await setAgent;
+    }
+
+    [Fact]
+    public async Task InterruptRecoveredRun_SendsTheInterruptToTheRunsWorker()
+    {
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(
+            Database.CreateFactory(),
+            TimeProvider.System,
+            new PlatformMaintenanceAuditStore(Database.CreateFactory()));
+        var created = await registry.CreateAsync("recovery-interrupt-worker");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new StubHttpClientFactory(),
+            NullLogger<OpenCodeRunApi>.Instance,
+            Options.Create(new SupervisorOptions { OpenCodeCommandTimeoutSeconds = 42 }));
+
+        var session = new RecoveredRunSession(
+            Guid.NewGuid(),
+            "ses_orphaned_builder",
+            created.Worker!.Id);
+
+        var interrupt = router.InterruptAsync(session);
+
+        var command = await NextAsync(commands, created.Worker.Id);
+        Assert.Equal(WorkerCommandKinds.OpenCodeInterrupt, command.Kind);
+        using (var payload = JsonDocument.Parse(command.PayloadJson))
+        {
+            Assert.Equal("ses_orphaned_builder", payload.RootElement.GetProperty("sessionId").GetString());
+        }
+
+        Assert.NotNull(await commands.CompleteAsync(
+            created.Worker.Id,
+            command.Id,
+            new WorkerCommandResultRequest(true, "null", null)));
+
+        var result = await interrupt;
+        Assert.True(result.Succeeded);
+        Assert.Null(result.Error);
     }
 
     [Fact]

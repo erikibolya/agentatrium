@@ -225,6 +225,8 @@ builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveServ
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
+builder.Services.AddSingleton<AgentAtrium.Core.Queue.IRecoveredRunSessionInterrupter>(
+    services => services.GetRequiredService<WorkerOpenCodeRouter>());
 
 // In-process platform maintenance replaces the single-developer watchdog for loop recovery,
 // stale worker-command cleanup and worker health. The coordinator is a normal singleton so the

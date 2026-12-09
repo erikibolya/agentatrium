@@ -764,6 +764,141 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task RecoverExpired_InterruptsTheRecordedLiveSessionOnItsWorker()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        var workerId = await AddWorkerAsync();
+        var run = await AddActiveRunAsync(graph, claim.Attempt, workerId: workerId);
+        Assert.NotNull(run.OpenCodeSessionId);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var interrupter = new RecordingSessionInterrupter();
+        var queue = new DapperTaskQueue(
+            Database.CreateFactory(),
+            recoveryInterrupter: interrupter);
+
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+
+        // The queue names the exact persisted session and the run's own worker. A worker is never
+        // inferred from the project or the current roster.
+        var session = Assert.Single(interrupter.Sessions);
+        Assert.Equal(run.Id, session.RunId);
+        Assert.Equal(run.OpenCodeSessionId, session.SessionId);
+        Assert.Equal(workerId, session.WorkerId);
+
+        // A successful interrupt proves the orphan stopped, so the worktree stays reusable.
+        Assert.DoesNotContain(await ReadEventsAsync(run.Id), row => row.Type == "worktree.unsafe");
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(graph.Task.Id)).Status);
+    }
+
+    [Fact]
+    public async Task RecoverExpired_WhenTheInterruptFails_MarksTheWorktreeUnsafeForTheNextAttempt()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        var workerId = await AddWorkerAsync();
+        var run = await AddActiveRunAsync(graph, claim.Attempt, workerId: workerId);
+        Assert.NotNull(run.WorktreePath);
+        Assert.NotNull(run.OpenCodeSessionId);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var interrupter = new RecordingSessionInterrupter
+        {
+            Result = RecoveredRunInterruptResult.Failed("worker is offline")
+        };
+        var queue = new DapperTaskQueue(
+            Database.CreateFactory(),
+            recoveryInterrupter: interrupter);
+
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        Assert.Single(interrupter.Sessions);
+
+        // The requeue and the evidence are still committed; the unsafe marker is what stops the
+        // next attempt from adopting a checkout the orphan may still edit.
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(1, task.InfrastructureAttempts);
+
+        var unsafeEvent = Assert.Single(
+            await ReadEventsAsync(run.Id),
+            row => row.Type == "worktree.unsafe");
+
+        using var payload = JsonDocument.Parse(unsafeEvent.PayloadJson);
+        Assert.Equal(run.Id, payload.RootElement.GetProperty("runId").GetGuid());
+        Assert.Equal(graph.Task.Id, payload.RootElement.GetProperty("taskId").GetGuid());
+        Assert.Equal(run.OpenCodeSessionId, payload.RootElement.GetProperty("sessionId").GetString());
+        Assert.Equal(workerId, payload.RootElement.GetProperty("workerId").GetGuid());
+        Assert.Equal(run.WorktreePath, payload.RootElement.GetProperty("worktreePath").GetString());
+        Assert.Contains("worker is offline", payload.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task RecoverExpired_DoesNotInterruptAnAlreadyTerminalRun()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        await AddTerminalRunAsync(
+            graph,
+            claim.Attempt,
+            RunStatus.Failed,
+            RunFailureReason.VerifyFailed);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var interrupter = new RecordingSessionInterrupter();
+        var queue = new DapperTaskQueue(
+            Database.CreateFactory(),
+            recoveryInterrupter: interrupter);
+
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+
+        // The run was already terminal before recovery. Its failure evidence stays intact and its
+        // session is not killed; "terminal" is a stronger fact than a lease that outlived it.
+        Assert.Empty(interrupter.Sessions);
+        Assert.Equal(RunStatus.Failed, (await ReadRunAsync(graph.Task.Id)).Status);
+        Assert.Equal(
+            WorkItemStatus.Ready,
+            (await ReadTaskAsync(graph.Task.Id)).Status);
+    }
+
+    [Fact]
+    public async Task RecoverExpired_DoesNotInterruptWhenNoSessionWasRecorded_AndMarksTheRecordedWorktreeUnsafe()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        var run = await AddActiveRunAsync(graph, claim.Attempt, withSession: false);
+        Assert.Null(run.OpenCodeSessionId);
+        Assert.NotNull(run.WorktreePath);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var interrupter = new RecordingSessionInterrupter();
+        var queue = new DapperTaskQueue(
+            Database.CreateFactory(),
+            recoveryInterrupter: interrupter);
+
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        Assert.Empty(interrupter.Sessions);
+
+        // Without a session id recovery cannot prove the checkout is idle, so the same unsafe
+        // marker protects the next attempt.
+        Assert.Single(
+            await ReadEventsAsync(run.Id),
+            row => row.Type == "worktree.unsafe");
+    }
+
+    [Fact]
     public async Task RecoverExpired_WhenTheLatestRunSucceededWithACommit_TransitionsToReviewAndNeverRequeues()
     {
         var graph = await SeedGraphAsync();
@@ -1502,29 +1637,64 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         return run;
     }
 
+    private async Task<Guid> AddWorkerAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var worker = new WorkerNode
+        {
+            Name = "recovery-worker-" + Guid.NewGuid().ToString("N"),
+            TokenHash = "test-token-hash",
+            LastSeenAt = DateTimeOffset.UtcNow,
+            RecommendedSessionCapacity = 1,
+            EffectiveSessionCapacity = 1
+        };
+        db.Workers.Add(worker);
+        await db.SaveChangesAsync();
+        return worker.Id;
+    }
+
     private async Task<Run> AddActiveRunAsync(
         TaskGraph graph,
         int attempt,
         RunStatus status = RunStatus.Running,
         string? commitSha = null,
-        decimal costUsd = 0m)
+        decimal costUsd = 0m,
+        Guid? workerId = null,
+        bool withSession = true)
     {
         await using var db = Database.CreateDbContext();
         var run = new Run
         {
             TaskId = graph.Task.Id,
             AgentInstanceId = graph.Agent.Id,
-            OpenCodeSessionId = $"ses_test_{Guid.NewGuid():N}",
+            OpenCodeSessionId = withSession ? $"ses_test_{Guid.NewGuid():N}" : null,
             Status = status,
             Attempt = attempt,
             CommitSha = commitSha,
             WorktreePath = "/tmp/agentatrium-tests/worktree",
             BranchName = "feat/test",
+            WorkerId = workerId,
             CostUsd = costUsd
         };
         db.Runs.Add(run);
         await db.SaveChangesAsync();
         return run;
+    }
+
+    private sealed class RecordingSessionInterrupter : IRecoveredRunSessionInterrupter
+    {
+        public List<RecoveredRunSession> Sessions { get; } = [];
+
+        public RecoveredRunInterruptResult Result { get; set; } =
+            RecoveredRunInterruptResult.Success;
+
+        public Task<RecoveredRunInterruptResult> InterruptAsync(
+            RecoveredRunSession session,
+            CancellationToken cancellationToken = default)
+        {
+            Sessions.Add(session);
+            return Task.FromResult(Result);
+        }
     }
 
     private async Task<List<RunEvent>> ReadEventsAsync(Guid runId)

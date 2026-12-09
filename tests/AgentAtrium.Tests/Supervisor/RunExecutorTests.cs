@@ -2214,6 +2214,75 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_Retry_AfterRecoveryMarkedTheWorktreeUnsafe_RemovesAndRecreatesIt()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo, attempt: 2);
+
+        var worktreeService = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var handle = await worktreeService.CreateAsync(seeded.Project, seeded.Task);
+        var orphanFile = Path.Combine(handle.Path, "orphan-edit.tmp");
+        await File.WriteAllTextAsync(orphanFile, "partial edit from the orphaned session");
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var previous = new Run
+            {
+                TaskId = seeded.Task.Id,
+                AgentInstanceId = seeded.Agent.Id,
+                OpenCodeSessionId = "ses_orphaned_builder",
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                WorktreePath = handle.Path,
+                BranchName = handle.Branch,
+                FailureReason = RunFailureReason.LeaseExpired.ToString(),
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+                EndedAt = DateTimeOffset.UtcNow.AddMinutes(-4)
+            };
+            db.Runs.Add(previous);
+            await db.SaveChangesAsync();
+
+            db.RunEvents.Add(new RunEvent
+            {
+                RunId = previous.Id,
+                Type = WorktreeEventTypes.Unsafe,
+                PayloadJson = JsonSerializer.Serialize(new
+                {
+                    runId = previous.Id,
+                    worktreePath = handle.Path,
+                    sessionId = previous.OpenCodeSessionId
+                })
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            worktrees: worktreeService);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+
+        // The next attempt must not adopt the checkout the orphan may still edit: it removes the
+        // recorded path and checks the kept branch out again.
+        Assert.Contains(WorktreeEventTypes.Recreated, stored.Events);
+        Assert.DoesNotContain(WorktreeEventTypes.Reused, stored.Events);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.False(File.Exists(orphanFile));
+        Assert.True(File.Exists(Path.Combine(stored.Run.WorktreePath!, "verified.marker")));
+
+        // The branch itself is kept; only the unsafe checkout was discarded.
+        var branch = repo.RunGit("rev-parse", "--verify", $"refs/heads/{handle.Branch}");
+        Assert.True(branch.Succeeded, branch.ToString());
+    }
+
+    [Fact]
     public async Task Execute_Retry_UsesTheOriginBaseWhenTheLocalDefaultBranchIsMissing()
     {
         using var repo = new ToyRepoFixture();
