@@ -68,6 +68,27 @@ The goal and the user decisions map to this document as follows. Every row is no
 | Every action is visible in the UI and mapped to a test id | §15, §18 |
 | EN and CS copy comes from the `UiText` catalog | §14 |
 
+### 0.2 Deliverables mapped to sections
+
+| Deliverable | Section |
+| --- | --- |
+| Project knowledge page | §4 |
+| Role knowledge page with role selector | §5 |
+| Proposal inbox | §6 |
+| Entry detail: Markdown body, source, version history | §7 |
+| Proposal detail and decisions | §8 |
+| Create and edit forms | §9 |
+| Approve, reject, pin, archive, restore, supersede, confirm review and withdraw flows | §8.3, §10 |
+| Search, filters (status, scope, role), sorting and pagination | §11 |
+| Loading, empty, error, stale/ReviewAfter, superseded and archived-project states | §12 |
+| ProjectSettings role rows, board and run detail entry points | §13 |
+| Primary and local navigation | §3.3, §3.4 |
+| Exact EN/CS copy and `UiText` keys | §14 |
+| `data-testid` registry | §15 |
+| Responsive layout | §16 |
+| Focus, keyboard, ARIA and reduced motion | §17 |
+| End-to-end requirement trace | §18 |
+
 ---
 
 ## 1. Scope and non-goals
@@ -691,9 +712,8 @@ Behavior:
 - The search is case- and diacritics-insensitive, multi-term AND across title, body, tags, source
   task title and source run id. Debounce 250 ms. Typing updates `?q=` with
   `history.replaceState`, not a new history entry. Enter performs the same query immediately.
-- Changing a select navigates with the new query and resets `page=1`. Changing the search keeps the
-  current page? No: any filter change, including search, resets `page=1`. The URL is the source of
-  truth.
+- Changing a select navigates with the new query and resets `page=1`. Any search change also resets
+  `page=1`, so the same query always lands on the first page. The URL is the source of truth.
 - Role is only meaningful with `scope=role`. If the user picks a role while scope is `all`, the
   scope becomes `role`. If the user picks `scope=project`, the role select clears and hides.
 - The Role select lists the global role library with `UiText.Roles.Display` names. It never shows
@@ -822,13 +842,14 @@ A labelled `select` in the page header, `data-testid="knowledge-role-select"`,
 
 ### 5.3 Role entry point from ProjectSettings
 
-The role library card (`data-testid="settings-role"`) gains one link in the expanded row's summary
-area. The link must not toggle the `<details>` element.
+The role library card (`data-testid="settings-role"`) gains one link in the row summary. The link
+must not toggle the `<details>` element.
 
 ```razor
 @* Inside the existing <summary>, after the agent count and before the Edit chip. *@
 <a href="@($"/knowledge/{_settings.ProjectId}/roles/{role.View.Id}")"
    data-testid="settings-role-knowledge"
+   data-role-id="@role.View.Id"
    aria-label="@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SettingsRoleLinkAria, UiText.Roles.Display(role.View.Name))"
    class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
    @onclick:stopPropagation="true">
@@ -868,8 +889,8 @@ Route: `/knowledge/{projectId}/proposals`.
 
 - `Knowledge.InboxHeading`, `Knowledge.InboxSubtitle`.
 - Actions: `Back to project knowledge` (neutral) and `New entry` (primary). The primary opens the
-  editor with `Scope=Project`; it is hidden for a member? No: members can create. It is hidden when
-  the project is archived.
+  editor with `Scope=Project` and is shown to every project member (Admin, reviewer and member);
+  it is hidden when the project is archived.
 - Stats: Pending, New entries, Edits, Stale. Labels use `Knowledge.StatPending`,
   `Knowledge.StatNew`, `Knowledge.StatEdits` and `Knowledge.StatStale`. Test ids
   `knowledge-inbox-stat-pending`, `knowledge-inbox-stat-new`, `knowledge-inbox-stat-edits`,
@@ -886,11 +907,18 @@ Same components as §4.3 with inbox values.
 | Control | Test id | Values |
 | --- | --- | --- |
 | Search | `knowledge-inbox-search` | Title, proposed body, proposer, tags, source. |
+| Clear search | `knowledge-inbox-search-clear` | Visible only when non-empty. |
 | Status | `knowledge-inbox-filter-status` | Pending (`StatPending`), Approved, Rejected, Withdrawn, All. |
 | Scope | `knowledge-inbox-filter-scope` | All, Project, Role. |
 | Role | `knowledge-inbox-filter-role` | All roles; hidden when scope is Project. |
 | Sort | `knowledge-inbox-filter-sort` | Oldest first, Newest first, Review due first. |
 | Clear | `knowledge-inbox-filter-reset` | Resets to pending/all/oldest/page 1. |
+| Filters disclosure | `knowledge-inbox-filter-toggle` | Only below `md`; `aria-expanded`. |
+| Result count | `knowledge-inbox-result-count` | `aria-live="polite"`; `Results: n`. |
+| Pagination | `knowledge-inbox-pagination` | `Previous` / `Page X of Y` / `Next`; 20 per page. |
+| Previous page | `knowledge-inbox-page-prev` | Disabled on page 1. |
+| Next page | `knowledge-inbox-page-next` | Disabled on the last page. |
+| Page text | `knowledge-inbox-page-current` | Not a button. |
 
 Defaults: `status=pending`, `scope=all`, `sort=oldest`, `page=1`. `oldest` is `SubmittedAt asc,
 Id asc`; `newest` is the reverse; `review-due` puts proposals with `ReviewAfter <= today` first,
@@ -941,9 +969,11 @@ must not approve through a different code path. The dialog shows:
 - For an edit, the current vs proposed body panes (compact, scrollable, max-height 40 vh).
 - The proposed metadata changes.
 - A stale warning when `IsStale`, with **Update proposal**.
-- Approve: a short note field (optional, 0–500), `Approve` primary, `Cancel`.
-- Reject: a required reason (3–500), `Reject` danger, `Cancel`.
-- Busy state disables both buttons and shows `Knowledge.Loading` in the dialog.
+- Approve: a dialog (`knowledge-approve-dialog`), optional note (`knowledge-approve-note`, 0–500),
+  `Approve` primary (`knowledge-approve-confirm`), `Cancel` (`knowledge-dialog-cancel`).
+- Reject: a dialog (`knowledge-reject-dialog`), required reason (`knowledge-reject-reason`, 3–500),
+  `Reject` danger (`knowledge-reject-confirm`), `Cancel`.
+- Busy state disables both confirm buttons and shows `Knowledge.Loading` in the dialog.
 - On success, close the dialog, show a toast, update the card's status, and announce
   `Knowledge.EntryApproved` / `Knowledge.ProposalRejected`.
 - On 409, keep the dialog open, show the conflict/stale banner, and refresh the proposal.
@@ -1115,8 +1145,8 @@ Approved versions are immutable. Every decision keeps its author and time.
 - Loading: `knowledge-entry-loading` skeleton with title, chips, 8 body lines and a rail block,
   `aria-busy="true"`.
 - Read error: `knowledge-entry-error` red panel with `Knowledge.LoadFailed` and `Retry`.
-- Historical version not found: not-found panel with `Knowledge.ViewingVersion`? No: use
-  `Knowledge.EntryNotFound` plus a link `BackToCurrent`.
+- Historical version not found: the same not-found panel with `Knowledge.EntryNotFound` plus a link
+  `BackToCurrent`; do not render an empty historical body.
 - The page never renders a missing entry as an empty body.
 
 ---
@@ -1168,10 +1198,12 @@ Route: `/knowledge/{projectId}/proposals/{proposalId}`.
 A sticky bottom panel below `lg`, and a right rail card at `lg`:
 
 - For a submitted proposal and a permitted reviewer/Admin:
-  - **Approve** (`knowledge-proposal-approve`) primary.
-  - **Reject** (`knowledge-proposal-reject`) danger outline.
-  - A note field for approval (optional, 0–500) and the decision explanation:
-    `Knowledge.ApproveProposalBody` with the next version number.
+  - **Approve** (`knowledge-proposal-approve`) primary; it opens the shared approve dialog
+    (`knowledge-approve-dialog`) with the optional note (`knowledge-approve-note`) and confirm
+    (`knowledge-approve-confirm`).
+  - **Reject** (`knowledge-proposal-reject`) danger outline; it opens the shared reject dialog.
+  - The approve dialog shows the decision explanation `Knowledge.ApproveProposalBody` with the next
+    version number. The note field is optional (0–500).
   - For an edit, the copy says version `CurrentVersion + 1`; for a new entry, version 1.
 - For a submitted proposal and a member without `CanReview`: a muted
   `Knowledge.ReviewerOnly` note, no buttons. The member can still **Withdraw** if they are the
@@ -1183,7 +1215,8 @@ A sticky bottom panel below `lg`, and a right rail card at `lg`:
   (`knowledge-proposal-copy`, `Knowledge.CreateNewProposal`) for Rejected/Withdrawn, prefilled
   from the old proposal and opened as a new Submitted proposal on save.
 - Approve rules:
-  - If `IsStale`, the button is disabled with `aria-describedby` pointing at the stale banner.
+  - If `IsStale`, the Approve trigger is disabled with `aria-describedby` pointing at the stale
+    banner, and the approve dialog cannot be opened.
   - If the actor is an agent principal (API), return 403 `knowledge.agent_cannot_decide`.
   - If the actor lacks `CanReview` and is not Admin, return 403 `knowledge.reviewer_required`.
   - Project scope and role scope use the same endpoint; the server checks the entry scope.
@@ -1362,7 +1395,7 @@ pending proposals. It is a modal dialog on desktop and a full-screen sheet below
 | Entry detail **Propose edit** | Scope/role read-only, current content/metadata prefilled, `BaseVersion=CurrentVersion`. |
 | Proposal detail **Edit proposal** | Proposal content prefilled, same proposal id, author/Admin only. |
 | Proposal detail **Create new proposal** (terminal) | Content prefilled from the old proposal, new row, ReviewAfter default. |
-| Board task card **Propose knowledge** | Scope=Project (or the task's role? See §13.2), SourceKind=Task, SourceTask=task, title/body empty. |
+| Board task card **Propose knowledge** | Scope=Project, SourceKind=Task, SourceTask=task, title/body empty. The task's role is not preselected. |
 | Inbox **New entry** | Scope=Project, empty content. |
 
 For the board task card, prefill `SourceKind=Task` and `SourceTaskId=task.Id`; scope is Project.
@@ -1445,14 +1478,29 @@ focus to the trigger.
 
 ### 10.7 Unsaved changes
 
-- Title `Knowledge.UnsavedTitle`; body `Knowledge.UnsavedBody`.
+- Title `Knowledge.UnsavedTitle`; body `Knowledge.UnsavedBody` for the editor and
+  `Knowledge.UnsavedReasonBody` for a non-empty rejection reason.
 - `Discard` (`knowledge-unsaved-discard`) and `KeepEditing` (`knowledge-unsaved-keep`).
 - Initial focus: Keep editing. Escape = Keep editing. Discard returns focus to the trigger and
-  closes the editor without saving.
-- Only used by the editor and by a dirty decision dialog? Decision dialogs have no free text except
-  reject reason; if the reason is non-empty and the user closes, use the same dialog with
-  `Knowledge.UnsavedBody`? Define: reject reason counts as dirty; closing with text asks
-  `Discard changes?`. Same component.
+  closes the editor or reject dialog without saving.
+- The editor opens it when any field is dirty. The reject dialog opens it when the reason textarea
+  is non-empty and the user closes via Cancel, the close button or Escape. The reject dialog is not
+  dirty while the reason is empty, because closing it then discards nothing.
+- It is one shared component used by both surfaces; do not build a second confirmation.
+
+### 10.8 Approve
+
+- Title `Knowledge.ApproveProposalTitle`; body `Knowledge.ApproveProposalBody` with the next version
+  number.
+- Optional note `knowledge-approve-note`, 0–500; confirm `knowledge-approve-confirm`
+  `Knowledge.Approve`; Cancel.
+- Permission: reviewer/Admin. Initial focus: the note field (optional, so focus does not demand a
+  value).
+- The confirm is disabled while `IsStale`; the stale banner explains how to update the proposal.
+- On success: close, navigate to the created/updated entry, toast `Knowledge.EntryApproved` and
+  `Knowledge.VersionApplied`.
+- On 403/409: keep the dialog open and show the mapped error; a demoted Admin loses the confirm on
+  the next command.
 
 ---
 
@@ -1670,7 +1718,8 @@ Entries: 2
 
 - `data-testid="task-knowledge"` on the section.
 - Load up to 3 approved entries whose `SourceTaskId` is the selected task. Show count.
-- Each entry is a link to its detail (`task-knowledge-entry`).
+- Each entry is a link to its detail (`task-knowledge-entry`), carrying `data-entry-id` so the
+  repeated id can be scoped to one entry.
 - Empty: `Knowledge.TaskKnowledgeEmpty` with the Propose button.
 - Loading: `task-knowledge-loading` two skeleton lines.
 - Error: `task-knowledge-error` small red text with `Retry` (`task-knowledge-retry`).
@@ -2031,6 +2080,7 @@ every row; do not leave an English string in the Czech catalog.
 | `Knowledge.ValidationRole` | Choose a role for role knowledge. | Vyberte roli pro znalosti role. |
 | `Knowledge.UnsavedTitle` | Discard changes? | Zahodit změny? |
 | `Knowledge.UnsavedBody` | This entry has unsaved changes. | Tento záznam má neuložené změny. |
+| `Knowledge.UnsavedReasonBody` | The rejection reason has not been saved. | Důvod odmítnutí nebyl uložen. |
 | `Knowledge.Discard` | Discard | Zahodit |
 | `Knowledge.KeepEditing` | Keep editing | Pokračovat v úpravách |
 
@@ -2137,10 +2187,8 @@ every row; do not leave an English string in the Czech catalog.
 - No trailing periods on buttons, labels or chips. Periods in body copy are allowed.
 - Czech uses formal "vy" only where the existing catalog does; the copy above is impersonal and
   avoids gendered verbs where possible.
-- `Knowledge.RoleAgentCount` uses `{0} agents` / `{0} agentů`; because the label is followed by a
-  number, do not inflect the noun. The visible string may read `Agents: 2` in the row; the exact
-  format above is the catalog value. If the implementation prefers `Agents: {0}`, keep both
-  catalogs identical and update this row; do not diverge.
+- `Knowledge.RoleAgentCount` is `Agents: {0}` / `Agentů: {0}`. The number is a labelled count, not
+  an inflected noun phrase, so no plural form is needed and both catalogs stay identical.
 - Timestamps are rendered with the catalog format and `'UTC'` suffix, not the server's local zone.
 - Error copy never includes a raw exception. The technical detail may be logged server-side but
   not rendered.
@@ -2149,11 +2197,16 @@ every row; do not leave an English string in the Czech catalog.
 
 ## 15. `data-testid` registry
 
-All ids are kebab-case and stable across locales. List-item ids (`knowledge-card`,
-`knowledge-proposal-card`, `knowledge-version-row`, `run-knowledge-citation`,
-`knowledge-source-task-option`) repeat by design and each carries `data-entry-id`,
-`data-proposal-id`, `data-version`, `data-marker` or `data-task-id` for assertions. Every other id
-is unique within a rendered page. Do not reuse an id for two different controls.
+All ids are kebab-case and stable across locales. Most ids are unique within a rendered page, but
+list rows repeat by design: `knowledge-card` (and its `knowledge-card-*` children),
+`knowledge-proposal-card` (and `knowledge-proposal-open`, `-kind`, `-status`, `-stale`, `-submitter`,
+`-submitted`, `-approve`, `-reject`), `knowledge-version-row` / `knowledge-version-view`,
+`knowledge-entry-proposal-open`, `run-knowledge-citation` (and its `-open`, `-source`, `-stale`,
+`-superseded`, `-archived`, `-changed` children), `knowledge-source-task-option`, `task-knowledge-entry`,
+and `settings-role-knowledge` / `settings-role-knowledge-count`. Every repeated id carries its parent
+identity so a test can scope it: `data-entry-id`, `data-proposal-id`, `data-version`, `data-marker`,
+`data-task-id` or `data-role-id`. Query the parent row first, then the child id. Do not reuse one id
+for two different kinds of control, and do not rely on document-wide uniqueness for a repeated id.
 
 ### 15.1 Shell, nav and page header
 
@@ -2235,11 +2288,18 @@ is unique within a rendered page. Do not reuse an id for two different controls.
 | `knowledge-inbox-stat-edits` | Edits stat. |
 | `knowledge-inbox-stat-stale` | Stale stat. |
 | `knowledge-inbox-search` | Inbox search. |
+| `knowledge-inbox-search-clear` | Inbox clear search. |
 | `knowledge-inbox-filter-status` | Inbox status. |
 | `knowledge-inbox-filter-scope` | Inbox scope. |
 | `knowledge-inbox-filter-role` | Inbox role. |
 | `knowledge-inbox-filter-sort` | Inbox sort. |
 | `knowledge-inbox-filter-reset` | Inbox clear. |
+| `knowledge-inbox-filter-toggle` | Inbox mobile filter disclosure. |
+| `knowledge-inbox-result-count` | Inbox result count. |
+| `knowledge-inbox-pagination` | Inbox pagination container. |
+| `knowledge-inbox-page-prev` | Inbox previous page. |
+| `knowledge-inbox-page-next` | Inbox next page. |
+| `knowledge-inbox-page-current` | Inbox page text. |
 | `knowledge-proposal-card` | Proposal card. |
 | `knowledge-proposal-open` | Proposal title link. |
 | `knowledge-proposal-kind` | New/edit chip. |
@@ -2247,8 +2307,8 @@ is unique within a rendered page. Do not reuse an id for two different controls.
 | `knowledge-proposal-stale` | Stale chip. |
 | `knowledge-proposal-submitter` | Proposer line. |
 | `knowledge-proposal-submitted` | Submitted time. |
-| `knowledge-proposal-approve` | Quick approve. |
-| `knowledge-proposal-reject` | Quick reject. |
+| `knowledge-proposal-approve` | Approve trigger; opens the approve dialog; repeats per card. |
+| `knowledge-proposal-reject` | Reject trigger; opens the reject dialog; repeats per card. |
 | `knowledge-inbox-empty` | Empty inbox. |
 | `knowledge-inbox-empty-filtered` | Filtered empty. |
 | `knowledge-inbox-loading` | Inbox skeleton. |
@@ -2354,6 +2414,9 @@ is unique within a rendered page. Do not reuse an id for two different controls.
 | `knowledge-reject-dialog` | Reject dialog. |
 | `knowledge-reject-reason` | Reject reason. |
 | `knowledge-reject-confirm` | Reject confirm. |
+| `knowledge-approve-dialog` | Approve dialog. |
+| `knowledge-approve-note` | Optional approval note. |
+| `knowledge-approve-confirm` | Approve confirm. |
 | `knowledge-withdraw-dialog` | Withdraw dialog. |
 | `knowledge-withdraw-confirm` | Withdraw confirm. |
 
@@ -2567,7 +2630,7 @@ Every required action maps to a page, element and test id.
 | Create from a board task | Board task card | Propose knowledge | `task-knowledge-propose` | §13.2 |
 | Propose an edit | Entry detail | Propose edit → editor | `knowledge-entry-edit`, `knowledge-editor-submit` | §7.5, §9 |
 | Save and approve | Editor | Save and approve | `knowledge-editor-save-approve` | §9.4 |
-| Approve | Inbox / proposal detail | Approve | `knowledge-proposal-approve` | §6.4, §8.3 |
+| Approve | Inbox / proposal detail | Approve → shared approve dialog | `knowledge-proposal-approve`, `knowledge-approve-confirm` | §6.4, §8.3, §10.8 |
 | Reject | Inbox / proposal detail | Reject → reason dialog | `knowledge-proposal-reject`, `knowledge-reject-confirm` | §6.4, §10.5 |
 | Withdraw | Proposal detail | Withdraw → dialog | `knowledge-proposal-withdraw`, `knowledge-withdraw-confirm` | §8.3, §10.6 |
 | Edit pending proposal | Proposal detail | Edit proposal | `knowledge-proposal-edit` | §8.3, §9.5 |
