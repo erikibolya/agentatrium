@@ -474,6 +474,13 @@ public sealed class ReviewGate(
             DecidedAt = now
         };
 
+        await PersistReviewCostAsync(
+            context.Run.Id,
+            created.Id,
+            payload.CostUsd,
+            payload.Tokens,
+            CancellationToken.None);
+
         await using (var db = await factory.CreateDbContextAsync(CancellationToken.None))
         {
             db.Approvals.Add(approval);
@@ -681,6 +688,13 @@ public sealed class ReviewGate(
         var now = time.GetUtcNow();
         var cappedMessage = Cap(message, ErrorCap) ?? "The reviewer failed without a message.";
 
+        await PersistReviewCostQuietlyAsync(
+            context.Run.Id,
+            sessionId,
+            cost,
+            tokens,
+            CancellationToken.None);
+
         var payload = new ReviewApprovalPayload
         {
             TaskId = context.Task.Id,
@@ -766,6 +780,69 @@ public sealed class ReviewGate(
             code,
             cappedMessage,
             null);
+    }
+
+    /// <summary>
+    /// Records one reviewer session's cost on the run and in the per-session ledger. The ledger's
+    /// unique <c>(RunId, SessionId)</c> key makes repeated writes for the same session no-ops, while
+    /// distinct reviewer attempts (for example an infrastructure retry) accumulate. The approval
+    /// payload keeps its own cost evidence; this write is what the budget gates read.
+    /// </summary>
+    private async Task PersistReviewCostAsync(
+        Guid runId,
+        string? sessionId,
+        decimal costUsd,
+        long tokens,
+        CancellationToken cancellationToken)
+    {
+        if (costUsd <= 0m || string.IsNullOrWhiteSpace(sessionId))
+        {
+            return;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var entryId = Guid.NewGuid();
+        var createdAt = time.GetUtcNow();
+
+        // One statement, so the ledger insert and the run total cannot disagree. ON CONFLICT makes
+        // a repeat for the same reviewer session add nothing; the guarded UPDATE adds the inserted
+        // cost exactly once.
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            WITH inserted AS (
+                INSERT INTO "RunReviewCosts" ("Id", "RunId", "SessionId", "CostUsd", "Tokens", "CreatedAt")
+                VALUES ({entryId}, {runId}, {sessionId}, {costUsd}, {tokens}, {createdAt})
+                ON CONFLICT ("RunId", "SessionId") DO NOTHING
+                RETURNING "CostUsd"
+            )
+            UPDATE "Runs"
+            SET "ReviewCostUsd" = "ReviewCostUsd" + COALESCE((SELECT "CostUsd" FROM inserted), 0)
+            WHERE "Id" = {runId};
+            """,
+            cancellationToken);
+    }
+
+    private async Task PersistReviewCostQuietlyAsync(
+        Guid runId,
+        string? sessionId,
+        decimal costUsd,
+        long tokens,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await PersistReviewCostAsync(runId, sessionId, costUsd, tokens, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The approval row is the reviewer evidence and must still be written when the cost
+            // ledger write fails; the failure is visible in the log instead of hidden.
+            logger.LogError(
+                ex,
+                "The reviewer cost for run {RunId} session {SessionId} could not be persisted.",
+                runId,
+                sessionId);
+        }
     }
 
     private async Task EmitCompletedAsync(

@@ -727,6 +727,239 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task ExecuteOnce_ReviewerCost_CountsTowardTheProjectBudgetAndStopsTheNextTick()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-budget-" + Guid.NewGuid().ToString("N"));
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == seeded.Project.Id);
+            project.BudgetUsd = 0.02m;
+            await db.SaveChangesAsync();
+        }
+
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var first = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.RanTask, first.Kind);
+        Assert.Equal(ReviewGateOutcome.Approved, first.Review!.Outcome);
+
+        Guid runId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+            runId = run.Id;
+            Assert.Equal(0.01m, run.CostUsd);
+            Assert.Equal(0.01m, run.ReviewCostUsd);
+
+            var ledger = Assert.Single(await db.RunReviewCosts
+                .AsNoTracking()
+                .Where(row => row.RunId == run.Id)
+                .ToListAsync());
+            Assert.Equal(0.01m, ledger.CostUsd);
+            var reviewerSession = Assert.Single(server.Sessions, session =>
+                session.Title.StartsWith("Review:", StringComparison.Ordinal));
+            Assert.Equal(reviewerSession.Id, ledger.SessionId);
+
+            // The approval payload still carries the per-session evidence.
+            var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+                row.RunId == run.Id && row.Kind == ReviewSchema.ReviewKind);
+            var payload = ReviewJson.Deserialize<ReviewApprovalPayload>(approval.PayloadJson);
+            Assert.Equal(0.01m, payload!.CostUsd);
+        }
+
+        // The builder's 0.01 and the reviewer's 0.01 now reach the project gate. The next tick must
+        // stop before claiming another task.
+        var second = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.Stopped, second.Kind);
+        Assert.Equal(LoopStopReason.BudgetExhausted, second.StopReason);
+        Assert.Contains("project budget", second.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("$0.02", second.StopDetail, StringComparison.Ordinal);
+
+        await using var verify = Database.CreateDbContext();
+        var loopRow = await verify.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == seeded.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loopRow.Status);
+        Assert.Equal(LoopStopReason.BudgetExhausted, loopRow.StopReason);
+        Assert.Equal(
+            1,
+            await verify.Runs.CountAsync(row => row.TaskId == seeded.Task.Id));
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhenTheBuilderExhaustsTheProjectBudget_DoesNotStartTheReviewer()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-no-budget-" + Guid.NewGuid().ToString("N"));
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == seeded.Project.Id);
+            project.BudgetUsd = 0.01m;
+            await db.SaveChangesAsync();
+        }
+
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(RunLifecycleAction.ReviewPending, outcome.LifecycleResult!.Action);
+        Assert.Equal(ReviewGateOutcome.Skipped, outcome.Review!.Outcome);
+
+        // Only the builder session exists; the reviewer was never created, so no review cost burns.
+        var builderSession = Assert.Single(server.Sessions);
+        Assert.DoesNotContain("Review:", builderSession.Title, StringComparison.Ordinal);
+
+        await using var verify = Database.CreateDbContext();
+        var run = await verify.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        Assert.Equal(0.01m, run.CostUsd);
+        Assert.Equal(0m, run.ReviewCostUsd);
+        Assert.Equal(0, await verify.RunReviewCosts.CountAsync(row => row.RunId == run.Id));
+        Assert.Equal(
+            0,
+            await verify.Approvals.CountAsync(row => row.RunId == run.Id && row.Kind == ReviewSchema.ReviewKind));
+
+        var loopRow = await verify.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == seeded.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loopRow.Status);
+        Assert.Equal(LoopStopReason.BudgetExhausted, loopRow.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhenTheBuilderExhaustsTheTaskBudget_DoesNotStartTheReviewerAndBlocksOnlyTheTask()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-task-budget-" + Guid.NewGuid().ToString("N"));
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == seeded.Project.Id);
+            project.BudgetUsd = 100m;
+            var budgetedTask = await db.TaskItems.SingleAsync(row => row.Id == seeded.Task.Id);
+            budgetedTask.BudgetUsd = 0.01m;
+            await db.SaveChangesAsync();
+        }
+
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(ReviewGateOutcome.Skipped, outcome.Review!.Outcome);
+        Assert.Single(server.Sessions);
+
+        await using var verify = Database.CreateDbContext();
+        var run = await verify.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        Assert.Equal(0.01m, run.CostUsd);
+        Assert.Equal(0m, run.ReviewCostUsd);
+        Assert.Equal(0, await verify.RunReviewCosts.CountAsync(row => row.RunId == run.Id));
+
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.BudgetExhausted, task.StopReason);
+        Assert.Contains("task budget", task.StopDetail, StringComparison.Ordinal);
+
+        // A task-only cap blocks that task; the project loop stays running for other work.
+        var loopRow = await verify.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == seeded.Project.Id);
+        Assert.Equal(LoopStatus.Running, loopRow.Status);
+        Assert.Null(loopRow.StopReason);
+    }
+
+    [Fact]
+    public async Task ReviewerCost_AccumulatesAcrossDistinctAttempts_AndARepeatedPassDoesNotDoubleCount()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+        var healthy = new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
+        var flaky = new ReviewerStatsFailsOnceOpenCode(healthy);
+        var policy = CreatePolicyGate(flaky, scenario);
+
+        var first = await policy.ReviewAsync(RunOutcome.FromRun(scenario.Run), scenario.Task.Id);
+        Assert.Equal(ReviewGateOutcome.Error, first.Outcome);
+        Assert.Equal(ReviewErrorCodes.OpenCodeFailed, first.ErrorCode);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == scenario.Run.Id);
+            Assert.Equal(0.01m, run.ReviewCostUsd);
+            Assert.Single(await db.RunReviewCosts.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .ToListAsync());
+        }
+
+        // The infrastructure retry gets a new reviewer session, so its cost accumulates.
+        var second = await policy.ReviewAsync(RunOutcome.FromRun(scenario.Run), scenario.Task.Id);
+        Assert.Equal(ReviewGateOutcome.Approved, second.Outcome);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == scenario.Run.Id);
+            Assert.Equal(0.02m, run.ReviewCostUsd);
+
+            var ledger = await db.RunReviewCosts.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .OrderBy(row => row.CreatedAt)
+                .ThenBy(row => row.Id)
+                .ToListAsync();
+            Assert.Equal(2, ledger.Count);
+            Assert.Equal(0.02m, ledger.Sum(row => row.CostUsd));
+            Assert.Equal(2, ledger.Select(row => row.SessionId).Distinct().Count());
+            Assert.Equal(2, server.Sessions.Count);
+        }
+
+        // A repeated pass returns the existing approval without a third session or another cost write.
+        var third = await policy.ReviewAsync(RunOutcome.FromRun(scenario.Run), scenario.Task.Id);
+        Assert.Equal(ReviewGateOutcome.Approved, third.Outcome);
+        Assert.Equal(2, server.Sessions.Count);
+
+        await using var verify = Database.CreateDbContext();
+        var stored = await verify.Runs.AsNoTracking().SingleAsync(row => row.Id == scenario.Run.Id);
+        Assert.Equal(0.02m, stored.ReviewCostUsd);
+        Assert.Equal(
+            2,
+            await verify.RunReviewCosts.CountAsync(row => row.RunId == scenario.Run.Id));
+    }
+
+    [Fact]
     public async Task ReviewerCreateSessionTimeout_KeepsCompletedWorkInReviewAndRetries()
     {
         using var repo = new ToyRepoFixture();
@@ -1089,6 +1322,66 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             string sessionId,
             CancellationToken cancellationToken = default) =>
             inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
+    }
+
+    /// <summary>Marks the first reviewer session outcome as failed, then behaves normally.</summary>
+    private sealed class ReviewerStatsFailsOnceOpenCode(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        private int _statsCalls;
+
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default) =>
+            inner.PromptAsync(sessionId, text, cancellationToken);
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            inner.WaitAsync(sessionId, deadline, cancellationToken);
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public async Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default)
+        {
+            var stats = await inner.GetStatsAsync(sessionId, cancellationToken);
+            return Interlocked.Increment(ref _statsCalls) == 1
+                ? new OpenCodeStats(
+                    stats.Total,
+                    stats.SessionCount,
+                    new OpenCodeSessionUsage(stats.Session.SessionId, stats.Session.Usage, "failed"))
+                : stats;
+        }
 
         public Task<OpenCodeDiff> GetDiffAsync(
             string sessionId,

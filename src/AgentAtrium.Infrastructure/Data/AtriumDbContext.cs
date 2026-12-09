@@ -19,6 +19,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
     public DbSet<ProjectLoop> ProjectLoops => Set<ProjectLoop>();
     public DbSet<Run> Runs => Set<Run>();
+    public DbSet<RunReviewCost> RunReviewCosts => Set<RunReviewCost>();
     public DbSet<RunEvent> RunEvents => Set<RunEvent>();
     public DbSet<Approval> Approvals => Set<Approval>();
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
@@ -434,6 +435,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.VerifyCommand).HasMaxLength(2048);
             entity.Property(x => x.FailureReason).HasMaxLength(120);
             entity.Property(x => x.CostUsd).HasPrecision(18, 4);
+            entity.Property(x => x.ReviewCostUsd).HasPrecision(18, 4);
             entity.Property(x => x.Summary);
             entity.HasIndex(x => new { x.TaskId, x.StartedAt });
             entity.HasIndex(x => x.OpenCodeSessionId);
@@ -457,6 +459,25 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany()
                 .HasForeignKey(x => x.WorkerId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<RunReviewCost>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.SessionId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.CostUsd).HasPrecision(18, 4);
+            entity.Property(x => x.CreatedAt).IsRequired();
+
+            // One ledger row per reviewer session: a repeated write for the same session cannot add
+            // its cost twice, while a retried reviewer gets a new session row and accumulates.
+            entity.HasIndex(x => new { x.RunId, x.SessionId })
+                .IsUnique()
+                .HasDatabaseName("ux_run_review_costs_run_session");
+
+            entity.HasOne(x => x.Run)
+                .WithMany(x => x.ReviewCosts)
+                .HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<RunEvent>(entity =>

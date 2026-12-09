@@ -1473,13 +1473,13 @@ public sealed class TemporaryBoostService(
             .Where(run => run.Task.ProjectId == projectId
                 && run.StartedAt >= since
                 && run.EndedAt != null)
-            .Select(run => new { run.StartedAt, run.EndedAt, run.CostUsd })
+            .Select(run => new { run.StartedAt, run.EndedAt, Cost = run.CostUsd + run.ReviewCostUsd })
             .ToListAsync(cancellationToken);
 
         var averageMinutes = runs.Count == 0
             ? 5d
             : Math.Max(1d, runs.Average(run => (run.EndedAt!.Value - run.StartedAt).TotalMinutes));
-        var averageCost = runs.Count == 0 ? 0m : runs.Average(run => run.CostUsd);
+        var averageCost = runs.Count == 0 ? 0m : runs.Average(run => run.Cost);
 
         if (request.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto)
         {
