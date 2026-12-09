@@ -350,7 +350,9 @@ public sealed class LoopControlService(
             .Where(run => run.Task.ProjectId == projectId
                 && TerminalRunStatuses.Contains(run.Status));
 
-        var total = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+        var total = await terminalRuns.SumAsync(
+            run => run.CostUsd + run.ReviewCostUsd,
+            cancellationToken);
         if (dailyBudgetUsd is null)
         {
             return (total, 0m);
@@ -361,7 +363,7 @@ public sealed class LoopControlService(
         var dayEnd = dayStart.AddDays(1);
         var today = await terminalRuns
             .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
-            .SumAsync(run => run.CostUsd, cancellationToken);
+            .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
 
         return (total, today);
     }

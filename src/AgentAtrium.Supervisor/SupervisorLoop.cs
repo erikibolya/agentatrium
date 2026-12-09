@@ -391,7 +391,7 @@ public sealed class SupervisorLoop(
 
         if (reviewToAdvance is not null)
         {
-            return await AdvanceReviewAsync(reviewToAdvance, cancellationToken);
+            return await AdvanceReviewAsync(projectId, reviewToAdvance, cancellationToken);
         }
 
         return await RunClaimedTaskAsync(claimedWork!, claimed!, cancellationToken);
@@ -401,7 +401,10 @@ public sealed class SupervisorLoop(
     /// Advances one review outside the claim gate. The reviewer slot is released in a finally so a
     /// timeout, a malformed verdict or cancellation cannot block every later review.
     /// </summary>
-    private async Task<LoopOutcome> AdvanceReviewAsync(Run run, CancellationToken cancellationToken)
+    private async Task<LoopOutcome> AdvanceReviewAsync(
+        Guid projectId,
+        Run run,
+        CancellationToken cancellationToken)
     {
         logger.LogInformation(
             "Advancing the review gate for run {RunId} task {TaskId}.",
@@ -410,6 +413,38 @@ public sealed class SupervisorLoop(
 
         try
         {
+            // A review that starts after the builder already exhausted a budget burns money the
+            // gate will refuse on the next tick. Re-read both gates before creating the session.
+            var projectBudget = await ReadProjectBudgetGateAsync(
+                projectId,
+                time.GetUtcNow(),
+                cancellationToken);
+            if (projectBudget.Decision.Exhausted)
+            {
+                logger.LogWarning(
+                    "Run {RunId} task {TaskId} is ready for review, but the project budget is exhausted; the reviewer was not started: {Detail}",
+                    run.Id,
+                    run.TaskId,
+                    projectBudget.Decision.Detail);
+                return await StopAsync(
+                    projectId,
+                    new StopDecision(LoopStopReason.BudgetExhausted, projectBudget.Decision.Detail),
+                    time.GetUtcNow(),
+                    cancellationToken);
+            }
+
+            var taskBudget = await EvaluateTaskBudgetAsync(run.TaskId, cancellationToken);
+            if (taskBudget.Exhausted)
+            {
+                logger.LogWarning(
+                    "Run {RunId} task {TaskId} is ready for review, but the task budget is exhausted; the reviewer was not started: {Detail}",
+                    run.Id,
+                    run.TaskId,
+                    taskBudget.Detail);
+                await BlockReviewTaskForBudgetAsync(run.TaskId, taskBudget, cancellationToken);
+                return LoopOutcome.WaitingForReview(taskBudget.Detail);
+            }
+
             var result = await reviewGate.ReviewAsync(
                 RunOutcome.FromRun(run),
                 run.TaskId,
@@ -595,7 +630,9 @@ public sealed class SupervisorLoop(
             .Where(run => run.Task.ProjectId == projectId
                 && TerminalRunStatuses.Contains(run.Status));
 
-        var totalSpent = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+        var totalSpent = await terminalRuns.SumAsync(
+            run => run.CostUsd + run.ReviewCostUsd,
+            cancellationToken);
 
         var spentToday = 0m;
         if (budget.DailyBudgetUsd is not null)
@@ -605,7 +642,7 @@ public sealed class SupervisorLoop(
 
             spentToday = await terminalRuns
                 .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
-                .SumAsync(run => run.CostUsd, cancellationToken);
+                .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
         }
 
         var decision = LoopBudgetCalculator.Evaluate(
@@ -626,11 +663,23 @@ public sealed class SupervisorLoop(
         TaskClaim claim,
         CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(claim);
+        return await EvaluateTaskBudgetAsync(claim.TaskId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Evaluates one task's own cap. The task is looked up by id so both the claim-time gate and the
+    /// review gate use exactly the same spend basis; review cost is part of a terminal run's spend.
+    /// </summary>
+    private async Task<LoopBudgetDecision> EvaluateTaskBudgetAsync(
+        Guid taskId,
+        CancellationToken cancellationToken)
+    {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var limit = await db.TaskItems
             .AsNoTracking()
-            .Where(task => task.Id == claim.TaskId)
+            .Where(task => task.Id == taskId)
             .Select(task => task.BudgetUsd)
             .SingleOrDefaultAsync(cancellationToken);
 
@@ -641,11 +690,41 @@ public sealed class SupervisorLoop(
 
         var spent = await db.Runs
             .AsNoTracking()
-            .Where(run => run.TaskId == claim.TaskId
+            .Where(run => run.TaskId == taskId
                 && TerminalRunStatuses.Contains(run.Status))
-            .SumAsync(run => run.CostUsd, cancellationToken);
+            .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
 
         return LoopBudgetCalculator.EvaluateTask(spent, limit);
+    }
+
+    /// <summary>
+    /// Blocks a task that is already in Review when its own budget is exhausted. The queue's
+    /// <see cref="ITaskQueue.BlockAsync"/> CAS is lease-bound to a Running claim, so the review
+    /// transition needs its own conditional update: only a Review row is changed, and a concurrent
+    /// human decision or retry wins if it moved the row first.
+    /// </summary>
+    private async Task<bool> BlockReviewTaskForBudgetAsync(
+        Guid taskId,
+        LoopBudgetDecision decision,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var status = WorkItemStatus.Blocked;
+        var stopReason = TaskStopReason.BudgetExhausted;
+        var detail = decision.Detail;
+
+        return await db.TaskItems
+            .Where(task => task.Id == taskId && task.Status == WorkItemStatus.Review)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(task => task.Status, status)
+                    .SetProperty(task => task.LeaseOwner, (string?)null)
+                    .SetProperty(task => task.LeaseUntil, (DateTimeOffset?)null)
+                    .SetProperty(task => task.ClaimedAgentId, (Guid?)null)
+                    .SetProperty(task => task.StopReason, stopReason)
+                    .SetProperty(task => task.StopDetail, detail),
+                cancellationToken) == 1;
     }
 
     /// <summary>
@@ -764,7 +843,40 @@ public sealed class SupervisorLoop(
             var review = ReviewGateResult.Skipped;
             if (lifecycleResult.Action == RunLifecycleAction.ReviewPending && runOutcome.Succeeded)
             {
-                if (!Coordinator.TryBeginReview())
+                // The builder may have exhausted a budget while it ran. Starting the reviewer now
+                // would spend more after the gate already knows the loop cannot continue. Re-read
+                // the project/daily and task gates before reserving the reviewer lane.
+                var projectBudgetNow = await ReadProjectBudgetGateAsync(
+                    claim.ProjectId,
+                    time.GetUtcNow(),
+                    cancellationToken);
+                var taskBudgetNow = projectBudgetNow.Decision.Exhausted
+                    ? LoopBudgetDecision.None
+                    : await EvaluateTaskBudgetAsync(claim.TaskId, cancellationToken);
+
+                if (projectBudgetNow.Decision.Exhausted)
+                {
+                    logger.LogWarning(
+                        "Task {TaskId} attempt {Attempt} succeeded, but the project budget is exhausted; the reviewer was not started and the loop stops: {Detail}",
+                        claim.TaskId,
+                        claim.Attempt,
+                        projectBudgetNow.Decision.Detail);
+                    await StopAsync(
+                        claim.ProjectId,
+                        new StopDecision(LoopStopReason.BudgetExhausted, projectBudgetNow.Decision.Detail),
+                        time.GetUtcNow(),
+                        cancellationToken);
+                }
+                else if (taskBudgetNow.Exhausted)
+                {
+                    logger.LogWarning(
+                        "Task {TaskId} attempt {Attempt} succeeded, but its task budget is exhausted; the reviewer was not started and the task blocks: {Detail}",
+                        claim.TaskId,
+                        claim.Attempt,
+                        taskBudgetNow.Detail);
+                    await BlockReviewTaskForBudgetAsync(claim.TaskId, taskBudgetNow, cancellationToken);
+                }
+                else if (!Coordinator.TryBeginReview())
                 {
                     // One reviewer at a time uses the worker's reserved lane. This run stays in
                     // Review and the next tick's review scheduler picks it up; starting a second

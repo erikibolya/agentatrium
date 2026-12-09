@@ -337,11 +337,36 @@ public sealed class Run
     public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? EndedAt { get; set; }
     public decimal CostUsd { get; set; }
+
+    /// <summary>
+    /// Reviewer spend attributed to this run, accumulated from <see cref="ReviewCosts"/>. It is
+    /// separate from <see cref="CostUsd"/> so the builder's own spend is never counted twice; the
+    /// budget gates sum both columns. The review approval payload keeps the per-session evidence.
+    /// </summary>
+    public decimal ReviewCostUsd { get; set; }
+
     public long Tokens { get; set; }
     public string? Summary { get; set; }
     public List<RunEvent> Events { get; set; } = [];
     public List<Approval> Approvals { get; set; } = [];
     public List<KnowledgeCitation> KnowledgeCitations { get; set; } = [];
+    public List<RunReviewCost> ReviewCosts { get; set; } = [];
+}
+
+/// <summary>
+/// One reviewer session's durable cost. The unique <c>(RunId, SessionId)</c> key makes a repeated
+/// write for the same session idempotent; distinct reviewer attempts accumulate on
+/// <see cref="Run.ReviewCostUsd"/>. This is the ledger behind that column, not a second budget input.
+/// </summary>
+public sealed class RunReviewCost
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid RunId { get; set; }
+    public Run Run { get; set; } = null!;
+    public string SessionId { get; set; } = string.Empty;
+    public decimal CostUsd { get; set; }
+    public long Tokens { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 public sealed class RunEvent

@@ -733,6 +733,130 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ExecuteOnce_ProjectBudgetGate_IncludesReviewerCostOnTerminalRuns()
+    {
+        // S9: reviewer spend is part of the run's cost even though it is persisted separately.
+        // A builder + reviewer total at the project limit must stop before claiming new work.
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            budgetUsd: 10m);
+        await AddRunAsync(
+            graph,
+            RunStatus.Succeeded,
+            costUsd: 9.50m,
+            Now.AddMinutes(-10),
+            attempt: 1,
+            reviewCostUsd: 0.50m);
+
+        var source = new RecordingWorkSource();
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.BudgetExhausted, outcome.StopReason);
+        Assert.Contains("project budget", outcome.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("$10.00", outcome.StopDetail, StringComparison.Ordinal);
+        Assert.Equal(0, source.Calls);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Equal(LoopStopReason.BudgetExhausted, row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_DailyBudgetGate_IncludesReviewerCostOnTodaysRuns()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            budgetUsd: 100m,
+            dailyBudgetUsd: 10m);
+        await AddRunAsync(
+            graph,
+            RunStatus.Succeeded,
+            costUsd: 9.50m,
+            Now.AddMinutes(-10),
+            attempt: 1,
+            reviewCostUsd: 0.50m);
+
+        var source = new RecordingWorkSource();
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.BudgetExhausted, outcome.StopReason);
+        Assert.Contains("daily budget", outcome.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("$10.00", outcome.StopDetail, StringComparison.Ordinal);
+        Assert.Equal(0, source.Calls);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_ClaimedTaskAtItsOwnBudget_CountsReviewerCostFromTerminalRuns()
+    {
+        // A completed reviewer session can be what pushes a task over its own cap. The claim-time
+        // gate must see it and block the task instead of starting another builder run.
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            budgetUsd: 100m,
+            attempts: 2);
+        await AddRunAsync(
+            graph,
+            RunStatus.Succeeded,
+            costUsd: 1.50m,
+            Now.AddMinutes(-20),
+            attempt: 1,
+            reviewCostUsd: 0.50m);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+            task.BudgetUsd = 2.00m;
+            task.LeaseOwner = WorkerId;
+            task.LeaseUntil = Now.AddMinutes(10);
+            await db.SaveChangesAsync();
+
+            graph.Task.BudgetUsd = 2.00m;
+            graph.Task.LeaseOwner = WorkerId;
+            graph.Task.LeaseUntil = Now.AddMinutes(10);
+        }
+
+        var claim = TestClaim.For(graph.Task, attempt: 2);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim)
+        };
+        var executor = new RecordingRunExecutor();
+        var time = new ManualTimeProvider(Now);
+
+        var outcome = await CreateLoop(
+                source,
+                time,
+                executor,
+                CreateRealLifecycle(time))
+            .ExecuteOnceAsync();
+
+        Assert.Empty(executor.Claims);
+        Assert.Equal(RunFailureReason.BudgetExhausted, outcome.RunOutcome!.FailureReason);
+        Assert.Equal(TaskStopReason.BudgetExhausted, outcome.LifecycleResult!.StopReason);
+
+        await using var verify = Database.CreateDbContext();
+        var blocked = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, blocked.Status);
+        Assert.Equal(TaskStopReason.BudgetExhausted, blocked.StopReason);
+        Assert.Contains("$2.00", blocked.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("task budget", blocked.StopDetail, StringComparison.Ordinal);
+
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
+    [Fact]
     public async Task ExecuteOnce_ClaimedTaskAtItsOwnBudget_BlocksWithoutExecutingAndKeepsTheLoopRunning()
     {
         var graph = await SeedProjectWithLoopAsync(
@@ -2244,7 +2368,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         RunStatus status,
         decimal costUsd,
         DateTimeOffset startedAt,
-        int attempt)
+        int attempt,
+        decimal reviewCostUsd = 0m)
     {
         await using var db = Database.CreateDbContext();
         db.Runs.Add(new Run
@@ -2255,7 +2380,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             Attempt = attempt,
             StartedAt = startedAt,
             EndedAt = IsTerminal(status) ? startedAt.AddMinutes(1) : null,
-            CostUsd = costUsd
+            CostUsd = costUsd,
+            ReviewCostUsd = reviewCostUsd
         });
         await db.SaveChangesAsync();
     }

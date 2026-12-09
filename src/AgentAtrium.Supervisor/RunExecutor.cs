@@ -2075,7 +2075,9 @@ public sealed class RunExecutor(
             .Where(run => run.Task.ProjectId == claim.ProjectId
                 && TerminalRunStatuses.Contains(run.Status));
 
-        var totalSpent = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+        var totalSpent = await terminalRuns.SumAsync(
+            run => run.CostUsd + run.ReviewCostUsd,
+            cancellationToken);
 
         decimal spentToday = 0m;
         if (project.DailyBudgetUsd is not null)
@@ -2086,14 +2088,14 @@ public sealed class RunExecutor(
 
             spentToday = await terminalRuns
                 .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
-                .SumAsync(run => run.CostUsd, cancellationToken);
+                .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
         }
 
         var taskSpent = await db.Runs
             .AsNoTracking()
             .Where(run => run.TaskId == claim.TaskId
                 && TerminalRunStatuses.Contains(run.Status))
-            .SumAsync(run => run.CostUsd, cancellationToken);
+            .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
 
         var taskBudget = await db.TaskItems
             .AsNoTracking()

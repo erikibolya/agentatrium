@@ -1897,6 +1897,53 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_LiveBudget_CountsReviewCostFromAPriorTerminalRun()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
+        var seeded = await SeedAsync(
+            repo,
+            claimed: true,
+            configureProject: project => project.BudgetUsd = 0.02m);
+
+        // The earlier attempt spent 0.01 on its reviewer. Without that spend the live 0.01 would sit
+        // exactly at the project limit only after this run; with it the gate is already exhausted.
+        await using (var db = Database.CreateDbContext())
+        {
+            var startedAt = DateTimeOffset.UtcNow.AddMinutes(-5);
+            db.Runs.Add(new Run
+            {
+                TaskId = seeded.Task.Id,
+                AgentInstanceId = seeded.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 100,
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddMinutes(1),
+                CostUsd = 0m,
+                ReviewCostUsd = 0.01m,
+                Tokens = 40
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            settings: Settings(leaseSeconds: 1));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.BudgetExhausted, outcome.FailureReason);
+        Assert.Contains("project budget", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(0.01m, stored.Run.CostUsd);
+        Assert.Equal(0m, stored.Run.ReviewCostUsd);
+    }
+
+    [Fact]
     public async Task Execute_ThroughTheSupervisorLoop_MidRunTaskBudgetStopPersistsRunTaskAndAgentButLeavesTheLoopRunning()
     {
         using var repo = new ToyRepoFixture();

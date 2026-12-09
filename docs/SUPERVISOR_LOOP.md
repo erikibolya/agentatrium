@@ -1012,10 +1012,11 @@ Source: `SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`, `SupervisorCapacit
 
 ### 5.4 Project and daily USD budgets
 
-- **Spend basis.** The project gate sums `Runs.CostUsd` for terminal runs (`Succeeded`, `Failed`,
-  `TimedOut`, `Cancelled`) whose task belongs to the project. The daily gate sums terminal runs
-  whose `StartedAt` is in the current UTC day (`[dayStart, dayStart + 1 day)`). The sums are
-  decimal throughout (`LoopBudgetCalculator`), never `double`.
+- **Spend basis.** The project gate sums `Runs.CostUsd + Runs.ReviewCostUsd` for terminal
+  runs (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) whose task belongs to the project. The
+  daily gate sums terminal runs whose `StartedAt` is in the current UTC day
+  (`[dayStart, dayStart + 1 day)`). The sums are decimal throughout (`LoopBudgetCalculator`),
+  never `double`.
 - **Equality is exhausted.** The gate stops when `spent >= limit`, not only when strictly above.
 - **Zero is valid.** A project or daily budget of `0` is a hard "no spend" limit and stops
   immediately (even with zero spend). A daily budget of `null` disables the daily gate.
@@ -1028,15 +1029,21 @@ Source: `SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`, `SupervisorCapacit
   slightly overshoot a just-under-limit check. The intended deployment is one worker per project.
 - **Not the source of truth.** `AgentInstance.CostToday` is a display cache and is not used for
   the gate. It is not updated by lease recovery and is not a daily rollover ledger.
-- **Reviewer cost gap.** The reviewer session's cost is stored on the `review` approval payload
-  but is not added to a `Run` row and therefore is not counted by the project/daily budget (the
-  gate sums terminal runs only). Multiple reviewer passes each carry their own payload cost, none
-  of which is budgeted. This is a known gap.
-- **No per-task budget.** Per-task caps and alerts are later work; the current budgets are project
-  and daily only.
+- **Reviewer cost is budgeted.** A reviewer session's cost is written to
+  `Runs.ReviewCostUsd` and to the per-session `RunReviewCosts` ledger with the approval payload
+  as evidence. The unique `(RunId, SessionId)` ledger key makes a repeated write idempotent;
+  distinct reviewer attempts accumulate. The claim-time task cap, the live run check and the
+  project/daily gates all add `ReviewCostUsd` to the builder's own `CostUsd`, never instead of
+  it. A review is not started when the builder already exhausted a budget; the loop stops or the
+  task blocks exactly as the corresponding gate would.
+- **Per-task budget.** A task's own `BudgetUsd` is a hard cap on its terminal-run spend,
+  including reviewer cost. It is evaluated before a claim, during a live run and before an inline
+  reviewer; a task-only cap blocks that task and leaves the project loop Running. It does not
+  raise a separate alert.
 
 Source: `LoopBudgetCalculator.cs`, `LoopBudgetCalculatorTests.cs`, `SupervisorLoop.cs`
-(`EvaluateStopConditionsAsync`), `ReviewModels.cs` (`ReviewApprovalPayload.CostUsd`).
+(`EvaluateStopConditionsAsync`), `ReviewModels.cs` (`ReviewApprovalPayload.CostUsd`),
+`ReviewGate.cs` (`PersistReviewCostAsync`).
 
 ### 5.5 Repeated-failure streak
 
@@ -1159,8 +1166,11 @@ update the display cache:
    replay the lifecycle cost, so `CostToday` can miss that run's cost. The run row/project budget
    still count it.
 
-In addition, the reviewer session cost is recorded on the `review` approval payload but is not
-added to a run or to the project/daily budget at all. These are known gaps, not silent successes.
+In addition, the reviewer session cost is written to `Runs.ReviewCostUsd` and the
+`RunReviewCosts` ledger, so the project/daily/task gates count it. The approval payload remains
+the per-session evidence. A process crash after the reviewer session ends but before that write
+can still lose the last session's cost; the next reviewer attempt is a new session and is
+counted normally.
 
 ## 8. Open questions and residual risks
 
@@ -1174,8 +1184,9 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 3. **Residual risk — reviewer read-only is not an OS sandbox.** The role permissions, prompt and
    worktree/HEAD check are the enforcement. A misconfigured role with write access outside the
    worktree is not contained.
-4. **Residual risk — reviewer cost is unbudgeted.** Reviewer sessions cost money but are not
-   counted by the project/daily budget; only the approval payload records the cost.
+4. **Residual risk — a crashed reviewer write can lose its cost.** The reviewer cost is written
+   only after the session ends. A process crash before that write loses the last session's cost
+   from the ledger; the approval payload may also be absent. The next attempt is counted normally.
 5. **Residual risk — `CostToday` can miss costs.** Lease recovery and the crash-before-lifecycle
    path do not update `AgentInstance.CostToday`; it is a display cache, not the budget source.
 6. **Residual risk — merge-before-decision.** A crash between the merge commit and the decision

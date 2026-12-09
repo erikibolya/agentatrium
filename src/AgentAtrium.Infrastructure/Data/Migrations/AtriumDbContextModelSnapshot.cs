@@ -1428,6 +1428,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<string>("PromptText")
                         .HasColumnType("text");
 
+                    b.Property<decimal>("ReviewCostUsd")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
                     b.Property<DateTimeOffset>("StartedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1513,6 +1517,39 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("RunId", "CreatedAt");
 
                     b.ToTable("RunEvents");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.RunReviewCost", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("CostUsd")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SessionId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<long>("Tokens")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RunId", "SessionId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_run_review_costs_run_session");
+
+                    b.ToTable("RunReviewCosts");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>
@@ -2401,6 +2438,17 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Run");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.RunReviewCost", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Run", "Run")
+                        .WithMany("ReviewCosts")
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Run");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.AutonomyProposal", "AutonomyProposal")
@@ -2581,6 +2629,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Events");
 
                     b.Navigation("KnowledgeCitations");
+
+                    b.Navigation("ReviewCosts");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>
