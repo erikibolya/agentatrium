@@ -1,4 +1,4 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
@@ -311,6 +311,53 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         Assert.True(executor.MaxConcurrent <= 2);
         Assert.Equal(3, lifecycle.Calls.Count);
         Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task LongRun_DoesNotExcludeProjectFromRefillingAFreedSlot()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running);
+        var longWork = WorkFor(graph, "long");
+        var nextWork = WorkFor(graph, "next");
+        var calls = 0;
+        var source = new ScriptedWorkSource(_ => Interlocked.Increment(ref calls) switch
+        {
+            1 => longWork,
+            3 => nextWork,
+            _ => null
+        });
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var executor = new GatedRunExecutor();
+        var lifecycle = new RecordingRunLifecycle();
+        var review = new RecordingReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            source,
+            executor,
+            lifecycle,
+            review,
+            new SupervisorOptions { WorkerId = WorkerId },
+            capacity: 2);
+
+        var pool = worker.RunPoolOnceAsync();
+
+        // The first pipeline is the long run and blocks in the executor. The second source call
+        // returns null (NoWork) and completes while the long run is still in flight. The freed
+        // slot must probe again and start `next` before the long run is released.
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+        await source.WaitForCallsAsync(3).WaitAsync(WaitTimeout);
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.StartedCount);
+        Assert.Contains(executor.Claims, claim => claim.TaskId == longWork.TaskId);
+        Assert.Contains(executor.Claims, claim => claim.TaskId == nextWork.TaskId);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
     }
 
     [Fact]
