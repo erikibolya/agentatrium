@@ -16,9 +16,10 @@ public sealed record MaintenanceDrainRequest(
 
 /// <summary>
 /// App-wide deployment drain. It blocks new claims, pauses every running project loop, waits for
-/// active runs and reviewer sessions to disappear, and records which loops it paused so the next
-/// app process (the new image) resumes exactly those loops. The loop status is never fabricated:
-/// every report is a fresh read of the durable rows and the live supervisor gate.
+/// active runs, reviewer sessions, live review-decision claims and live worker commands to
+/// disappear, and records which loops it paused so the next app process (the new image) resumes
+/// exactly those loops. The loop status is never fabricated: every report is a fresh read of the
+/// durable rows and the live supervisor gate.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -26,13 +27,16 @@ public sealed record MaintenanceDrainRequest(
 /// loop, so pausing only the Atrium project would still lose a run in any other project.
 /// </para>
 /// <para>
-/// The drain waits for three kinds of live work: a supervisor claim registered in memory before its
+/// The drain waits for five kinds of live work: a supervisor claim registered in memory before its
 /// <see cref="Run"/> row exists, a run in <see cref="RunStatus.Starting"/>,
-/// <see cref="RunStatus.Running"/> or <see cref="RunStatus.WaitingForApproval"/>, and a reviewer
+/// <see cref="RunStatus.Running"/> or <see cref="RunStatus.WaitingForApproval"/>, a reviewer
 /// session, defined as a <see cref="WorkItemStatus.Review"/> task whose latest run succeeded and
-/// has neither a reviewer verdict nor a decision. The reviewer verdict is written only after the
-/// reviewer OpenCode session ends, so a missing verdict is the live reviewer gate. A run waiting
-/// for a human decision is durable and is not counted.
+/// has neither a reviewer verdict nor a decision, a live
+/// <see cref="TaskItem.DecisionClaimToken"/> held by an in-flight review decision/merge/prune, and
+/// a non-terminal <see cref="WorkerCommand"/> a worker can still claim or execute. The reviewer
+/// verdict is written only after the reviewer OpenCode session ends, so a missing verdict is the
+/// live reviewer gate. A run waiting for a human decision is durable and is not counted, but the
+/// decision itself is once it acquires the task claim.
 /// </para>
 /// <para>
 /// A timeout is not a ready signal. It records <see cref="MaintenanceDrainState.TimedOut"/> with
@@ -145,10 +149,10 @@ public sealed class MaintenanceCoordinator(
 
         MaintenanceDrainState? target = null;
         string? message = null;
-        if (counts.ActiveRuns.Count == 0 && counts.ReviewerSessions.Count == 0)
+        if (!counts.HasLiveWork)
         {
             target = MaintenanceDrainState.Ready;
-            message = "No active run or reviewer session remains; it is safe to restart the app.";
+            message = "No active run, reviewer session, review decision or live worker command remains; it is safe to restart the app.";
         }
         else if (now >= row.DeadlineAt)
         {
@@ -185,10 +189,12 @@ public sealed class MaintenanceCoordinator(
         if (changed && target == MaintenanceDrainState.TimedOut)
         {
             logger.LogWarning(
-                "Deployment drain {DrainId} timed out with {ActiveRuns} active run(s) and {Reviews} reviewer session(s) while reconciling a status read; loops remain paused: {Message}",
+                "Deployment drain {DrainId} timed out with {ActiveRuns} active run(s), {Reviews} reviewer session(s), {DecisionClaims} review decision(s) and {WorkerCommands} live worker command(s) while reconciling a status read; loops remain paused: {Message}",
                 row.Id,
                 counts.ActiveRuns.Count,
                 counts.ReviewerSessions.Count,
+                counts.DecisionClaims.Count,
+                counts.WorkerCommands.Count,
                 message);
         }
         else if (changed)
@@ -254,7 +260,28 @@ public sealed class MaintenanceCoordinator(
                     keepClaimsBlocked = true;
                 }
 
-                if (latest is { State: MaintenanceDrainState.Draining or MaintenanceDrainState.Ready })
+                var readyToJoin = latest is { State: MaintenanceDrainState.Draining };
+                if (latest is { State: MaintenanceDrainState.Ready })
+                {
+                    // A Ready row is only reusable while every count is still zero. Work that
+                    // appeared after it was recorded (for example a worker command from an API
+                    // action that the claim gate does not cover) gets a fresh Draining row and a
+                    // fresh budget instead of a false Ready.
+                    var readyCounts = await LoadActiveWorkAsync(cancellationToken);
+                    readyToJoin = !readyCounts.HasLiveWork;
+                    if (!readyToJoin)
+                    {
+                        logger.LogWarning(
+                            "Deployment drain {DrainId} was Ready but {ActiveRuns} active run(s), {Reviews} reviewer session(s), {DecisionClaims} review decision(s) and {WorkerCommands} live worker command(s) appeared afterwards; opening a fresh drain.",
+                            latest.Id,
+                            readyCounts.ActiveRuns.Count,
+                            readyCounts.ReviewerSessions.Count,
+                            readyCounts.DecisionClaims.Count,
+                            readyCounts.WorkerCommands.Count);
+                    }
+                }
+
+                if (readyToJoin && latest is not null)
                 {
                     // A concurrent/repeated request joins the existing drain. Re-pause any loop a human
                     // started while the drain was active; the claim gate keeps it from running work.
@@ -280,12 +307,14 @@ public sealed class MaintenanceCoordinator(
                 keepClaimsBlocked = true;
 
                 logger.LogInformation(
-                    "Deployment drain {DrainId} started by {Actor} with a {Timeout}s budget; {ActiveRuns} active run(s) and {Reviews} reviewer session(s) still live.",
+                    "Deployment drain {DrainId} started by {Actor} with a {Timeout}s budget; {ActiveRuns} active run(s), {Reviews} reviewer session(s), {DecisionClaims} review decision(s) and {WorkerCommands} live worker command(s) still live.",
                     row.Id,
                     actor,
                     timeout,
                     counts.ActiveRuns.Count,
-                    counts.ReviewerSessions.Count);
+                    counts.ReviewerSessions.Count,
+                    counts.DecisionClaims.Count,
+                    counts.WorkerCommands.Count);
 
                 await PauseDrainCandidatesAsync(row.Id, actor, request.Reason, cancellationToken);
                 return await BuildStatusAsync(row.Id, cancellationToken);
@@ -319,9 +348,10 @@ public sealed class MaintenanceCoordinator(
     }
 
     /// <summary>
-    /// Waits until the drain has no active run or reviewer session, or its deadline elapses. The
-    /// returned state is always durable: Ready only with zero live work, TimedOut with the
-    /// remaining work, or a state another caller already committed.
+    /// Waits until the drain has no active run, reviewer session, review decision claim or live
+    /// worker command, or its deadline elapses. The returned state is always durable: Ready only
+    /// with zero live work, TimedOut with the remaining work, or a state another caller already
+    /// committed.
     /// </summary>
     public async Task<MaintenanceStatusView> WaitForDrainAsync(
         Guid drainId,
@@ -518,12 +548,14 @@ public sealed class MaintenanceCoordinator(
             events.NotifyChanged();
 
             logger.LogInformation(
-                "Deployment drain ended: aborted={Aborted}, actor={Actor}, resumed {Count} loop(s), {ActiveRuns} active run(s), {Reviews} reviewer session(s).",
+                "Deployment drain ended: aborted={Aborted}, actor={Actor}, resumed {Count} loop(s), {ActiveRuns} active run(s), {Reviews} reviewer session(s), {DecisionClaims} review decision(s), {WorkerCommands} live worker command(s).",
                 aborted,
                 actor,
                 resumed,
                 counts.ActiveRuns.Count,
-                counts.ReviewerSessions.Count);
+                counts.ReviewerSessions.Count,
+                counts.DecisionClaims.Count,
+                counts.WorkerCommands.Count);
 
             return await BuildStatusAsync(row, cancellationToken);
         }
@@ -549,9 +581,12 @@ public sealed class MaintenanceCoordinator(
         var paused = await loops.FindDeployPausedAsync(cancellationToken);
         var counts = await LoadActiveWorkAsync(cancellationToken);
         var detail = string.IsNullOrWhiteSpace(reason) ? string.Empty : $" Reason: {reason.Trim()}";
+        var live = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{counts.ActiveRuns.Count} active run(s), {counts.ReviewerSessions.Count} reviewer session(s), {counts.DecisionClaims.Count} review decision(s) and {counts.WorkerCommands.Count} live worker command(s)");
         var message = paused.Count == 0
-            ? $"No running project loop was paused; the claim gate blocks new work for the deploy.{detail}"
-            : $"Paused {paused.Count} project loop(s) for the deploy; {counts.ActiveRuns.Count} active run(s) and {counts.ReviewerSessions.Count} reviewer session(s) still live.{detail}";
+            ? $"No running project loop was paused; the claim gate blocks new work for the deploy. Still live: {live}.{detail}"
+            : $"Paused {paused.Count} project loop(s) for the deploy; {live} still live.{detail}";
 
         await drains.RecordPausedProjectsAsync(
             drainId,
@@ -614,8 +649,12 @@ public sealed class MaintenanceCoordinator(
                 gate.ClaimsBlocked,
                 counts.ActiveRuns.Count,
                 counts.ReviewerSessions.Count,
+                counts.DecisionClaims.Count,
+                counts.WorkerCommands.Count,
                 counts.ActiveRuns,
-                counts.ReviewerSessions);
+                counts.ReviewerSessions,
+                counts.DecisionClaims,
+                counts.WorkerCommands);
         }
 
         return new MaintenanceStatusView(
@@ -633,17 +672,26 @@ public sealed class MaintenanceCoordinator(
             gate.ClaimsBlocked,
             counts.ActiveRuns.Count,
             counts.ReviewerSessions.Count,
+            counts.DecisionClaims.Count,
+            counts.WorkerCommands.Count,
             row.InitialActiveRunCount,
             row.InitialReviewerSessionCount,
             counts.ActiveRuns,
             counts.ReviewerSessions,
+            counts.DecisionClaims,
+            counts.WorkerCommands,
             row.PausedProjectIds,
-            MaintenanceStatusView.BuildRemainingWork(counts.ActiveRuns, counts.ReviewerSessions));
+            MaintenanceStatusView.BuildRemainingWork(
+                counts.ActiveRuns,
+                counts.ReviewerSessions,
+                counts.DecisionClaims,
+                counts.WorkerCommands));
     }
 
     private async Task<DrainCounts> LoadActiveWorkAsync(CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var now = time.GetUtcNow();
 
         var activeRuns = await db.Runs
             .AsNoTracking()
@@ -754,7 +802,51 @@ public sealed class MaintenanceCoordinator(
                 row.LatestRun!.Id))
             .ToList();
 
-        return new DrainCounts(activeRuns, reviewerSessions);
+        // An approve holds the durable decision claim through the merge and the worktree prune, so
+        // a live claim is exactly an in-flight human/autonomous decision, integration or prune.
+        // A claim whose expiry is missing or in the past is stranded, not live: the decision owner
+        // is gone and the next decision may reclaim it.
+        var decisionClaims = await db.TaskItems
+            .AsNoTracking()
+            .Where(task =>
+                task.DecisionClaimToken != null &&
+                task.DecisionClaimUntil != null &&
+                task.DecisionClaimUntil > now)
+            .OrderBy(task => task.DecisionClaimUntil)
+            .ThenBy(task => task.Id)
+            .Select(task => new MaintenanceDecisionClaim(
+                task.Id,
+                task.Title,
+                task.ProjectId,
+                task.Project.Name,
+                task.Status,
+                task.DecisionClaimUntil!.Value))
+            .ToListAsync(cancellationToken);
+
+        // A worker command can mutate a checkout, so the app-wide drain counts every non-terminal
+        // row a worker can still execute. Pending follows the W2 claim rule (a future deadline, or
+        // a legacy row without one); Running follows the W1 lease rule (a future lease, or a legacy
+        // row the heartbeat still renews). Expired rows are ignored even if the maintenance sweep
+        // has not settled them yet, so a stale row cannot strand the drain.
+        var workerCommands = await db.WorkerCommands
+            .AsNoTracking()
+            .Where(command =>
+                (command.Status == WorkerCommandStatus.Pending &&
+                 (command.ExpiresAt == null || command.ExpiresAt > now)) ||
+                (command.Status == WorkerCommandStatus.Running &&
+                 (command.LeaseUntil == null || command.LeaseUntil > now)))
+            .OrderBy(command => command.CreatedAt)
+            .ThenBy(command => command.Id)
+            .Select(command => new MaintenanceWorkerCommand(
+                command.Id,
+                command.Kind,
+                command.Status,
+                command.Worker.Name,
+                command.ExpiresAt,
+                command.LeaseUntil))
+            .ToListAsync(cancellationToken);
+
+        return new DrainCounts(activeRuns, reviewerSessions, decisionClaims, workerCommands);
     }
 
     private int ResolveTimeout(int? requestedSeconds)
@@ -798,11 +890,13 @@ public sealed class MaintenanceCoordinator(
         var waited = now - row.StartedAt;
         var remaining = MaintenanceStatusView.BuildRemainingWork(
             counts.ActiveRuns,
-            counts.ReviewerSessions);
+            counts.ReviewerSessions,
+            counts.DecisionClaims,
+            counts.WorkerCommands);
 
         return CapMessage(string.Create(
             CultureInfo.InvariantCulture,
-            $"Drain timed out after {waited.TotalSeconds:0}s with {counts.ActiveRuns.Count} active run(s) and {counts.ReviewerSessions.Count} reviewer session(s) remaining. Loops stay paused; the deploy must not restart the app. Remaining: {string.Join("; ", remaining)}"));
+            $"Drain timed out after {waited.TotalSeconds:0}s with {counts.ActiveRuns.Count} active run(s), {counts.ReviewerSessions.Count} reviewer session(s), {counts.DecisionClaims.Count} review decision(s) and {counts.WorkerCommands.Count} live worker command(s) remaining. Loops stay paused; the deploy must not restart the app. Remaining: {string.Join("; ", remaining)}"));
     }
 
     private static string BuildAbortMessage(
@@ -811,7 +905,7 @@ public sealed class MaintenanceCoordinator(
         DrainCounts counts) =>
         CapMessage(string.Create(
             CultureInfo.InvariantCulture,
-            $"Deploy aborted by {actor}; resumed {resumed} loop(s) paused for the deploy. Still reported: {counts.ActiveRuns.Count} active run(s) and {counts.ReviewerSessions.Count} reviewer session(s). Remaining: {string.Join("; ", MaintenanceStatusView.BuildRemainingWork(counts.ActiveRuns, counts.ReviewerSessions))}"));
+            $"Deploy aborted by {actor}; resumed {resumed} loop(s) paused for the deploy. Still reported: {counts.ActiveRuns.Count} active run(s), {counts.ReviewerSessions.Count} reviewer session(s), {counts.DecisionClaims.Count} review decision(s) and {counts.WorkerCommands.Count} live worker command(s). Remaining: {string.Join("; ", MaintenanceStatusView.BuildRemainingWork(counts.ActiveRuns, counts.ReviewerSessions, counts.DecisionClaims, counts.WorkerCommands))}"));
 
     /// <summary>Keeps a persisted report within the 2000-character column.</summary>
     private static string CapMessage(string message) =>
@@ -821,5 +915,15 @@ public sealed class MaintenanceCoordinator(
 
     private sealed record DrainCounts(
         IReadOnlyList<MaintenanceActiveRun> ActiveRuns,
-        IReadOnlyList<MaintenanceReviewSession> ReviewerSessions);
+        IReadOnlyList<MaintenanceReviewSession> ReviewerSessions,
+        IReadOnlyList<MaintenanceDecisionClaim> DecisionClaims,
+        IReadOnlyList<MaintenanceWorkerCommand> WorkerCommands)
+    {
+        /// <summary>Every counted kind of live work must be gone before the drain can be Ready.</summary>
+        public bool HasLiveWork =>
+            ActiveRuns.Count > 0 ||
+            ReviewerSessions.Count > 0 ||
+            DecisionClaims.Count > 0 ||
+            WorkerCommands.Count > 0;
+    }
 }

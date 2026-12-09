@@ -393,6 +393,228 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
     }
 
+    [Fact]
+    public async Task AStatusReadKeepsADrainDrainingWhileAReviewDecisionClaimIsLive()
+    {
+        // An approve writes its decision row before it prunes the worktree. The claim is held
+        // through the merge and prune, so the drain must count the task instead of reporting Ready
+        // while a restart could kill the shared-checkout mutation.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Review);
+        // PostgreSQL keeps microseconds, so keep the expected value at whole seconds.
+        var claimUntil = DateTimeOffset.UtcNow.AddMinutes(5);
+        claimUntil = claimUntil.AddTicks(-(claimUntil.Ticks % TimeSpan.TicksPerSecond));
+        await SetDecisionClaimAsync(graph.Task.Id, Guid.CreateVersion7(), claimUntil);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(0, started.ActiveRunCount);
+        Assert.Equal(0, started.ReviewerSessionCount);
+        Assert.Equal(1, started.DecisionClaimCount);
+        Assert.Equal(0, started.WorkerCommandCount);
+        Assert.False(started.HasDrainedWork);
+        Assert.Contains(
+            started.RemainingWork,
+            line => line.Contains("review decision", StringComparison.OrdinalIgnoreCase) &&
+                    line.Contains(graph.Task.Title, StringComparison.Ordinal) &&
+                    line.Contains(graph.Task.Id.ToString(), StringComparison.Ordinal) &&
+                    line.Contains(claimUntil.ToString("O"), StringComparison.Ordinal));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var wait = coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token);
+
+        // The claim is live: the drain must not declare itself ready.
+        await Task.Delay(250, timeout.Token);
+        Assert.False(wait.IsCompleted);
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+
+        // The decision/prune released the claim; only then is the drain ready.
+        await SetDecisionClaimAsync(graph.Task.Id, null, null);
+        var ready = await wait.WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.DecisionClaimCount);
+        Assert.True(ready.HasDrainedWork);
+        Assert.Empty(ready.RemainingWork);
+        Assert.True(gate.ClaimsBlocked, "A ready drain keeps claims blocked until the deploy ends.");
+    }
+
+    [Fact]
+    public async Task AStatusReadKeepsADrainDrainingWhileAWorkerCommandHasALiveLease()
+    {
+        // A worker command mutates a checkout on the worker. A live pending expiry or running
+        // lease means a restart can duplicate the command, so the app-wide drain must wait for it.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var worker = await AddWorkerAsync("drain-command-worker");
+        var runningId = await AddWorkerCommandAsync(
+            worker.Id,
+            WorkerCommandStatus.Running,
+            expiresAt: DateTimeOffset.UtcNow.AddMinutes(-1),
+            leaseUntil: DateTimeOffset.UtcNow.AddMinutes(5),
+            kind: "git.merge");
+        var pendingId = await AddWorkerCommandAsync(
+            worker.Id,
+            WorkerCommandStatus.Pending,
+            expiresAt: DateTimeOffset.UtcNow.AddMinutes(5),
+            leaseUntil: null,
+            kind: "git.remove");
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(2, started.WorkerCommandCount);
+        Assert.Equal(0, started.ActiveRunCount);
+        Assert.False(started.HasDrainedWork);
+        Assert.Contains(
+            started.RemainingWork,
+            line => line.Contains(runningId.ToString(), StringComparison.Ordinal) &&
+                    line.Contains("git.merge", StringComparison.Ordinal) &&
+                    line.Contains(worker.Name, StringComparison.Ordinal) &&
+                    line.Contains("lease expires", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(
+            started.RemainingWork,
+            line => line.Contains(pendingId.ToString(), StringComparison.Ordinal) &&
+                    line.Contains("git.remove", StringComparison.Ordinal) &&
+                    line.Contains(worker.Name, StringComparison.Ordinal) &&
+                    line.Contains("expires", StringComparison.OrdinalIgnoreCase));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var wait = coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token);
+
+        await Task.Delay(250, timeout.Token);
+        Assert.False(wait.IsCompleted);
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+
+        await SetWorkerCommandStatusAsync(runningId, WorkerCommandStatus.Completed);
+        await SetWorkerCommandStatusAsync(pendingId, WorkerCommandStatus.Completed);
+        var ready = await wait.WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.WorkerCommandCount);
+        Assert.True(ready.HasDrainedWork);
+        Assert.Empty(ready.RemainingWork);
+        Assert.True(gate.ClaimsBlocked, "A ready drain keeps claims blocked until the deploy ends.");
+    }
+
+    [Fact]
+    public async Task AStatusReadIgnoresExpiredDecisionClaimsAndWorkerCommands()
+    {
+        // A crashed decision or a worker that vanished leaves an expired claim/command behind.
+        // The drain must not wait for work that can no longer execute.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Review);
+        await SetDecisionClaimAsync(
+            graph.Task.Id,
+            Guid.CreateVersion7(),
+            DateTimeOffset.UtcNow.AddMinutes(-1));
+        var worker = await AddWorkerAsync("expired-command-worker");
+        await AddWorkerCommandAsync(
+            worker.Id,
+            WorkerCommandStatus.Pending,
+            expiresAt: DateTimeOffset.UtcNow.AddMinutes(-1),
+            leaseUntil: null,
+            kind: "git.merge");
+        await AddWorkerCommandAsync(
+            worker.Id,
+            WorkerCommandStatus.Running,
+            expiresAt: DateTimeOffset.UtcNow.AddMinutes(-1),
+            leaseUntil: DateTimeOffset.UtcNow.AddMinutes(-1),
+            kind: "git.resetToCommit");
+        var coordinator = CreateCoordinator(out _);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(0, started.DecisionClaimCount);
+        Assert.Equal(0, started.WorkerCommandCount);
+        Assert.True(started.HasDrainedWork);
+        Assert.Empty(started.RemainingWork);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ready = await coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token)
+            .WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.DecisionClaimCount);
+        Assert.Equal(0, ready.WorkerCommandCount);
+        Assert.Empty(ready.RemainingWork);
+    }
+
+    [Fact]
+    public async Task ARepeatedDrainReopensAReadyRowWhenNewLiveWorkAppeared()
+    {
+        // The claim gate does not cover every API that can enqueue a worker command. Work that
+        // appears after a Ready row must not let a repeated drain reuse that Ready answer.
+        await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator(out _);
+
+        var first = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        var firstReady = await coordinator.WaitForDrainAsync(first.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), firstReady.State);
+
+        var worker = await AddWorkerAsync("reopened-drain-worker");
+        var commandId = await AddWorkerCommandAsync(
+            worker.Id,
+            WorkerCommandStatus.Running,
+            expiresAt: DateTimeOffset.UtcNow.AddMinutes(-1),
+            leaseUntil: DateTimeOffset.UtcNow.AddMinutes(5),
+            kind: "git.merge");
+
+        var reopened = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), reopened.State);
+        Assert.NotEqual(first.DrainId, reopened.DrainId);
+        Assert.Equal(1, reopened.WorkerCommandCount);
+        Assert.False(reopened.HasDrainedWork);
+        Assert.Contains(
+            reopened.RemainingWork,
+            line => line.Contains(commandId.ToString(), StringComparison.Ordinal));
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+
+        await SetWorkerCommandStatusAsync(commandId, WorkerCommandStatus.Completed);
+        var ready = await coordinator.WaitForDrainAsync(reopened.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.WorkerCommandCount);
+        Assert.True(ready.HasDrainedWork);
+        Assert.Empty(ready.RemainingWork);
+    }
+
+    [Fact]
+    public async Task ADrainWithoutAnyLiveWorkBecomesReadyWithEveryCountZero()
+    {
+        await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator(out _);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        var ready = await coordinator.WaitForDrainAsync(started.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.ActiveRunCount);
+        Assert.Equal(0, ready.ReviewerSessionCount);
+        Assert.Equal(0, ready.DecisionClaimCount);
+        Assert.Equal(0, ready.WorkerCommandCount);
+        Assert.True(ready.HasDrainedWork);
+        Assert.Empty(ready.RemainingWork);
+        Assert.Equal(MaintenanceDrainState.Ready, await PersistedStateAsync());
+    }
+
     private SupervisorLoop CreateSupervisorLoop(MaintenanceGate gate, IWorkSource source)
     {
         var factory = Database.CreateFactory();
@@ -526,6 +748,67 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         var run = await db.Runs.SingleAsync(row => row.Id == runId);
         run.Status = status;
         run.EndedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SetDecisionClaimAsync(
+        Guid taskId,
+        Guid? claimToken,
+        DateTimeOffset? claimUntil)
+    {
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.SingleAsync(row => row.Id == taskId);
+        task.DecisionClaimToken = claimToken;
+        task.DecisionClaimUntil = claimUntil;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<WorkerNode> AddWorkerAsync(string name)
+    {
+        await using var db = Database.CreateDbContext();
+        var worker = new WorkerNode
+        {
+            Name = name,
+            TokenHash = Convert.ToHexString(Guid.NewGuid().ToByteArray()),
+            LastSeenAt = DateTimeOffset.UtcNow
+        };
+        db.Workers.Add(worker);
+        await db.SaveChangesAsync();
+        return worker;
+    }
+
+    private async Task<Guid> AddWorkerCommandAsync(
+        Guid workerId,
+        WorkerCommandStatus status,
+        DateTimeOffset? expiresAt,
+        DateTimeOffset? leaseUntil,
+        string kind)
+    {
+        await using var db = Database.CreateDbContext();
+        var command = new WorkerCommand
+        {
+            WorkerId = workerId,
+            Kind = kind,
+            Status = status,
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+            StartedAt = status == WorkerCommandStatus.Running
+                ? DateTimeOffset.UtcNow.AddMinutes(-1)
+                : null,
+            ExpiresAt = expiresAt,
+            LeaseUntil = leaseUntil
+        };
+        db.WorkerCommands.Add(command);
+        await db.SaveChangesAsync();
+        return command.Id;
+    }
+
+    private async Task SetWorkerCommandStatusAsync(Guid commandId, WorkerCommandStatus status)
+    {
+        await using var db = Database.CreateDbContext();
+        var command = await db.WorkerCommands.SingleAsync(row => row.Id == commandId);
+        command.Status = status;
+        command.CompletedAt = DateTimeOffset.UtcNow;
+        command.LeaseUntil = null;
         await db.SaveChangesAsync();
     }
 

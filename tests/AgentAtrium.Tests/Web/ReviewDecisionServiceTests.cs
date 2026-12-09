@@ -1218,7 +1218,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             reviewerVerdict: ReviewVerdict.Approve,
             reviewerFeedback: "Ship it.");
         var clock = new ManualTimeProvider(ClockNow);
-        var gated = new GatedMergeWorktreeService(
+        var gated = new GatedWorktreeService(
             new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
         var service = ReviewScenarioFactory.CreateService(Database, clock, gated);
         var mainHeadBefore = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
@@ -1290,6 +1290,126 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task MaintenanceStatus_WhileTheApprovedPruneIsInFlight_KeepsTheDecisionClaimLive()
+    {
+        // The task and decision row are already committed when the prune starts. The claim must
+        // stay live through the prune; otherwise the drain would report Ready in exactly the
+        // post-decision window where a restart can leave a half-removed worktree.
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var gated = new GatedWorktreeService(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            gateMerge: false,
+            gatePrune: true);
+        var service = ReviewScenarioFactory.CreateService(Database, clock, gated);
+
+        var approve = service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+        await gated.PruneEntered.WaitAsync(TimeSpan.FromSeconds(30));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking()
+                .SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Done, task.Status);
+            Assert.NotNull(task.DecisionClaimToken);
+            Assert.NotNull(task.DecisionClaimUntil);
+            Assert.Equal(
+                1,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        }
+
+        var coordinator = CreateMaintenanceCoordinator(clock);
+        var started = await coordinator.BeginDrainAsync(
+            new MaintenanceDrainRequest("ci-deploy", TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(1, started.DecisionClaimCount);
+        Assert.False(started.HasDrainedWork);
+        Assert.Contains(
+            started.RemainingWork,
+            line => line.Contains("review decision", StringComparison.OrdinalIgnoreCase) &&
+                    line.Contains(scenario.Task.Title, StringComparison.Ordinal));
+
+        gated.ReleasePrune();
+        var approved = await approve;
+        Assert.True(approved.Succeeded, approved.Message);
+
+        var ready = await coordinator.GetStatusAsync();
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.DecisionClaimCount);
+        Assert.True(ready.HasDrainedWork);
+        Assert.Empty(ready.RemainingWork);
+    }
+
+    [Fact]
+    public async Task MaintenanceStatus_WhileAnApproveMergeIsInFlight_ReportsTheLiveDecisionAndStaysDraining()
+    {
+        // The deploy drain must see the decision claim for the whole merge/prune window. The
+        // decision row is committed before the prune, so counting only runs and reviewer sessions
+        // would let a restart kill the checkout mutation after the task already looks Done.
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var gated = new GatedWorktreeService(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
+        var service = ReviewScenarioFactory.CreateService(Database, clock, gated);
+
+        var approve = service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+        await gated.MergeEntered.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var coordinator = CreateMaintenanceCoordinator(clock);
+        var started = await coordinator.BeginDrainAsync(
+            new MaintenanceDrainRequest("ci-deploy", TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(0, started.ActiveRunCount);
+        Assert.Equal(0, started.ReviewerSessionCount);
+        Assert.Equal(1, started.DecisionClaimCount);
+        Assert.False(started.HasDrainedWork);
+        Assert.Contains(
+            started.RemainingWork,
+            line => line.Contains("review decision", StringComparison.OrdinalIgnoreCase) &&
+                    line.Contains(scenario.Task.Title, StringComparison.Ordinal));
+
+        var status = await coordinator.GetStatusAsync();
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), status.State);
+        Assert.Equal(1, status.DecisionClaimCount);
+        Assert.False(status.HasDrainedWork);
+
+        gated.ReleaseMerge();
+        var approved = await approve;
+        Assert.True(approved.Succeeded, approved.Message);
+
+        // The approve released the claim only after the worktree prune; now the drain is ready.
+        var ready = await coordinator.GetStatusAsync();
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.DecisionClaimCount);
+        Assert.Equal(0, ready.WorkerCommandCount);
+        Assert.True(ready.HasDrainedWork);
+        Assert.Empty(ready.RemainingWork);
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            MaintenanceDrainState.Ready,
+            (await db.MaintenanceDrains.AsNoTracking().SingleAsync()).State);
+    }
+
+    [Fact]
     public async Task ExpiredDecisionClaim_FromACrashedDecision_IsReclaimable()
     {
         using var repo = new ToyRepoFixture();
@@ -1331,6 +1451,27 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         }
     }
 
+    private MaintenanceCoordinator CreateMaintenanceCoordinator(TimeProvider time)
+    {
+        var factory = Database.CreateFactory();
+        return new MaintenanceCoordinator(
+            factory,
+            new ProjectLoopStore(factory, time),
+            new MaintenanceDrainStore(factory, time),
+            new MaintenanceGate(),
+            new SupervisorSignal(time),
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            new AtriumInstance(time, "review-maintenance-test-instance"),
+            Options.Create(new MaintenanceOptions
+            {
+                DrainTimeoutSeconds = 30,
+                MaxDrainTimeoutSeconds = 60,
+                PollMilliseconds = 25
+            }),
+            time,
+            NullLogger<MaintenanceCoordinator>.Instance);
+    }
+
     private static HttpClient CreateClient(FakeOpenCodeServer server)
     {
         var client = server.CreateClient();
@@ -1339,19 +1480,30 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     /// <summary>
-    /// Blocks the real merge so a test can start a competing decision while the approve owns the
-    /// durable claim and the merge is genuinely in flight.
+    /// Blocks the real merge and/or prune so a test can inspect the durable claim while the
+    /// approve is genuinely in flight.
     /// </summary>
-    private sealed class GatedMergeWorktreeService(IWorktreeService inner) : IWorktreeService
+    private sealed class GatedWorktreeService(
+        IWorktreeService inner,
+        bool gateMerge = true,
+        bool gatePrune = false) : IWorktreeService
     {
         private readonly TaskCompletionSource _entered =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _release =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _pruneEntered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _pruneRelease =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task MergeEntered => _entered.Task;
 
+        public Task PruneEntered => _pruneEntered.Task;
+
         public void ReleaseMerge() => _release.TrySetResult();
+
+        public void ReleasePrune() => _pruneRelease.TrySetResult();
 
         public Task<WorktreeHandle> ResolveHandleAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
             inner.ResolveHandleAsync(project, task, cancellationToken, workerId);
@@ -1371,8 +1523,19 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         public Task<string> CommitAllAsync(WorktreeHandle handle, string message, CancellationToken cancellationToken = default) =>
             inner.CommitAllAsync(handle, message, cancellationToken);
 
-        public Task RemoveAsync(WorktreeHandle handle, bool force, CancellationToken cancellationToken = default) =>
-            inner.RemoveAsync(handle, force, cancellationToken);
+        public async Task RemoveAsync(
+            WorktreeHandle handle,
+            bool force,
+            CancellationToken cancellationToken = default)
+        {
+            if (gatePrune)
+            {
+                _pruneEntered.TrySetResult();
+                await _pruneRelease.Task.WaitAsync(cancellationToken);
+            }
+
+            await inner.RemoveAsync(handle, force, cancellationToken);
+        }
 
         public Task<string> DiffStatAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.DiffStatAsync(handle, cancellationToken);
@@ -1392,7 +1555,11 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             Guid? workerId = null)
         {
             _entered.TrySetResult();
-            await _release.Task.WaitAsync(cancellationToken);
+            if (gateMerge)
+            {
+                await _release.Task.WaitAsync(cancellationToken);
+            }
+
             return await inner.MergeIntoDefaultBranchAsync(
                 project,
                 sourceBranch,
