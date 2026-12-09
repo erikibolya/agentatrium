@@ -544,7 +544,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             ReviewerRoleName = "Reviewer",
             IntegrationAttempts = 2,
             // This test pins the block-only path; the auto-repair policy is covered separately.
-            AutoRepairSameFailureLimit = 0
+            AutoRepairSameFailureLimit = 0,
+            MaxIntegrationRemediations = 0
         };
         var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
         var review = new ReviewGateResult(
@@ -627,7 +628,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             ReviewerRoleName = "Reviewer",
             IntegrationAttempts = 2,
             // This test pins the block-only path; the auto-repair policy is covered separately.
-            AutoRepairSameFailureLimit = 0
+            AutoRepairSameFailureLimit = 0,
+            MaxIntegrationRemediations = 0
         };
         var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
         var review = new ReviewGateResult(
@@ -1112,6 +1114,202 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         Assert.Contains("review.merge_failed", events);
         Assert.Equal(2, events.Count(type => type == "review.integration_attempt"));
         Assert.Contains("review.integration_exhausted", events);
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_WhenIntegrationFails_ReturnsToReadyWithRemediationEvidenceAndTheNextPrompt()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            deleteFileOnRun: "README.md");
+
+        // A modify/delete conflict: the reviewed commit deletes README.md while the default branch
+        // changes it. Git's strategy options cannot resolve it, so integration fails and the task
+        // must come back to the programmer instead of blocking on the first failure.
+        repo.WriteFile("README.md", "# the main branch version\n");
+        var mainCommit = repo.Commit("test: change readme on the main branch");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+            project.ReviewMode = ReviewMode.Autonomous;
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer",
+            IntegrationAttempts = 1,
+            MaxIntegrationRemediations = 1
+        };
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Approved,
+            scenario.ReviewApproval.Id,
+            new ReviewVerdictResult(ReviewVerdict.Approve, "Ship it.", [], "Ship it."),
+            null,
+            null,
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Applied);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Null(task.StopReason);
+            Assert.Contains("bounded remediation attempt 1 of 1", task.StopDetail);
+
+            var decision = await verify.Approvals.AsNoTracking().SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+            Assert.Equal(ApprovalStatus.Rejected, decision.Status);
+            var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+            Assert.Equal(ReviewDecisionCoordinator.IntegrationRemediationCode, payload.ErrorCode);
+            Assert.Equal(ReviewVerdict.Approve, payload.ReviewerVerdict);
+            Assert.Contains("Rebase or merge the current default branch", payload.RemediationDetail);
+            Assert.Contains("Integration evidence", payload.RemediationDetail);
+            Assert.False(payload.Merged);
+            Assert.Equal(1, payload.IntegrationAttempts);
+
+            var events = await verify.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .Select(row => new { row.Type, row.PayloadJson })
+                .ToListAsync();
+            Assert.Contains(events, row => row.Type == ReviewDecisionCoordinator.RemediationRequestedEventType);
+            Assert.Contains(
+                events,
+                row => row.Type == ReviewDecisionCoordinator.TransitionedEventType &&
+                       row.PayloadJson.Contains("review.integration_remediation", StringComparison.Ordinal));
+        }
+
+        Assert.True(Directory.Exists(scenario.Handle.Path), "A remediation must keep the worktree.");
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded,
+            "A remediation must keep the branch.");
+
+        // The next attempt is a real claim and run: its prompt must carry the reviewer findings and
+        // the integration evidence, so the programmer can rebase and fix the merged tree.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var factory = Database.CreateFactory();
+        var queue = new DapperTaskQueue(factory, clock);
+        var claim = await queue.TryClaimAsync(
+            scenario.Project.Id,
+            "remediation-worker",
+            TimeSpan.FromMinutes(1));
+        Assert.NotNull(claim);
+
+        var executor = new RunExecutor(
+            factory,
+            queue,
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            new ProcessCommandRunner(),
+            new RunEventStore(factory, clock),
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
+            Options.Create(new SupervisorOptions
+            {
+                WorkerId = "remediation-worker",
+                LeaseSeconds = 120,
+                RunTimeoutSeconds = 60,
+                VerifyTimeoutSeconds = 60,
+                RetryBackoffSeconds = 0,
+                RequireNonEmptyDiff = true
+            }),
+            clock,
+            NullLogger<RunExecutor>.Instance);
+
+        var retry = await executor.ExecuteAsync(claim!);
+        Assert.True(retry.Succeeded, $"{retry.Status} {retry.FailureReason} {retry.Feedback}");
+
+        await using var retryDb = Database.CreateDbContext();
+        var retryRun = await retryDb.Runs.AsNoTracking().SingleAsync(row => row.Id == retry.RunId!.Value);
+        Assert.Contains("could not be integrated into the default branch", retryRun.PromptText);
+        Assert.Contains("Rebase or merge the current default branch", retryRun.PromptText);
+        Assert.Contains("Integration evidence", retryRun.PromptText);
+        Assert.Contains("Reviewer findings:", retryRun.PromptText);
+        Assert.DoesNotContain("Reviewer verdict: Approve", retryRun.PromptText);
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_WhenTheRemediationBudgetIsSpent_BlocksForAHuman()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            deleteFileOnRun: "README.md");
+        repo.WriteFile("README.md", "# the main branch version\n");
+        var mainCommit = repo.Commit("test: change readme on the main branch");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+            project.ReviewMode = ReviewMode.Autonomous;
+            db.RunEvents.Add(new RunEvent
+            {
+                RunId = scenario.Run.Id,
+                Type = ReviewDecisionCoordinator.RemediationRequestedEventType,
+                PayloadJson = "{}"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer",
+            IntegrationAttempts = 1,
+            MaxRepeatedMergeFailures = 0,
+            MaxIntegrationRemediations = 1
+        };
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Approved,
+            scenario.ReviewApproval.Id,
+            new ReviewVerdictResult(ReviewVerdict.Approve, "Ship it.", [], "Ship it."),
+            null,
+            null,
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionFailure.MergeFailed, result.Failure);
+        Assert.True(result.Applied);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewMergeFailed, task.StopReason);
+        Assert.Contains("blocked for a human", task.StopDetail);
+
+        var events = await verify.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id)
+            .ToListAsync();
+        Assert.Equal(
+            1,
+            events.Count(row => row.Type == ReviewDecisionCoordinator.RemediationRequestedEventType));
+        Assert.True(Directory.Exists(scenario.Handle.Path), "A blocked remediation keeps the worktree.");
     }
 
     [Fact]

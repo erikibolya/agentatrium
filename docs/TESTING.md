@@ -930,6 +930,8 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | A conflicting reviewed run is integrated automatically | `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_IntegratesAndLandsInTheDefaultBranch` / `Approve_WithAnUnresolvableConflict_IsTypedAndLeavesTheTaskInReviewAndTheCheckoutClean` | ✅ |
 | An unresolved conflict blocks only after the integration budget | `ReviewDecisionServiceTests.AutonomousApprove_WithAnUnresolvableConflict_BlocksOnlyAfterTheIntegrationBudget` | ✅ |
 | A recovered integration tip is reused after a crash; the reviewed work lands or is already merged once, while an unrelated branch move is still stale | `ReviewDecisionServiceTests.Approve_AfterACrashedIntegration_ReusesTheRecordedTipAndLandsTheReviewedWorkOnce` / `AutonomousApprove_AfterACrashedIntegration_RetriesTheRecordedTipOnce` / `Approve_WhenTheRecordedIntegrationIsAlreadyMerged_RecoversAsAlreadyMergedOnce` / `Approve_WhenTheRunBranchMovedToAnUnrelatedCommit_IsStaleAndNeverMerges` / `ReadVerifiedIntegrationTip_OnlyAcceptsAVerifiedLandedAttemptForTheReviewedCommit` / `ReadVerifiedIntegrationTip_RejectsAnotherReviewedCommitAFailedVerifyAndMalformedPayloads`; `GitWorktreeServiceTests.Merge_WithTheRecordedIntegrationTip_MergesTheVerifiedTipAndTheReviewedWork` / `Merge_WhenTheRecordedIntegrationIsAlreadyMerged_IsAlreadyMerged` / `Merge_WhenTheRecordedIntegrationDoesNotMatchTheBranchTip_IsStillStale` / `Merge_WhenTheRecordedIntegrationDoesNotContainTheReviewedCommit_IsStillStale` | ✅ |
+| An unresolved conflict returns one bounded remediation with the reviewer findings and integration evidence, and the next prompt carries the rebase instruction | `ReviewDecisionServiceTests.AutonomousApprove_WhenIntegrationFails_ReturnsToReadyWithRemediationEvidenceAndTheNextPrompt` | ✅ |
+| A spent remediation budget, or remediation disabled, blocks the unresolved conflict | `ReviewDecisionServiceTests.AutonomousApprove_WithAnUnresolvableConflict_BlocksOnlyAfterTheIntegrationBudget` / `ReviewDecisionServiceTests.AutonomousApprove_WhenTheRemediationBudgetIsSpent_BlocksForAHuman` | ✅ |
 | Review mode is a persisted project setting with an API and panel toggle | `LoopApiTests.ReviewMode_SwitchesBetweenHumanAndAutonomousAndRejectsUnknownModes` / `LoopPanelRenderingTests.ReviewMode_DefaultsToHumanAndTogglesFullAutonomyThroughThePanel` | ✅ |
 | A review-mode switch sends the mode the rendered button promised plus the mode it rendered from; a concurrent admin change returns a typed conflict, re-reads the persisted mode and never writes the stale opposite | `LoopPanelRenderingTests.ReviewMode_ConcurrentChange_RejectsTheStaleIntentWithATypedRefreshMessage` / `LoopApiTests.ReviewMode_ConditionalSwitch_AppliesThePromisedModeAndRejectsAStaleExpectedMode` | ✅ |
 | Screenshot evidence is ignored, captured, listed and streamed | `ReviewEvidenceStoreTests.PrepareAsync_CreatesASelfIgnoringEvidenceFolderForALocalRun` / `CaptureAsync_CopiesImagesAndNormalizesTheManifestCaptions` / `OpenAsync_RejectsPathTraversalAndUnknownFiles` / `ReviewApiTests.Evidence_ListsAndStreamsTheCapturedScreenshot` / `ReviewPanelRenderingTests.Screenshots_RenderAGalleryWithTitlesCaptionsAndTheEvidenceUrl` | ✅ |
@@ -1235,15 +1237,25 @@ builder and reviewer sessions return different answers.
   `review.merged`. A content conflict is integrated first: the default branch is merged into the
   run branch, the reviewed side wins the first attempt, the verify command runs and the merge is
   retried; the task lands in `Done` with `review.integration_succeeded` and the run attempt counter
-  unchanged. When the integration budget is exhausted (a modify/delete conflict the resolver
-  refuses, or a verify command that always fails), the deterministic auto-repair policy returns
-  the task to `Ready` with a bounded `Supervisor auto-repair guidance:` description section, a
-  `review.auto_repair` event and the same branch/worktree while the signature/backstop limits
-  allow. Only after the same signature repeats beyond `Supervisor:AutoRepairSameFailureLimit`, or
-  the per-task `Supervisor:AutoRepairMaxAttempts` backstop is reached, does the task block with
+  unchanged. A modify/delete conflict the automatic resolver refuses first returns the task to
+  `Ready` with `IntegrationRemediation` after `Supervisor:IntegrationAttempts`
+  (`review.integration_attempt` x budget, `review.integration_exhausted`): the decision payload keeps
+  the reviewer findings, `RemediationDetail` and the integration output, `review.remediation_requested`
+  is emitted, and the next claimed run's prompt carries the rebase instruction and evidence. With
+  `MaxIntegrationRemediations=0`, or after the bounded remediation is spent, the task blocks with
+  `ReviewMergeFailed` and `AutoMergeFailed`, keeping the worktree and branch. A verify failure after
+  a successful integration, or a repeated stale-base merge failure, uses the deterministic
+  auto-repair policy: it returns the task to `Ready` with a bounded
+  `Supervisor auto-repair guidance:` description section, a `review.auto_repair` event and the same
+  branch/worktree while the signature/backstop limits allow. Only after the same signature repeats
+  beyond `Supervisor:AutoRepairSameFailureLimit`, or the per-task
+  `Supervisor:AutoRepairMaxAttempts` backstop is reached, does the task block with
   `ReviewMergeFailed` and `AutoMergeFailed`; `StopDetail` names the repeat/backstop. A
   preflight/configuration/protected-branch failure still blocks immediately. Human mode returns
   the same typed `MergeFailed` and stays in `Review`.
+- The remediation tests pin the `Ready` return, `IntegrationRemediation`/`RemediationDetail`, the
+  `review.remediation_requested` event and the next prompt's rebase instruction, plus the block
+  when the budget is spent or disabled.
 - `AutoRepairPolicy` unit tests pin the signature: identical error/head/conflicts/verify keep one
   key; a new default head, a new conflict file and a new verify error each produce a different
   key; normalized worktree prefixes/timestamps are not part of the key. The decision tests pin
