@@ -130,6 +130,69 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task DrainWithoutWaitingIsReapedToReadyByTheDocumentedStatusPoll()
+    {
+        // POST drain {wait:false} returns 202 Draining and the deployer polls /status. Before the
+        // status reconcile the row stayed Draining forever because only the waiting request ever
+        // transitioned it, so claims and every paused loop were stranded.
+        await SeedProjectAsync(WorkItemStatus.Ready);
+        await using var host = await MaintenanceApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            "/api/maintenance/drain",
+            new MaintenanceDrainApiRequest("test", 30, false, "test deploy"));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var started = await response.Content.ReadFromJsonAsync<MaintenanceStatusView>();
+        Assert.NotNull(started);
+        Assert.Equal("Draining", started.State);
+        Assert.Equal(0, started.ActiveRunCount);
+        Assert.True(started.ClaimsBlocked);
+
+        var status = await host.Client.GetFromJsonAsync<MaintenanceStatusView>(
+            "/api/maintenance/status");
+        Assert.NotNull(status);
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), status.State);
+        Assert.Equal(started.DrainId, status.DrainId);
+        Assert.Equal(0, status.ActiveRunCount);
+        Assert.Equal(0, status.ReviewerSessionCount);
+        Assert.Empty(status.RemainingWork);
+        Assert.True(status.ClaimsBlocked);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.MaintenanceDrains.AsNoTracking().SingleAsync();
+            Assert.Equal(MaintenanceDrainState.Ready, row.State);
+            Assert.NotNull(row.CompletedAt);
+            var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+            Assert.Equal(LoopStatus.Paused, loop.Status);
+            Assert.Equal(LoopStopReason.PausedForDeploy, loop.StopReason);
+        }
+
+        // A second poll is idempotent and keeps the ready row.
+        var again = await host.Client.GetFromJsonAsync<MaintenanceStatusView>(
+            "/api/maintenance/status");
+        Assert.NotNull(again);
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), again.State);
+        Assert.Equal(started.DrainId, again.DrainId);
+
+        // The drained deploy proceeds: resume releases the gate this process still holds.
+        var resumed = await host.Client.PostAsJsonAsync(
+            "/api/maintenance/resume",
+            new MaintenanceActorApiRequest("test"));
+        Assert.Equal(HttpStatusCode.OK, resumed.StatusCode);
+        var resumedBody = await resumed.Content.ReadFromJsonAsync<MaintenanceStatusView>();
+        Assert.NotNull(resumedBody);
+        Assert.Equal("Resumed", resumedBody.State);
+        Assert.False(resumedBody.ClaimsBlocked);
+
+        await using var after = Database.CreateDbContext();
+        Assert.Equal(
+            LoopStatus.Running,
+            (await after.ProjectLoops.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
     public async Task StatusWithoutADrainIsIdleAndReportsLiveWork()
     {
         var graph = await SeedProjectAsync(WorkItemStatus.Review);

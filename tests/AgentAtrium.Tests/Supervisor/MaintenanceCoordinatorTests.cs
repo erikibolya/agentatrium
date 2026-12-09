@@ -263,6 +263,136 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         Assert.NotEmpty(status.RemainingWork);
     }
 
+    [Fact]
+    public async Task ACancelledWaiterLeavesADrainingRowThatALaterStatusReadReapsToReady()
+    {
+        // A proxy timeout or a cancelled curl leaves WaitForDrainAsync before its only transition.
+        // The status poll the deploy docs recommend must finish the drain instead of leaving the
+        // row, the claim gate and every paused loop stranded.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var runId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+
+        using var cancelWaiter = new CancellationTokenSource();
+        var waiter = coordinator.WaitForDrainAsync(started.DrainId!.Value, cancelWaiter.Token);
+        await Task.Delay(150);
+        cancelWaiter.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
+
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+        Assert.True(gate.ClaimsBlocked);
+
+        // The live run ends with no waiter left; the next status read owns the transition.
+        await SetRunStatusAsync(runId, RunStatus.Succeeded);
+        var status = await coordinator.GetStatusAsync();
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), status.State);
+        Assert.Equal(0, status.ActiveRunCount);
+        Assert.Equal(0, status.ReviewerSessionCount);
+        Assert.Empty(status.RemainingWork);
+        Assert.True(status.ClaimsBlocked);
+        Assert.Equal(MaintenanceDrainState.Ready, await PersistedStateAsync());
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
+        Assert.Equal(LoopStopReason.PausedForDeploy, await PersistedLoopReasonAsync(graph.Project.Id));
+
+        // Idempotent: another poll keeps the same durable outcome and does not reopen the gate.
+        var again = await coordinator.GetStatusAsync();
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), again.State);
+        Assert.True(again.ClaimsBlocked);
+
+        // The reaped Ready row is not a dead end: a resume releases the gate and the loops.
+        var resumed = await coordinator.ResumeAsync("ci-deploy");
+        Assert.Equal(nameof(MaintenanceDrainState.Resumed), resumed.State);
+        Assert.False(resumed.ClaimsBlocked);
+        Assert.False(gate.ClaimsBlocked);
+        Assert.Equal(LoopStatus.Running, await PersistedLoopStatusAsync(graph.Project.Id));
+    }
+
+    [Fact]
+    public async Task AConcurrentWaiterAndStatusPollReapTheDrainOnceWithoutDeadlock()
+    {
+        // WaitForDrainAsync uses the same reconcile helper while holding the coordinator mutex.
+        // A status poll arriving at the same time must not re-enter that mutex or record a second
+        // transition; both callers must agree on the one durable Ready row.
+        await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator(out var gate);
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var waiter = coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token);
+        var status = await coordinator.GetStatusAsync(timeout.Token);
+        var waited = await waiter.WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), status.State);
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), waited.State);
+        Assert.True(status.ClaimsBlocked);
+        Assert.True(waited.ClaimsBlocked);
+        Assert.True(gate.ClaimsBlocked);
+        Assert.Equal(MaintenanceDrainState.Ready, await PersistedStateAsync());
+    }
+
+    [Fact]
+    public async Task AStatusReadTimesOutADrainWhoseDeadlinePassedWithNoWaiter()
+    {
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var runId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var time = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var coordinator = CreateCoordinator(
+            new MaintenanceGate(),
+            "maintenance-test-instance",
+            out var gate,
+            time: time);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.True(gate.ClaimsBlocked);
+
+        // The waiter is gone (wait:false or a cancelled request); only the deadline is left.
+        time.Advance(TimeSpan.FromSeconds(31));
+        var status = await coordinator.GetStatusAsync();
+
+        Assert.Equal(nameof(MaintenanceDrainState.TimedOut), status.State);
+        Assert.Equal(1, status.ActiveRunCount);
+        Assert.Contains(status.RemainingWork, line => line.Contains(runId.ToString(), StringComparison.Ordinal));
+        Assert.Contains("timed out", status.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(status.ClaimsBlocked);
+        Assert.True(gate.ClaimsBlocked);
+        Assert.Equal(MaintenanceDrainState.TimedOut, await PersistedStateAsync());
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
+        Assert.Equal(LoopStopReason.PausedForDeploy, await PersistedLoopReasonAsync(graph.Project.Id));
+    }
+
+    [Fact]
+    public async Task AStatusReadKeepsADrainDrainingWhileALiveRunRemains()
+    {
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var runId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        var status = await coordinator.GetStatusAsync();
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), status.State);
+        Assert.Equal(1, status.ActiveRunCount);
+        Assert.Contains(status.RemainingWork, line => line.Contains(runId.ToString(), StringComparison.Ordinal));
+        Assert.True(status.ClaimsBlocked);
+        Assert.True(gate.ClaimsBlocked);
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
+    }
+
     private SupervisorLoop CreateSupervisorLoop(MaintenanceGate gate, IWorkSource source)
     {
         var factory = Database.CreateFactory();
@@ -292,19 +422,21 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         MaintenanceGate gate,
         string instanceId,
         out MaintenanceGate returnedGate,
-        SupervisorRunCoordinator? runPool = null)
+        SupervisorRunCoordinator? runPool = null,
+        TimeProvider? time = null)
     {
         returnedGate = gate;
-        return CreateCoordinator(Database.CreateFactory(), gate, instanceId, runPool);
+        return CreateCoordinator(Database.CreateFactory(), gate, instanceId, runPool, time);
     }
 
     private static MaintenanceCoordinator CreateCoordinator(
         IDbContextFactory<AtriumDbContext> factory,
         MaintenanceGate gate,
         string instanceId,
-        SupervisorRunCoordinator? runPool = null)
+        SupervisorRunCoordinator? runPool = null,
+        TimeProvider? time = null)
     {
-        var time = TimeProvider.System;
+        time ??= TimeProvider.System;
         return new MaintenanceCoordinator(
             factory,
             new ProjectLoopStore(factory, time),
