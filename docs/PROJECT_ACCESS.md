@@ -109,7 +109,8 @@ the hidden control is forged. An administrator always sees and may use the contr
 
 The current identity comes from the cookie's account id (`ICurrentAccount`); in an interactive
 circuit it falls back to the scoped `AuthenticationStateProvider`. The MCP machine principal is a
-read-only full-instance reader and can never take a human write path.
+read-only full-instance reader: its project read is `Allowed` with `IsAdmin=false` and
+`CanReview=false`, `IsAdminAsync` returns false, and it can never take a human write path.
 
 ## 6. Sharing a project
 

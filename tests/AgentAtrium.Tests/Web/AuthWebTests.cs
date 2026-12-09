@@ -1,10 +1,13 @@
 using System.Net;
+using System.Security.Claims;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Security;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Endpoints;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -106,6 +109,55 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         var authorized = await client.SendAsync(request);
         Assert.NotEqual(HttpStatusCode.Unauthorized, authorized.StatusCode);
+    }
+
+    [Fact]
+    public async Task McpMachinePrincipal_ResolvesAsMachine_AndItsProjectReadCarriesNoAdminOrReviewGrant()
+    {
+        // The MCP guard installs this exact principal (name id, name, role "Mcp"). The real
+        // ICurrentAccount must map it to a machine identity with no account, and the public
+        // project decision must stay read-only: Allowed, IsAdmin=false, CanReview=false.
+        var http = new HttpContextAccessor
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim(ClaimTypes.NameIdentifier, "atrium-mcp"),
+                    new Claim(ClaimTypes.Name, "AgentAtrium MCP"),
+                    new Claim(ClaimTypes.Role, "Mcp")
+                ], authenticationType: "AtriumMcp"))
+            }
+        };
+        var currentAccount = new AtriumCurrentAccount(
+            http,
+            new ServiceCollection().BuildServiceProvider());
+        var identity = await currentAccount.GetAsync();
+
+        Assert.NotNull(identity);
+        Assert.True(identity!.IsMachine);
+        Assert.Null(identity.AccountId);
+
+        var project = new Project
+        {
+            Name = $"machine-read-{Guid.NewGuid():N}",
+            RepoPath = Path.Combine(Path.GetTempPath(), "atrium-auth", Guid.NewGuid().ToString("N")),
+            DefaultBranch = "dev",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        await using (var db = _fixture.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+        }
+
+        var access = new ProjectAccessService(_fixture.CreateFactory(), currentAccount);
+        var decision = await access.CheckAsync(project.Id, ProjectCapability.Read);
+
+        Assert.True(decision.Allowed);
+        Assert.False(decision.IsAdmin);
+        Assert.False(decision.CanReview);
+        Assert.False(await access.IsAdminAsync());
     }
 
     [Fact]
