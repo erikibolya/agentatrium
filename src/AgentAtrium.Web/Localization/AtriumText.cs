@@ -274,7 +274,7 @@ public class TaskText
     public virtual string RetryGuidanceLabel => "Optional note for the next run";
     public virtual string RetryGuidancePlaceholder => "What should the agent do differently? Advice only; acceptance, review, verify and budgets still apply.";
     public virtual string RetryGuidancePending => "Guidance pending · applies on the next claim";
-    public virtual string RetryGuidanceApplied => "Guidance applied to the last run";
+    public virtual string RetryGuidanceApplied => "Guidance applied to an earlier run";
     public virtual string RetryGuidanceBy => "by {0}";
     public virtual string RetryGuidancePendingTitle => "Guidance pending for the next run";
     public virtual string RetryGuidancePendingHint => "A human note will be added to the next run prompt as advice. Acceptance, review, verify and budgets still apply.";

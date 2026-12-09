@@ -89,7 +89,7 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
 
         await host.InvokeAsync(() => host.Page.ReloadBoardAsync());
         await host.WaitForAsync(
-            () => WebUtility.HtmlDecode(host.Html).Contains("Guidance applied to the last run", StringComparison.Ordinal),
+            () => WebUtility.HtmlDecode(host.Html).Contains("Guidance applied to an earlier run", StringComparison.Ordinal),
             "the applied guidance state on the task row");
 
         var appliedHtml = host.Html;
@@ -97,8 +97,72 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
         Assert.DoesNotContain("data-testid=\"retry-guidance-pending\"", appliedHtml);
         Assert.Contains("data-testid=\"task-retry-guidance\"", appliedHtml);
         Assert.Contains("data-guidance-pending=\"false\"", appliedHtml);
-        Assert.Contains("Guidance applied to the last run", appliedRendered);
+        Assert.Contains("Guidance applied to an earlier run", appliedRendered);
+        Assert.DoesNotContain("last run", appliedRendered);
         Assert.Contains(Guidance, appliedRendered);
+    }
+
+    [Fact]
+    public async Task RetryWithoutGuidance_AfterAnAppliedNote_RetainsItAndLabelsItAsAnEarlierRun()
+    {
+        var seed = await SeedBlockedTaskAsync();
+        await using var host = await BoardHost.StartAsync(Database, seed.ProjectId);
+
+        // First retry carries a note, then a claim applies it (pending false, appliedAt set).
+        await host.InputAsync("needs-attention-guidance-input", Guidance);
+        await host.ClickAsync("needs-attention-retry-with-guidance");
+        await host.WaitForAsync(
+            () => host.Html.Contains("data-testid=\"retry-guidance-pending\"", StringComparison.Ordinal),
+            "the pending guidance banner after retry");
+
+        var appliedAt = DateTimeOffset.FromUnixTimeSeconds(
+            DateTimeOffset.UtcNow.AddMinutes(-3).ToUnixTimeSeconds());
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.TaskItems
+                .Where(row => row.Id == seed.TaskId)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.RetryGuidancePending, false)
+                    .SetProperty(row => row.RetryGuidanceAppliedAt, appliedAt));
+        }
+
+        // The run that received the note fails again, so the task blocks once more. A later retry
+        // without a note keeps the note as history but does not deliver it to the next run, so the
+        // board must not claim it was applied to the last run.
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.TaskItems
+                .Where(row => row.Id == seed.TaskId)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.Status, WorkItemStatus.Blocked)
+                    .SetProperty(row => row.StopReason, TaskStopReason.VerifyFailed)
+                    .SetProperty(row => row.StopDetail, "A later run failed without the note."));
+        }
+
+        await host.InvokeAsync(() => host.Page.ReloadBoardAsync());
+        await host.WaitForAsync(
+            () => host.Html.Contains("data-testid=\"needs-attention-guidance\"", StringComparison.Ordinal),
+            "the retained note on the blocked task");
+        Assert.Contains("Guidance applied to an earlier run", WebUtility.HtmlDecode(host.Html));
+
+        await host.ClickAsync("needs-attention-retry");
+        await host.WaitForAsync(
+            () => host.Html.Contains("data-testid=\"task-message\"", StringComparison.Ordinal),
+            "the retry status message");
+
+        var retained = await ReadTaskAsync(seed.TaskId);
+        Assert.Equal(WorkItemStatus.Ready, retained.Status);
+        Assert.Equal(Guidance, retained.RetryGuidance);
+        Assert.False(retained.RetryGuidancePending);
+        Assert.Equal(appliedAt, retained.RetryGuidanceAppliedAt);
+
+        await host.InvokeAsync(() => host.Page.ReloadBoardAsync());
+        await host.WaitForAsync(
+            () => WebUtility.HtmlDecode(host.Html).Contains("Guidance applied to an earlier run", StringComparison.Ordinal),
+            "the retained note labelled as an earlier run");
+        var rendered = WebUtility.HtmlDecode(host.Html);
+        Assert.DoesNotContain("last run", rendered);
+        Assert.Contains(Guidance, rendered);
     }
 
     [Fact]

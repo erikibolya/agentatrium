@@ -2198,7 +2198,8 @@ public sealed class HomeLiveRenderingTests
 
         Assert.Contains("data-testid=\"needs-attention-guidance\"", html);
         Assert.Contains("data-guidance-pending=\"false\"", html);
-        Assert.Contains("Guidance applied to the last run", rendered);
+        Assert.Contains("Guidance applied to an earlier run", rendered);
+        Assert.DoesNotContain("last run", rendered);
         Assert.Contains("The previous run already received this note.", rendered);
     }
 
@@ -2237,7 +2238,8 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("data-testid=\"retry-guidance-pending\"", html);
         Assert.Contains("data-testid=\"task-retry-guidance\"", html);
         Assert.Contains("data-guidance-pending=\"false\"", html);
-        Assert.Contains("Guidance applied to the last run", rendered);
+        Assert.Contains("Guidance applied to an earlier run", rendered);
+        Assert.DoesNotContain("last run", rendered);
         Assert.Contains("The next run must add the missing empty-state test.", rendered);
     }
 
