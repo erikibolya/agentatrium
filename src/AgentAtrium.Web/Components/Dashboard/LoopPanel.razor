@@ -76,8 +76,9 @@
                         <li data-role="@role.Role"
                             data-agents="@role.Agents"
                             data-busy="@role.Busy"
+                            data-temporary="@role.TemporaryAgents"
                             class="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
-                            <span class="truncate">@UiText.Roles.Display(role.Role)</span>
+                            <span class="truncate">@UiText.Roles.Display(role.Role)@(role.TemporaryAgents > 0 ? $" · +{role.TemporaryAgents} temp" : string.Empty)</span>
                             <span class="@(role.Available == 0 ? "text-amber-200" : "text-lime-200")">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.BusyCount, role.Busy, role.Agents)</span>
                         </li>
                     }
@@ -130,14 +131,14 @@
                  data-platform-state="@platformHealth.State"
                  data-attention-reason="@(platformHealth.EffectiveAttentionReason ?? string.Empty)">
                 <div class="flex items-center justify-between gap-2">
-                    <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Platform health</p>
+                    <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.PlatformHealth</p>
                     <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] @PlatformTone(platformHealth)">@PlatformStateLabel(platformHealth)</span>
                 </div>
                 @if (platformHealth.NeedsAttention)
                 {
                     <p data-testid="@($"{IdPrefix}loop-platform-attention")"
                        class="mt-1.5 rounded-lg border border-amber-300/25 bg-amber-300/[0.08] px-2 py-1.5 text-[10px] leading-4 text-amber-100">
-                        <span class="font-semibold uppercase tracking-[0.08em]">Needs attention · @PlatformReasonLabel(platformHealth.EffectiveAttentionReason)</span>
+                        <span class="font-semibold uppercase tracking-[0.08em]">@UiText.Loop.NeedsAttention · @PlatformReasonLabel(platformHealth.EffectiveAttentionReason)</span>
                         @if (!string.IsNullOrWhiteSpace(platformHealth.Detail))
                         {
                             <span class="mt-0.5 block text-amber-100/80">@platformHealth.Detail</span>
@@ -157,14 +158,14 @@
                                 class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-[10px]">
                                 <span class="truncate text-slate-300">@worker.Name <span class="text-slate-500">· @worker.Assignment</span></span>
                                 <span class="@WorkerTone(worker)">@WorkerHealthLabel(worker) · @worker.HeartbeatAgeLabel</span>
-                                <span class="w-full truncate text-[9px] text-slate-500" title="Build commit reported by the worker">build @(string.IsNullOrWhiteSpace(worker.BuildCommit) ? "—" : worker.BuildCommit)</span>
+                                <span class="w-full truncate text-[9px] text-slate-500" title="@UiText.Loop.WorkerBuildTitle">@UiText.Loop.WorkerBuildLabel @(string.IsNullOrWhiteSpace(worker.BuildCommit) ? "—" : worker.BuildCommit)</span>
                             </li>
                         }
                     </ul>
                 }
                 else
                 {
-                    <p class="mt-1 text-[10px] leading-4 text-slate-500">No worker is assigned to this project.</p>
+                    <p class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.Loop.NoAssignedWorker</p>
                 }
             </div>
         }
@@ -471,46 +472,13 @@
                 ? "border-lime-300/30 bg-lime-300/10 text-lime-200"
                 : "border-white/10 bg-white/[0.04] text-slate-300";
 
-    private static string PlatformStateLabel(ProjectPlatformHealthView health) => health.State switch
-    {
-        nameof(LoopMaintenanceDisposition.Running) => "Running",
-        nameof(LoopMaintenanceDisposition.Paused) => "Paused",
-        nameof(LoopMaintenanceDisposition.AwaitingWork) => "Awaiting work",
-        nameof(LoopMaintenanceDisposition.NeedsAttention) => "Needs attention",
-        nameof(LoopMaintenanceDisposition.StoppedByHuman) => "Stopped by human",
-        nameof(LoopMaintenanceDisposition.RestartQueueEmpty)
-            or nameof(LoopMaintenanceDisposition.RestartInfrastructure) => "Recovering",
-        _ => health.State
-    };
+    private static string PlatformStateLabel(ProjectPlatformHealthView health) =>
+        UiText.Loop.PlatformState(health.State);
 
-    private static string PlatformReasonLabel(string? reason) => reason switch
-    {
-        null or "" => string.Empty,
-        nameof(LoopStopReason.QueueEmpty) => "Queue empty",
-        nameof(LoopStopReason.BudgetExhausted) => "Budget exhausted",
-        nameof(LoopStopReason.Deadline) => "Deadline reached",
-        nameof(LoopStopReason.RepeatedFailure) => "Repeated failure",
-        nameof(LoopStopReason.PausedByHuman) => "Paused by human",
-        nameof(LoopStopReason.StoppedByHuman) => "Stopped by human",
-        nameof(LoopStopReason.PausedForDeploy) => "Paused for deploy",
-        nameof(LoopStopReason.NoProgress) => "No progress",
-        nameof(LoopStopReason.OpenCodeUnavailable) => "OpenCode unavailable",
-        nameof(LoopStopReason.UnexpectedError) => "Unexpected error",
-        nameof(LoopStopReason.MaxAttempts) => "Attempt budget exhausted",
-        nameof(TaskStopReason.ReviewMergeFailed) => "Review merge failed",
-        nameof(TaskStopReason.ReviewCheckoutNotReady) => "Review checkout not ready",
-        _ => reason
-    };
+    private static string PlatformReasonLabel(string? reason) => UiText.Loop.PlatformReason(reason);
 
-    private static string WorkerHealthLabel(ProjectWorkerHealthView worker) => worker.Health switch
-    {
-        nameof(WorkerHealthState.Online) => "Online",
-        nameof(WorkerHealthState.Stale) => "Stale",
-        nameof(WorkerHealthState.Offline) => "Offline",
-        nameof(WorkerHealthState.NeverSeen) => "Never seen",
-        nameof(WorkerHealthState.Revoked) => "Revoked",
-        _ => worker.Health
-    };
+    private static string WorkerHealthLabel(ProjectWorkerHealthView worker) =>
+        UiText.Loop.WorkerHealth(worker.Health);
 
     private static string WorkerTone(ProjectWorkerHealthView worker) =>
         worker.Healthy

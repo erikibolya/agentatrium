@@ -132,6 +132,14 @@ public sealed class AccountManager
             return AuthenticationResult.InvalidCredentials();
         }
 
+        // A deactivated account is indistinguishable from a wrong password on the public form,
+        // but still spends the hash work so the two paths are not trivially distinguishable.
+        if (account.DeactivatedAt is not null)
+        {
+            _ = _hasher.VerifyHashedPassword(account, account.PasswordHash, password);
+            return AuthenticationResult.InvalidCredentials();
+        }
+
         var now = _time.GetUtcNow();
         if (account.LockoutEnd is { } lockoutEnd && lockoutEnd > now)
         {
@@ -415,4 +423,10 @@ public sealed class AccountManager
             .TrimEnd('=')
             .Replace('+', '-')
             .Replace('/', '_');
+
+    /// <summary>
+    /// A fresh opaque stamp for an administrative role change or deactivation. Rotating it makes
+    /// every cookie and live circuit for the account revalidate and sign out.
+    /// </summary>
+    public static string CreateSecurityStamp() => NewSecurityStamp();
 }

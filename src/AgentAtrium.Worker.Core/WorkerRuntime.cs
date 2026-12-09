@@ -765,7 +765,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 config.PathMappings,
                 hardware,
                 WorkerBuildInfo.BuildCommit,
-                Math.Clamp(config.HeartbeatSeconds, 1, 3600));
+                Math.Clamp(config.HeartbeatSeconds, 1, 3600),
+                OpenCodeLaneWidth + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth);
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
             ApplyRosterCapacity(response.AgentCapacity);
@@ -871,6 +872,16 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             var lanes = _lanes;
             return lanes?.FirstOrDefault(lane => lane.Lane == WorkerCommandLane.OpenCodeReview)?.Consumers ?? 0;
+        }
+    }
+
+    /// <summary>The live-state consumers. They read a running session beside the run lane.</summary>
+    public int OpenCodeLiveLaneWidth
+    {
+        get
+        {
+            var lanes = _lanes;
+            return lanes?.FirstOrDefault(lane => lane.Lane == WorkerCommandLane.OpenCodeLive)?.Consumers ?? 0;
         }
     }
 

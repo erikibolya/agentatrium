@@ -1,0 +1,935 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
+using AgentAtrium.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Infrastructure.Knowledge;
+
+/// <summary>
+/// Owns knowledge reads and writes. Every query is scoped to one project; a document id from
+/// another project is treated as missing for reads and as a refused cross-project write for
+/// mutations. Prompt building is bounded by <see cref="KnowledgeCaps"/> and ordered by
+/// <c>UpdatedAt</c> then <c>Id</c>, so the same persisted state always produces the same prompt.
+/// </summary>
+public sealed partial class KnowledgeService(
+    IDbContextFactory<AtriumDbContext> factory,
+    TimeProvider time,
+    IEmbeddingProvider? embeddings = null,
+    ILogger<KnowledgeService>? logger = null,
+    IOptions<KnowledgeOptions>? options = null) : IKnowledgeService
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly KnowledgeOptions _options = options?.Value ?? new KnowledgeOptions();
+
+    public async Task<KnowledgePromptContext> BuildPromptContextAsync(
+        Guid projectId,
+        Guid? roleId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var documents = await db.KnowledgeDocuments
+            .AsNoTracking()
+            .Where(document => document.ProjectId == projectId &&
+                               document.Status == KnowledgeStatus.Active &&
+                               (document.Scope == KnowledgeScope.Project ||
+                                (roleId != null &&
+                                 document.Scope == KnowledgeScope.Role &&
+                                 document.RoleId == roleId)))
+            .OrderBy(document => document.UpdatedAt)
+            .ThenBy(document => document.Id)
+            .ToListAsync(cancellationToken);
+
+        if (documents.Count == 0)
+        {
+            return KnowledgePromptContext.Empty;
+        }
+
+        var citations = new List<KnowledgePromptCitation>();
+        var truncated = false;
+
+        var roleDocuments = documents.Where(document => document.Scope == KnowledgeScope.Role).ToList();
+        var projectDocuments = documents.Where(document => document.Scope == KnowledgeScope.Project).ToList();
+
+        var roleSection = BuildSection(
+            KnowledgeCaps.RoleHeading,
+            roleDocuments,
+            KnowledgeCaps.PerScopeBytes,
+            citations,
+            ref truncated);
+        var projectSection = BuildSection(
+            KnowledgeCaps.ProjectHeading,
+            projectDocuments,
+            KnowledgeCaps.PerScopeBytes,
+            citations,
+            ref truncated);
+
+        var roleBytes = KnowledgeText.Utf8Length(roleSection);
+        var projectBytes = KnowledgeText.Utf8Length(projectSection);
+        if (roleBytes + projectBytes > KnowledgeCaps.TotalBytes)
+        {
+            // Each section is already under its own cap, so this only trims the small amount by
+            // which the two headings and bodies can exceed the combined cap. Trim the project
+            // section (the broader scope) and keep an explicit marker.
+            var allowance = Math.Max(0, KnowledgeCaps.TotalBytes - roleBytes);
+            projectSection = TrimTo(projectSection, allowance);
+            projectBytes = KnowledgeText.Utf8Length(projectSection);
+            truncated = true;
+        }
+
+        if (roleSection.Length == 0 && projectSection.Length == 0)
+        {
+            return KnowledgePromptContext.Empty;
+        }
+
+        var text = new StringBuilder();
+        text.Append(KnowledgeCaps.Heading).Append('\n').Append('\n');
+        text.Append(KnowledgeCaps.Guard).Append('\n').Append('\n');
+        text.Append(roleSection);
+        text.Append(projectSection);
+
+        return new KnowledgePromptContext(
+            text.ToString(),
+            citations,
+            roleBytes,
+            projectBytes,
+            roleBytes + projectBytes,
+            truncated);
+    }
+
+    public async Task<KnowledgeDocumentView?> GetAsync(
+        Guid projectId,
+        Guid documentId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var document = await db.KnowledgeDocuments
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == documentId && row.ProjectId == projectId, cancellationToken);
+
+        return document is null ? null : ToView(document);
+    }
+
+    public async Task<IReadOnlyList<KnowledgeDocumentView>> ListAsync(
+        Guid projectId,
+        KnowledgeStatus? status = null,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var query = db.KnowledgeDocuments
+            .AsNoTracking()
+            .Where(document => document.ProjectId == projectId);
+
+        if (status is { } selected)
+        {
+            query = query.Where(document => document.Status == selected);
+        }
+
+        var rows = await query
+            .OrderBy(document => document.UpdatedAt)
+            .ThenBy(document => document.Id)
+            .ToListAsync(cancellationToken);
+
+        return rows.Select(ToView).ToArray();
+    }
+
+    public async Task<IReadOnlyList<KnowledgeDocumentView>> ListProposalsAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var proposals = await ListAsync(projectId, KnowledgeStatus.Proposed, cancellationToken);
+        return proposals
+            .OrderBy(document => document.CreatedAt)
+            .ThenBy(document => document.Id)
+            .ToArray();
+    }
+
+    public async Task<IReadOnlyList<KnowledgeHistoryItem>> ListHistoryAsync(
+        Guid projectId,
+        string key,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return [];
+        }
+
+        var normalized = key.Trim();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.KnowledgeDocuments
+            .AsNoTracking()
+            .Where(document => document.ProjectId == projectId && document.Key == normalized)
+            .OrderByDescending(document => document.CreatedAt)
+            .ThenByDescending(document => document.Id)
+            .ToListAsync(cancellationToken);
+
+        var now = time.GetUtcNow();
+        return rows.Select(document => new KnowledgeHistoryItem(
+            document.Id,
+            document.Key,
+            document.Title,
+            document.Status,
+            document.CreatedAt,
+            document.ActivatedAt,
+            document.ReviewAfter,
+            document.Status == KnowledgeStatus.Active &&
+            document.ReviewAfter is { } reviewAfter &&
+            reviewAfter <= now,
+            document.SupersedesDocumentId,
+            document.SupersededByDocumentId)).ToArray();
+    }
+
+    public async Task<KnowledgeWriteResult> ProposeAsync(
+        Guid projectId,
+        KnowledgeProposalInput input,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        var invalid = Validate(input.Title, input.Body, input.Scope, input.RoleId);
+        if (invalid is not null)
+        {
+            return invalid;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        if (input.Scope == KnowledgeScope.Role &&
+            !await db.Roles.AnyAsync(role => role.Id == input.RoleId, cancellationToken))
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.RoleRequired,
+                "A role guideline requires an existing role.");
+        }
+
+        if (input.SupersedesDocumentId is { } supersedesId)
+        {
+            var target = await db.KnowledgeDocuments
+                .AsNoTracking()
+                .FirstOrDefaultAsync(document => document.Id == supersedesId, cancellationToken);
+            if (target is null)
+            {
+                return KnowledgeWriteResult.Fail(KnowledgeError.SupersedeTargetInvalid,
+                    "The superseded document does not exist.");
+            }
+
+            if (target.ProjectId != projectId)
+            {
+                return KnowledgeWriteResult.Fail(KnowledgeError.CrossProject,
+                    "The superseded document belongs to another project.");
+            }
+        }
+
+        var now = time.GetUtcNow();
+        var document = new KnowledgeDocument
+        {
+            ProjectId = projectId,
+            Scope = input.Scope,
+            RoleId = input.Scope == KnowledgeScope.Role ? input.RoleId : null,
+            Key = NormalizeKey(input.Key, input.Title),
+            Title = input.Title.Trim(),
+            Body = KnowledgeText.Clean(input.Body),
+            Status = KnowledgeStatus.Proposed,
+            CreatedBy = NormalizeActor(input.Actor),
+            SupersedesDocumentId = input.SupersedesDocumentId,
+            CreatedAt = now,
+            UpdatedAt = now,
+            EmbeddingStatus = "NotRequested"
+        };
+
+        db.KnowledgeDocuments.Add(document);
+        await db.SaveChangesAsync(cancellationToken);
+
+        return KnowledgeWriteResult.Ok(document.Id, document.Status);
+    }
+
+    public async Task<KnowledgeWriteResult> UpdateAsync(
+        Guid projectId,
+        Guid documentId,
+        KnowledgeUpdateInput input,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var document = await db.KnowledgeDocuments
+            .FirstOrDefaultAsync(row => row.Id == documentId && row.ProjectId == projectId, cancellationToken);
+
+        if (document is null)
+        {
+            return await MissingOrCrossProjectAsync(db, projectId, documentId, cancellationToken);
+        }
+
+        if (document.Status is not (KnowledgeStatus.Proposed or KnowledgeStatus.Active))
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.AlreadyDecided,
+                "A superseded or rejected document cannot be edited.");
+        }
+
+        if (document.Status == KnowledgeStatus.Active &&
+            (string.IsNullOrWhiteSpace(input.Actor) || KnowledgeActors.IsAgent(input.Actor)))
+        {
+            // Editing an active document changes the next prompt immediately. Only a human may do
+            // that; an agent must propose a new revision instead of mutating approved knowledge.
+            return KnowledgeWriteResult.Fail(KnowledgeError.AgentCannotActivate,
+                "Only a human can edit active project knowledge.");
+        }
+
+        var invalid = Validate(input.Title, input.Body, document.Scope, document.RoleId);
+        if (invalid is not null)
+        {
+            return invalid;
+        }
+
+        if (input.SupersedesDocumentId is { } supersedesId && supersedesId != document.SupersedesDocumentId)
+        {
+            var target = await db.KnowledgeDocuments
+                .AsNoTracking()
+                .FirstOrDefaultAsync(row => row.Id == supersedesId, cancellationToken);
+            if (target is null)
+            {
+                return KnowledgeWriteResult.Fail(KnowledgeError.SupersedeTargetInvalid,
+                    "The superseded document does not exist.");
+            }
+
+            if (target.ProjectId != projectId)
+            {
+                return KnowledgeWriteResult.Fail(KnowledgeError.CrossProject,
+                    "The superseded document belongs to another project.");
+            }
+
+            document.SupersedesDocumentId = supersedesId;
+        }
+
+        document.Title = input.Title.Trim();
+        document.Body = KnowledgeText.Clean(input.Body);
+        document.UpdatedAt = time.GetUtcNow();
+
+        if (document.Status == KnowledgeStatus.Active)
+        {
+            // An active guideline is used by the next prompt, so the stored vector must describe
+            // the new body immediately. A provider failure is recorded, never fatal.
+            await TryEmbedAsync(db, document, cancellationToken);
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return KnowledgeWriteResult.Ok(document.Id, document.Status);
+    }
+
+    public async Task<KnowledgeWriteResult> ApproveAsync(
+        Guid projectId,
+        Guid documentId,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(actor) || KnowledgeActors.IsAgent(actor))
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.AgentCannotActivate,
+                "Only a human can activate project knowledge.");
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var document = await db.KnowledgeDocuments
+            .FirstOrDefaultAsync(row => row.Id == documentId && row.ProjectId == projectId, cancellationToken);
+
+        if (document is null)
+        {
+            return await MissingOrCrossProjectAsync(db, projectId, documentId, cancellationToken);
+        }
+
+        if (document.Status != KnowledgeStatus.Proposed)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.NotProposed,
+                "Only a proposed document can be activated.");
+        }
+
+        var secret = KnowledgeSecretScanner.Scan(document.Body);
+        if (secret is not null)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.SecretDetected,
+                $"The document looks like it contains a {secret}; it was not activated.");
+        }
+
+        var now = time.GetUtcNow();
+        if (document.SupersedesDocumentId is { } supersedesId)
+        {
+            var target = await db.KnowledgeDocuments
+                .FirstOrDefaultAsync(row => row.Id == supersedesId, cancellationToken);
+            if (target is null || target.ProjectId != projectId)
+            {
+                return KnowledgeWriteResult.Fail(KnowledgeError.SupersedeTargetInvalid,
+                    "The superseded document is not available in this project.");
+            }
+
+            target.Status = KnowledgeStatus.Superseded;
+            target.SupersededByDocumentId = document.Id;
+            target.UpdatedAt = now;
+        }
+
+        document.Status = KnowledgeStatus.Active;
+        document.ApprovedBy = NormalizeActor(actor);
+        document.ActivatedAt = now;
+        document.UpdatedAt = now;
+        document.ReviewAfter = now.AddDays(Math.Max(1, _options.ReviewIntervalDays));
+
+        await TryEmbedAsync(db, document, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+
+        return KnowledgeWriteResult.Ok(document.Id, document.Status);
+    }
+
+    public async Task<KnowledgeWriteResult> RejectAsync(
+        Guid projectId,
+        Guid documentId,
+        string actor,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(actor) || KnowledgeActors.IsAgent(actor))
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.AgentCannotActivate,
+                "Only a human can decide a knowledge proposal.");
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var document = await db.KnowledgeDocuments
+            .FirstOrDefaultAsync(row => row.Id == documentId && row.ProjectId == projectId, cancellationToken);
+
+        if (document is null)
+        {
+            return await MissingOrCrossProjectAsync(db, projectId, documentId, cancellationToken);
+        }
+
+        if (document.Status != KnowledgeStatus.Proposed)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.NotProposed,
+                "Only a proposed document can be rejected.");
+        }
+
+        document.Status = KnowledgeStatus.Rejected;
+        document.ApprovedBy = NormalizeActor(actor);
+        document.RejectionReason = string.IsNullOrWhiteSpace(reason)
+            ? "Rejected by a human."
+            : KnowledgeText.Clean(reason);
+        document.UpdatedAt = time.GetUtcNow();
+
+        await db.SaveChangesAsync(cancellationToken);
+        return KnowledgeWriteResult.Ok(document.Id, document.Status);
+    }
+
+    public async Task<KnowledgeSearchResult> SearchAsync(
+        Guid projectId,
+        string query,
+        int limit = 5,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var documents = await db.KnowledgeDocuments
+            .AsNoTracking()
+            .Where(document => document.ProjectId == projectId && document.Status == KnowledgeStatus.Active)
+            .ToListAsync(cancellationToken);
+
+        if (documents.Count == 0)
+        {
+            return new KnowledgeSearchResult("full-text", []);
+        }
+
+        var safeLimit = Math.Clamp(limit, 1, 20);
+        var term = query?.Trim() ?? string.Empty;
+
+        if (embeddings is { Enabled: true } &&
+            !string.IsNullOrEmpty(term) &&
+            documents.Any(document => !string.IsNullOrWhiteSpace(document.EmbeddingJson)))
+        {
+            try
+            {
+                var queryVector = await embeddings.EmbedAsync(term, cancellationToken);
+                var scored = new List<KnowledgeSearchHit>();
+                foreach (var document in documents)
+                {
+                    if (TryReadVector(document.EmbeddingJson) is not { Count: > 0 } vector ||
+                        vector.Count != queryVector.Vector.Count)
+                    {
+                        continue;
+                    }
+
+                    scored.Add(new KnowledgeSearchHit(
+                        document.Id,
+                        document.Title,
+                        Cosine(queryVector.Vector, vector)));
+                }
+
+                if (scored.Count > 0)
+                {
+                    return new KnowledgeSearchResult(
+                        "embedding",
+                        scored
+                            .OrderByDescending(hit => hit.Score)
+                            .ThenBy(hit => hit.Title, StringComparer.OrdinalIgnoreCase)
+                            .ThenBy(hit => hit.DocumentId)
+                            .Take(safeLimit)
+                            .ToArray());
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger?.LogWarning(ex,
+                    "Knowledge search could not embed the query; falling back to full-text for project {ProjectId}.",
+                    projectId);
+            }
+        }
+
+        return new KnowledgeSearchResult("full-text", FullText(documents, term, safeLimit));
+    }
+
+    public async Task RecordCitationsAsync(
+        Guid runId,
+        Guid projectId,
+        KnowledgePromptContext context,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (context.Citations.Count == 0)
+        {
+            return;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var documentIds = context.Citations.Select(citation => citation.DocumentId).Distinct().ToList();
+        var owned = await db.KnowledgeDocuments
+            .AsNoTracking()
+            .Where(document => document.ProjectId == projectId && documentIds.Contains(document.Id))
+            .Select(document => document.Id)
+            .ToListAsync(cancellationToken);
+        var ownedIds = owned.ToHashSet();
+
+        var existing = await db.KnowledgeCitations
+            .AsNoTracking()
+            .Where(citation => citation.RunId == runId &&
+                               documentIds.Contains(citation.DocumentId))
+            .Select(citation => citation.DocumentId)
+            .ToListAsync(cancellationToken);
+        var existingIds = existing.ToHashSet();
+
+        var now = time.GetUtcNow();
+        foreach (var citation in context.Citations)
+        {
+            if (!ownedIds.Contains(citation.DocumentId) || existingIds.Contains(citation.DocumentId))
+            {
+                continue;
+            }
+
+            db.KnowledgeCitations.Add(new KnowledgeCitation
+            {
+                RunId = runId,
+                DocumentId = citation.DocumentId,
+                ProjectId = projectId,
+                Scope = citation.Scope,
+                Title = citation.Title,
+                Excerpt = citation.Excerpt,
+                CreatedAt = now
+            });
+            existingIds.Add(citation.DocumentId);
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<KnowledgeCitationView>> ListCitationsAsync(
+        Guid runId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.KnowledgeCitations
+            .AsNoTracking()
+            .Where(citation => citation.RunId == runId)
+            .OrderBy(citation => citation.CreatedAt)
+            .ThenBy(citation => citation.Id)
+            .Select(citation => new
+            {
+                citation.DocumentId,
+                citation.Scope,
+                citation.Title,
+                citation.Excerpt,
+                citation.CreatedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .Select(row => new KnowledgeCitationView(
+                row.DocumentId,
+                row.Scope,
+                row.Title,
+                row.Excerpt,
+                row.CreatedAt))
+            .ToArray();
+    }
+
+    private async Task TryEmbedAsync(
+        AtriumDbContext db,
+        KnowledgeDocument document,
+        CancellationToken cancellationToken)
+    {
+        if (embeddings is null || !embeddings.Enabled)
+        {
+            document.EmbeddingStatus = "Unavailable";
+            document.EmbeddingJson = null;
+            document.EmbeddingContentHash = null;
+            document.EmbeddedAt = null;
+            return;
+        }
+
+        try
+        {
+            var response = await embeddings.EmbedAsync(document.Body, cancellationToken);
+            if (response.Vector.Count == 0)
+            {
+                throw new EmbeddingUnavailableException("The provider returned an empty vector.");
+            }
+
+            document.EmbeddingJson = JsonSerializer.Serialize(response.Vector, JsonOptions);
+            document.EmbeddingContentHash = Sha256(document.Body);
+            document.EmbeddingStatus = "Ready";
+            document.EmbeddedAt = time.GetUtcNow();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex,
+                "Knowledge document {DocumentId} could not be embedded; full-text remains available.",
+                document.Id);
+            document.EmbeddingStatus = "Unavailable";
+            document.EmbeddingJson = null;
+            document.EmbeddingContentHash = null;
+            document.EmbeddedAt = null;
+        }
+    }
+
+    private KnowledgeWriteResult? Validate(
+        string? title,
+        string? body,
+        KnowledgeScope scope,
+        Guid? roleId)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.Invalid, "A knowledge title is required.");
+        }
+
+        if (title.Trim().Length > 300)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.Invalid, "A knowledge title is limited to 300 characters.");
+        }
+
+        var cleaned = KnowledgeText.Clean(body);
+        if (cleaned.Length == 0)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.Invalid, "A knowledge body is required.");
+        }
+
+        if (KnowledgeText.Utf8Length(cleaned) > _options.MaxBodyBytes)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.BodyTooLarge,
+                $"A knowledge body is limited to {_options.MaxBodyBytes} bytes.");
+        }
+
+        var secret = KnowledgeSecretScanner.Scan(cleaned);
+        if (secret is not null)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.SecretDetected,
+                $"The body looks like it contains a {secret}; it was not stored.");
+        }
+
+        if (scope == KnowledgeScope.Role && roleId is null)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.RoleRequired,
+                "A role guideline must name its role.");
+        }
+
+        return null;
+    }
+
+    private async Task<KnowledgeWriteResult> MissingOrCrossProjectAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        Guid documentId,
+        CancellationToken cancellationToken)
+    {
+        var exists = await db.KnowledgeDocuments
+            .AsNoTracking()
+            .AnyAsync(document => document.Id == documentId, cancellationToken);
+
+        if (!exists)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.NotFound, "The knowledge document does not exist.");
+        }
+
+        logger?.LogWarning(
+            "Refused a knowledge write for document {DocumentId} from project {ProjectId}: the document is owned by another project.",
+            documentId,
+            projectId);
+        return KnowledgeWriteResult.Fail(KnowledgeError.CrossProject,
+            "The knowledge document belongs to another project.");
+    }
+
+    private string BuildSection(
+        string heading,
+        IReadOnlyList<KnowledgeDocument> documents,
+        int cap,
+        List<KnowledgePromptCitation> citations,
+        ref bool truncated)
+    {
+        if (documents.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var headingBytes = KnowledgeText.Utf8Length(heading) + 2;
+        var used = headingBytes;
+        var blocks = new List<string>();
+        var markerReserve = KnowledgeText.Utf8Length(KnowledgeCaps.TruncationMarker) + 2;
+        var didTruncate = false;
+
+        foreach (var document in documents)
+        {
+            var block = FormatDocument(document);
+            var blockBytes = KnowledgeText.Utf8Length(block);
+
+            if (used + blockBytes <= cap)
+            {
+                blocks.Add(block);
+                used += blockBytes;
+                citations.Add(Citation(document));
+                continue;
+            }
+
+            didTruncate = true;
+            var allowance = cap - used - markerReserve;
+            if (allowance > 0)
+            {
+                var prefix = KnowledgeText.TakeUtf8Prefix(block, allowance).TrimEnd();
+                if (prefix.Length > 0)
+                {
+                    blocks.Add(prefix + "\n\n");
+                    citations.Add(Citation(document));
+                }
+            }
+
+            break;
+        }
+
+        var section = heading + "\n\n" + string.Concat(blocks);
+        if (didTruncate)
+        {
+            truncated = true;
+            section = section.TrimEnd() + "\n\n" + KnowledgeCaps.TruncationMarker + "\n\n";
+        }
+
+        if (KnowledgeText.Utf8Length(section) > cap)
+        {
+            // Keep the explicit marker even when the heading and partial block exhaust the cap.
+            var markerBytes = KnowledgeText.Utf8Length(KnowledgeCaps.TruncationMarker) + 4;
+            var trimmed = TrimTo(section, Math.Max(0, cap - markerBytes), appendMarker: false).TrimEnd();
+            section = trimmed + "\n\n" + KnowledgeCaps.TruncationMarker + "\n";
+        }
+
+        return section;
+    }
+
+    private string TrimTo(string text, int maxBytes, bool appendMarker = true)
+    {
+        if (KnowledgeText.Utf8Length(text) <= maxBytes)
+        {
+            return text;
+        }
+
+        var marker = appendMarker ? "\n" + KnowledgeCaps.TruncationMarker : string.Empty;
+        var allowance = Math.Max(0, maxBytes - KnowledgeText.Utf8Length(marker));
+        return KnowledgeText.TakeUtf8Prefix(text, allowance).TrimEnd() + marker;
+    }
+
+    private string FormatDocument(KnowledgeDocument document)
+    {
+        var body = KnowledgeText.Clean(document.Body);
+        var block = new StringBuilder();
+        block.Append("#### ").Append(document.Title.Trim()).Append('\n').Append('\n');
+        block.Append(body).Append('\n').Append('\n');
+        return block.ToString();
+    }
+
+    private KnowledgePromptCitation Citation(KnowledgeDocument document) =>
+        new(
+            document.Id,
+            document.Scope,
+            document.Title,
+            KnowledgeText.TakeUtf8Prefix(
+                KnowledgeText.Clean(document.Body),
+                Math.Max(32, _options.CitationExcerptChars)));
+
+    private KnowledgeDocumentView ToView(KnowledgeDocument document)
+    {
+        var now = time.GetUtcNow();
+        return new KnowledgeDocumentView(
+            document.Id,
+            document.ProjectId,
+            document.Scope,
+            document.RoleId,
+            document.Key,
+            document.Title,
+            document.Body,
+            document.Status,
+            document.CreatedBy,
+            document.ApprovedBy,
+            document.RejectionReason,
+            document.SupersedesDocumentId,
+            document.SupersededByDocumentId,
+            document.CreatedAt,
+            document.UpdatedAt,
+            document.ActivatedAt,
+            document.ReviewAfter,
+            document.Status == KnowledgeStatus.Active &&
+            document.ReviewAfter is { } reviewAfter &&
+            reviewAfter <= now,
+            document.EmbeddingStatus,
+            !string.IsNullOrWhiteSpace(document.EmbeddingJson));
+    }
+
+    private static IReadOnlyList<KnowledgeSearchHit> FullText(
+        IReadOnlyList<KnowledgeDocument> documents,
+        string query,
+        int limit)
+    {
+        var terms = Tokenize(query);
+        if (terms.Count == 0)
+        {
+            return [];
+        }
+
+        var hits = new List<KnowledgeSearchHit>();
+        foreach (var document in documents)
+        {
+            var title = document.Title.ToLowerInvariant();
+            var body = document.Body.ToLowerInvariant();
+            var score = 0.0;
+            foreach (var term in terms)
+            {
+                if (title.Contains(term, StringComparison.Ordinal))
+                {
+                    score += 3;
+                }
+
+                score += CountOccurrences(body, term);
+            }
+
+            if (score > 0)
+            {
+                hits.Add(new KnowledgeSearchHit(document.Id, document.Title, score));
+            }
+        }
+
+        return hits
+            .OrderByDescending(hit => hit.Score)
+            .ThenBy(hit => hit.Title, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(hit => hit.DocumentId)
+            .Take(limit)
+            .ToArray();
+    }
+
+    private static List<string> Tokenize(string? query) =>
+        string.IsNullOrWhiteSpace(query)
+            ? []
+            : query
+                .ToLowerInvariant()
+                .Split([' ', '\t', '\n', ',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '{', '}'],
+                    StringSplitOptions.RemoveEmptyEntries)
+                .Where(token => token.Length >= 2)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+    private static int CountOccurrences(string text, string term)
+    {
+        var count = 0;
+        var index = 0;
+        while (index < text.Length)
+        {
+            var found = text.IndexOf(term, index, StringComparison.Ordinal);
+            if (found < 0)
+            {
+                break;
+            }
+
+            count++;
+            index = found + term.Length;
+        }
+
+        return count;
+    }
+
+    private static IReadOnlyList<float>? TryReadVector(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<float[]>(json, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static double Cosine(IReadOnlyList<float> left, IReadOnlyList<float> right)
+    {
+        double dot = 0;
+        double leftNorm = 0;
+        double rightNorm = 0;
+        for (var index = 0; index < left.Count; index++)
+        {
+            dot += left[index] * right[index];
+            leftNorm += left[index] * left[index];
+            rightNorm += right[index] * right[index];
+        }
+
+        if (leftNorm == 0 || rightNorm == 0)
+        {
+            return 0;
+        }
+
+        return dot / (Math.Sqrt(leftNorm) * Math.Sqrt(rightNorm));
+    }
+
+    private static string NormalizeActor(string? actor) =>
+        string.IsNullOrWhiteSpace(actor) ? KnowledgeActors.Human : actor.Trim();
+
+    private static string NormalizeKey(string? key, string title)
+    {
+        var source = string.IsNullOrWhiteSpace(key) ? title : key;
+        var slug = SlugRegex().Replace(source.Trim().ToLowerInvariant(), "-");
+        slug = slug.Trim('-');
+        if (slug.Length == 0)
+        {
+            slug = "knowledge-" + Guid.NewGuid().ToString("N")[..8];
+        }
+
+        return slug.Length <= 160 ? slug : slug[..160];
+    }
+
+    private static string Sha256(string value)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value));
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    [GeneratedRegex(@"[^a-z0-9]+", RegexOptions.CultureInvariant)]
+    private static partial Regex SlugRegex();
+}

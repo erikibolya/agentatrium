@@ -23,6 +23,9 @@ public sealed record ReviewPromptInput
     public required string AcceptanceCriteria { get; init; }
     public required int Attempt { get; init; }
     public string? CommitSha { get; init; }
+
+    /// <summary>The bounded, ordered knowledge block for this project and reviewer role.</summary>
+    public string? KnowledgeContext { get; init; }
     public string? BranchName { get; init; }
     public string? DiffStat { get; init; }
     public string? RunSummary { get; init; }
@@ -90,8 +93,7 @@ public static class ReviewPromptRenderer
             string.Empty,
             CapHead(input.AcceptanceCriteria, TaskTextLimit, "(not provided)"),
             string.Empty,
-            "## Run evidence",
-            string.Empty,
+            "## Run evidence",            string.Empty,
             "- Attempt: " + input.Attempt.ToString(CultureInfo.InvariantCulture),
             "- Commit: " + OrPlaceholder(input.CommitSha, "(not recorded)"),
             "- Branch: " + OrPlaceholder(input.BranchName, "(not recorded)"),
@@ -136,6 +138,12 @@ public static class ReviewPromptRenderer
         };
 
         var outputLanguage = PromptOutputLanguage.Directive(input.OutputLanguage);
+        if (!string.IsNullOrWhiteSpace(input.KnowledgeContext))
+        {
+            lines.Add(input.KnowledgeContext.Trim());
+            lines.Add(string.Empty);
+        }
+
         if (outputLanguage.Length > 0)
         {
             lines.Add("## Output language");

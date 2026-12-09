@@ -70,6 +70,36 @@ public sealed class HireFlowRenderingTests
     }
 
     [Fact]
+    public async Task HireModal_IgnoresTemporaryExternalistsInCapacityAndNames_ButKeepsTheirDesksOccupied()
+    {
+        // A running boost pads the office, but a permanent hire must see the long-lived roster.
+        var externalist = Agents[0] with
+        {
+            Id = Guid.NewGuid(),
+            DisplayName = "Externist 2",
+            DeskIndex = 1,
+            IsTemporary = true,
+            TemporaryBoostId = Guid.NewGuid()
+        };
+        await using var host = await HireHost.StartAsync(temporaryAgents: [externalist]);
+
+        // Designer still projects one permanent agent into two, not two into three.
+        Assert.Contains("data-before=\"1\"", host.Html);
+        Assert.Contains("data-after=\"2\"", host.Html);
+        Assert.Contains("1 to 2", host.Html);
+
+        // The active externalist really sits at desk 1 until the boost ends, so the preview and
+        // the persisted hire agree on desk 3 (index 2). Promising #1 would be a lie.
+        Assert.Contains("data-testid=\"hire-preview-desk\"", host.Html);
+        Assert.Contains("#3", host.Html);
+
+        // The name check still ignores the temporary externalist.
+        await host.InputAsync("hire-name", "Externist 2");
+        Assert.Contains("Available.", host.Html);
+        Assert.DoesNotContain("already on the roster", host.Html);
+    }
+
+    [Fact]
     public async Task HireModal_RejectsADuplicateNameBeforeConfirming()
     {
         await using var host = await HireHost.StartAsync();
@@ -143,7 +173,9 @@ public sealed class HireFlowRenderingTests
 
         public HireAgentInput? Hired => _sink.Input;
 
-        public static async Task<HireHost> StartAsync()
+        public static async Task<HireHost> StartAsync(
+            IReadOnlyList<AgentSettingsView>? agents = null,
+            IReadOnlyList<AgentSettingsView>? temporaryAgents = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -154,7 +186,8 @@ public sealed class HireFlowRenderingTests
             {
                 ["ProjectName"] = "Atrium",
                 ["Roles"] = Roles,
-                ["Agents"] = Agents,
+                ["Agents"] = agents ?? Agents,
+                ["TemporaryAgents"] = temporaryAgents ?? [],
                 ["OnHire"] = EventCallback.Factory.Create<HireAgentInput>(
                     sink,
                     input => sink.Input = input)

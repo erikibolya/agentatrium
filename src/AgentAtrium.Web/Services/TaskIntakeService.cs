@@ -170,6 +170,9 @@ public sealed class TaskIntakeService(
             : text + "\n\n" + UiText.Messages.IntakeAttachmentHeading + "\n" +
                 string.Join("\n", relativePaths.Select(path => "- " + path));
 
+        // The board's active project and the signed-in account are the only source of the goal's
+        // project and creator; a request body can neither choose nor override either.
+        var creatorId = access is null ? null : await access.GetAccountIdAsync(cancellationToken);
         var now = time.GetUtcNow();
         var goal = new TaskItem
         {
@@ -184,6 +187,8 @@ public sealed class TaskIntakeService(
             Attempts = 0,
             MaxAttempts = 3,
             BudgetUsd = budgetUsd,
+            OwnerAccountId = creatorId,
+            CreatedByAccountId = creatorId,
             CreatedAt = now,
             AvailableAt = now
         };

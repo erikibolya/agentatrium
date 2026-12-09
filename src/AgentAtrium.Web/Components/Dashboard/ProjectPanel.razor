@@ -36,6 +36,34 @@
         </div>
     </div>
 
+    @if (Snapshot.ProjectSync is { } sync)
+    {
+        <section data-testid="project-sync"
+                 data-sync-state="@sync.State"
+                 class="border-b border-[#334155] p-5">
+            <div class="flex items-center justify-between gap-2">
+                <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.RepositorySync</p>
+                <span data-testid="project-sync-state"
+                      class="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] @SyncTone(sync.State)">@sync.State</span>
+            </div>
+            <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4">
+                <p data-testid="project-sync-message" class="text-[12px] leading-5 text-[#cbd5e1]">@sync.Message</p>
+                @if (sync.Branch is { Length: > 0 } syncBranch)
+                {
+                    <p data-testid="project-sync-branch" class="mt-2 truncate font-mono text-[10px] text-[#94a3b8]" title="@syncBranch">@syncBranch</p>
+                }
+                @if (sync.PullRequestUrl is { Length: > 0 } pullRequestUrl)
+                {
+                    <a data-testid="project-sync-pr"
+                       href="@pullRequestUrl"
+                       target="_blank"
+                       rel="noreferrer"
+                       class="mt-2 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:text-white">@UiText.ProjectPanel.PullRequest</a>
+                }
+            </div>
+        </section>
+    }
+
     <div class="flex-1 overflow-y-auto p-5 scrollbar-thin">
         <section data-testid="project-panel-team" aria-labelledby="project-panel-team-heading">
             <div class="flex items-center justify-between gap-2">
@@ -57,22 +85,35 @@
                     }
                 </div>
             </div>
+            @{
+                // A role with one agent keeps the original row, role label included. A role with
+                // two or more agents collapses into one group: the role name is the group heading
+                // and the rows drop their repeated role label.
+                var agentGroups = AgentGroups;
+            }
             <div class="mt-3 space-y-1.5">
-                @foreach (var teamAgent in Snapshot.Agents)
+                @for (var index = 0; index < agentGroups.Count; index++)
                 {
-                    <button type="button"
-                            data-testid="project-panel-agent"
-                            data-agent-id="@teamAgent.Id"
-                            data-selected="@(SelectedAgentId == teamAgent.Id ? "true" : "false")"
-                            class="@AgentRowClass(teamAgent)"
-                            @onclick="() => SelectAgentAsync(teamAgent.Id)">
-                        <AgentLook Avatar="@teamAgent.Avatar" Size="22" />
-                        <span class="min-w-0 flex-1 text-left">
-                            <span class="block truncate text-[13px] font-medium text-white">@teamAgent.Name</span>
-                            <span class="block truncate text-[11px] text-[#94a3b8]">@UiText.Roles.Display(teamAgent.Role)</span>
-                        </span>
-                        <span class="h-2 w-2 shrink-0 rounded-full @StateDot(teamAgent.State)"></span>
-                    </button>
+                    var group = agentGroups[index];
+                    if (group.Agents.Count == 1)
+                    {
+                        @AgentRow(group.Agents[0], showRole: true)
+                    }
+                    else
+                    {
+                        <div data-testid="project-panel-role-group"
+                             data-role="@group.Role"
+                             class="space-y-1.5"
+                             aria-labelledby="@RoleHeadingId(index)">
+                            <p id="@RoleHeadingId(index)"
+                               data-testid="project-panel-role-heading"
+                               class="px-1 pt-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Roles.Display(group.Role)</p>
+                            @foreach (var teamAgent in group.Agents)
+                            {
+                                @AgentRow(teamAgent, showRole: false)
+                            }
+                        </div>
+                    }
                 }
             </div>
         </section>
@@ -192,6 +233,37 @@
 
     private Task BoostAsync() => OnBoost.InvokeAsync();
 
+    /// <summary>
+    /// The roster in display order, grouped by role. GroupBy keeps the first-appearance order, so
+    /// the panel reads like the unchanged flat list: a single-agent role stays one row, a repeated
+    /// role becomes one group headed by its display name.
+    /// </summary>
+    private IReadOnlyList<AgentRoleGroup> AgentGroups => Snapshot.Agents
+        .GroupBy(agent => agent.Role)
+        .Select(group => new AgentRoleGroup(group.Key, group.ToList()))
+        .ToList();
+
+    private static string RoleHeadingId(int index) => $"project-panel-role-heading-{index}";
+
+    private RenderFragment AgentRow(AgentCard teamAgent, bool showRole) => @<button type="button"
+            data-testid="project-panel-agent"
+            data-agent-id="@teamAgent.Id"
+            data-selected="@(SelectedAgentId == teamAgent.Id ? "true" : "false")"
+            class="@AgentRowClass(teamAgent)"
+            @onclick="() => SelectAgentAsync(teamAgent.Id)">
+        <AgentLook Avatar="@teamAgent.Avatar" Size="22" />
+        <span class="min-w-0 flex-1 text-left">
+            <span class="block truncate text-[13px] font-medium text-white">@teamAgent.Name</span>
+            @if (showRole)
+            {
+                <span class="block truncate text-[11px] text-[#94a3b8]">@UiText.Roles.Display(teamAgent.Role)</span>
+            }
+        </span>
+        <span class="h-2 w-2 shrink-0 rounded-full @StateDot(teamAgent.State)"></span>
+    </button>;
+
+    private sealed record AgentRoleGroup(string Role, IReadOnlyList<AgentCard> Agents);
+
     /// <summary>The honest board read state: <c>live</c>, <c>paused</c> or <c>unknown</c>.</summary>
     [Parameter] public string LiveState { get; set; } = "unknown";
 
@@ -243,8 +315,26 @@
         _ => "bg-[#475569]"
     };
 
+    /// <summary>The last platform sync result is evidence, so its tone never claims success for a block.</summary>
+    private static string SyncTone(ProjectSyncState state) => state switch
+    {
+        ProjectSyncState.Published or ProjectSyncState.Superseded
+            or ProjectSyncState.Synchronized or ProjectSyncState.UpToDate => "border-[#34d399]/30 bg-[#34d399]/10 text-[#6ee7b7]",
+        ProjectSyncState.Busy or ProjectSyncState.Disabled or ProjectSyncState.NoWorker
+            or ProjectSyncState.NoRemote => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        ProjectSyncState.Blocked or ProjectSyncState.Failed => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+    };
+
     private static string FormatTime(DateTimeOffset value) =>
         value.ToLocalTime().ToString("HH:mm:ss");
+
+    private static string BoostExpiryLabel(TemporaryBoostSummary boost) =>
+        boost.Mode == TemporaryBoostMode.TaskSet
+            ? $" · {boost.RemainingTaskSetTasks ?? 0} task(s) left"
+            : boost.ExpiresAt is { } expires
+                ? $" · until {expires.ToLocalTime():HH:mm}"
+                : string.Empty;
 
     public Task SelectAgentAsync(Guid id) => OnSelectAgent.InvokeAsync(id);
 }

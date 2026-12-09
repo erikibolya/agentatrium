@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Supervisor;
 
 namespace AgentAtrium.Web.Models;
@@ -21,8 +22,20 @@ public sealed record DashboardSnapshot(
     string? OpenCodeWorkerName = null,
     DateTimeOffset? OpenCodeWorkerFetchedAt = null,
     bool OpenCodeWorkerStale = false,
+    IReadOnlyList<TemporaryBoostSummary>? TemporaryBoosts = null,
     bool CanManage = true,
-    bool CanReview = true);
+    bool CanReview = true,
+    ProjectSyncReport? ProjectSync = null,
+    bool CanSubmitTask = true);
+
+/// <summary>Active temporary capacity shown beside the permanent roster.</summary>
+public sealed record TemporaryBoostSummary(
+    Guid Id,
+    TemporaryBoostMode Mode,
+    int GrantedAgents,
+    DateTimeOffset? ExpiresAt,
+    int? RemainingTaskSetTasks,
+    string? Warning);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);
@@ -39,7 +52,9 @@ public sealed record AgentCard(
     DateTimeOffset? StateChangedAt,
     decimal CostToday,
     string Avatar = AgentAvatars.DefaultId,
-    int CharacterRow = 0);
+    int CharacterRow = 0,
+    bool IsTemporary = false,
+    Guid? TemporaryBoostId = null);
 
 public sealed record TaskCard(
     Guid Id,

@@ -1,0 +1,340 @@
+@page "/admin/users"
+@inject AdminUserService Users
+@inject ILogger<AdminUsersPage> Logger
+
+<PageTitle>@UiText.Admin.PageTitle</PageTitle>
+
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="admin-users-page">
+    <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
+        <a href="/" class="flex items-center gap-3">
+            <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+            <div>
+                <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Admin.Heading</p>
+            </div>
+        </a>
+        <div class="order-3 w-full md:order-none md:w-auto">
+            <AppNavigation Current="admin" />
+        </div>
+        <a href="/" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">@UiText.Admin.BackToBoard</a>
+    </header>
+
+    <main class="mx-auto max-w-6xl p-4 lg:p-6">
+        @if (_forbidden)
+        {
+            <section data-testid="admin-users-forbidden" class="rounded-3xl border border-amber-300/25 bg-amber-300/[0.06] p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-200/80">@UiText.Messages.AdminOnly</p>
+                <p class="mt-2 text-sm text-amber-100">@UiText.Admin.Forbidden</p>
+            </section>
+        }
+        else if (_page is null)
+        {
+            <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-6">
+                <p class="text-sm text-slate-400">@UiText.Admin.Loading</p>
+            </section>
+        }
+        else
+        {
+            <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">@UiText.Admin.Heading</p>
+                        <h1 class="mt-2 text-2xl font-semibold text-white">@UiText.Admin.Heading</h1>
+                        <p class="mt-1 max-w-2xl text-sm leading-6 text-slate-400">@UiText.Admin.Subtitle</p>
+                    </div>
+                    <span class="rounded-full border border-lime-300/25 bg-lime-300/10 px-3 py-1 font-mono text-[9px] uppercase tracking-[0.14em] text-lime-100">
+                        @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Admin.PageInfo, _page.Page, _page.TotalPages, _page.TotalCount)
+                    </span>
+                </div>
+
+                @if (_message is not null)
+                {
+                    <p data-testid="admin-users-message" role="status" aria-live="polite" class="mt-4 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_message</p>
+                }
+                @if (_error is not null)
+                {
+                    <p data-testid="admin-users-error" role="alert" class="mt-4 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_error</p>
+                }
+                @if (_page.ActiveAdminCount <= 1)
+                {
+                    <p data-testid="admin-users-last-admin-note" class="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-3 py-2 text-[11px] text-amber-100">
+                        @UiText.Admin.LastAdminNote
+                    </p>
+                }
+
+                <div class="mt-5 space-y-3">
+                    @if (_page.Users.Count == 0)
+                    {
+                        <p data-testid="admin-users-empty" class="text-[11px] text-slate-500">@UiText.Admin.NoUsers</p>
+                    }
+                    else
+                    {
+                        @foreach (var user in _page.Users)
+                        {
+                            <article data-testid="admin-user-row"
+                                     data-account-id="@user.Id"
+                                     data-role="@user.Role"
+                                     data-active="@(user.IsActive ? "true" : "false")"
+                                     class="rounded-2xl border border-white/10 bg-black/20 p-4">
+                                <div class="flex flex-wrap items-start gap-3">
+                                    <div class="min-w-0 flex-1">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <p data-testid="admin-user-name" class="truncate text-[15px] font-semibold text-white">@user.DisplayName</p>
+                                            <span data-testid="admin-user-role"
+                                                  data-role="@user.Role"
+                                                  class="rounded-full border border-white/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] @(user.IsAdmin ? "border-lime-300/25 bg-lime-300/10 text-lime-100" : "text-slate-300")">
+                                                @(user.IsAdmin ? UiText.Admin.Administrator : UiText.Admin.User)
+                                            </span>
+                                            <span data-testid="admin-user-status"
+                                                  data-active="@(user.IsActive ? "true" : "false")"
+                                                  class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] @(user.IsActive ? "border-sky-300/25 bg-sky-300/10 text-sky-100" : "border-amber-300/25 bg-amber-300/10 text-amber-100")">
+                                                @(user.IsActive ? UiText.Admin.Active : UiText.Admin.Deactivated)
+                                            </span>
+                                        </div>
+                                        <p data-testid="admin-user-email" class="mt-1 truncate text-[11px] text-slate-400">@user.Email</p>
+                                    </div>
+                                    <div class="flex flex-wrap gap-2">
+                                        @if (user.IsAdmin)
+                                        {
+                                            <button type="button"
+                                                    data-testid="admin-user-demote"
+                                                    class="@LifecycleButtonClass"
+                                                    disabled="@(_busy || (_page.ActiveAdminCount <= 1 && user.IsActive))"
+                                                    @onclick="() => SetRoleAsync(user, AccountRole.User)">@UiText.Admin.Demote</button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button"
+                                                    data-testid="admin-user-promote"
+                                                    class="@LifecycleButtonClass"
+                                                    disabled="@_busy"
+                                                    @onclick="() => SetRoleAsync(user, AccountRole.Admin)">@UiText.Admin.Promote</button>
+                                        }
+                                        @if (user.IsActive)
+                                        {
+                                            <button type="button"
+                                                    data-testid="admin-user-deactivate"
+                                                    class="@DangerButtonClass"
+                                                    disabled="@(_busy || (_page.ActiveAdminCount <= 1 && user.IsAdmin))"
+                                                    @onclick="() => SetActiveAsync(user, active: false)">@UiText.Admin.Deactivate</button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button"
+                                                    data-testid="admin-user-reactivate"
+                                                    class="@LifecycleButtonClass"
+                                                    disabled="@_busy"
+                                                    @onclick="() => SetActiveAsync(user, active: true)">@UiText.Admin.Reactivate</button>
+                                        }
+                                    </div>
+                                </div>
+
+                                <div class="mt-3 grid gap-3 border-t border-white/5 pt-3 md:grid-cols-2">
+                                    <div data-testid="admin-user-projects">
+                                        <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Admin.ColumnProjects</p>
+                                        @if (user.Projects.Count == 0)
+                                        {
+                                            <p class="mt-1 text-[11px] text-slate-500">@UiText.Admin.NoProjects</p>
+                                        }
+                                        else
+                                        {
+                                            <ul class="mt-1 space-y-1.5">
+                                                @foreach (var project in user.Projects)
+                                                {
+                                                    <li data-testid="admin-user-project"
+                                                        data-project-id="@project.ProjectId"
+                                                        data-can-review="@(project.CanReview ? "true" : "false")"
+                                                        class="rounded-xl border border-white/5 bg-white/[0.02] px-2 py-1.5">
+                                                        <p class="truncate text-[11px] font-medium text-slate-100">@project.ProjectName</p>
+                                                        <p class="truncate font-mono text-[9px] text-slate-500">
+                                                            @(project.CanReview ? UiText.Admin.ProjectReviewYes : UiText.Admin.ProjectReviewNo)
+                                                            ·
+                                                            @(project.UpdatedBy is { } projectActor
+                                                                ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Admin.AccessChanged, project.UpdatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"), projectActor)
+                                                                : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Admin.AccessChangedNoActor, project.UpdatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")))
+                                                        </p>
+                                                    </li>
+                                                }
+                                            </ul>
+                                        }
+                                    </div>
+                                    <div data-testid="admin-user-audit" class="text-[10px] leading-5 text-slate-500">
+                                        <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Admin.ColumnAudit</p>
+                                        <p class="mt-1">
+                                            @(user.RoleChangedAt is { } roleChangedAt && user.RoleChangedBy is { } roleActor
+                                                ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Admin.RoleChanged, roleChangedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"), roleActor)
+                                                : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Admin.RoleInitiallySet, user.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")))
+                                        </p>
+                                        <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Admin.AccountCreated, user.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))</p>
+                                        <p>
+                                            @(user.LastLoginAt is { } lastLogin
+                                                ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Admin.LastSignIn, lastLogin.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))
+                                                : UiText.Admin.NeverSignedIn)
+                                        </p>
+                                        @if (user.DeactivatedAt is { } deactivatedAt)
+                                        {
+                                            <p data-testid="admin-user-deactivated-at">
+                                                @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Admin.DeactivatedAt, deactivatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"), user.DeactivatedBy ?? "—")
+                                            </p>
+                                        }
+                                    </div>
+                                </div>
+                            </article>
+                        }
+                    }
+                </div>
+
+                <nav data-testid="admin-users-pagination"
+                     aria-label="@UiText.Admin.PaginationAria"
+                     class="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4">
+                    <button type="button"
+                            data-testid="admin-users-previous"
+                            class="@LifecycleButtonClass"
+                            disabled="@(_busy || !_page.HasPrevious)"
+                            @onclick="() => GoToPageAsync(_page.Page - 1)">@UiText.Admin.Previous</button>
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-slate-500">
+                        @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Admin.PageInfo, _page.Page, _page.TotalPages, _page.TotalCount)
+                    </span>
+                    <button type="button"
+                            data-testid="admin-users-next"
+                            class="@LifecycleButtonClass"
+                            disabled="@(_busy || !_page.HasNext)"
+                            @onclick="() => GoToPageAsync(_page.Page + 1)">@UiText.Admin.Next</button>
+                </nav>
+            </section>
+        }
+    </main>
+</div>
+
+@code {
+    private const string LifecycleButtonClass = "rounded-xl border border-white/10 bg-white/[0.02] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-200 transition hover:border-white/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-30";
+    private const string DangerButtonClass = "rounded-xl border border-red-300/30 bg-red-300/10 px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-red-100 transition hover:border-red-300/50 disabled:cursor-not-allowed disabled:opacity-30";
+
+    [SupplyParameterFromQuery(Name = "page")]
+    public int? PageQuery { get; set; }
+
+    private AdminUserPage? _page;
+    private bool _forbidden;
+    private bool _busy;
+    private string? _message;
+    private string? _error;
+    private int _pageNumber = 1;
+
+    /// <summary>The rendered page, exposed for interaction tests.</summary>
+    public AdminUserPage? CurrentPage => _page;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (PageQuery is { } query && query > 0)
+        {
+            _pageNumber = query;
+        }
+
+        await LoadAsync();
+    }
+
+    /// <summary>Reads the persisted accounts; a non-administrator gets no data at all.</summary>
+    public async Task LoadAsync()
+    {
+        _forbidden = false;
+        try
+        {
+            _page = await Users.ListAsync(_pageNumber);
+            if (_page is null)
+            {
+                _forbidden = true;
+            }
+            else
+            {
+                _pageNumber = _page.Page;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The administrator user list could not be read.");
+            _error = UiText.Admin.UserListReadFailed;
+        }
+    }
+
+    /// <summary>Test seam: re-render after a method was called outside a Blazor event handler.</summary>
+    public Task RefreshUiAsync() => InvokeAsync(StateHasChanged);
+
+    public async Task SetRoleAsync(AdminUserView user, AccountRole role)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Users.SetRoleAsync(user.Id, role);
+            if (result.Succeeded)
+            {
+                _message = result.Message;
+                await LoadAsync();
+            }
+            else
+            {
+                _error = result.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The account role could not be changed.");
+            _error = UiText.Admin.RoleChangeFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public async Task SetActiveAsync(AdminUserView user, bool active)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Users.SetActiveAsync(user.Id, active);
+            if (result.Succeeded)
+            {
+                _message = result.Message;
+                await LoadAsync();
+            }
+            else
+            {
+                _error = result.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The account state could not be changed.");
+            _error = UiText.Admin.AccountChangeFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public Task GoToPageAsync(int page)
+    {
+        if (page < 1)
+        {
+            return Task.CompletedTask;
+        }
+
+        _pageNumber = page;
+        return LoadAsync();
+    }
+}

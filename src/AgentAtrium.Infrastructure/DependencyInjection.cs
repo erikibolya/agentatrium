@@ -2,6 +2,7 @@ using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Runs;
@@ -11,6 +12,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Knowledge;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Infrastructure.Security;
@@ -79,6 +81,10 @@ public static class DependencyInjection
         services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();
         services.AddScoped<IAutonomyReportService, AutonomyReportService>();
 
+        // Knowledge curation is scoped: every operation reads the project scope from the caller
+        // and never caches another project's rows.
+        services.AddScoped<IKnowledgeCurationService, KnowledgeCurationService>();
+
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>
         {
@@ -142,6 +148,28 @@ public static class DependencyInjection
 
         services.AddSingleton(new CommandRunnerOptions());
         services.AddSingleton<ICommandRunner, ProcessCommandRunner>();
+
+        // Project knowledge is a durable, project-scoped store. Prompt construction is bounded and
+        // deterministic; embeddings are optional and a disabled/unreachable provider degrades to
+        // full-text instead of failing a run.
+        services.Configure<KnowledgeOptions>(configuration.GetSection(KnowledgeOptions.SectionName));
+        services.Configure<KnowledgeEmbeddingOptions>(
+            configuration.GetSection(KnowledgeEmbeddingOptions.SectionName));
+        services.AddHttpClient<IEmbeddingProvider, HttpEmbeddingProvider>((sp, client) =>
+        {
+            var embeddingOptions = sp.GetRequiredService<IOptions<KnowledgeEmbeddingOptions>>().Value;
+            if (Uri.TryCreate(embeddingOptions.Endpoint, UriKind.Absolute, out var endpoint))
+            {
+                client.BaseAddress = new Uri(endpoint.GetLeftPart(UriPartial.Authority));
+            }
+
+            client.Timeout = TimeSpan.FromSeconds(Math.Max(1, embeddingOptions.TimeoutSeconds));
+        });
+        // The service is stateless apart from the singleton factory, clock, options and logger, so
+        // it is a singleton. That keeps the singleton supervisor loop able to resolve the transient
+        // executor without a scoped-service validation failure.
+        services.AddSingleton<KnowledgeService>();
+        services.AddSingleton<IKnowledgeService>(provider => provider.GetRequiredService<KnowledgeService>());
 
         return services;
     }

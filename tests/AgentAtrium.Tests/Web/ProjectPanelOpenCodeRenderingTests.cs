@@ -1,5 +1,6 @@
 using System.Net;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Web.Components.Dashboard;
 using AgentAtrium.Web.Models;
 using Microsoft.AspNetCore.Components;
@@ -214,6 +215,73 @@ public sealed class ProjectPanelOpenCodeRenderingTests
         Assert.Contains("Fix the live stream", rendered);
         Assert.Contains("bash · running", rendered);
         Assert.DoesNotContain("data-testid=\"opencode-offline\"", html);
+    }
+
+    [Fact]
+    public async Task PlatformSyncResult_RendersTheTypedStateMessageAndPullRequest()
+    {
+        var at = OfficeTestSupport.Now;
+        var snapshot = OfficeTestSupport.CreateSnapshot() with
+        {
+            ProjectSync = new ProjectSyncReport(
+                Guid.Parse("99999999-9999-4999-8999-999999999999"),
+                WorkerId,
+                ProjectSyncState.Superseded,
+                "Backed up and closed the stale auto-sync pull request, then opened the replacement.",
+                at,
+                new ProjectCheckoutStatus(
+                    ProjectCheckoutState.Ready,
+                    "dev",
+                    "dev",
+                    "1111111111111111111111111111111111111111",
+                    "refs/remotes/origin/dev",
+                    "2222222222222222222222222222222222222222",
+                    3,
+                    0,
+                    null),
+                "chore/auto-sync-202612090030",
+                "1111111111111111111111111111111111111111",
+                "https://example.test/pr/77",
+                SupersededBranches: ["chore/auto-sync-202612080000"],
+                BackupBranches: ["atrium-backup/chore-auto-sync-202612080000-202612090030"],
+                SupersededPullRequests: ["https://example.test/pr/70"])
+        };
+
+        var html = await RenderAsync(snapshot);
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"project-sync\"", html);
+        Assert.Contains("data-sync-state=\"Superseded\"", html);
+        Assert.Contains("Repository sync", rendered);
+        Assert.Contains("Superseded", rendered);
+        Assert.Contains("Backed up and closed the stale auto-sync pull request", rendered);
+        Assert.Contains("chore/auto-sync-202612090030", rendered);
+        Assert.Contains("data-testid=\"project-sync-pr\"", html);
+        Assert.Contains("https://example.test/pr/77", html);
+    }
+
+    [Fact]
+    public async Task PlatformSyncFailure_RendersTheTypedFailedStateWithItsMessage()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot() with
+        {
+            ProjectSync = new ProjectSyncReport(
+                Guid.Parse("99999999-9999-4999-8999-999999999999"),
+                WorkerId,
+                ProjectSyncState.Failed,
+                "Publishing the auto-sync branch failed: gh pr create failed: not authenticated",
+                OfficeTestSupport.Now,
+                Error: "gh pr create failed: not authenticated")
+        };
+
+        var html = await RenderAsync(snapshot);
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"project-sync\"", html);
+        Assert.Contains("data-sync-state=\"Failed\"", html);
+        Assert.Contains("Publishing the auto-sync branch failed", rendered);
+        Assert.Contains("not authenticated", rendered);
+        Assert.DoesNotContain("data-testid=\"project-sync-pr\"", html);
     }
 
     private static async Task<string> RenderAsync(DashboardSnapshot snapshot)

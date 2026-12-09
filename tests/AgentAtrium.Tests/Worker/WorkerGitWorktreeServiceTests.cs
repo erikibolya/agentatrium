@@ -195,6 +195,75 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
     }
 
     [Fact]
+    public async Task CheckoutInspectionAndSync_RunOnTheWorker()
+    {
+        using var repo = new ToyRepoFixture();
+        var factory = Database.CreateFactory();
+        var clock = TimeProvider.System;
+        var registry = new WorkerRegistryService(factory, clock);
+        var created = await registry.CreateAsync("erik-pc-checkout");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+        var workerId = created.Worker!.Id;
+
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var checkout = new WorkerProjectCheckoutService(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            commands);
+        var project = new Project
+        {
+            Name = "worker-checkout-project",
+            RepoPath = repo.Path,
+            DefaultBranch = ToyRepoFixture.BaseBranch,
+            VerifyCommand = repo.WorktreeVerifyCommandLine
+        };
+
+        using var stop = new CancellationTokenSource();
+        var worker = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var loop = Task.Run(() => PumpAsync(commands, workerId, worker, stop.Token));
+
+        try
+        {
+            var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+            repo.WriteFile("local-only.txt", "local\n");
+            Assert.True(repo.Commit("chore: local integration work").Succeeded);
+            repo.AddBareOrigin();
+            var basePush = repo.PushToOrigin(baseSha, ToyRepoFixture.BaseBranch);
+            Assert.True(basePush.Succeeded, basePush.StandardError);
+            var baseFetch = repo.FetchOrigin();
+            Assert.True(baseFetch.Succeeded, baseFetch.StandardError);
+
+            var inspected = await checkout.InspectAsync(
+                project,
+                workerId,
+                CancellationToken.None);
+            Assert.Equal(ProjectCheckoutState.Ready, inspected.State);
+            Assert.Equal(1, inspected.Ahead);
+
+            var synced = await checkout.SynchronizeAsync(
+                project,
+                replaceStaleAutoSyncBranches: true,
+                workerId,
+                CancellationToken.None);
+
+            Assert.True(synced.Succeeded, synced.Message);
+            Assert.Equal(ProjectSyncOutcome.AutoSyncBranchReplaced, synced.Outcome);
+            var branch = Assert.Single(synced.CreatedBranches);
+            Assert.Contains(branch, synced.ActiveLocalBranches);
+            Assert.Equal(
+                repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim(),
+                repo.RunGit("rev-parse", branch).StandardOutput.Trim());
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await loop;
+        }
+    }
+
+    [Fact]
     public async Task Evidence_IsUploadedFromTheWorkerIntoTheServerStore()
     {
         using var repo = new ToyRepoFixture();

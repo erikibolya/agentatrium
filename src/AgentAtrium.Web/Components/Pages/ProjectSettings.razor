@@ -244,6 +244,30 @@
                     }
                 </div>
 
+                @if (_settings.TemporaryAgents is { Count: > 0 } temporaryAgents)
+                {
+                    <div data-testid="settings-temporary-agents"
+                         class="mt-3 rounded-2xl border border-amber-300/20 bg-amber-300/[0.04] p-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-amber-200/80">Temporary externalists</p>
+                            <span class="rounded-lg border border-amber-300/25 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-amber-100/80">Managed by the boost</span>
+                        </div>
+                        <p class="mt-1 text-[11px] leading-4 text-amber-100/70">
+                            These agents were created by an active temporary boost. They are read-only here and leave the roster when the boost expires, completes or is stopped.
+                        </p>
+                        <ul class="mt-2 space-y-1.5">
+                            @foreach (var agent in temporaryAgents)
+                            {
+                                <li data-testid="settings-temporary-agent" class="flex items-center gap-2 rounded-xl border border-white/5 bg-black/20 px-2 py-1.5">
+                                    <AgentAvatar Initials="@agent.Initials" Color="@agent.Color" Size="24" />
+                                    <span class="min-w-0 flex-1 truncate text-[12px] font-semibold text-white">@agent.DisplayName</span>
+                                    <span class="truncate font-mono text-[10px] text-amber-100/70">@UiText.Roles.Display(agent.RoleName) · temporary</span>
+                                </li>
+                            }
+                        </ul>
+                    </div>
+                }
+
                 <details data-testid="settings-add-agent-panel" open="@_hirePanelOpen" class="group mt-3 rounded-2xl border border-dashed border-[#334155] bg-white/[0.02]">
                     <summary class="flex cursor-pointer list-none items-center justify-between p-3 [&::-webkit-details-marker]:hidden">
                         <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Settings.AddAnAgent</span>
@@ -274,7 +298,7 @@
                         </label>
                         <label class="md:col-span-1">
                             <span class="@LabelClass">@UiText.Settings.Desk</span>
-                            <input class="@InputClass" type="number" min="0" @bind="_newAgent.DeskIndex" />
+                            <input data-testid="settings-new-agent-desk" class="@InputClass" type="number" min="0" @bind="_newAgent.DeskIndex" />
                         </label>
                         <label class="md:col-span-1">
                             <span class="@LabelClass">@UiText.Settings.Colour</span>
@@ -454,11 +478,23 @@
                             <div data-testid="project-member"
                                  data-account-id="@member.AccountId"
                                  data-can-review="@(member.CanReview ? "true" : "false")"
+                                 data-active="@(member.IsActive ? "true" : "false")"
                                  class="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-black/20 px-3 py-2">
                                 <div class="min-w-0 flex-1">
                                     <p class="truncate text-[12px] font-medium text-white">@member.DisplayName</p>
                                     <p class="truncate text-[10px] text-slate-400">@member.Email</p>
+                                    <p data-testid="project-member-updated" class="mt-1 truncate font-mono text-[9px] text-slate-500">
+                                        @(member.UpdatedBy is { } actor
+                                            ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.MemberUpdated, member.UpdatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"), actor)
+                                            : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.MemberUpdatedNoActor, member.UpdatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")))
+                                    </p>
                                 </div>
+                                @if (!member.IsActive)
+                                {
+                                    <span data-testid="project-member-inactive" class="rounded-full border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-amber-100">
+                                        @UiText.Settings.MemberInactive
+                                    </span>
+                                }
                                 <span class="rounded-full border border-white/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-slate-300">
                                     @(member.IsAdmin ? UiText.Settings.AdminBypass : member.CanReview ? UiText.Settings.MemberReviewYes : UiText.Settings.MemberReviewNo)
                                 </span>
@@ -467,7 +503,7 @@
                                     <button type="button"
                                             data-testid="project-member-review-toggle"
                                             class="@LifecycleButtonClass"
-                                            disabled="@_membersBusy"
+                                            disabled="@(_membersBusy || !member.IsActive)"
                                             @onclick="() => ToggleMemberReviewAsync(member)">
                                         @(member.CanReview ? UiText.Settings.MemberReviewNo : UiText.Settings.MemberCanReview)
                                     </button>
@@ -487,13 +523,12 @@
 
                 <div class="mt-5 grid gap-3 border-t border-white/10 pt-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
                     <label>
-                        <span class="@LabelClass">@UiText.Settings.MemberAccount</span>
-                        <select data-testid="project-member-account" class="@InputClass" @bind="_memberAccountId">
-                            @foreach (var account in _memberAccounts)
-                            {
-                                <option value="@account.Id">@account.DisplayName · @account.Email</option>
-                            }
-                        </select>
+                        <span class="@LabelClass">@UiText.Settings.MemberEmail</span>
+                        <input data-testid="project-member-email"
+                               type="email"
+                               class="@InputClass"
+                               placeholder="@UiText.Settings.MemberEmailPlaceholder"
+                               @bind="_memberEmail" />
                     </label>
                     <label class="flex items-center gap-2 pb-2">
                         <input data-testid="project-member-can-review" type="checkbox" @bind="_memberCanReview" class="h-4 w-4 rounded border-white/20 bg-black/30" />
@@ -502,8 +537,8 @@
                     <button type="button"
                             data-testid="project-member-save"
                             class="@ButtonClass"
-                            disabled="@(_membersBusy || _memberAccountId == Guid.Empty)"
-                            @onclick="SaveMemberAsync">@UiText.Settings.MemberSave</button>
+                            disabled="@(_membersBusy || string.IsNullOrWhiteSpace(_memberEmail))"
+                            @onclick="GrantMemberAsync">@UiText.Settings.MemberGrant</button>
                 </div>
             </section>
 
@@ -638,8 +673,7 @@
     private int _activeProjectCount;
     private bool _forbidden;
     private readonly List<ProjectMemberView> _members = [];
-    private readonly List<ProjectAccountOption> _memberAccounts = [];
-    private Guid _memberAccountId;
+    private string _memberEmail = string.Empty;
     private bool _memberCanReview;
     private bool _membersBusy;
     private string? _membersMessage;
@@ -650,6 +684,23 @@
 
     /// <summary>The rendered settings view, exposed for interaction tests.</summary>
     public ProjectSettingsView? CurrentSettings => _settings;
+
+    /// <summary>Test seam for the share form; the page binds the same values.</summary>
+    public string MemberEmailDraft
+    {
+        get => _memberEmail;
+        set => _memberEmail = value;
+    }
+
+    /// <summary>Test seam for the share form's review checkbox.</summary>
+    public bool MemberCanReviewDraft
+    {
+        get => _memberCanReview;
+        set => _memberCanReview = value;
+    }
+
+    /// <summary>The project members currently rendered, exposed for interaction tests.</summary>
+    public IReadOnlyList<ProjectMemberView> Members => _members;
     private bool _metricsBusy;
 
     /// <summary>Opened automatically when a metrics recommendation links here with a role.</summary>
@@ -670,7 +721,6 @@
             _forbidden = true;
             _settings = null;
             _members.Clear();
-            _memberAccounts.Clear();
             return;
         }
 
@@ -714,7 +764,6 @@
     private async Task LoadMembersAsync(Guid projectId)
     {
         _members.Clear();
-        _memberAccounts.Clear();
         if (Services.GetService<ProjectMembershipService>() is not { } members)
         {
             return;
@@ -725,20 +774,9 @@
         {
             _members.AddRange(list);
         }
-
-        if (await members.ListAccountsAsync() is { } accounts)
-        {
-            var memberIds = _members.Select(member => member.AccountId).ToHashSet();
-            _memberAccounts.AddRange(accounts.Where(account => !memberIds.Contains(account.Id)));
-        }
-
-        if (_memberAccountId == Guid.Empty || _memberAccounts.All(account => account.Id != _memberAccountId))
-        {
-            _memberAccountId = _memberAccounts.FirstOrDefault()?.Id ?? Guid.Empty;
-        }
     }
 
-    private async Task SaveMemberAsync()
+    public async Task GrantMemberAsync()
     {
         if (_settings is null || _membersBusy ||
             Services.GetService<ProjectMembershipService>() is not { } members)
@@ -751,10 +789,14 @@
         _membersError = null;
         try
         {
-            var result = await members.SetAsync(_settings.ProjectId, _memberAccountId, _memberCanReview);
+            var result = await members.GrantByEmailAsync(
+                _settings.ProjectId,
+                _memberEmail,
+                _memberCanReview);
             if (result.Succeeded)
             {
                 _membersMessage = result.Message ?? UiText.Messages.MemberSaved;
+                _memberEmail = string.Empty;
                 _memberCanReview = false;
                 await LoadMembersAsync(_settings.ProjectId);
             }
@@ -874,7 +916,11 @@
             _roles.Add(new RoleDraft(role));
         }
 
-        var nextDesk = settings.Agents.Count == 0 ? 0 : settings.Agents.Max(agent => agent.DeskIndex) + 1;
+        // Active externalists physically occupy their desks until the boost ends and the unique
+        // (ProjectId, DeskIndex) index enforces it, so the add-agent prefill must count them too.
+        // Otherwise the form defaults to a temporary desk and the save is refused.
+        var deskOccupants = settings.Agents.Concat(settings.TemporaryAgents ?? []);
+        var nextDesk = deskOccupants.Any() ? deskOccupants.Max(agent => agent.DeskIndex) + 1 : 0;
         var requestedRole = HireRole ?? HireRoleQuery;
         var preselectedRole = requestedRole is { } hireRole && settings.Roles.Any(role => role.Id == hireRole)
             ? hireRole

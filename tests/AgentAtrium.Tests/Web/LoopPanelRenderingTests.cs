@@ -1,3 +1,4 @@
+﻿using System.Globalization;
 #pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
@@ -721,6 +722,37 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.DoesNotContain("loop-platform-attention", host.Html);
         Assert.DoesNotContain("Needs attention", host.Html);
         Assert.DoesNotContain("AWAITINGWORK", host.Html);
+    }
+
+    [Fact]
+    public async Task IdleQueueEmptyLoop_RendersCzechPlatformHealthFromTheCatalog()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            "No ready task and no active run.");
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        var previous = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = new CultureInfo("cs");
+        try
+        {
+            await using var host = await LoopPanelHost.StartAsync(
+                Database,
+                graph.Project.Id,
+                time: clock,
+                maintenance: coordinator);
+
+            Assert.Contains("Stav platformy", host.Html);
+            Assert.Contains("Čeká na práci", host.Html);
+            Assert.DoesNotContain("Platform health", host.Html);
+            Assert.DoesNotContain("Awaiting work", host.Html);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
     }
 
     [Theory]

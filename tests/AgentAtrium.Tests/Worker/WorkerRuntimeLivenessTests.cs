@@ -91,6 +91,9 @@ public sealed class WorkerRuntimeLivenessTests
         var gitResult = await api.WaitForResultAsync(git.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(gitResult.Success);
         Assert.False(api.IsCompleted(hung.Id));
+        // The git result can win the race against the OpenCode lane starting the wait; wait for
+        // the start boundedly instead of assuming it already ran.
+        await executor.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(executor.WaitCancelled.Task.IsCompleted);
 
         // The live lane is independent too: the board keeps seeing the worker while a run's wait

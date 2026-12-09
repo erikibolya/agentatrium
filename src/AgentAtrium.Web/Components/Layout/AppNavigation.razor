@@ -53,6 +53,14 @@
        aria-current="@(Current == "workers" ? "page" : null)"
        class="@ItemClass(Current == "workers")">@UiText.Nav.Workers</a>
 
+    @if (_isAdmin)
+    {
+        <a href="/admin/users"
+           data-testid="nav-admin"
+           aria-current="@(Current == "admin" ? "page" : null)"
+           class="@ItemClass(Current == "admin")">@UiText.Nav.Admin</a>
+    }
+
     <ThemeToggle />
 
     <span data-testid="language-switcher"
@@ -93,6 +101,35 @@
 
     /// <summary>When set, Office switches the current page in place instead of navigating.</summary>
     [Parameter] public EventCallback OnOffice { get; set; }
+
+    /// <summary>
+    /// The cascading authentication state, when the host supplies it. The admin link is hidden
+    /// for every other principal. A test host without the cascade simply renders no admin link.
+    /// </summary>
+    [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
+
+    private bool _isAdmin;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _isAdmin = false;
+        if (AuthenticationState is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var state = await AuthenticationState;
+            _isAdmin = state.User.Identity?.IsAuthenticated == true
+                && state.User.IsInRole(AccountRole.Admin.ToString());
+        }
+        catch (Exception)
+        {
+            // A circuit that cannot resolve its state must not show the administration link.
+            _isAdmin = false;
+        }
+    }
 
     private string BoardHref => ProjectHref("/");
 

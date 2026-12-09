@@ -177,9 +177,24 @@ public sealed class ReviewDecisionCoordinator(
                 "The run has no commit, branch or worktree; it cannot be merged or retried from review.");
         }
 
+        if (decision is not (ReviewDecisionKind.Approve or ReviewDecisionKind.Reject or ReviewDecisionKind.RequestChanges))
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Validation,
+                $"Unknown review decision '{decision}'.");
+        }
+
         return decision == ReviewDecisionKind.Approve
             ? await ApproveCoreAsync(context, reviewerPayload, approvals.Review, actor, automatic: false, cancellationToken)
-            : await RejectCoreAsync(context, reviewerPayload, approvals.Review, actor, feedback, automatic: false, cancellationToken);
+            : await RejectCoreAsync(
+                context,
+                reviewerPayload,
+                approvals.Review,
+                actor,
+                feedback,
+                decision,
+                automatic: false,
+                cancellationToken);
     }
 
     public async Task<ReviewDecisionOutcome> ApplyGateResultAsync(
@@ -266,6 +281,7 @@ public sealed class ReviewDecisionCoordinator(
             approvals.Review,
             ReviewActors.Supervisor,
             feedback: null,
+            ReviewDecisionKind.Reject,
             automatic: true,
             cancellationToken);
     }
@@ -1448,18 +1464,22 @@ public sealed class ReviewDecisionCoordinator(
         Approval reviewerApproval,
         string actor,
         string? feedback,
+        ReviewDecisionKind decision,
         bool automatic,
         CancellationToken cancellationToken)
     {
         var run = context.Run;
         var task = context.Task;
 
+        var requestChanges = decision == ReviewDecisionKind.RequestChanges;
         var humanFeedback = feedback?.Trim() ?? string.Empty;
         if (!automatic && humanFeedback.Length == 0)
         {
             return ReviewDecisionOutcome.Failed(
                 ReviewDecisionFailure.Validation,
-                "A rejection needs explicit human feedback.");
+                requestChanges
+                    ? "Request changes needs explicit human feedback."
+                    : "A rejection needs explicit human feedback.");
         }
 
         var reviewerFeedback = reviewerPayload.Feedback?.Trim();
@@ -1494,22 +1514,25 @@ public sealed class ReviewDecisionCoordinator(
             ? now
             : now + TimeSpan.FromSeconds(options.Value.RetryBackoffSeconds);
         var stopReason = block ? TaskStopReason.MaxAttempts : (TaskStopReason?)null;
-        var reason = automatic ? "review.auto_retry" : "review.rejected";
+        var reason = automatic
+            ? "review.auto_retry"
+            : requestChanges ? "review.changes_requested" : "review.rejected";
+        var humanAction = requestChanges ? "Review changes requested" : "Review rejected";
         var detail = Cap(
             block
                 ? automatic
                     ? $"Review did not pass at attempt {task.AgentAttempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
-                    : $"Review rejected at attempt {task.AgentAttempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
+                    : $"{humanAction} at attempt {task.AgentAttempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
                 : automatic
                     ? $"The reviewer did not approve; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
-                    : $"Review rejected; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}",
+                    : $"{humanAction}; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}",
             StopDetailCapBytes);
 
         var payload = BuildDecisionPayload(
             context,
             reviewerPayload,
             reviewerApproval,
-            ReviewDecisionKind.Reject,
+            decision,
             actor,
             cappedHumanFeedback,
             merged: false,
@@ -1562,7 +1585,7 @@ public sealed class ReviewDecisionCoordinator(
         {
             return ReviewDecisionOutcome.Failed(
                 ReviewDecisionFailure.Conflict,
-                "The task changed while the rejection was being applied; the task was not moved.");
+                $"The task changed while the {(requestChanges ? "request for changes" : "rejection")} was being applied; the task was not moved.");
         }
 
         await EmitSafeAsync(
@@ -1592,7 +1615,9 @@ public sealed class ReviewDecisionCoordinator(
 
         await EmitSafeAsync(
             run.Id,
-            automatic ? "review.auto_retry" : "review.rejected",
+            automatic
+                ? "review.auto_retry"
+                : requestChanges ? "review.changes_requested" : "review.rejected",
             new
             {
                 taskId = task.Id,
@@ -1618,17 +1643,23 @@ public sealed class ReviewDecisionCoordinator(
             "Review for run {RunId} task {TaskId} was {Action} by {Actor}; task is {Status}, worktree kept at {Worktree}.",
             run.Id,
             task.Id,
-            automatic ? "returned to the queue automatically" : "rejected",
+            automatic
+                ? "returned to the queue automatically"
+                : requestChanges ? "sent back for changes" : "rejected",
             actor,
             target,
             run.WorktreePath);
 
         return ReviewDecisionOutcome.Success(
             block
-                ? "The run was rejected and the task is blocked; the worktree was kept."
+                ? requestChanges
+                    ? "Changes were requested and the task is blocked at its attempt budget; the worktree was kept."
+                    : "The run was rejected and the task is blocked; the worktree was kept."
                 : automatic
                     ? "The run did not pass review; the task returned to Ready automatically and the worktree was kept."
-                    : "The run was rejected; the task returned to Ready with the feedback and the worktree was kept.",
+                    : requestChanges
+                        ? "Changes were requested; the task returned to Ready with the feedback and the worktree was kept."
+                        : "The run was rejected; the task returned to Ready with the feedback and the worktree was kept.",
             applied: true);
     }
 

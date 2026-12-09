@@ -155,6 +155,41 @@ public sealed class ToyRepoFixture : IDisposable
         return add.Succeeded ? RunGit("commit", "-m", message) : add;
     }
 
+    /// <summary>
+    /// Creates a disposable bare repository inside <c>.git</c> and registers it as <c>origin</c>.
+    /// Keeping it inside the git directory means it never dirties the checkout, and it is removed
+    /// with the fixture. The caller pushes the refs it wants the remote to expose.
+    /// </summary>
+    public string AddBareOrigin()
+    {
+        var remotePath = System.IO.Path.Combine(
+            Path,
+            ".git",
+            "toy-origin-" + Guid.NewGuid().ToString("N") + ".git");
+
+        RequireSuccess(RunGit("init", "--bare", remotePath), "git init --bare origin");
+        RequireSuccess(RunGit("remote", "add", "origin", remotePath), "git remote add origin");
+        return remotePath;
+    }
+
+    /// <summary>Pushes a local commit to a branch on the fixture's bare <c>origin</c>.</summary>
+    public CommandResult PushToOrigin(string commitSha, string branch)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commitSha);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+        return RunGit("push", "origin", $"{commitSha}:refs/heads/{branch}");
+    }
+
+    /// <summary>Deletes a branch from the fixture's bare <c>origin</c>.</summary>
+    public CommandResult DeleteOriginBranch(string branch)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+        return RunGit("push", "origin", "--delete", $"refs/heads/{branch}");
+    }
+
+    /// <summary>Refreshes the remote-tracking refs from the fixture's bare <c>origin</c>.</summary>
+    public CommandResult FetchOrigin() => RunGit("fetch", "--prune", "origin");
+
     /// <summary>Runs the OS-specific verify script with the repository root as the working directory.</summary>
     public CommandResult RunVerify()
     {

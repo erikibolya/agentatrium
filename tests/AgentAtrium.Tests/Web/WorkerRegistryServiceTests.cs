@@ -224,6 +224,18 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
                 Color = "#ffffff",
                 DeskIndex = 0
             });
+
+            // An expired externalist is history, not live capacity, and must not widen the lane.
+            db.Agents.Add(new AgentInstance
+            {
+                Project = active,
+                Role = role,
+                DisplayName = "Expired externalist",
+                Initials = "EX",
+                Color = "#ffffff",
+                DeskIndex = 2,
+                TemporaryUntil = ClockNow.AddMinutes(-1)
+            });
             await db.SaveChangesAsync();
         }
 
@@ -234,6 +246,34 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
         Assert.NotNull(response);
         // The archived project is history and must not widen the worker's lane.
         Assert.Equal(2, response!.AgentCapacity);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_StoresTheReportedRunReviewLiveLaneCapacity()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], OpenCodeLaneCapacity: 7));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(7, (await db.Workers.AsNoTracking().SingleAsync()).OpenCodeLaneCapacity);
+        }
+
+        // An older worker reports 0 ("not reported"). It must not erase the last known width.
+        await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, []));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(7, (await db.Workers.AsNoTracking().SingleAsync()).OpenCodeLaneCapacity);
+        }
     }
 
     [Fact]
