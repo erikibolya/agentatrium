@@ -37,6 +37,15 @@ public sealed record WorkerCommitRequest(
     WorktreeHandle Handle,
     string Message);
 
+/// <summary>Reads one local branch tip from the worker's shared project checkout.</summary>
+public sealed record WorkerBranchHeadRequest(WorkerProjectRef Project, string Branch);
+
+/// <summary>
+/// The worker checkout's branch tip. <see cref="Sha"/> is null when the branch does not exist; a
+/// missing repository or a git failure is a typed worker command failure instead.
+/// </summary>
+public sealed record WorkerBranchHeadResult(string? Sha);
+
 /// <summary>Merge request for a worker-owned repository.</summary>
 public sealed record WorkerMergeRequest(
     WorkerProjectRef Project,

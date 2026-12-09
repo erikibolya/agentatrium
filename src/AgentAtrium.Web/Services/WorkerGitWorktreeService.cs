@@ -225,6 +225,28 @@ public sealed class WorkerGitWorktreeService(
                 cancellationToken);
     }
 
+    public async Task<string?> ResolveBranchHeadAsync(
+        Project project,
+        string branch,
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
+    {
+        var target = ResolveWorker(project, workerId);
+        if (target is null)
+        {
+            return await local.ResolveBranchHeadAsync(project, branch, cancellationToken);
+        }
+
+        var result = await RemoteAsync<WorkerBranchHeadResult>(
+            target.Value,
+            WorkerCommandKinds.GitResolveBranchHead,
+            new WorkerBranchHeadRequest(ToRef(project), branch),
+            GitTimeout,
+            cancellationToken);
+
+        return string.IsNullOrWhiteSpace(result.Sha) ? null : result.Sha.Trim();
+    }
+
     private async Task<WorktreeEnsureResult> RemoteEnsureAsync(
         Project project,
         TaskItem task,

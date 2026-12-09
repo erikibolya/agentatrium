@@ -218,4 +218,20 @@ public interface IWorktreeService
         bool force = false,
         CancellationToken cancellationToken = default,
         Guid? workerId = null);
+
+    /// <summary>
+    /// Reads the tip of a local branch in the project's shared checkout (the review merge target)
+    /// without changing it. The production implementation routes the read to the worker that owns
+    /// the checkout, so the server never reads a worker-local path or a different local clone.
+    /// Returns <see langword="null"/> only when the branch does not exist.
+    /// </summary>
+    /// <exception cref="WorktreeException">
+    /// <see cref="WorktreeFailureReason.InvalidRepository"/> when the checkout is missing and
+    /// <see cref="WorktreeFailureReason.CommandFailed"/> when git cannot resolve the ref.
+    /// </exception>
+    Task<string?> ResolveBranchHeadAsync(
+        Project project,
+        string branch,
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 }

@@ -727,6 +727,10 @@ coordinator counts earlier `review.merge_failed`, `review.auto_merge_failed` and
 task blocks with `ReviewMergeFailed`/`RepeatedMergeFailure`. Because the key contains the
 default-branch head, a repaired default branch (merged with its remote, a resolved auto-sync
 branch, a fresh commit) produces a new key and the reviewed commit may be retried deliberately.
+On a worker-backed project the head comes from that worker's own checkout through
+`git.resolveBranchHead`; the server never reads a local clone. If the worker cannot return the
+head, the decision fails closed with `DefaultBranchHeadUnavailable` and a
+`ReviewCheckoutNotReady` stop instead of merging without the cap.
 `review.preflight_failed` is deliberately excluded from that count: cleaning a dirty checkout or
 checking out the default branch repairs the merge target without moving its head, and the
 preflight failure already blocks the task instead of requeueing it. A checkout preflight, a merge

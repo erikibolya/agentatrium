@@ -210,6 +210,14 @@ public static class WorkerCommandKinds
     public const string GitDiffStat = "git.diffStat";
     public const string GitDiffStatAgainstBase = "git.diffStatAgainstBase";
     public const string GitResolveHead = "git.resolveHead";
+
+    /// <summary>
+    /// Reads one local branch tip from the worker's shared project checkout. The server uses it
+    /// for the review merge guard, which must see the same default-branch head the worker will
+    /// merge into; a server-local read of a worker path is not trustworthy.
+    /// </summary>
+    public const string GitResolveBranchHead = "git.resolveBranchHead";
+
     public const string GitMerge = "git.merge";
     public const string GitIntegrateDefaultBranch = "git.integrateDefaultBranch";
     public const string GitResetToCommit = "git.resetToCommit";

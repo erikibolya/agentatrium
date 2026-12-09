@@ -3,6 +3,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -14,8 +15,11 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Tests.Supervisor;
+using AgentAtrium.Tests.Worker;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
+using WorkerConfig = AgentAtrium.Worker.Core.WorkerConfig;
+using WorkerGitExecutor = AgentAtrium.Worker.Core.WorkerGitExecutor;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -1861,6 +1865,339 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         }
     }
 
+    [Fact]
+    public async Task AutonomousApprove_OnAWorkerProject_RepeatedSameHeadFailure_BlocksWithRepeatedMergeFailure()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var worker = await CreateWorkerAsync("merge-guard-worker", online: true);
+        await AssignWorkerAsync(scenario, worker.Id);
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var head = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        await new RunEventStore(Database.CreateFactory(), clock).EmitAsync(
+            scenario.Run.Id,
+            "review.auto_merge_failed",
+            new
+            {
+                attemptKey = $"{scenario.Project.DefaultBranch}@{head}#{scenario.CommitSha}",
+                reason = "AutoMergeFailed"
+            });
+
+        var factory = Database.CreateFactory();
+        var commands = new WorkerCommandService(
+            factory,
+            TimeProvider.System,
+            new PlatformMaintenanceAuditStore(factory));
+        using var stop = new CancellationTokenSource();
+        var executor = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var loop = Task.Run(() => WorkerCommandPump.RunAsync(commands, worker.Id, executor, stop.Token));
+
+        try
+        {
+            var worktrees = new WorkerGitWorktreeService(
+                new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+                commands);
+            var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, worktrees);
+
+            var result = await coordinator.ApplyGateResultAsync(
+                scenario.Run.Id,
+                scenario.Task.Id,
+                ApprovedGate(scenario));
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(ReviewDecisionFailure.MergeFailed, result.Failure);
+            Assert.True(result.Applied);
+            Assert.Contains("RepeatedMergeFailure", result.Message);
+
+            await using var db = Database.CreateDbContext();
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Blocked, task.Status);
+            Assert.Equal(TaskStopReason.ReviewMergeFailed, task.StopReason);
+
+            var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+            var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+            Assert.Equal("RepeatedMergeFailure", payload.ErrorCode);
+            Assert.False(payload.Merged);
+
+            // The recorded attempt key names the worker's head, not a server-local clone.
+            var failurePayloads = await db.RunEvents.AsNoTracking()
+                .Where(row =>
+                    row.RunId == scenario.Run.Id &&
+                    row.Type == "review.auto_merge_failed")
+                .OrderBy(row => row.Id)
+                .Select(row => row.PayloadJson)
+                .ToListAsync();
+            var blockedPayload = failurePayloads
+                .Select(payload => JsonDocument.Parse(payload))
+                .First(document =>
+                    document.RootElement.TryGetProperty("errorCode", out var errorCode) &&
+                    errorCode.GetString() == "RepeatedMergeFailure");
+            using (blockedPayload)
+            {
+                Assert.Equal(
+                    $"{scenario.Project.DefaultBranch}@{head}#{scenario.CommitSha}",
+                    blockedPayload.RootElement.GetProperty("attemptKey").GetString());
+            }
+
+            // The worker's actual head was read through the worker bridge, and the guard blocked
+            // before any merge command could run.
+            Assert.True(await db.WorkerCommands.AsNoTracking().AnyAsync(row =>
+                row.WorkerId == worker.Id &&
+                row.Kind == WorkerCommandKinds.GitResolveBranchHead &&
+                row.Status == WorkerCommandStatus.Completed));
+            Assert.False(await db.WorkerCommands.AsNoTracking().AnyAsync(row =>
+                row.WorkerId == worker.Id && row.Kind == WorkerCommandKinds.GitMerge));
+
+            Assert.False(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+            Assert.True(Directory.Exists(scenario.Handle.Path), "The blocked worker merge must keep the worktree.");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await loop;
+        }
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_OnAWorkerProject_AfterTheWorkerHeadMoved_AllowsOneRetry()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var worker = await CreateWorkerAsync("merge-guard-retry-worker", online: true);
+        await AssignWorkerAsync(scenario, worker.Id);
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var oldHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        await new RunEventStore(Database.CreateFactory(), clock).EmitAsync(
+            scenario.Run.Id,
+            "review.auto_merge_failed",
+            new
+            {
+                attemptKey = $"{scenario.Project.DefaultBranch}@{oldHead}#{scenario.CommitSha}",
+                reason = "AutoMergeFailed"
+            });
+
+        // Moving the default branch to a new head is the repair: the attempt key changes, so the
+        // same reviewed commit may be retried deliberately.
+        repo.WriteFile("repaired-default.txt", "the default branch moved\n");
+        var repair = repo.Commit("chore: repair the default branch");
+        Assert.True(repair.Succeeded, repair.ToString());
+        var newHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        Assert.NotEqual(oldHead, newHead);
+
+        var factory = Database.CreateFactory();
+        var commands = new WorkerCommandService(
+            factory,
+            TimeProvider.System,
+            new PlatformMaintenanceAuditStore(factory));
+        using var stop = new CancellationTokenSource();
+        var executor = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var loop = Task.Run(() => WorkerCommandPump.RunAsync(commands, worker.Id, executor, stop.Token));
+
+        try
+        {
+            var worktrees = new WorkerGitWorktreeService(
+                new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+                commands);
+            var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, worktrees);
+
+            var result = await coordinator.ApplyGateResultAsync(
+                scenario.Run.Id,
+                scenario.Task.Id,
+                ApprovedGate(scenario));
+
+            Assert.True(result.Succeeded, result.Message);
+            Assert.True(result.Applied);
+
+            await using var db = Database.CreateDbContext();
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Done, task.Status);
+            Assert.Null(task.StopReason);
+
+            Assert.True(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+            Assert.Equal(
+                newHead,
+                repo.RunGit("rev-parse", "HEAD^1").StandardOutput.Trim());
+
+            // Exactly one worker head read and one worker merge ran: the new key was counted as
+            // zero prior failures and the retry was allowed once.
+            Assert.Equal(
+                1,
+                await db.WorkerCommands.CountAsync(row =>
+                    row.WorkerId == worker.Id &&
+                    row.Kind == WorkerCommandKinds.GitResolveBranchHead &&
+                    row.Status == WorkerCommandStatus.Completed));
+            Assert.Equal(
+                1,
+                await db.WorkerCommands.CountAsync(row =>
+                    row.WorkerId == worker.Id &&
+                    row.Kind == WorkerCommandKinds.GitMerge &&
+                    row.Status == WorkerCommandStatus.Completed));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await loop;
+        }
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_OnAWorkerProject_WhenTheHeadCannotBeRead_FailsClosed()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var worker = await CreateWorkerAsync("merge-guard-offline-worker", online: false);
+        await AssignWorkerAsync(scenario, worker.Id);
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var head = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        await new RunEventStore(Database.CreateFactory(), clock).EmitAsync(
+            scenario.Run.Id,
+            "review.auto_merge_failed",
+            new
+            {
+                attemptKey = $"{scenario.Project.DefaultBranch}@{head}#{scenario.CommitSha}",
+                reason = "AutoMergeFailed"
+            });
+
+        var factory = Database.CreateFactory();
+        var commands = new WorkerCommandService(
+            factory,
+            TimeProvider.System,
+            new PlatformMaintenanceAuditStore(factory));
+        var worktrees = new WorkerGitWorktreeService(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            commands);
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, worktrees);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            ApprovedGate(scenario));
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionFailure.PreflightFailed, result.Failure);
+        Assert.True(result.Applied);
+        Assert.Contains("DefaultBranchHeadUnavailable", result.Message);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewCheckoutNotReady, task.StopReason);
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal("DefaultBranchHeadUnavailable", payload.ErrorCode);
+        Assert.False(payload.Merged);
+
+        // A failed head read is checkout evidence, not a merge attempt, so it cannot permanently
+        // refuse the retry after the worker is back. The seeded event is the only merge failure.
+        Assert.Equal(
+            1,
+            await db.RunEvents.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Type == "review.auto_merge_failed"));
+        Assert.Equal(
+            0,
+            await db.RunEvents.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Type == "review.merge_failed"));
+        Assert.True(await db.RunEvents.AsNoTracking().AnyAsync(row =>
+            row.RunId == scenario.Run.Id && row.Type == "review.preflight_failed"));
+        Assert.False(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_OnAServerLocalProject_KeepsTheLocalHeadGuard()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+
+        await using (var modeDb = Database.CreateDbContext())
+        {
+            var project = await modeDb.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+            project.ReviewMode = ReviewMode.Autonomous;
+            await modeDb.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var head = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        await new RunEventStore(Database.CreateFactory(), clock).EmitAsync(
+            scenario.Run.Id,
+            "review.auto_merge_failed",
+            new
+            {
+                attemptKey = $"{scenario.Project.DefaultBranch}@{head}#{scenario.CommitSha}",
+                reason = "AutoMergeFailed"
+            });
+
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock);
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            ApprovedGate(scenario));
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionFailure.MergeFailed, result.Failure);
+        Assert.Contains("RepeatedMergeFailure", result.Message);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewMergeFailed, task.StopReason);
+        Assert.False(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+        Assert.Empty(await db.WorkerCommands.AsNoTracking().ToListAsync());
+    }
+
+    private async Task<WorkerNode> CreateWorkerAsync(string name, bool online)
+    {
+        var worker = new WorkerNode
+        {
+            Name = $"{name}-{Guid.NewGuid():N}",
+            TokenHash = new string('a', 64),
+            LastSeenAt = online ? DateTimeOffset.UtcNow : null
+        };
+
+        await using var db = Database.CreateDbContext();
+        db.Workers.Add(worker);
+        await db.SaveChangesAsync();
+        return worker;
+    }
+
+    private async Task AssignWorkerAsync(ReviewScenario scenario, Guid workerId)
+    {
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+        project.DefaultWorkerId = workerId;
+        project.ReviewMode = ReviewMode.Autonomous;
+
+        var run = await db.Runs.SingleAsync(row => row.Id == scenario.Run.Id);
+        run.WorkerId = workerId;
+        await db.SaveChangesAsync();
+    }
+
+    private static ReviewGateResult ApprovedGate(ReviewScenario scenario) => new(
+        ReviewGateOutcome.Approved,
+        scenario.ReviewApproval.Id,
+        null,
+        null,
+        null,
+        "The reviewer approved the change.");
+
     private MaintenanceCoordinator CreateMaintenanceCoordinator(TimeProvider time)
     {
         var factory = Database.CreateFactory();
@@ -1956,6 +2293,13 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         public Task<string> ResolveHeadAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.ResolveHeadAsync(handle, cancellationToken);
 
+        public Task<string?> ResolveBranchHeadAsync(
+            Project project,
+            string branch,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
         public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
             string sourceBranch,
@@ -2034,6 +2378,13 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
 
         public Task<string> ResolveHeadAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.ResolveHeadAsync(handle, cancellationToken);
+
+        public Task<string?> ResolveBranchHeadAsync(
+            Project project,
+            string branch,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
 
         public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,

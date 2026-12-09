@@ -128,6 +128,13 @@ public sealed class WorktreeRemediationChatGuardTests
             return Failure is null ? Task.FromResult(Dirty) : Task.FromException<bool>(Failure);
         }
 
+        public Task<string?> ResolveBranchHeadAsync(
+            Project project,
+            string branch,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            throw new NotSupportedException();
+
         public Task<WorktreeHandle> ResolveHandleAsync(
             Project project,
             TaskItem task,

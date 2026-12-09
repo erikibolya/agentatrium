@@ -1146,6 +1146,52 @@ public sealed class GitWorktreeService : IWorktreeService
     }
 
     /// <summary>
+    /// Reads the tip of one local branch in the project's shared checkout without changing it.
+    /// This is the merge target the repeated-merge guard keys on, so a missing repository is a
+    /// typed failure rather than an empty head; only a genuinely absent branch returns null.
+    /// </summary>
+    public async Task<string?> ResolveBranchHeadAsync(
+        Project project,
+        string branch,
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+
+        // Worker routing is owned by WorkerGitWorktreeService; this local service only receives a
+        // project whose checkout is on this machine.
+        _ = workerId;
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        await EnsureRepositoryAsync(repositoryPath, cancellationToken);
+
+        var normalizedBranch = branch.Trim();
+        var result = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--verify", "--quiet", $"refs/heads/{normalizedBranch}^{{commit}}"],
+            cancellationToken);
+
+        if (result.Succeeded)
+        {
+            var sha = result.StandardOutput.Trim();
+            return sha.Length == 0 ? null : sha;
+        }
+
+        // `--quiet` suppresses the missing-ref diagnostic. Any other failure keeps its stderr so
+        // the caller fails closed instead of treating an unreadable checkout as a missing branch.
+        if (string.IsNullOrWhiteSpace(result.StandardError))
+        {
+            return null;
+        }
+
+        throw Failure(
+            WorktreeFailureReason.CommandFailed,
+            $"git rev-parse failed for branch '{normalizedBranch}' in '{repositoryPath}'",
+            result);
+    }
+
+    /// <summary>
     /// Repairs a stale project checkout and replaces a stale local auto-sync branch, if one exists.
     /// The default branch is merged with its remote-tracking ref only when the checkout is on the
     /// default branch and clean. A stale auto-sync branch is always backed up before deletion, and

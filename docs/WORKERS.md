@@ -42,9 +42,9 @@ The execution slice adds:
 
 The worker-owned slice adds:
 
-- `WorkerGitWorktreeService` implements `IWorktreeService` on the server. Every worktree call for a project with `DefaultWorkerId` (or a passed `Run.WorkerId`) is a typed command to that worker; projects without a worker keep the local service.
+- `WorkerGitWorktreeService` implements `IWorktreeService` on the server. Every worktree call for a project with `DefaultWorkerId` (or a passed `Run.WorkerId`) is a typed command to that worker; projects without a worker keep the local service. The review merge guard reads the default-branch head with `git.resolveBranchHead` through this service, so it keys on the exact head the worker will merge into; a worker read failure fails the decision closed instead of skipping the repeated-merge cap. **Deployment order:** update the Windows worker before the server. An older worker reports the new kind as unknown, so the guard fails closed and the decision blocks until the worker is updated; it never falls back to a server-local clone.
 - `WorktreeHandle.WorkerId` records which machine owns the checkout. All later calls (`IsDirty`, commit, diff, head, remove, merge, branch delete) route by that id, so a run stays on the machine that created it even if the project assignment changes.
-- `WorkerCommandRunner` runs the verify/setup command on the worker that owns the run worktree.
+- `WorkerCommandRunner` runs the verify/setup command on the worker that owns the run worktree. It also routes a worker-backed project's shared-checkout path (`Project.RepoPath`) to that project's default worker, so a project-level command such as the merge guard's `git rev-parse` never falls back to a server-local clone.
 - The platform checkout sync uses the same bridge: `git.inspectCheckout` reads the worker-local
   integration checkout, `git.syncCheckout` merges its remote default and repairs auto-sync branches,
   and `forge.publishAutoSync`/`forge.supersedeAutoSync` push/close branches and open/close pull

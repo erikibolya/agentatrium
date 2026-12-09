@@ -10,6 +10,7 @@ using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Services;
 using AgentAtrium.Worker.Core;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -90,6 +91,31 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
                 workerId: workerId);
             Assert.False(string.IsNullOrWhiteSpace(merge.CommitSha));
             Assert.True(File.Exists(Path.Combine(repo.Path, "worker-owned.txt")));
+
+            // The review merge guard reads the default-branch head through this exact worker
+            // command. It must return the worker checkout's tip; a missing branch is null, while
+            // an unreachable worker is a typed failure.
+            var workerHead = await remote.ResolveBranchHeadAsync(
+                project,
+                project.DefaultBranch,
+                CancellationToken.None,
+                workerId);
+            Assert.Equal(repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim(), workerHead);
+            Assert.Null(await remote.ResolveBranchHeadAsync(
+                project,
+                "no-such-branch",
+                CancellationToken.None,
+                workerId));
+
+            await using (var verify = Database.CreateDbContext())
+            {
+                Assert.True(
+                    await verify.WorkerCommands.AsNoTracking().AnyAsync(row =>
+                        row.WorkerId == workerId &&
+                        row.Kind == WorkerCommandKinds.GitResolveBranchHead &&
+                        row.Status == WorkerCommandStatus.Completed),
+                    "The branch head must be read by the worker, not the server.");
+            }
 
             await remote.RemoveAsync(ensured.Handle, force: false);
             Assert.True(await remote.DeleteBranchAsync(
