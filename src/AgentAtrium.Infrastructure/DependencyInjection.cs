@@ -63,6 +63,7 @@ public static class DependencyInjection
             provider.GetRequiredService<TimeProvider>(),
             maxInfrastructureFailures));
         services.AddSingleton<MaintenanceDrainStore>();
+        services.AddSingleton<PlatformMaintenanceAuditStore>();
         services.AddSingleton<LanguageSettingStore>();
         services.TryAddSingleton<AgentAtrium.Core.Localization.ILanguageSettingSource>(
             provider => provider.GetRequiredService<LanguageSettingStore>());

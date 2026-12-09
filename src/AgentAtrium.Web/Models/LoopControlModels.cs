@@ -55,7 +55,8 @@ public sealed record LoopStatusView(
     decimal? DailyBudgetUsd = null,
     decimal ProjectSpentUsd = 0m,
     decimal SpentTodayUsd = 0m,
-    IReadOnlyList<ProjectShareView>? ProjectShares = null)
+    IReadOnlyList<ProjectShareView>? ProjectShares = null,
+    ProjectPlatformHealthView? PlatformHealth = null)
 {
     /// <summary>
     /// The fair-share plan from the last scheduling decision with human-readable project names. A
@@ -63,6 +64,9 @@ public sealed record LoopStatusView(
     /// and the panel hides the section rather than inventing one.
     /// </summary>
     public IReadOnlyList<ProjectShareView> Shares => ProjectShares ?? [];
+
+    /// <summary>The project's assigned worker health; empty when the caller has no maintenance view.</summary>
+    public IReadOnlyList<ProjectWorkerHealthView> WorkerHealth => PlatformHealth?.Workers ?? [];
 }
 
 /// <summary>

@@ -13,6 +13,36 @@ namespace AgentAtrium.Tests.Worker;
 public sealed class WorkerRuntimeLivenessTests
 {
     [Fact]
+    public async Task WorkerRuntime_HeartbeatReportsTheBuildCommitAndVersion()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(api.LastHeartbeatRequest);
+        Assert.NotNull(api.LastHeartbeatRequest!.BuildCommit);
+        Assert.Equal(WorkerBuildInfo.BuildCommit, api.LastHeartbeatRequest.BuildCommit);
+        Assert.Equal(WorkerBuildInfo.AppVersion, api.LastHeartbeatRequest.AppVersion);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task WorkerRuntime_KeepsLanesIndependentWhenACommandHangs()
     {
         using var directory = new TemporaryDirectory();
@@ -487,6 +517,8 @@ public sealed class WorkerRuntimeLivenessTests
         public TaskCompletionSource FirstHeartbeat { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public WorkerHeartbeatRequest? LastHeartbeatRequest { get; private set; }
+
         public WorkerCommandView Enqueue(string kind, string payloadJson)
         {
             var command = new WorkerCommandView(
@@ -515,6 +547,7 @@ public sealed class WorkerRuntimeLivenessTests
             WorkerHeartbeatRequest request,
             CancellationToken cancellationToken = default)
         {
+            LastHeartbeatRequest = request;
             FirstHeartbeat.TrySetResult();
             return Task.FromResult(new WorkerHeartbeatResponse(
                 Guid.NewGuid(),
@@ -566,6 +599,15 @@ public sealed class WorkerRuntimeLivenessTests
         }
 
         public void Dispose() => _commands.Writer.TryComplete();
+    }
+
+    private sealed class NoOpExecutor : IWorkerCommandExecutor
+    {
+        public Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult("null");
     }
 
     private sealed class HangingWaitExecutor : IWorkerCommandExecutor

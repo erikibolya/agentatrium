@@ -123,6 +123,22 @@ single source of truth used by both the server waiters and the worker:
 | `command.run` | payload timeout + 5 minutes, or 6 hours when the payload timeout is infinite |
 | `files.write` | 2 minutes |
 
+Two longer deadlines belong to presence rather than one command. A running command's lease is
+**10 minutes** (`WorkerCommandTimeouts.CommandLease`); the worker heartbeat renews it. A worker is
+**offline after 180 seconds** without a heartbeat (`WorkerCommandTimeouts.WorkerOfflineAfter`), and
+the board marks it **stale** after 90 seconds. Platform maintenance fails a pending command for an
+offline worker (`WorkerCommandFailureReason.WorkerOffline`) and a running command whose lease
+expired (`CommandLeaseExpired`), records the typed reason on the command and writes one
+`worker-command.stale` audit row. The server waiter then sees a normal failed command instead of
+holding the queue behind a dead worker. This cleanup is in-process; no local watchdog script is
+needed.
+
+Every heartbeat also reports the worker binary's build commit (`BuildCommit`, the source-revision
+tail of the assembly informational version) and app version. `/api/workers` and the `/workers` page
+show the commit and heartbeat age, and the loop API/panel show the same health for every worker
+assigned to a project (default or agent override) with `Online`, `Stale`, `Offline`, `NeverSeen` or
+`Revoked` state.
+
 When a deadline expires the worker cancels the executor's linked token, waits a short grace period
 (5 seconds by default) and abandons an executor that ignores cancellation. It then posts
 `CompleteCommandAsync` with `WorkerCommandResultRequest(false, null, "…timed out…")` using

@@ -22,7 +22,8 @@ public sealed class LoopControlService(
     SupervisorEvents events,
     TimeProvider time,
     ILogger<LoopControlService> logger,
-    IProjectAccess? access = null)
+    IProjectAccess? access = null,
+    IEnumerable<PlatformMaintenanceCoordinator>? maintenance = null)
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -66,6 +67,10 @@ public sealed class LoopControlService(
         var spend = await LoadSpendAsync(projectId, project.Value.DailyBudgetUsd, cancellationToken);
         var snapshot = supervisor.Snapshot();
         var shares = await LoadProjectSharesAsync(snapshot.Loads, projectId, cancellationToken);
+        var maintenanceCoordinator = maintenance?.LastOrDefault();
+        var platformHealth = maintenanceCoordinator is null
+            ? null
+            : await maintenanceCoordinator.GetProjectHealthAsync(projectId, cancellationToken);
 
         return LoopControlResult.Success(new LoopStatusView(
             project.Value.Id,
@@ -91,7 +96,8 @@ public sealed class LoopControlService(
             project.Value.DailyBudgetUsd,
             spend.TotalSpentUsd,
             spend.SpentTodayUsd,
-            shares));
+            shares,
+            platformHealth));
     }
 
     /// <summary>

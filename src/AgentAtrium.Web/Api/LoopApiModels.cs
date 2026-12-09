@@ -22,7 +22,8 @@ public sealed record LoopStatusResponse(
     int Capacity,
     int ProjectCapacity,
     IReadOnlyList<RoleCapacityResponse> Roles,
-    LoopWorkerResponse Worker)
+    LoopWorkerResponse Worker,
+    LoopPlatformHealthResponse? PlatformHealth = null)
 {
     public static LoopStatusResponse From(LoopStatusView status) => new(
         status.ProjectId,
@@ -72,8 +73,40 @@ public sealed record LoopStatusResponse(
                         load.Active,
                         load.Waiting,
                         load.Eligible))
-                    .ToArray()));
+                    .ToArray()),
+            status.PlatformHealth is { } health
+                ? new LoopPlatformHealthResponse(
+                    health.State,
+                    health.AttentionReason,
+                    health.Detail,
+                    health.Workers
+                        .Select(worker => new LoopWorkerHealthResponse(
+                            worker.WorkerId,
+                            worker.Name,
+                            worker.Health,
+                            worker.Assignment,
+                            worker.BuildCommit,
+                            worker.LastSeenAt,
+                            worker.HeartbeatAge))
+                        .ToArray())
+                : null);
 }
+
+public sealed record LoopPlatformHealthResponse(
+    string State,
+    string? AttentionReason,
+    string? Detail,
+    IReadOnlyList<LoopWorkerHealthResponse> Workers);
+
+/// <summary>One project worker's reported build commit and heartbeat age.</summary>
+public sealed record LoopWorkerHealthResponse(
+    Guid WorkerId,
+    string Name,
+    string Health,
+    string Assignment,
+    string? BuildCommit,
+    DateTimeOffset? LastSeenAt,
+    TimeSpan? HeartbeatAge);
 
 public sealed record LoopActiveTaskResponse(
     Guid TaskId,

@@ -25,7 +25,8 @@ public sealed record WorkerHeartbeatRequest(
     string? AppVersion,
     IReadOnlyList<WorkerRepositoryInfo> Repositories,
     IReadOnlyList<WorkerPathMapping>? PathMappings = null,
-    WorkerHardwareProfile? Hardware = null);
+    WorkerHardwareProfile? Hardware = null,
+    string? BuildCommit = null);
 
 /// <summary>The authoritative worker identity returned after a heartbeat.</summary>
 /// <param name="AgentCapacity">
@@ -63,9 +64,17 @@ public sealed record WorkerView(
     WorkerHardwareProfile? Hardware = null,
     int? RecommendedSessionCapacity = null,
     int? SessionCapacityOverride = null,
-    int? EffectiveSessionCapacity = null)
+    int? EffectiveSessionCapacity = null,
+    string? BuildCommit = null,
+    TimeSpan? HeartbeatAge = null,
+    string Health = nameof(WorkerHealthState.NeverSeen))
 {
     public string Status => RevokedAt is not null ? "Revoked" : Online ? "Online" : "Offline";
+
+    public bool Stale => Health == nameof(WorkerHealthState.Stale);
+
+    public bool Offline =>
+        Health is nameof(WorkerHealthState.Offline) or nameof(WorkerHealthState.NeverSeen);
 
     /// <summary>
     /// The capacity the scheduler uses. It is the persisted effective value when present, otherwise
@@ -85,6 +94,17 @@ public sealed record WorkerCommandView(
     string PayloadJson,
     DateTimeOffset CreatedAt,
     DateTimeOffset? LeaseUntil);
+
+/// <summary>
+/// A command platform maintenance failed because its worker went silent or its running lease
+/// expired. The result is also the audit evidence the coordinator records.
+/// </summary>
+public sealed record StaleWorkerCommand(
+    Guid CommandId,
+    Guid WorkerId,
+    string Kind,
+    AgentAtrium.Core.Domain.WorkerCommandFailureReason Reason,
+    DateTimeOffset FailedAt);
 
 /// <summary>The worker's result for one command.</summary>
 public sealed record WorkerCommandResultRequest(

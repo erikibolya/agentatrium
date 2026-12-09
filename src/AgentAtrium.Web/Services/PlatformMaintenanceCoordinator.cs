@@ -1,0 +1,343 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Workers;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Models;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Web.Services;
+
+/// <summary>The summary of one platform maintenance tick.</summary>
+public sealed record PlatformMaintenanceTickResult(
+    int ProjectsChecked,
+    int LoopsRecovered,
+    int LoopsNeedingAttention,
+    int StaleCommandsFailed);
+
+/// <summary>
+/// The loop and worker side of platform maintenance. It runs the deterministic recovery policy for
+/// every active project that has a worker, fails commands whose worker went silent or whose lease
+/// expired, and records one durable audit row per action. The hosted
+/// <see cref="PlatformMaintenanceService"/> only supplies the bounded timer.
+/// </summary>
+public sealed class PlatformMaintenanceCoordinator(
+    IDbContextFactory<AtriumDbContext> factory,
+    ProjectLoopStore loops,
+    WorkerCommandService commands,
+    PlatformMaintenanceAuditStore audits,
+    SupervisorEvents events,
+    TimeProvider time,
+    IOptions<SupervisorOptions> supervisorOptions,
+    ILogger<PlatformMaintenanceCoordinator> logger)
+{
+    private static readonly RunStatus[] TerminalRunStatuses =
+    [
+        RunStatus.Succeeded,
+        RunStatus.Failed,
+        RunStatus.TimedOut,
+        RunStatus.Cancelled
+    ];
+
+    private readonly SemaphoreSlim _mutex = new(1, 1);
+
+    /// <summary>
+    /// Runs one bounded maintenance pass. Every write is guarded by the durable row (the loop status
+    /// or the command status) and the audit key, so a repeated tick is a no-op.
+    /// </summary>
+    public async Task<PlatformMaintenanceTickResult> RunTickAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await _mutex.WaitAsync(cancellationToken);
+        try
+        {
+            var now = time.GetUtcNow();
+            var changed = false;
+
+            var staleCommands = await commands.FailStaleCommandsAsync(cancellationToken);
+
+            var projectIds = await LoadActiveWorkerProjectIdsAsync(now, cancellationToken);
+            var recovered = 0;
+            var needingAttention = 0;
+
+            foreach (var projectId in projectIds)
+            {
+                try
+                {
+                    var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
+                    var decision = await ClassifyAsync(loop, projectId, cancellationToken);
+                    switch (decision.Disposition)
+                    {
+                        case LoopMaintenanceDisposition.RestartQueueEmpty:
+                        case LoopMaintenanceDisposition.RestartInfrastructure:
+                            var start = await loops.StartAsync(
+                                projectId,
+                                ProjectLoopActors.Supervisor,
+                                now,
+                                cancellationToken);
+                            if (start.Outcome == ProjectLoopTransitionOutcome.Changed)
+                            {
+                                recovered++;
+                                changed = true;
+                                await audits.RecordAsync(
+                                    new PlatformMaintenanceAction
+                                    {
+                                        Kind = PlatformMaintenanceActionKinds.LoopRecovered,
+                                        ProjectId = projectId,
+                                        Reason = decision.TypedReason,
+                                        Detail = decision.Detail,
+                                        IdempotencyKey = $"loop.recovered:{projectId}:{loop.UpdatedAt:O}",
+                                        CreatedAt = now
+                                    },
+                                    cancellationToken);
+                                logger.LogInformation(
+                                    "Platform maintenance restarted project {ProjectId} loop from {StopReason} ({Reason}).",
+                                    projectId,
+                                    loop.StopReason?.ToString() ?? "no stop reason",
+                                    decision.TypedReason);
+                            }
+
+                            break;
+
+                        case LoopMaintenanceDisposition.NeedsAttention:
+                            if (await audits.RecordAsync(
+                                    new PlatformMaintenanceAction
+                                    {
+                                        Kind = PlatformMaintenanceActionKinds.LoopNeedsAttention,
+                                        ProjectId = projectId,
+                                        Reason = decision.TypedReason,
+                                        Detail = decision.Detail,
+                                        IdempotencyKey = $"loop.attention:{projectId}:{loop.UpdatedAt:O}:{decision.TypedReason}",
+                                        CreatedAt = now
+                                    },
+                                    cancellationToken))
+                            {
+                                needingAttention++;
+                            }
+
+                            break;
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(
+                        ex,
+                        "Platform maintenance could not process project {ProjectId}; the other projects continue.",
+                        projectId);
+                }
+            }
+
+            if (changed)
+            {
+                events.NotifyChanged();
+            }
+
+            return new PlatformMaintenanceTickResult(
+                projectIds.Count,
+                recovered,
+                needingAttention,
+                staleCommands.Count);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    /// <summary>
+    /// The read-only health of one project: the loop's maintenance disposition, its typed attention
+    /// reason and every worker assigned to the project. It never writes loop or command state.
+    /// </summary>
+    public async Task<ProjectPlatformHealthView> GetProjectHealthAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
+        var decision = await ClassifyAsync(loop, projectId, cancellationToken);
+        var workers = await LoadProjectWorkersAsync(projectId, cancellationToken);
+        return new ProjectPlatformHealthView(
+            decision.Disposition.ToString(),
+            decision.TypedReason,
+            decision.Detail,
+            workers);
+    }
+
+    private async Task<LoopMaintenanceDecision> ClassifyAsync(
+        ProjectLoop loop,
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var hasClaimableWork = await HasClaimableWorkAsync(db, projectId, cancellationToken);
+        var lastTerminalRunsAreInfrastructure =
+            await LastTerminalRunsAreInfrastructureAsync(db, projectId, cancellationToken);
+        var hasBlockedReviewMergeFailure =
+            await HasBlockedReviewMergeFailureAsync(db, projectId, cancellationToken);
+
+        return LoopMaintenancePolicy.Classify(
+            loop.Status,
+            loop.StopReason,
+            hasClaimableWork,
+            lastTerminalRunsAreInfrastructure,
+            hasBlockedReviewMergeFailure);
+    }
+
+    private async Task<IReadOnlyList<Guid>> LoadActiveWorkerProjectIdsAsync(
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Projects
+            .AsNoTracking()
+            .Where(project =>
+                project.ArchivedAt == null &&
+                (project.DefaultWorkerId != null ||
+                 db.Agents.Any(agent =>
+                     agent.ProjectId == project.Id &&
+                     agent.WorkerId != null &&
+                     (agent.TemporaryUntil == null || agent.TemporaryUntil > now))))
+            .OrderBy(project => project.CreatedAt)
+            .ThenBy(project => project.Id)
+            .Select(project => project.Id)
+            .ToListAsync(cancellationToken);
+    }
+
+    private static Task<bool> HasClaimableWorkAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        CancellationToken cancellationToken) =>
+        db.TaskItems
+            .AsNoTracking()
+            .AnyAsync(
+                task => task.ProjectId == projectId &&
+                    ((task.Status == WorkItemStatus.Ready && task.AgentAttempts < task.MaxAttempts) ||
+                     task.Status == WorkItemStatus.Review),
+                cancellationToken);
+
+    private async Task<bool> LastTerminalRunsAreInfrastructureAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        var take = Math.Max(1, supervisorOptions.Value.MaxConsecutiveFailures);
+        var rows = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.Task.ProjectId == projectId && TerminalRunStatuses.Contains(run.Status))
+            .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
+            .ThenByDescending(run => run.Id)
+            .Take(take)
+            .Select(run => new { run.Status, run.FailureReason })
+            .ToListAsync(cancellationToken);
+
+        if (rows.Count == 0)
+        {
+            return false;
+        }
+
+        return rows.All(row =>
+            row.Status is RunStatus.Failed or RunStatus.TimedOut &&
+            (row.FailureReason == nameof(RunFailureReason.LeaseExpired) ||
+             row.FailureReason == nameof(RunFailureReason.Infrastructure)));
+    }
+
+    private static Task<bool> HasBlockedReviewMergeFailureAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        CancellationToken cancellationToken) =>
+        db.TaskItems
+            .AsNoTracking()
+            .AnyAsync(
+                task => task.ProjectId == projectId &&
+                    task.Status == WorkItemStatus.Blocked &&
+                    task.StopReason == TaskStopReason.ReviewMergeFailed,
+                cancellationToken);
+
+    private async Task<IReadOnlyList<ProjectWorkerHealthView>> LoadProjectWorkersAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var project = await db.Projects
+            .AsNoTracking()
+            .Where(row => row.Id == projectId)
+            .Select(row => new { row.DefaultWorkerId })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (project is null)
+        {
+            return [];
+        }
+
+        var agentWorkerIds = await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.ProjectId == projectId &&
+                agent.WorkerId != null &&
+                (agent.TemporaryUntil == null || agent.TemporaryUntil > now))
+            .Select(agent => agent.WorkerId!.Value)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        var assignments = new Dictionary<Guid, HashSet<string>>();
+        if (project.DefaultWorkerId is { } defaultWorkerId)
+        {
+            assignments[defaultWorkerId] = [ProjectWorkerAssignment.Default];
+        }
+
+        foreach (var workerId in agentWorkerIds)
+        {
+            if (!assignments.TryGetValue(workerId, out var labels))
+            {
+                labels = [];
+                assignments[workerId] = labels;
+            }
+
+            labels.Add(ProjectWorkerAssignment.AgentOverride);
+        }
+
+        if (assignments.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = assignments.Keys.ToArray();
+        var workers = await db.Workers
+            .AsNoTracking()
+            .Where(worker => ids.Contains(worker.Id))
+            .ToDictionaryAsync(worker => worker.Id, cancellationToken);
+
+        return assignments
+            .Where(pair => workers.ContainsKey(pair.Key))
+            .Select(pair =>
+            {
+                var worker = workers[pair.Key];
+                var health = WorkerHealthPolicy.Classify(
+                    worker.LastSeenAt,
+                    now,
+                    worker.RevokedAt is not null);
+                return new ProjectWorkerHealthView(
+                    worker.Id,
+                    worker.Name,
+                    health.ToString(),
+                    string.Join(" + ", pair.Value.OrderBy(value => value, StringComparer.Ordinal)),
+                    worker.BuildCommit,
+                    worker.LastSeenAt,
+                    WorkerHealthPolicy.Age(worker.LastSeenAt, now));
+            })
+            .OrderBy(view => view.Assignment, StringComparer.Ordinal)
+            .ThenBy(view => view.Name, StringComparer.Ordinal)
+            .ToArray();
+    }
+}
+
+/// <summary>The stable assignment labels shown next to a project worker.</summary>
+public static class ProjectWorkerAssignment
+{
+    public const string Default = "default";
+    public const string AgentOverride = "agent override";
+}

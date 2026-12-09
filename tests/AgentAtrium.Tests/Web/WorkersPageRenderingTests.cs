@@ -39,7 +39,8 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
                     GpuVramBytes: null,
                     OperatingSystem: "Windows 11",
                     Architecture: "X64",
-                    CapturedAt: clock.GetUtcNow()))));
+                    CapturedAt: clock.GetUtcNow()),
+                BuildCommit: "abc1234")));
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -57,6 +58,10 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("data-testid=\"worker-card\"", html);
         Assert.Contains("erik-pc", html);
         Assert.Contains("Online", html);
+        Assert.Contains("data-health=\"Online\"", html);
+        Assert.Contains("data-build-commit=\"abc1234\"", html);
+        Assert.Contains("build abc1234", html);
+        Assert.Contains("data-testid=\"worker-health-badge\"", html);
         Assert.Contains("AgentAtrium", html);
         Assert.Contains("data-testid=\"worker-hardware\"", html);
         Assert.Contains("8 physical", html);

@@ -47,6 +47,19 @@ public static class WorkerCommandTimeouts
     public static readonly TimeSpan Default = TimeSpan.FromMinutes(5);
 
     /// <summary>
+    /// How long a claimed command stays leased to its worker. The worker heartbeat renews it; a
+    /// running command whose lease passes this deadline is failed by platform maintenance.
+    /// </summary>
+    public static readonly TimeSpan CommandLease = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// How long a worker can be silent before its pending and running commands count as abandoned.
+    /// This is the same presence window the heartbeat uses.
+    /// </summary>
+    public static readonly TimeSpan WorkerOfflineAfter =
+        TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds);
+
+    /// <summary>
     /// The worker's deadline for one command. The wait and command-run values are derived from the
     /// payload so the worker cancels just before the server's matching waiter does.
     /// </summary>

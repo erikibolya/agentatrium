@@ -326,6 +326,10 @@ public sealed class WorkerNode
     public string? MachineName { get; set; }
     public string? OperatingSystem { get; set; }
     public string? AppVersion { get; set; }
+
+    /// <summary>The git commit the worker binary was built from, reported on each heartbeat.</summary>
+    public string? BuildCommit { get; set; }
+
     public string RepositoriesJson { get; set; } = "[]";
     public string CapabilitiesJson { get; set; } = "[]";
     public string PathMappingsJson { get; set; } = "[]";
@@ -361,6 +365,13 @@ public sealed class WorkerCommand
     public WorkerCommandStatus Status { get; set; } = WorkerCommandStatus.Pending;
     public string? ResultJson { get; set; }
     public string? Error { get; set; }
+
+    /// <summary>
+    /// Set when platform maintenance failed the command without a worker result. Null for a command
+    /// the worker itself completed or failed.
+    /// </summary>
+    public WorkerCommandFailureReason? FailureReason { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }

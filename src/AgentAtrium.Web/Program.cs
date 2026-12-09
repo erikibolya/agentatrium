@@ -6,6 +6,7 @@ using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Security;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
+using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Infrastructure.Security;
@@ -213,6 +214,21 @@ builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveServ
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
+
+// In-process platform maintenance replaces the single-developer watchdog for loop recovery,
+// stale worker-command cleanup and worker health. The coordinator is a normal singleton so the
+// board can read the same health view; the hosted service only supplies the bounded timer.
+builder.Services.AddOptions<PlatformMaintenanceOptions>()
+    .Bind(builder.Configuration.GetSection(PlatformMaintenanceOptions.SectionName))
+    .Validate(
+        options => options.IntervalSeconds > 0,
+        "PlatformMaintenance:IntervalSeconds must be positive.")
+    .Validate(
+        options => options.InitialDelaySeconds >= 0,
+        "PlatformMaintenance:InitialDelaySeconds must not be negative.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<PlatformMaintenanceCoordinator>();
+builder.Services.AddHostedService<PlatformMaintenanceService>();
 
 // Read-only MCP surface for external AI clients. It reuses the dashboard, run, task, queue and
 // metrics read services and is guarded by the bearer-token/loopback middleware below.

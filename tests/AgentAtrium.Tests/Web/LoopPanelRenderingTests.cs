@@ -1,6 +1,7 @@
 #pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
@@ -12,6 +13,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -629,6 +631,57 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RunningLoop_RendersWorkerHealthWithBuildCommitAndStaleState()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+        var clock = new ManualTimeProvider(Now);
+        Guid workerId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = new WorkerNode
+            {
+                Name = "stale-pc",
+                TokenHash = Guid.NewGuid().ToString("N"),
+                MachineName = "STALE-PC",
+                OperatingSystem = "Windows",
+                AppVersion = "1.0.0",
+                BuildCommit = "abc1234",
+                LastSeenAt = Now.AddSeconds(-100),
+                CreatedAt = Now.AddHours(-1)
+            };
+            db.Workers.Add(worker);
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+            project.DefaultWorkerId = worker.Id;
+            await db.SaveChangesAsync();
+            workerId = worker.Id;
+        }
+
+        var factory = Database.CreateFactory();
+        var coordinator = new PlatformMaintenanceCoordinator(
+            factory,
+            new ProjectLoopStore(factory, clock),
+            new WorkerCommandService(factory, clock),
+            new PlatformMaintenanceAuditStore(factory),
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            clock,
+            Options.Create(new SupervisorOptions()),
+            NullLogger<PlatformMaintenanceCoordinator>.Instance);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-testid=\"loop-worker-health\"", host.Html);
+        Assert.Contains("data-testid=\"loop-worker-health-row\"", host.Html);
+        Assert.Contains($"data-worker-id=\"{workerId}\"", host.Html);
+        Assert.Contains("data-health=\"Stale\"", host.Html);
+        Assert.Contains("abc1234", host.Html);
+        Assert.Contains("stale-pc", host.Html);
+    }
+
+    [Fact]
     public async Task MissingProject_RendersNoLoopControlsAndSaysWhy()
     {
         await using var host = await LoopPanelHost.StartAsync(Database, projectId: null);
@@ -762,7 +815,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             DatabaseHarness database,
             Guid? projectId,
             SupervisorState? supervisorState = null,
-            TimeProvider? time = null)
+            TimeProvider? time = null,
+            PlatformMaintenanceCoordinator? maintenance = null)
         {
             time ??= TimeProvider.System;
             var factory = database.CreateFactory();
@@ -777,6 +831,11 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             services.AddSingleton(state);
             services.AddSingleton(new SupervisorSignal(time));
             services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            if (maintenance is not null)
+            {
+                services.AddSingleton(maintenance);
+            }
+
             services.AddSingleton<LoopControlService>();
 
             var provider = services.BuildServiceProvider();

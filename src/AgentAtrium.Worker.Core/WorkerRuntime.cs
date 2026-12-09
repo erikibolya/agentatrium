@@ -1,4 +1,4 @@
-using System.Reflection;
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using AgentAtrium.Core.Workers;
@@ -760,10 +760,11 @@ public sealed class WorkerRuntime : IAsyncDisposable
             var request = new WorkerHeartbeatRequest(
                 Environment.MachineName,
                 RuntimeInformation.OSDescription,
-                Assembly.GetExecutingAssembly().GetName().Version?.ToString(3),
+                WorkerBuildInfo.AppVersion,
                 repositories,
                 config.PathMappings,
-                hardware);
+                hardware,
+                WorkerBuildInfo.BuildCommit);
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
             ApplyRosterCapacity(response.AgentCapacity);
