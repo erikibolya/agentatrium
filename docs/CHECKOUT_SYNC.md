@@ -64,12 +64,17 @@ in the same working tree.
 
 1. Inspect the checkout. A missing repository, a wrong branch or a dirty checkout is a typed
    blocker; no branch is touched.
-2. If the checkout is `BehindRemote` or `DivergedFromRemote`, merge the remote-tracking default
-   into the local default (`--no-ff`). A conflict aborts the merge, leaves the checkout clean and
+2. Resolve the default branch's remote and run `git fetch --prune <remote>` (bounded, no credential
+   prompt). A fetch failure is a typed `RemoteUnavailable` blocker and nothing is merged from a
+   stale remote-tracking ref.
+3. Inspect again and, if the checkout is `BehindRemote` or `DivergedFromRemote`, integrate the
+   refreshed remote default. A strictly-behind checkout is fast-forwarded (`--ff-only`); a diverged
+   checkout is merged (`--no-ff`). A fast-forward leaves the local default level with its remote,
+   so no empty auto-sync PR is opened. A conflict aborts the merge, leaves the checkout clean and
    returns `Blocker = MergeConflict` with the conflicting paths. A killed or timed-out merge runs
    the same abort/reset/clean cleanup as the review merge and returns `Blocker = MergeTimeout`
    with the original `HEAD` and no `MERGE_HEAD`. Local commits are never reset.
-3. List `chore/auto-sync-*` branches. For each stale local branch (tip is not the current
+4. List `chore/auto-sync-*` branches. For each stale local branch (tip is not the current
    default head), create `atrium-backup/<branch>-<utc timestamp>`, then delete the stale branch.
    The backup is the restore point. If a matching `origin/chore/auto-sync-*` (or another
    remote-tracking counterpart) exists, the branch was pushed and its pull request may still be
@@ -78,11 +83,11 @@ in the same working tree.
    on their own: a stale branch left on the remote by an earlier sync is reported the same way
    even when the local copy is already gone. A remote branch at the current default head is the
    active auto-sync branch and is not reported.
-4. If the local default is ahead of its remote and no current auto-sync branch exists and no
+5. If the local default is ahead of its remote and no current auto-sync branch exists and no
    stale remote counterpart was found, create one fresh `chore/auto-sync-<utc timestamp>` branch
    at the current local head. The hosted platform service pushes it and opens the PR; the explicit
    API action only repairs the checkout.
-5. Inspect again and report `Before`, `After`, `ReplacedBranches`, `CreatedBranches`,
+6. Inspect again and report `Before`, `After`, `ReplacedBranches`, `CreatedBranches`,
    `BackupBranches`, `OpenPullRequestBranches` and `Conflicts`.
 
 Typical outcomes:
@@ -90,7 +95,7 @@ Typical outcomes:
 | `outcome` | Meaning |
 |---|---|
 | `UpToDate` | Checkout current with its remote; no stale auto-sync branch. |
-| `Synchronized` | Remote merged into the local default. |
+| `Synchronized` | The refreshed remote default was fast-forwarded (behind only) or merged (diverged) into the local default. |
 | `AutoSyncBranchReplaced` | One or more stale auto-sync branches were backed up and replaced. |
 | `AutoSyncPullRequestOpen` | Local default repaired and any stale local auto-sync branch backed up, but a remote auto-sync branch still exists (with or without its local copy); close or supersede its PR, then sync again. |
 | `NoRemote` | No remote-tracking default exists; nothing to synchronize. |
@@ -105,8 +110,9 @@ branch before deleting anything:
 cd /path/to/project
 git status --porcelain                 # must be empty
 git branch --show-current              # must be the default branch
-git fetch origin
-git merge --no-ff origin/<default>     # abort on conflict, fix by hand
+git fetch --prune origin
+git merge --ff-only origin/<default>   # strictly behind: no merge commit
+git merge --no-ff origin/<default>     # diverged: abort on conflict, fix by hand
 git branch atrium-backup/auto-sync-$(date -u +%Y%m%d%H%M%S) chore/auto-sync-<stale>
 git branch -D chore/auto-sync-<stale>
 git branch chore/auto-sync-$(date -u +%Y%m%d%H%M%S) HEAD   # only when local is ahead
@@ -206,9 +212,11 @@ poll 60 seconds). On every pass it:
    restarts the app and never kills a run.
 3. Inspects the checkout **through the worker** (`git.inspectCheckout`). A missing repository, a
    wrong branch or a dirty checkout is a typed `Blocked` result; nothing is touched.
-4. Runs the worker-side `git.syncCheckout`: merges the remote-tracking default into the local
-   default, backs up any stale local auto-sync branch, and creates one fresh
-   `chore/auto-sync-<utc timestamp>` branch when the local default is ahead.
+4. Runs the worker-side `git.syncCheckout`: fetches and prunes the default branch's remote so a
+   remote that advanced (including after this platform's own auto-sync PR merged) is visible,
+   fast-forwards a strictly-behind local default, merges a diverged one, backs up any stale local
+   auto-sync branch, and creates one fresh `chore/auto-sync-<utc timestamp>` branch only when the
+   local default is genuinely ahead.
 5. When the local default is ahead, pushes the branch (`git.push`, never `--force`) and asks the
    worker's authenticated `gh` to create the pull request (`forge.publishAutoSync`). The PR body
    states that the branch is reviewer-approved local dev and that CI is the gate.
@@ -234,7 +242,9 @@ curl -s http://localhost:5000/api/projects/<projectId>/sync-state
 `state` is a `ProjectSyncState` name (`UpToDate`, `Synchronized`, `Published`, `Superseded`,
 `Busy`, `Disabled`, `NoWorker`, `NoRemote`, `Blocked`, `Failed`), together with the real checkout
 snapshot, branch, commit, PR URL, superseded branches, backups and any error. The same state is kept
-in process memory; a restart re-observes the checkout on the next tick.
+in process memory; a restart re-observes the checkout on the next tick. The shared board/office
+project panel (`Repository sync`) reads the same last report and shows the state, message, branch
+and a link to the open pull request.
 
 The explicit `POST /api/projects/{id}/sync` action remains available for an operator and repairs
 the checkout in place, but it does not push or open a PR. When the platform service is disabled,

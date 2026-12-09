@@ -15,14 +15,14 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly GitWorktreeService _worktrees;
-    private readonly ProcessCommandRunner _commands;
+    private readonly ICommandRunner _commands;
     private readonly WorkerPathMapper _paths;
 
-    public WorkerGitExecutor(WorkerConfig config)
+    public WorkerGitExecutor(WorkerConfig config, ICommandRunner? commands = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         _worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
-        _commands = new ProcessCommandRunner();
+        _commands = commands ?? new ProcessCommandRunner();
         _paths = new WorkerPathMapper(config.PathMappings);
     }
 

@@ -228,8 +228,11 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
             var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
             repo.WriteFile("local-only.txt", "local\n");
             Assert.True(repo.Commit("chore: local integration work").Succeeded);
-            Assert.True(repo.RunGit("remote", "add", "origin", repo.Path).Succeeded);
-            Assert.True(repo.RunGit("update-ref", "refs/remotes/origin/dev", baseSha).Succeeded);
+            repo.AddBareOrigin();
+            var basePush = repo.PushToOrigin(baseSha, ToyRepoFixture.BaseBranch);
+            Assert.True(basePush.Succeeded, basePush.StandardError);
+            var baseFetch = repo.FetchOrigin();
+            Assert.True(baseFetch.Succeeded, baseFetch.StandardError);
 
             var inspected = await checkout.InspectAsync(
                 project,

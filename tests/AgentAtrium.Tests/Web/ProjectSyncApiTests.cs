@@ -39,11 +39,16 @@ public sealed class ProjectSyncApiTests(PostgresFixture fixture) : DatabaseTestB
         repo.WriteFile("local-only.txt", "local\n");
         Assert.True(repo.Commit("chore: local change").Succeeded);
 
-        var remote = repo.RunGit("remote", "add", "origin", repo.Path);
-        Assert.True(remote.Succeeded, remote.StandardError);
-        Assert.True(repo.RunGit("update-ref", "refs/remotes/origin/dev", remoteSha).Succeeded);
+        repo.AddBareOrigin();
+        var basePush = repo.PushToOrigin(baseSha, ToyRepoFixture.BaseBranch);
+        Assert.True(basePush.Succeeded, basePush.StandardError);
+        var remotePush = repo.PushToOrigin(remoteSha, ToyRepoFixture.BaseBranch);
+        Assert.True(remotePush.Succeeded, remotePush.StandardError);
         const string stale = "chore/auto-sync-202601010101";
-        Assert.True(repo.RunGit("update-ref", $"refs/remotes/origin/{stale}", baseSha).Succeeded);
+        var stalePush = repo.PushToOrigin(baseSha, stale);
+        Assert.True(stalePush.Succeeded, stalePush.StandardError);
+        var fetch = repo.FetchOrigin();
+        Assert.True(fetch.Succeeded, fetch.StandardError);
 
         var project = new Project
         {

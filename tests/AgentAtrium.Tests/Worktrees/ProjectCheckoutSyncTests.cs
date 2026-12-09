@@ -52,7 +52,7 @@ public sealed class ProjectCheckoutSyncTests
         Assert.True(repo.Commit("chore: remote change").Succeeded);
         var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
         Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
-        ConfigureRemote(repo, remoteSha);
+        ConfigureRemote(repo, baseSha, remoteSha);
 
         var status = await service.InspectCheckoutAsync(project);
         Assert.Equal(ProjectCheckoutState.BehindRemote, status.State);
@@ -84,7 +84,7 @@ public sealed class ProjectCheckoutSyncTests
         Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
         repo.WriteFile("local-only.txt", "local\n");
         Assert.True(repo.Commit("chore: local change").Succeeded);
-        ConfigureRemote(repo, remoteSha);
+        ConfigureRemote(repo, baseSha, remoteSha);
 
         var status = await service.InspectCheckoutAsync(project);
         Assert.Equal(ProjectCheckoutState.DivergedFromRemote, status.State);
@@ -115,7 +115,7 @@ public sealed class ProjectCheckoutSyncTests
         Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
         repo.WriteFile("local-only.txt", "local\n");
         Assert.True(repo.Commit("chore: local change").Succeeded);
-        ConfigureRemote(repo, remoteSha);
+        ConfigureRemote(repo, baseSha, remoteSha);
 
         var stale = repo.RunGit("branch", "chore/auto-sync-202601010101", baseSha);
         Assert.True(stale.Succeeded, stale.StandardError);
@@ -149,7 +149,46 @@ public sealed class ProjectCheckoutSyncTests
     }
 
     [Fact]
-    public async Task Sync_WhenTheCheckoutIsOnlyBehind_MergesAndCreatesAFreshAutoSyncBranch()
+    public async Task Sync_FetchesTheRemoteBeforeMerging_WhenTheTrackingRefIsStale()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+
+        var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        ConfigureRemote(repo, baseSha, baseSha);
+
+        // Advance the real remote while leaving the local remote-tracking ref at the old commit.
+        repo.WriteFile("remote-advanced.txt", "remote\n");
+        Assert.True(repo.Commit("chore: advance the remote").Succeeded);
+        var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        var push = repo.PushToOrigin(remoteSha, ToyRepoFixture.BaseBranch);
+        Assert.True(push.Succeeded, push.StandardError);
+        Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
+        Assert.True(
+            repo.RunGit("update-ref", "refs/remotes/origin/dev", baseSha).Succeeded,
+            "The tracking ref must stay stale so the fetch is the only way to see the new remote commit.");
+
+        // Without a fetch the stale tracking ref makes this look Ready and no merge would run.
+        var stale = await service.InspectCheckoutAsync(project);
+        Assert.Equal(ProjectCheckoutState.Ready, stale.State);
+        Assert.Equal(0, stale.Behind);
+
+        var result = await service.SyncCheckoutAsync(project);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(ProjectSyncOutcome.Synchronized, result.Outcome);
+        Assert.Equal(ProjectCheckoutState.BehindRemote, result.Before.State);
+        Assert.Equal(1, result.Before.Behind);
+        Assert.Equal(0, result.After.Ahead);
+        Assert.Equal(0, result.After.Behind);
+        Assert.Equal(remoteSha, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.True(File.Exists(Path.Combine(repo.Path, "remote-advanced.txt")));
+        Assert.Empty(result.CreatedBranches);
+    }
+
+    [Fact]
+    public async Task Sync_WhenTheCheckoutIsOnlyBehind_FastForwardsWithoutAnAutoSyncBranch()
     {
         using var repo = new ToyRepoFixture();
         var project = CreateProject(repo);
@@ -160,21 +199,23 @@ public sealed class ProjectCheckoutSyncTests
         Assert.True(repo.Commit("chore: remote change").Succeeded);
         var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
         Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
-        ConfigureRemote(repo, remoteSha);
+        ConfigureRemote(repo, baseSha, remoteSha);
 
         var result = await service.SyncCheckoutAsync(project);
 
         Assert.True(result.Succeeded, result.Message);
-        // The sync uses --no-ff, so a behind checkout becomes one merge commit ahead and gets a
-        // fresh auto-sync branch for the forge PR.
-        Assert.Equal(ProjectSyncOutcome.AutoSyncBranchReplaced, result.Outcome);
+        // A strictly-behind checkout has no local commits: fast-forward it instead of creating a
+        // merge commit, and never open an empty auto-sync PR for a no-op.
+        Assert.Equal(ProjectSyncOutcome.Synchronized, result.Outcome);
         Assert.Equal(ProjectCheckoutState.BehindRemote, result.Before.State);
         Assert.Equal(ProjectCheckoutState.Ready, result.After.State);
-        Assert.Equal(1, result.After.Ahead);
+        Assert.Equal(0, result.After.Ahead);
         Assert.Equal(0, result.After.Behind);
+        Assert.Equal(remoteSha, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
         Assert.True(File.Exists(Path.Combine(repo.Path, "remote-only.txt")));
-        var branch = Assert.Single(result.CreatedBranches);
-        Assert.Contains(branch, result.ActiveLocalBranches);
+        Assert.Empty(result.CreatedBranches);
+        Assert.Empty(result.ActiveLocalBranches);
+        Assert.Empty(ListBranches(repo, "chore/auto-sync-*"));
     }
 
     [Fact]
@@ -187,7 +228,7 @@ public sealed class ProjectCheckoutSyncTests
         var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
         repo.WriteFile("local-only.txt", "local\n");
         Assert.True(repo.Commit("chore: local integration work").Succeeded);
-        ConfigureRemote(repo, baseSha);
+        ConfigureRemote(repo, baseSha, baseSha);
 
         var result = await service.SyncCheckoutAsync(project);
 
@@ -259,14 +300,15 @@ public sealed class ProjectCheckoutSyncTests
         Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
         repo.WriteFile("local-only.txt", "local\n");
         Assert.True(repo.Commit("chore: local change").Succeeded);
-        ConfigureRemote(repo, remoteSha);
+        ConfigureRemote(repo, baseSha, remoteSha);
 
         const string stale = "chore/auto-sync-202601010101";
         Assert.True(repo.RunGit("branch", stale, baseSha).Succeeded);
         // Simulate the branch already pushed to the forge: the local branch has a remote
         // counterpart, so deleting only the local copy cannot close the open pull request.
-        Assert.True(
-            repo.RunGit("update-ref", $"refs/remotes/origin/{stale}", $"refs/heads/{stale}").Succeeded);
+        var stalePush = repo.PushToOrigin(baseSha, stale);
+        Assert.True(stalePush.Succeeded, stalePush.StandardError);
+        Assert.True(repo.FetchOrigin().Succeeded);
 
         var result = await service.SyncCheckoutAsync(project);
 
@@ -289,7 +331,8 @@ public sealed class ProjectCheckoutSyncTests
 
         // Close the pull request (delete the remote branch) and sync again: now a fresh branch is
         // created from the repaired local default.
-        Assert.True(repo.RunGit("update-ref", "-d", $"refs/remotes/origin/{stale}").Succeeded);
+        Assert.True(repo.DeleteOriginBranch(stale).Succeeded);
+        Assert.True(repo.FetchOrigin().Succeeded);
         var repaired = await service.SyncCheckoutAsync(project);
 
         Assert.True(repaired.Succeeded, repaired.Message);
@@ -314,13 +357,14 @@ public sealed class ProjectCheckoutSyncTests
         Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
         repo.WriteFile("local-only.txt", "local\n");
         Assert.True(repo.Commit("chore: local change").Succeeded);
-        ConfigureRemote(repo, remoteSha);
+        ConfigureRemote(repo, baseSha, remoteSha);
 
         // A previous sync already deleted the local stale branch; only its remote counterpart (and
         // therefore the open pull request) is left behind.
         const string stale = "chore/auto-sync-202601010101";
-        Assert.True(
-            repo.RunGit("update-ref", $"refs/remotes/origin/{stale}", baseSha).Succeeded);
+        var stalePush = repo.PushToOrigin(baseSha, stale);
+        Assert.True(stalePush.Succeeded, stalePush.StandardError);
+        Assert.True(repo.FetchOrigin().Succeeded);
 
         var result = await service.SyncCheckoutAsync(project);
 
@@ -337,7 +381,8 @@ public sealed class ProjectCheckoutSyncTests
 
         // Once the stale remote branch is gone, the next sync creates exactly one fresh branch at
         // the repaired local default.
-        Assert.True(repo.RunGit("update-ref", "-d", $"refs/remotes/origin/{stale}").Succeeded);
+        Assert.True(repo.DeleteOriginBranch(stale).Succeeded);
+        Assert.True(repo.FetchOrigin().Succeeded);
         var repaired = await service.SyncCheckoutAsync(project);
 
         Assert.True(repaired.Succeeded, repaired.Message);
@@ -356,7 +401,10 @@ public sealed class ProjectCheckoutSyncTests
         Assert.True(repo.Commit("chore: remote change").Succeeded);
         var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
         Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
-        ConfigureRemote(repo, remoteSha);
+        repo.WriteFile("local-only.txt", "local\n");
+        Assert.True(repo.Commit("chore: local change").Succeeded);
+        var localSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        ConfigureRemote(repo, baseSha, remoteSha);
 
         WriteSlowMergeHook(repo);
         var timeoutService = CreateService(TimeSpan.FromSeconds(1));
@@ -370,8 +418,9 @@ public sealed class ProjectCheckoutSyncTests
             "The slow pre-merge-commit hook did not run; the timeout test would be vacuous.");
         Assert.False(File.Exists(Path.Combine(repo.Path, ".git", "MERGE_HEAD")));
         Assert.True(string.IsNullOrWhiteSpace(repo.RunGit("status", "--porcelain").StandardOutput));
-        Assert.Equal(baseSha, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.Equal(localSha, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
         Assert.False(File.Exists(Path.Combine(repo.Path, "remote-only.txt")));
+        Assert.True(File.Exists(Path.Combine(repo.Path, "local-only.txt")));
     }
 
     [Fact]
@@ -398,6 +447,81 @@ public sealed class ProjectCheckoutSyncTests
         }
     }
 
+    [Fact]
+    public async Task Sync_WhenTheFetchFails_BlocksWithoutMergingFromAStaleRef()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+        var head = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        var missingRemote = Path.Combine(repo.Path, ".git", "missing-origin.git");
+        Assert.True(repo.RunGit("remote", "add", "origin", missingRemote).Succeeded);
+
+        var result = await service.SyncCheckoutAsync(project);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ProjectSyncBlocker.RemoteUnavailable, result.Blocker);
+        Assert.Contains("Could not refresh 'origin'", result.Message);
+        Assert.Equal(head, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.Empty(result.CreatedBranches);
+    }
+
+    [Fact]
+    public async Task PushBranch_RefusesAStaleTipAndPublishesTheInspectedCommit()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+        var head = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        repo.AddBareOrigin();
+        Assert.True(repo.RunGit("branch", "chore/auto-sync-push", head).Succeeded);
+
+        Assert.Equal(head, await service.PushBranchAsync(project, "chore/auto-sync-push", head));
+        Assert.Equal(head, await service.ResolveRemoteBranchShaAsync(project, "chore/auto-sync-push"));
+
+        // The branch moved after inspection: publishing the old commit must be refused, not forced.
+        repo.WriteFile("moved.txt", "moved\n");
+        Assert.True(repo.Commit("chore: move the branch").Succeeded);
+        var moved = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        Assert.True(repo.RunGit("branch", "-f", "chore/auto-sync-push", moved).Succeeded);
+
+        var stale = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.PushBranchAsync(project, "chore/auto-sync-push", head));
+        Assert.Equal(WorktreeFailureReason.StaleCommit, stale.Reason);
+        Assert.Equal(head, await service.ResolveRemoteBranchShaAsync(project, "chore/auto-sync-push"));
+    }
+
+    [Fact]
+    public async Task DeleteRemoteBranch_RefusesWithoutABackupAndDeletesOnlyAfterBothCopiesExist()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+        var head = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        repo.AddBareOrigin();
+        Assert.True(repo.PushToOrigin(head, "chore/auto-sync-stale").Succeeded);
+
+        var missing = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.DeleteRemoteBranchAsync(
+                project,
+                "chore/auto-sync-stale",
+                "atrium-backup/does-not-exist"));
+        Assert.Contains("Refusing to delete", missing.Message);
+        Assert.Equal(head, await service.ResolveRemoteBranchShaAsync(project, "chore/auto-sync-stale"));
+
+        var backup = await service.CreateBackupBranchAsync(project, head, "chore-auto-sync-stale");
+        // The local backup is not enough: without the pushed backup the delete must still refuse.
+        await Assert.ThrowsAsync<WorktreeException>(
+            () => service.DeleteRemoteBranchAsync(project, "chore/auto-sync-stale", backup));
+        Assert.Equal(head, await service.ResolveRemoteBranchShaAsync(project, "chore/auto-sync-stale"));
+
+        await service.PushBranchAsync(project, backup, head);
+        await service.DeleteRemoteBranchAsync(project, "chore/auto-sync-stale", backup);
+
+        Assert.Null(await service.ResolveRemoteBranchShaAsync(project, "chore/auto-sync-stale"));
+        Assert.Equal(head, await service.ResolveRemoteBranchShaAsync(project, backup));
+    }
+
     private static void WriteSlowMergeHook(ToyRepoFixture repo)
     {
         var hooks = Path.Combine(repo.Path, ".git", "hooks");
@@ -420,12 +544,26 @@ public sealed class ProjectCheckoutSyncTests
         }
     }
 
-    private static void ConfigureRemote(ToyRepoFixture repo, string remoteSha)
+    /// <summary>
+    /// Registers a real bare <c>origin</c> and points its <c>dev</c> branch at <paramref name="remoteSha"/>.
+    /// The local remote-tracking ref is refreshed by a real fetch, exactly like production, so a test
+    /// that advances the remote afterwards can prove the sync fetches before it decides.
+    /// </summary>
+    private static void ConfigureRemote(ToyRepoFixture repo, string baseSha, string remoteSha)
     {
-        var remote = repo.RunGit("remote", "add", "origin", repo.Path);
-        Assert.True(remote.Succeeded, remote.StandardError);
-        var update = repo.RunGit("update-ref", "refs/remotes/origin/dev", remoteSha);
-        Assert.True(update.Succeeded, update.StandardError);
+        repo.AddBareOrigin();
+
+        var basePush = repo.PushToOrigin(baseSha, ToyRepoFixture.BaseBranch);
+        Assert.True(basePush.Succeeded, basePush.StandardError);
+
+        if (!string.Equals(baseSha, remoteSha, StringComparison.Ordinal))
+        {
+            var remotePush = repo.PushToOrigin(remoteSha, ToyRepoFixture.BaseBranch);
+            Assert.True(remotePush.Succeeded, remotePush.StandardError);
+        }
+
+        var fetch = repo.FetchOrigin();
+        Assert.True(fetch.Succeeded, fetch.StandardError);
     }
 
     private static IReadOnlyList<string> ListBranches(ToyRepoFixture repo, string pattern)

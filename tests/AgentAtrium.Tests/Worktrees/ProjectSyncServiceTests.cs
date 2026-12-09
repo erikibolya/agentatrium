@@ -2,7 +2,9 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -36,16 +38,25 @@ public sealed class ProjectSyncServiceTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
-    public async Task Tick_BehindCheckout_MergesTheRemoteAndReportsSynchronized()
+    public async Task Tick_BehindCheckout_FastForwardsTheRealCheckoutAndReportsSynchronized()
     {
-        var project = await SeedProjectAsync();
-        var checkout = new FakeCheckout(Behind());
-        var sync = Result(
-            ProjectSyncOutcome.Synchronized,
-            before: Behind(),
-            after: Ready(),
-            message: "Merged origin/dev into dev.");
-        checkout.Results.Enqueue(sync);
+        using var repo = new ToyRepoFixture();
+        var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        repo.WriteFile("remote-only.txt", "remote\n");
+        Assert.True(repo.Commit("chore: remote change").Succeeded);
+        var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
+
+        repo.AddBareOrigin();
+        Assert.True(repo.PushToOrigin(baseSha, ToyRepoFixture.BaseBranch).Succeeded);
+        Assert.True(repo.PushToOrigin(remoteSha, ToyRepoFixture.BaseBranch).Succeeded);
+
+        // Leave the local remote-tracking ref at the old commit. The first inspection therefore
+        // reports Ready; only the service's fetch-driven sync can discover the advanced remote.
+        Assert.True(repo.RunGit("update-ref", "refs/remotes/origin/dev", baseSha).Succeeded);
+
+        var project = await SeedProjectAsync(repoPath: repo.Path);
+        var checkout = new RealCheckout();
         var forge = new FakeForge();
         var service = CreateService(checkout, forge);
 
@@ -55,9 +66,18 @@ public sealed class ProjectSyncServiceTests(PostgresFixture fixture) : DatabaseT
         Assert.Equal(project.Id, report.ProjectId);
         Assert.Equal(ProjectSyncState.Synchronized, report.State);
         Assert.Equal(ProjectCheckoutState.Ready, report.Checkout?.State);
-        Assert.Equal(1, checkout.SyncCalls);
+        Assert.Equal(0, report.Checkout?.Ahead);
+        Assert.Equal(0, report.Checkout?.Behind);
+        Assert.Equal(remoteSha, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.True(File.Exists(Path.Combine(repo.Path, "remote-only.txt")));
+        Assert.Empty(report.SupersededBranches ?? []);
         Assert.Equal(0, forge.PublishCalls);
         Assert.Empty(forge.Superseded);
+
+        // The next tick is a no-op: the checkout is current and no empty PR branch is produced.
+        var again = await service.RunTickAsync();
+        var second = Assert.Single(again.Reports);
+        Assert.Equal(ProjectSyncState.UpToDate, second.State);
     }
 
     [Fact]
@@ -247,7 +267,7 @@ public sealed class ProjectSyncServiceTests(PostgresFixture fixture) : DatabaseT
         Assert.Equal("https://example.test/pr/7", report.PullRequestUrl);
         Assert.Contains("Already published", report.Message);
         Assert.Equal(1, forge.PublishCalls);
-        Assert.Equal(1, forge.Published.Count);
+        Assert.Single(forge.Published);
     }
 
     [Fact]
@@ -285,7 +305,9 @@ public sealed class ProjectSyncServiceTests(PostgresFixture fixture) : DatabaseT
         Assert.Equal(0, forge.PublishCalls);
     }
 
-    private ProjectSyncService CreateService(FakeCheckout checkout, FakeForge forge) =>
+    private ProjectSyncService CreateService(
+        IProjectCheckoutSyncService checkout,
+        FakeForge forge) =>
         new(
             Database.CreateFactory(),
             checkout,
@@ -301,12 +323,12 @@ public sealed class ProjectSyncServiceTests(PostgresFixture fixture) : DatabaseT
         return await TestData.SeedTaskGraphAsync(db);
     }
 
-    private async Task<Project> SeedProjectAsync(bool withWorker = true)
+    private async Task<Project> SeedProjectAsync(bool withWorker = true, string? repoPath = null)
     {
         var project = new Project
         {
             Name = "sync-project-" + Guid.NewGuid().ToString("N"),
-            RepoPath = "/tmp/agentatrium-sync-tests",
+            RepoPath = repoPath ?? "/tmp/agentatrium-sync-tests",
             DefaultBranch = "dev",
             VerifyCommand = "true",
             CreatedAt = DateTimeOffset.UtcNow
@@ -345,18 +367,6 @@ public sealed class ProjectSyncServiceTests(PostgresFixture fixture) : DatabaseT
             0,
             null);
 
-    private static ProjectCheckoutStatus Behind() =>
-        new(
-            ProjectCheckoutState.BehindRemote,
-            "dev",
-            "dev",
-            Head,
-            "refs/remotes/origin/dev",
-            NextHead,
-            0,
-            1,
-            "behind");
-
     private static ProjectCheckoutStatus Diverged() =>
         new(
             ProjectCheckoutState.DivergedFromRemote,
@@ -394,6 +404,30 @@ public sealed class ProjectSyncServiceTests(PostgresFixture fixture) : DatabaseT
 
     private static WorkerAutoSyncPublishResult PublishResult(string branch) =>
         new(branch, "https://example.test/pr/7", 7, CreatedPullRequest: true, Pushed: true);
+
+    /// <summary>
+    /// Runs the real checkout sync against the toy repository. The hosted service normally reaches
+    /// this through the worker command bridge; this adapter is the same production service without
+    /// a live worker process, so the behind/ahead behaviour under test is real git, not a fake.
+    /// </summary>
+    private sealed class RealCheckout : IProjectCheckoutSyncService
+    {
+        private readonly GitWorktreeService _service =
+            new(NullLogger<GitWorktreeService>.Instance);
+
+        public Task<ProjectCheckoutStatus> InspectAsync(
+            Project project,
+            Guid? workerId,
+            CancellationToken cancellationToken = default) =>
+            _service.InspectCheckoutAsync(project, cancellationToken);
+
+        public Task<ProjectSyncResult> SynchronizeAsync(
+            Project project,
+            bool replaceStaleAutoSyncBranches,
+            Guid? workerId,
+            CancellationToken cancellationToken = default) =>
+            _service.SyncCheckoutAsync(project, replaceStaleAutoSyncBranches, cancellationToken);
+    }
 
     private sealed class FakeCheckout(ProjectCheckoutStatus inspect) : IProjectCheckoutSyncService
     {

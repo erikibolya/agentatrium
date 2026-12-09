@@ -1155,6 +1155,34 @@ public sealed class GitWorktreeService : IWorktreeService
 
         var repositoryPath = ResolveRepositoryPath(project);
         var defaultBranch = project.DefaultBranch!.Trim();
+
+        // A local remote-tracking ref is only as fresh as the last fetch. Merging it without
+        // refreshing first hides a remote that advanced (including after this platform's own
+        // auto-sync PR merged), so inspect again only after the worker has fetched the remote.
+        var remote = await ResolveDefaultRemoteAsync(repositoryPath, defaultBranch, cancellationToken);
+        if (remote is not null)
+        {
+            var fetch = await FetchRemoteAsync(repositoryPath, remote, cancellationToken);
+            if (!fetch.Succeeded)
+            {
+                return new ProjectSyncResult(
+                    ProjectSyncOutcome.Blocked,
+                    ProjectSyncBlocker.RemoteUnavailable,
+                    $"Could not refresh '{remote}' before synchronizing '{defaultBranch}': {fetch.Detail}",
+                    before,
+                    before,
+                    [],
+                    [],
+                    [],
+                    [],
+                    []);
+            }
+
+            // The merge decision and the reported Before/After must describe the refreshed remote,
+            // never the remote-tracking ref from a previous tick.
+            before = await InspectCheckoutAsync(project, cancellationToken);
+        }
+
         var merged = false;
         var conflicts = new List<string>();
 
@@ -1162,6 +1190,12 @@ public sealed class GitWorktreeService : IWorktreeService
             before.UpstreamRef is { Length: > 0 } upstreamRef)
         {
             var mergeMessage = $"chore: sync {defaultBranch} with {DisplayRemoteRef(upstreamRef)}";
+            var mergeArguments = before.State == ProjectCheckoutState.BehindRemote
+                // A strictly-behind checkout has no local work to preserve. Fast-forward it instead
+                // of inventing a merge commit, which would leave the checkout one commit ahead and
+                // produce an empty auto-sync pull request on every remote change.
+                ? new List<string> { "merge", "--ff-only", upstreamRef }
+                : new List<string> { "merge", "--no-ff", "--no-edit", "-m", mergeMessage, upstreamRef };
             GitResult merge;
             try
             {
@@ -1170,7 +1204,7 @@ public sealed class GitWorktreeService : IWorktreeService
                 // timeout; a timeout is cleaned up before the typed blocker escapes.
                 merge = await RunGitAsync(
                     repositoryPath,
-                    ["merge", "--no-ff", "--no-edit", "-m", mergeMessage, upstreamRef],
+                    mergeArguments,
                     CancellationToken.None);
             }
             catch (Exception ex) when (ex is WorktreeException or IOException)
@@ -1320,7 +1354,9 @@ public sealed class GitWorktreeService : IWorktreeService
             ProjectSyncOutcome.AutoSyncBranchReplaced =>
                 $"Replaced {replaced.Count} stale auto-sync branch(es) with {created.Count} fresh branch(es) from '{defaultBranch}'. Backups: {string.Join(", ", backups)}.",
             ProjectSyncOutcome.Synchronized =>
-                $"Merged '{DisplayRemoteRef(before.UpstreamRef!)}' into '{defaultBranch}'. The checkout is ready for review merges.",
+                before.State == ProjectCheckoutState.BehindRemote
+                    ? $"Fast-forwarded '{defaultBranch}' to '{DisplayRemoteRef(before.UpstreamRef!)}'. The checkout is ready for review merges."
+                    : $"Merged '{DisplayRemoteRef(before.UpstreamRef!)}' into '{defaultBranch}'. The checkout is ready for review merges.",
             ProjectSyncOutcome.NoRemote =>
                 "No remote-tracking default branch exists; nothing was synchronized.",
             _ =>
@@ -1518,6 +1554,68 @@ public sealed class GitWorktreeService : IWorktreeService
                 delete);
         }
     }
+
+    private async Task<string?> ResolveDefaultRemoteAsync(
+        string repositoryPath,
+        string defaultBranch,
+        CancellationToken cancellationToken)
+    {
+        var configured = await RunGitAsync(
+            repositoryPath,
+            ["config", "--get", $"branch.{defaultBranch}.remote"],
+            cancellationToken);
+        var remote = configured.Succeeded ? configured.StandardOutput.Trim() : string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(remote) &&
+            !string.Equals(remote, ".", StringComparison.Ordinal))
+        {
+            return remote;
+        }
+
+        var remotes = await RunGitAsync(repositoryPath, ["remote"], cancellationToken);
+        if (remotes.Succeeded &&
+            remotes.StandardOutput
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Contains("origin", StringComparer.Ordinal))
+        {
+            return "origin";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Refreshes (and prunes) one remote so every later comparison uses the current remote default.
+    /// The fetch is bounded like a push and never prompts for credentials.
+    /// </summary>
+    private async Task<RemoteFetchResult> FetchRemoteAsync(
+        string repositoryPath,
+        string remote,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var fetch = await RunGitAsync(
+                repositoryPath,
+                ["fetch", "--prune", remote],
+                cancellationToken,
+                TimeSpan.FromMinutes(5));
+
+            return fetch.Succeeded
+                ? new RemoteFetchResult(true, null)
+                : new RemoteFetchResult(
+                    false,
+                    string.IsNullOrWhiteSpace(fetch.StandardError)
+                        ? fetch.StandardOutput.Trim()
+                        : fetch.StandardError.Trim());
+        }
+        catch (WorktreeException ex)
+        {
+            return new RemoteFetchResult(false, ex.Message);
+        }
+    }
+
+    private readonly record struct RemoteFetchResult(bool Succeeded, string? Detail);
 
     private async Task<UpstreamTracking?> ResolveUpstreamAsync(
         string repositoryPath,

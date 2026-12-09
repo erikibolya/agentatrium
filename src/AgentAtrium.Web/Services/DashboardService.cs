@@ -20,7 +20,8 @@ public sealed class DashboardService(
     SupervisorState supervisor,
     IOpenCodeLiveState? liveState = null,
     IWorkerOpenCodeLiveService? workerLive = null,
-    IProjectAccess? access = null) : IDashboardService
+    IProjectAccess? access = null,
+    ProjectSyncStateStore? syncState = null) : IDashboardService
 {
     public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
         GetSnapshotAsync(null, cancellationToken);
@@ -416,7 +417,8 @@ public sealed class DashboardService(
             supervisor.Snapshot(),
             projects,
             CanManage: canManage,
-            CanReview: canReview),
+            CanReview: canReview,
+            ProjectSync: syncState?.Get(project.Id)),
             activeWorkers);
     }
 
