@@ -71,6 +71,94 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task DrainActive_QueueEmptyWithReadyWork_DoesNotRestartOrWriteTheRecoveryAudit()
+    {
+        // A4: platform maintenance must not start a loop while the deployment drain blocks claims.
+        // Otherwise the loop reads Running on the board during the deploy while nothing can claim.
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Ready);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+        var coordinator = CreateCoordinator(gate);
+
+        var blocked = await coordinator.RunTickAsync();
+
+        Assert.True(blocked.SkippedForDrain);
+        Assert.Equal(0, blocked.ProjectsChecked);
+        Assert.Equal(0, blocked.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+
+        // The drain ends: the next tick recovers exactly like the no-drain path.
+        gate.AllowClaims();
+        var resumed = await coordinator.RunTickAsync();
+
+        Assert.False(resumed.SkippedForDrain);
+        Assert.Equal(1, resumed.LoopsRecovered);
+        Assert.Equal(LoopStatus.Running, await LoopStatusAsync(graph.ProjectId));
+        var action = Assert.Single(await AuditRowsAsync());
+        Assert.Equal(PlatformMaintenanceActionKinds.LoopRecovered, action.Kind);
+        Assert.Equal(LoopStopReason.QueueEmpty.ToString(), action.Reason);
+    }
+
+    [Fact]
+    public async Task DrainActive_InfrastructureStopWithInfrastructureRuns_DoesNotRestart()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.OpenCodeUnavailable,
+            WorkItemStatus.Ready);
+        await AddTerminalRunsAsync(graph, RunFailureReason.Infrastructure);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+        var coordinator = CreateCoordinator(gate);
+
+        var result = await coordinator.RunTickAsync();
+
+        Assert.True(result.SkippedForDrain);
+        Assert.Equal(0, result.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+
+        gate.AllowClaims();
+        var resumed = await coordinator.RunTickAsync();
+
+        Assert.Equal(1, resumed.LoopsRecovered);
+        Assert.Equal(LoopStatus.Running, await LoopStatusAsync(graph.ProjectId));
+    }
+
+    [Fact]
+    public async Task DrainActive_HealthReportsHeldByDrainInsteadOfReadyToRecover()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Ready);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+        var coordinator = CreateCoordinator(gate);
+
+        var blocked = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+
+        Assert.True(blocked.ClaimsBlocked);
+        Assert.Equal(nameof(LoopMaintenanceDisposition.HeldByDrain), blocked.State);
+        Assert.False(blocked.NeedsAttention);
+        Assert.Equal(LoopStopReason.QueueEmpty.ToString(), blocked.Reason);
+        Assert.Contains("drain", blocked.Detail, StringComparison.OrdinalIgnoreCase);
+
+        gate.AllowClaims();
+        var open = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+
+        Assert.False(open.ClaimsBlocked);
+        Assert.Equal(nameof(LoopMaintenanceDisposition.RestartQueueEmpty), open.State);
+    }
+
+    [Fact]
     public async Task QueueEmptyWithDependencyBlockedWork_StaysStopped()
     {
         var graph = await SeedProjectAsync(
@@ -696,7 +784,7 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         Assert.InRange(reported.HeartbeatAge!.Value.TotalSeconds, 99, 102);
     }
 
-    private PlatformMaintenanceCoordinator CreateCoordinator()
+    private PlatformMaintenanceCoordinator CreateCoordinator(MaintenanceGate? maintenanceGate = null)
     {
         var factory = Database.CreateFactory();
         var clock = new ManualTimeProvider(Now);
@@ -710,7 +798,8 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
             clock,
             Options.Create(new SupervisorOptions { MaxConsecutiveFailures = 3 }),
             NullLogger<PlatformMaintenanceCoordinator>.Instance,
-            new DapperTaskQueue(factory, clock));
+            new DapperTaskQueue(factory, clock),
+            maintenanceGate);
     }
 
     private async Task<ProjectGraph> SeedProjectAsync(
