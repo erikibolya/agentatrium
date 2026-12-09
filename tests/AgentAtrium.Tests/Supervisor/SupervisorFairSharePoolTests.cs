@@ -545,7 +545,8 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         // Ending the boost is the same roster change as an expiry: the extra slot belongs to beta
         // and disappears on the next refresh without cancelling beta's in-flight runs.
         var ended = await boost.StopAsync(beta.Project.Id);
-        Assert.True(ended.Count > 0);
+        Assert.True(ended.Succeeded, ended.Error);
+        Assert.NotEmpty(ended.Boosts);
 
         await time.WaitForTimersAsync(2).WaitAsync(WaitTimeout);
         time.Advance(SupervisorWorker.CapacityRefreshInterval);

@@ -1082,6 +1082,36 @@ public sealed class RunExecutor(
     }
 
     /// <summary>
+    /// A temporary agent may run only while its boost is active, and a task-set boost's agent may
+    /// run only one of the tasks captured at start. Permanent agents are always eligible. This is
+    /// the executor-side mirror of the queue claim guard; the executor must not pick a different
+    /// temporary agent than the queue would have allowed.
+    /// </summary>
+    private static bool IsAgentEligibleForTask(
+        AgentInstance agent,
+        TemporaryBoost? boost,
+        Guid taskId,
+        DateTimeOffset now)
+    {
+        if (agent.TemporaryUntil is { } until && until <= now)
+        {
+            return false;
+        }
+
+        if (agent.TemporaryBoostId is not { } boostId)
+        {
+            return true;
+        }
+
+        return boost is not null
+            && boost.Id == boostId
+            && boost.Status == TemporaryBoostStatus.Active
+            && (boost.ExpiresAt is null || boost.ExpiresAt > now)
+            && (boost.Mode == TemporaryBoostMode.Duration
+                || boost.TaskSetTaskIds.Contains(taskId));
+    }
+
+    /// <summary>
     /// Chooses an agent for the claimed task and inserts the run row in a single transaction.
     /// </summary>
     /// <remarks>
@@ -1116,7 +1146,8 @@ public sealed class RunExecutor(
                     $"SELECT pg_advisory_xact_lock(hashtextextended({roleLock}, 0))",
                     token);
 
-                var candidates = await db.Agents
+                var boostNow = time.GetUtcNow();
+                var allCandidates = await db.Agents
                     .AsNoTracking()
                     .Where(row => row.ProjectId == claim.ProjectId && row.RoleId == role.Id)
                     .Select(row => new AgentCandidate(
@@ -1127,6 +1158,39 @@ public sealed class RunExecutor(
                              run.Status == RunStatus.Running ||
                              run.Status == RunStatus.WaitingForApproval))))
                     .ToListAsync(token);
+
+                // A projection that contains an entity can silently drop Include(); load the
+                // boost rows separately so the task-set guard is real, not dependent on a null nav.
+                var candidateBoostIds = allCandidates
+                    .Select(candidate => candidate.Agent.TemporaryBoostId)
+                    .Where(id => id is not null)
+                    .Select(id => id!.Value)
+                    .Distinct()
+                    .ToArray();
+                var candidateBoosts = candidateBoostIds.Length == 0
+                    ? new Dictionary<Guid, TemporaryBoost>()
+                    : await db.TemporaryBoosts
+                        .AsNoTracking()
+                        .Where(boost => candidateBoostIds.Contains(boost.Id))
+                        .ToDictionaryAsync(boost => boost.Id, token);
+
+                // The queue reserves an agent only while it is allowed to claim the task. If a boost
+                // is stopped or expires between that claim and this assignment, the claim is
+                // already in flight: keep the reserved temporary agent so its run can finish
+                // instead of failing the human's task with AgentMissing. Cleanup retains the row
+                // for exactly this window.
+                var claimedAgentId = claim.Task.ClaimedAgentId;
+                var candidates = allCandidates
+                    .Where(candidate =>
+                        candidate.Agent.Id == claimedAgentId
+                        || IsAgentEligibleForTask(
+                            candidate.Agent,
+                            candidate.Agent.TemporaryBoostId is { } boostId
+                                ? candidateBoosts.GetValueOrDefault(boostId)
+                                : null,
+                            claim.TaskId,
+                            boostNow))
+                    .ToList();
 
                 if (candidates.Count == 0)
                 {

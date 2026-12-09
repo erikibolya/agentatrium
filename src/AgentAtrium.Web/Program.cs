@@ -192,6 +192,7 @@ builder.Services.AddScoped<IAutonomySessionReviewService>(
     services => services.GetRequiredService<AutonomySessionReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<TemporaryBoostService>();
+builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
@@ -339,6 +340,10 @@ app.MapAuthApi();
 // All human-facing control surfaces require the cookie. The maintenance API is a machine surface
 // and checks its own deployment key; the worker API checks per-worker bearer tokens.
 app.MapLoopApi();
+app.MapTemporaryBoostApi();
+
+// The deployment drain is called by the image deployer before a restart and by a new process at
+// startup. It pauses every project loop app-wide and reports the work that is still live.
 app.MapMaintenanceApi();
 
 // Checkout preflight and explicit repair for the shared project checkout. The review gate refuses
