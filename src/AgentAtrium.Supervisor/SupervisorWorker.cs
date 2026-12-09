@@ -1166,11 +1166,18 @@ public sealed class SupervisorWorker(
         }
     }
 
-    private static string StatusFor(LoopOutcome outcome) => outcome.Kind switch
+    /// <summary>
+    /// Projects one loop outcome into the status shown on the board. A review-only wait keeps the
+    /// loop Running for the reviewer lane or a human decision, so it is not a retry backoff and
+    /// must not inherit the generic <see cref="LoopOutcome.NoWorkDetail"/> label. Internal so the
+    /// status tests can assert the exact projection for every wait kind.
+    /// </summary>
+    internal static string StatusFor(LoopOutcome outcome) => outcome.Kind switch
     {
         LoopOutcomeKind.RanTask => "running",
         LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.RoleStaffing => "waiting for role",
         LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.WorkerCapacity => "waiting for worker lane",
+        LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.Review => "waiting for review",
         LoopOutcomeKind.NoWork when outcome.NoWorkDetail is not null => "waiting for retry",
         LoopOutcomeKind.NoWork => "waiting",
         LoopOutcomeKind.Stopped => $"stopped ({outcome.StopReason})",

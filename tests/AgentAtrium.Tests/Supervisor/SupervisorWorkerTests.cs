@@ -300,6 +300,73 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RunPoolOnceAsync_WhenOnlyAReviewWaitRemains_ReportsWaitingForReview()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var review = await SeedReviewTaskAsync(graph, availableAt: Now.AddMinutes(2));
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var reviewGate = new RecordingReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            new ScriptedWorkSource(_ => null),
+            reviewGate: reviewGate);
+
+        await worker.RunPoolOnceAsync();
+
+        // The builder lane saw the Review row and left it for the review lane. The review is not
+        // due yet, so no reviewer pipeline started and the pass ended on the review wait itself.
+        // This is not a retry backoff: the loop is waiting for the review lane or the human.
+        Assert.Empty(reviewGate.Calls);
+        var snapshot = state.Snapshot();
+        Assert.Equal("waiting for review", snapshot.Status);
+        Assert.Equal(0, snapshot.ActiveCount);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(task => task.Id == review.Id)).Status);
+    }
+
+    [Fact]
+    public void StatusFor_ReviewWait_ReportsWaitingForReviewInsteadOfRetry()
+    {
+        Assert.Equal(
+            "waiting for review",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForReview("A review is due.")));
+        Assert.Equal(
+            "waiting for review",
+            SupervisorWorker.StatusFor(LoopOutcome.Reviewed(
+                ReviewGateResult.Skipped,
+                "The review gate advanced the task; polling again.")));
+    }
+
+    [Fact]
+    public void StatusFor_KeepsTheRetryRoleCapacityAndDependencyLabels()
+    {
+        Assert.Equal(
+            "waiting for retry",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForRetry("Waiting for retry backoff until 10:00 UTC.")));
+        Assert.Equal(
+            "waiting for role",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForRole("Hire one agent of role 'Builder'.")));
+        Assert.Equal(
+            "waiting for worker lane",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForWorkerLane("The worker lane is full.")));
+
+        // Dependency waits still use the pre-existing generic NoWorkDetail fallback. This fix only
+        // separates review from retry, so the dependency projection is deliberately unchanged.
+        Assert.Equal(
+            "waiting for retry",
+            SupervisorWorker.StatusFor(LoopOutcome.WaitingForDependency("A dependency is unfinished.")));
+    }
+
+    [Fact]
     public async Task ExecuteAsync_StopsTheImmediateBurstAtTheBound()
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
@@ -563,7 +630,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         SupervisorOptions? options = null,
         int capacity = 1,
         MaintenanceGate? maintenanceGate = null,
-        IAutoBoostScheduler? autoBoost = null)
+        IAutoBoostScheduler? autoBoost = null,
+        IReviewGate? reviewGate = null)
     {
         var factory = Database.CreateFactory();
         // Existing burst tests assert the sequential one-shot behaviour; concurrency is covered
@@ -580,7 +648,7 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
-            new NoOpReviewGate(),
+            reviewGate ?? new NoOpReviewGate(),
             state,
             supervisorOptions,
             time,
@@ -663,6 +731,43 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
 
         await db.SaveChangesAsync();
         return graph;
+    }
+
+    /// <summary>
+    /// Seeds a Review task whose latest run succeeded. A future <paramref name="availableAt"/>
+    /// makes the builder lane report the review wait without the review lane advancing it yet.
+    /// </summary>
+    private async Task<TaskItem> SeedReviewTaskAsync(TaskGraph graph, DateTimeOffset availableAt)
+    {
+        await using var db = Database.CreateDbContext();
+        var task = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "review wait",
+            Description = "review wait",
+            AcceptanceCriteria = "review wait",
+            Status = WorkItemStatus.Review,
+            Priority = 1,
+            Attempts = 1,
+            MaxAttempts = 3,
+            AvailableAt = availableAt,
+            CreatedAt = Now.AddMinutes(-5)
+        };
+        db.TaskItems.Add(task);
+        await db.SaveChangesAsync();
+
+        db.Runs.Add(new Run
+        {
+            TaskId = task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Succeeded,
+            Attempt = 1,
+            StartedAt = Now.AddMinutes(-10),
+            EndedAt = Now.AddMinutes(-9)
+        });
+        await db.SaveChangesAsync();
+        return task;
     }
 
     /// <summary>Counts the elastic-capacity passes a supervisor wake requests.</summary>

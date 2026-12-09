@@ -231,6 +231,7 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | After a `RanTask` tick the worker ticks again immediately until the queue is empty, without a clock advance | `SupervisorWorkerTests.ExecuteAsync_AfterARanTask_TicksAgainImmediatelyUntilTheQueueIsEmpty` | ✅ |
 | NoWork waits for the next poll instead of spinning | `SupervisorWorkerTests.ExecuteAsync_WhenNoWorkAndAnActiveRunRemains_DoesNotSpin` | ✅ |
 | A backoff NoWork tick keeps the loop Running and the poll timer and control signal still wake the worker | `SupervisorWorkerTests.ExecuteAsync_WhenATaskWaitsForRetryBackoff_KeepsRunningAndStillWakesOnPollAndSignal` | ✅ |
+| A review-only wait is projected as `waiting for review`, not `waiting for retry`; the retry, role, capacity and dependency projections stay as they were | `SupervisorWorkerTests.RunPoolOnceAsync_WhenOnlyAReviewWaitRemains_ReportsWaitingForReview` / `StatusFor_ReviewWait_ReportsWaitingForReviewInsteadOfRetry` / `StatusFor_KeepsTheRetryRoleCapacityAndDependencyLabels` / `LoopPanelRenderingTests.RunningLoop_RendersTheWaitingForReviewStatus` | ✅ |
 | The immediate burst stops at `MaxTicksPerWake` and resumes on the next poll | `SupervisorWorkerTests.ExecuteAsync_StopsTheImmediateBurstAtTheBound` | ✅ |
 | A control signal wakes the worker before the poll interval | `SupervisorWorkerTests.ExecuteAsync_SignalWakesTheWorkerImmediately` | ✅ |
 | A signal wakes a pending wait and is held when sent first | `SupervisorSignalTests.Signal_WakesAPendingWait` / `Signal_BeforeTheWait_IsHeldForTheNextCaller` | ✅ |

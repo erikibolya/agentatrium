@@ -12,8 +12,9 @@ public enum LoopOutcomeKind
     RanTask,
 
     /// <summary>
-    /// Nothing ran, but the loop must keep polling: a run is still active, or a ready task is
-    /// waiting for its retry backoff. <see cref="LoopOutcome.NoWorkDetail"/> explains which.
+    /// Nothing ran, but the loop must keep polling: a run is still active, a ready task waits for
+    /// its retry backoff, a review is due, or a role/capacity/dependency wait holds the work.
+    /// <see cref="LoopOutcome.NoWorkDetail"/> explains which.
     /// </summary>
     NoWork,
 
@@ -32,7 +33,10 @@ public enum LoopWaitKind
     /// <summary>A Ready task is held back by its retry backoff.</summary>
     Retry,
 
-    /// <summary>A reviewer-approved task is waiting for the human decision.</summary>
+    /// <summary>
+    /// A Review task is waiting for the reviewer lane or a human decision. The loop stays Running;
+    /// this is not a retry backoff and the board shows "waiting for review".
+    /// </summary>
     Review,
 
     /// <summary>A Ready task needs a same-role agent that the project roster does not have.</summary>
@@ -106,8 +110,9 @@ public sealed record LoopOutcome
     public string? StopDetail { get; }
 
     /// <summary>
-    /// Why a <see cref="LoopOutcomeKind.NoWork"/> tick is waiting: an active run or a retry
-    /// backoff. Null for every other outcome. This is a log/status hint, never durable state.
+    /// Why a <see cref="LoopOutcomeKind.NoWork"/> tick is waiting: an active run, a retry backoff,
+    /// a due review, a missing role, a full worker lane or an unfinished dependency. Null for
+    /// every other outcome. This is a log/status hint, never durable state.
     /// </summary>
     public string? NoWorkDetail { get; }
 
