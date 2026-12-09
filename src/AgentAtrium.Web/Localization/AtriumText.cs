@@ -1460,6 +1460,9 @@ public class MessagesText
     public virtual string WorkerOffline => "The project worker is offline: {0}";
     public virtual string WorkerStoreFailed => "The worker could not store the attachment: {0}";
     public virtual string WorkerTimedOut => "The worker timed out while storing the attachment: {0}";
+    public virtual string OrchestratorWorkerOffline => "The orchestrator's worker is offline: {0}";
+    public virtual string OrchestratorWorkerStoreFailed => "The orchestrator's worker could not store the attachment: {0}";
+    public virtual string OrchestratorWorkerTimedOut => "The orchestrator's worker timed out while storing the attachment: {0}";
     public virtual string AttachmentStoreFailed => "The attachment could not be stored: {0}";
     public virtual string ProjectNameInvalid => "Project name is required and must be at most {0} characters.";
     public virtual string RepositoryPathInvalid => "Repository path is required and must be at most {0} characters.";
