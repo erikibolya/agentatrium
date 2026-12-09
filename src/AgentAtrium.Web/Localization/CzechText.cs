@@ -566,6 +566,7 @@ public sealed class CzechLoopText : LoopText
     public override string ActiveRuns => "{0} / {1} aktivní";
     public override string ReviewModeNotChanged => "Režim revize se nezměnil.";
     public override string ReviewModeFailed => "Přepnutí režimu revize selhalo. Načtěte stránku znovu.";
+    public override string ReviewModeChangedWhileApplying => "Režim revize se změnil během přepnutí; nyní je {0}. Načtěte znovu a zkuste to.";
     public override string ActionNotApplied => "Akce {0} se neprovedla.";
     public override string ActionFailed => "Akce {0} selhala. Načtěte stránku znovu.";
     public override string CouldNotRead => "Smyčku supervizora se nepodařilo načíst.";

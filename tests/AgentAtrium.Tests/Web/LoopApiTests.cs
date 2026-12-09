@@ -124,6 +124,54 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
             $"/api/loop/{graph.Project.Id}/review-mode",
             new ReviewModeRequest("whatever"));
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        var invalidExpected = await host.Client.PostAsJsonAsync(
+            $"/api/loop/{graph.Project.Id}/review-mode",
+            new ReviewModeRequest("human", "whatever"));
+        Assert.Equal(HttpStatusCode.BadRequest, invalidExpected.StatusCode);
+    }
+
+    [Fact]
+    public async Task ReviewMode_ConditionalSwitch_AppliesThePromisedModeAndRejectsAStaleExpectedMode()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Stopped);
+        await using var host = await LoopApiHost.StartAsync(Database);
+
+        // The panel rendered Human and its button promised autonomy, so the body carries the
+        // desired mode and the mode it rendered from.
+        var autonomous = await host.Client.PostAsJsonAsync(
+            $"/api/loop/{graph.Project.Id}/review-mode",
+            new ReviewModeRequest("autonomous", "human"));
+        Assert.Equal(HttpStatusCode.OK, autonomous.StatusCode);
+        var autonomousBody = await autonomous.Content.ReadFromJsonAsync<LoopStatusResponse>();
+        Assert.NotNull(autonomousBody);
+        Assert.Equal("Autonomous", autonomousBody.ReviewMode);
+
+        // Another admin switches it back after this panel rendered Autonomous.
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+            project.ReviewMode = ReviewMode.Human;
+            await db.SaveChangesAsync();
+        }
+
+        // The pending click wants human and expects autonomous; the other admin got there first.
+        var stale = await host.Client.PostAsJsonAsync(
+            $"/api/loop/{graph.Project.Id}/review-mode",
+            new ReviewModeRequest("human", "autonomous"));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var error = await stale.Content.ReadFromJsonAsync<LoopErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("conflict", error.Error);
+        Assert.Contains("review mode changed", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Human approval", error.Message);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                ReviewMode.Human,
+                (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+        }
     }
 
     [Fact]

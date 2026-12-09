@@ -130,10 +130,24 @@ public static class LoopApi
                     "mode must be 'human' or 'autonomous'."));
             }
 
+            ReviewMode? expectedMode = null;
+            if (!string.IsNullOrWhiteSpace(request.ExpectedMode))
+            {
+                if (!TryParseReviewMode(request.ExpectedMode, out var parsedExpected))
+                {
+                    return Results.BadRequest(new LoopErrorResponse(
+                        "validation",
+                        "expectedMode must be 'human' or 'autonomous'."));
+                }
+
+                expectedMode = parsedExpected;
+            }
+
             var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
             return await ExecuteAsync(loops.SetReviewModeAsync(
                 projectId,
                 mode,
+                expectedMode,
                 actor,
                 cancellationToken));
         });

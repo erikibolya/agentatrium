@@ -81,7 +81,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("data-loop-action=\"toggle-review-mode\"", host.Html);
         Assert.Contains("Enable full autonomy", host.Html);
 
-        await host.InvokeAsync(host.Panel.Component.ToggleReviewModeAsync);
+        await host.InvokeAsync(() =>
+            host.Panel.Component.ToggleReviewModeAsync(ReviewMode.Autonomous, ReviewMode.Human));
 
         Assert.Contains("data-review-mode=\"Autonomous\"", host.Html);
         Assert.Contains("Full autonomy", host.Html);
@@ -94,13 +95,65 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
                 (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
         }
 
-        await host.InvokeAsync(host.Panel.Component.ToggleReviewModeAsync);
+        await host.InvokeAsync(() =>
+            host.Panel.Component.ToggleReviewModeAsync(ReviewMode.Human, ReviewMode.Autonomous));
 
         Assert.Contains("data-review-mode=\"Human\"", host.Html);
         await using (var db = Database.CreateDbContext())
         {
             Assert.Equal(
                 ReviewMode.Human,
+                (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+        }
+    }
+
+    [Theory]
+    [InlineData(ReviewMode.Autonomous, ReviewMode.Human)]
+    [InlineData(ReviewMode.Human, ReviewMode.Autonomous)]
+    public async Task ReviewMode_ConcurrentChange_RejectsTheStaleIntentWithATypedRefreshMessage(
+        ReviewMode renderedMode,
+        ReviewMode concurrentMode)
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.StoppedByHuman,
+            "Stopped by human.",
+            reviewMode: renderedMode);
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        var promisedLabel = renderedMode == ReviewMode.Autonomous
+            ? "Switch to human approval"
+            : "Enable full autonomy";
+        Assert.Contains(promisedLabel, host.Html);
+        Assert.Contains($"data-review-mode=\"{renderedMode}\"", host.Html);
+
+        // Another admin changes the project between the render and the click.
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+            project.ReviewMode = concurrentMode;
+            await db.SaveChangesAsync();
+        }
+
+        // A successful action re-reads the project, so the panel's local mode is now the other
+        // admin's value. The click still carries the mode the rendered label promised; the stale
+        // opposite of the refreshed state must not be written.
+        await host.InvokeAsync(host.Panel.Component.StartLoopAsync);
+        Assert.Contains($"data-review-mode=\"{concurrentMode}\"", host.Html);
+
+        await host.InvokeAsync(() =>
+            host.Panel.Component.ToggleReviewModeAsync(concurrentMode, renderedMode));
+
+        Assert.Contains("role=\"alert\"", host.Html);
+        Assert.Contains("The review mode changed while the switch was being applied; it is now", host.Html);
+        Assert.Contains(
+            concurrentMode == ReviewMode.Autonomous ? "Full autonomy" : "Human approval",
+            host.Html);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                concurrentMode,
                 (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
         }
     }
@@ -1023,10 +1076,12 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         string? activeTaskTitle = null,
         decimal? budgetUsd = null,
         decimal? dailyBudgetUsd = null,
-        decimal? terminalRunCost = null)
+        decimal? terminalRunCost = null,
+        ReviewMode reviewMode = ReviewMode.Human)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
+        graph.Project.ReviewMode = reviewMode;
 
         if (budgetUsd is { } budget)
         {
