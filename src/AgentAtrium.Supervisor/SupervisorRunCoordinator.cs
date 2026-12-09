@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using Microsoft.Extensions.Logging;
 
 namespace AgentAtrium.Supervisor;
@@ -16,6 +17,15 @@ namespace AgentAtrium.Supervisor;
 /// same gate guarantees the active count cannot change underneath the decision.
 /// </para>
 /// <para>
+/// The active set is keyed by the exact claim, not by the task id. The identity is the task id, the
+/// attempt and the lease owner, the same tuple the queue's renew/requeue/block guard uses. A task
+/// whose lease expired and was claimed again while the old pipeline is still alive therefore has
+/// two entries: the new attempt is registered separately and completing the old one removes only
+/// the old entry. The count cannot fall to zero while the newer pipeline runs, so a no-work tick
+/// can never mistake that pipeline for an empty queue. Registering the exact same claim twice is
+/// idempotent; <see cref="Complete"/> removes only the claim named by the registration it returns.
+/// </para>
+/// <para>
 /// The pool width is the usable roster, not a global setting. The worker reads the per-project
 /// agent counts on each wake through <see cref="ISupervisorCapacity"/> and writes the sum for the
 /// eligible projects here with <see cref="SetCapacity"/>. The queue itself enforces the stricter
@@ -29,13 +39,17 @@ public sealed class SupervisorRunCoordinator(
 {
     private readonly SemaphoreSlim _claimGate = new(1, 1);
     private readonly object _activeGate = new();
-    private readonly HashSet<Guid> _active = [];
+    private readonly HashSet<ClaimKey> _active = [];
     private int _capacity = 1;
     private int _reviewInFlight;
 
     /// <summary>The roster-derived number of pipelines the worker may keep in flight.</summary>
     public int Capacity => Volatile.Read(ref _capacity);
 
+    /// <summary>
+    /// The number of distinct claims in flight. Two attempts of the same task are two claims and
+    /// count twice until the older pipeline completes.
+    /// </summary>
     public int ActiveCount
     {
         get
@@ -92,13 +106,21 @@ public sealed class SupervisorRunCoordinator(
         }
     }
 
+    /// <summary>
+    /// The distinct task ids of every in-flight claim. A task with an old and a new claim after a
+    /// lease expiry still appears once: this is the task projection the board and the drain use,
+    /// while <see cref="ActiveCount"/> stays the pipeline count.
+    /// </summary>
     public IReadOnlyList<Guid> ActiveTaskIds
     {
         get
         {
             lock (_activeGate)
             {
-                return _active.ToArray();
+                return _active
+                    .Select(claim => claim.TaskId)
+                    .Distinct()
+                    .ToArray();
             }
         }
     }
@@ -129,27 +151,82 @@ public sealed class SupervisorRunCoordinator(
     public void ExitClaimGate() => _claimGate.Release();
 
     /// <summary>
-    /// Adds a claimed task to the in-flight set. The caller holds the claim gate, so the count and
-    /// the stop decision cannot race a registration.
+    /// Registers one exact claimed attempt and returns the handle that <see cref="Complete"/> must
+    /// use. The caller holds the claim gate, so the count and the stop decision cannot race a
+    /// registration. Registering the same claim twice is a no-op on the count; a newer attempt of
+    /// the same task is a separate entry.
     /// </summary>
-    public void Register(Guid taskId)
+    public SupervisorRunRegistration Register(TaskClaim claim)
     {
+        ArgumentNullException.ThrowIfNull(claim);
+
+        var registration = new SupervisorRunRegistration(
+            claim.TaskId,
+            claim.Attempt,
+            claim.LeaseOwner ?? string.Empty);
+
+        var added = false;
         lock (_activeGate)
         {
-            _active.Add(taskId);
+            added = _active.Add(new ClaimKey(
+                registration.TaskId,
+                registration.Attempt,
+                registration.LeaseOwner ?? string.Empty));
+            if (added)
+            {
+                state.AddActiveTask(registration.TaskId);
+            }
         }
 
-        state.AddActiveTask(taskId);
+        if (!added)
+        {
+            logger?.LogDebug(
+                "Claim for task {TaskId} attempt {Attempt} by {LeaseOwner} is already registered; the duplicate registration was ignored.",
+                registration.TaskId,
+                registration.Attempt,
+                registration.LeaseOwner);
+        }
+
+        return registration;
     }
 
-    /// <summary>Removes a finished pipeline from the in-flight set.</summary>
-    public void Complete(Guid taskId)
+    /// <summary>
+    /// Removes exactly the claim the registration names. A stale registration for a completed old
+    /// attempt never removes the newer claim for the same task, and an unknown registration removes
+    /// nothing. The task leaves the state projection only when no claim for it remains.
+    /// </summary>
+    public void Complete(SupervisorRunRegistration registration)
     {
+        var removed = false;
         lock (_activeGate)
         {
-            _active.Remove(taskId);
+            removed = _active.Remove(new ClaimKey(
+                registration.TaskId,
+                registration.Attempt,
+                registration.LeaseOwner ?? string.Empty));
+            if (removed &&
+                !_active.Any(claim => claim.TaskId == registration.TaskId))
+            {
+                state.RemoveActiveTask(registration.TaskId);
+            }
         }
 
-        state.RemoveActiveTask(taskId);
+        if (!removed)
+        {
+            logger?.LogDebug(
+                "Completion for task {TaskId} attempt {Attempt} by {LeaseOwner} is not an active supervisor claim; nothing was removed.",
+                registration.TaskId,
+                registration.Attempt,
+                registration.LeaseOwner);
+        }
     }
+
+    private readonly record struct ClaimKey(Guid TaskId, int Attempt, string LeaseOwner);
 }
+
+/// <summary>
+/// The handle returned by <see cref="SupervisorRunCoordinator.Register"/> for one exact claim.
+/// The identity is the task id, the claim attempt and the lease owner. A task reclaimed after a
+/// lease expiry has a different attempt, so its handle never matches the older claim.
+/// </summary>
+public readonly record struct SupervisorRunRegistration(Guid TaskId, int Attempt, string LeaseOwner);
