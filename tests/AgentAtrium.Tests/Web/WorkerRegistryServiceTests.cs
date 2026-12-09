@@ -113,6 +113,40 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task HeartbeatAsync_PersistsTheIntervalAndDoesNotMarkASlowWorkerStale()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("slow-pc");
+        Assert.True(created.Succeeded);
+
+        Assert.NotNull(await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "SLOW-PC",
+                "Windows 11",
+                "1.0.0",
+                [],
+                HeartbeatSeconds: 120)));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(120, (await db.Workers.AsNoTracking().SingleAsync()).HeartbeatSeconds);
+        }
+
+        // 150 seconds is inside the 120-second worker's next beat, so it is still Online. The old
+        // fixed 90-second window would have called it Stale for the rest of every cycle.
+        clock.Advance(TimeSpan.FromSeconds(150));
+        var online = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(nameof(WorkerHealthState.Online), online.Health);
+        Assert.False(online.Stale);
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        var offline = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(nameof(WorkerHealthState.Offline), offline.Health);
+    }
+
+    [Fact]
     public async Task HeartbeatAsync_RejectsUnknownAndRevokedTokens()
     {
         var clock = new ManualTimeProvider(ClockNow);

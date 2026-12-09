@@ -682,12 +682,99 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task IdleQueueEmptyLoop_RendersAwaitingWorkWithoutAnAttentionBanner()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            "No ready task and no active run.");
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-testid=\"loop-platform-health\"", host.Html);
+        Assert.Contains("data-platform-state=\"AwaitingWork\"", host.Html);
+        Assert.Contains("Awaiting work", host.Html);
+        Assert.Contains("data-attention-reason=\"\"", host.Html);
+        Assert.DoesNotContain("loop-platform-attention", host.Html);
+        Assert.DoesNotContain("Needs attention", host.Html);
+        Assert.DoesNotContain("AWAITINGWORK", host.Html);
+    }
+
+    [Theory]
+    [InlineData(LoopStopReason.PausedByHuman, "Paused by human.")]
+    [InlineData(LoopStopReason.PausedForDeploy, "Paused for an app deploy by ci-deploy.")]
+    public async Task PausedLoop_RendersPausedWithoutAnAttentionBanner(
+        LoopStopReason reason,
+        string detail)
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Paused, reason, detail);
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-platform-state=\"Paused\"", host.Html);
+        Assert.Contains(">Paused<", host.Html);
+        Assert.Contains("data-attention-reason=\"\"", host.Html);
+        Assert.DoesNotContain("loop-platform-attention", host.Html);
+        Assert.DoesNotContain("Needs attention", host.Html);
+    }
+
+    [Fact]
+    public async Task RepeatedFailureLoop_RendersTheAttentionBannerWithHumanLabels()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.RepeatedFailure,
+            "The last 3 terminal runs for the project all failed.");
+        var clock = new ManualTimeProvider(Now);
+        var coordinator = CreateCoordinator(clock);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: coordinator);
+
+        Assert.Contains("data-platform-state=\"NeedsAttention\"", host.Html);
+        Assert.Contains("data-attention-reason=\"RepeatedFailure\"", host.Html);
+        Assert.Contains("loop-platform-attention", host.Html);
+        Assert.Contains("Needs attention · Repeated failure", host.Html);
+        Assert.DoesNotContain("Needs attention · RepeatedFailure", host.Html);
+        Assert.DoesNotContain("NEEDSATTENTION", host.Html);
+    }
+
+    [Fact]
     public async Task MissingProject_RendersNoLoopControlsAndSaysWhy()
     {
         await using var host = await LoopPanelHost.StartAsync(Database, projectId: null);
 
         Assert.Contains("Loop controls need a persisted project", host.Html);
         Assert.DoesNotContain("data-loop-action=", host.Html);
+    }
+
+    private PlatformMaintenanceCoordinator CreateCoordinator(TimeProvider clock)
+    {
+        var factory = Database.CreateFactory();
+        return new PlatformMaintenanceCoordinator(
+            factory,
+            new ProjectLoopStore(factory, clock),
+            new WorkerCommandService(factory, clock),
+            new PlatformMaintenanceAuditStore(factory),
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            clock,
+            Options.Create(new SupervisorOptions()),
+            NullLogger<PlatformMaintenanceCoordinator>.Instance);
     }
 
     private async Task<TaskGraph> SeedLoopAsync(

@@ -764,7 +764,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 repositories,
                 config.PathMappings,
                 hardware,
-                WorkerBuildInfo.BuildCommit);
+                WorkerBuildInfo.BuildCommit,
+                Math.Clamp(config.HeartbeatSeconds, 1, 3600));
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
             ApplyRosterCapacity(response.AgentCapacity);

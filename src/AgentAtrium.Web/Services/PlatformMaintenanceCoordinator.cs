@@ -156,12 +156,18 @@ public sealed class PlatformMaintenanceCoordinator(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
-        var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
+        // This is a read path called on every board render. A project that never had a loop row is
+        // treated as Stopped without inserting the row; only the maintenance tick and a human
+        // action create loop state.
+        var loop = await loops.GetAsync(projectId, cancellationToken)
+            ?? new ProjectLoop { ProjectId = projectId, Status = LoopStatus.Stopped };
         var decision = await ClassifyAsync(loop, projectId, cancellationToken);
         var workers = await LoadProjectWorkersAsync(projectId, cancellationToken);
         return new ProjectPlatformHealthView(
             decision.Disposition.ToString(),
-            decision.TypedReason,
+            // A pause or an idle wait keeps a typed reason for logging, but it is not an attention
+            // reason. Only the safety gates are surfaced as needing a human.
+            decision.NeedsAttention ? decision.TypedReason : null,
             decision.Detail,
             workers);
     }
@@ -319,7 +325,8 @@ public sealed class PlatformMaintenanceCoordinator(
                 var health = WorkerHealthPolicy.Classify(
                     worker.LastSeenAt,
                     now,
-                    worker.RevokedAt is not null);
+                    worker.RevokedAt is not null,
+                    worker.HeartbeatSeconds);
                 return new ProjectWorkerHealthView(
                     worker.Id,
                     worker.Name,

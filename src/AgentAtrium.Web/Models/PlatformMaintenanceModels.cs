@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Workers;
+using AgentAtrium.Supervisor;
 
 namespace AgentAtrium.Web.Models;
 
@@ -47,7 +48,16 @@ public sealed record ProjectPlatformHealthView(
     string? Detail,
     IReadOnlyList<ProjectWorkerHealthView> Workers)
 {
-    public bool NeedsAttention => AttentionReason is not null;
+    /// <summary>
+    /// Only <see cref="LoopMaintenanceDisposition.NeedsAttention"/> is an attention state. A
+    /// deliberate pause and an idle queue-empty wait carry a typed reason too, but they are normal
+    /// states and must not raise the amber attention banner.
+    /// </summary>
+    public bool NeedsAttention =>
+        State == nameof(LoopMaintenanceDisposition.NeedsAttention);
+
+    /// <summary>The typed reason only when this really is an attention state.</summary>
+    public string? EffectiveAttentionReason => NeedsAttention ? AttentionReason : null;
 
     public bool HasWorkers => Workers.Count > 0;
 

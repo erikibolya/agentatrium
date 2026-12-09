@@ -52,6 +52,10 @@ public sealed class WorkerCommandService(
 
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _lastLivePrune = new();
 
+    // The audit sink catches a concurrent duplicate idempotency key, so a second app instance
+    // recording the same stale command is a no-op instead of aborting the maintenance tick.
+    private readonly PlatformMaintenanceAuditStore _audits = new(factory);
+
     public async Task<string> EnqueueAndWaitAsync(
         Guid workerId,
         string kind,
@@ -251,25 +255,30 @@ public sealed class WorkerCommandService(
             command.CompletedAt = now;
             command.LeaseUntil = null;
 
+            // Record the recovery evidence through the idempotent audit store before changing the
+            // command row. A concurrent instance that already recorded this key is a no-op instead
+            // of a unique violation that would abort the whole tick. If the process dies between
+            // the audit and the command save, the next tick re-reads the still-pending command,
+            // the audit key is already present and the command state is applied.
+            await _audits.RecordAsync(
+                new PlatformMaintenanceAction
+                {
+                    Kind = PlatformMaintenanceActionKinds.StaleWorkerCommandFailed,
+                    WorkerId = command.WorkerId,
+                    WorkerCommandId = command.Id,
+                    Reason = reason.ToString(),
+                    Detail = $"Command '{command.Kind}' could not finish because its worker was offline or its lease expired.",
+                    IdempotencyKey = $"worker-command.stale:{command.Id}",
+                    CreatedAt = now
+                },
+                cancellationToken);
+
             failed.Add(new StaleWorkerCommand(
                 command.Id,
                 command.WorkerId,
                 command.Kind,
                 reason,
                 now));
-
-            // The audit row is added in the same context and save as the failed command, so a
-            // crash cannot leave a command failed without its recovery evidence.
-            db.PlatformMaintenanceActions.Add(new PlatformMaintenanceAction
-            {
-                Kind = PlatformMaintenanceActionKinds.StaleWorkerCommandFailed,
-                WorkerId = command.WorkerId,
-                WorkerCommandId = command.Id,
-                Reason = reason.ToString(),
-                Detail = $"Command '{command.Kind}' could not finish because its worker was offline or its lease expired.",
-                IdempotencyKey = $"worker-command.stale:{command.Id}",
-                CreatedAt = now
-            });
         }
 
         if (failed.Count > 0)

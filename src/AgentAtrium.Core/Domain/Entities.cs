@@ -330,6 +330,13 @@ public sealed class WorkerNode
     /// <summary>The git commit the worker binary was built from, reported on each heartbeat.</summary>
     public string? BuildCommit { get; set; }
 
+    /// <summary>
+    /// The heartbeat interval the worker actually runs, in seconds, reported on each heartbeat. The
+    /// server derives the stale warning window from it so a slower heartbeat is not called stale
+    /// between every pair of beats.
+    /// </summary>
+    public int? HeartbeatSeconds { get; set; }
+
     public string RepositoriesJson { get; set; } = "[]";
     public string CapabilitiesJson { get; set; } = "[]";
     public string PathMappingsJson { get; set; } = "[]";

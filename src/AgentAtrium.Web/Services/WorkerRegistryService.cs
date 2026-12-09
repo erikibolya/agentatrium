@@ -236,6 +236,13 @@ public sealed class WorkerRegistryService(
         worker.OperatingSystem = Cap(request.OperatingSystem, 100);
         worker.AppVersion = Cap(request.AppVersion, 40);
         worker.BuildCommit = Cap(request.BuildCommit, 64);
+        // An older worker does not report its interval; keep the last known value instead of
+        // clearing it. The value feeds the stale warning window, not presence itself.
+        if (request.HeartbeatSeconds is { } heartbeatSeconds && heartbeatSeconds > 0)
+        {
+            worker.HeartbeatSeconds = Math.Clamp(heartbeatSeconds, 1, 3600);
+        }
+
         worker.RepositoriesJson = JsonSerializer.Serialize(NormalizeRepositories(request.Repositories));
         worker.PathMappingsJson = JsonSerializer.Serialize(NormalizePathMappings(request.PathMappings));
         worker.CapabilitiesJson = """["worker"]""";
@@ -315,7 +322,11 @@ public sealed class WorkerRegistryService(
             worker.EffectiveSessionCapacity,
             worker.BuildCommit,
             WorkerHealthPolicy.Age(worker.LastSeenAt, now),
-            WorkerHealthPolicy.Classify(worker.LastSeenAt, now, worker.RevokedAt is not null).ToString());
+            WorkerHealthPolicy.Classify(
+                worker.LastSeenAt,
+                now,
+                worker.RevokedAt is not null,
+                worker.HeartbeatSeconds).ToString());
 
     /// <summary>
     /// Validates and bounds a reported profile. A value the host did not report stays null; the

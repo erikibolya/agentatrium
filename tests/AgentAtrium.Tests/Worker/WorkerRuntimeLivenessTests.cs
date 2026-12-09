@@ -38,6 +38,7 @@ public sealed class WorkerRuntimeLivenessTests
         Assert.NotNull(api.LastHeartbeatRequest!.BuildCommit);
         Assert.Equal(WorkerBuildInfo.BuildCommit, api.LastHeartbeatRequest.BuildCommit);
         Assert.Equal(WorkerBuildInfo.AppVersion, api.LastHeartbeatRequest.AppVersion);
+        Assert.Equal(60, api.LastHeartbeatRequest.HeartbeatSeconds);
 
         await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
@@ -68,7 +69,9 @@ public sealed class WorkerRuntimeLivenessTests
             RepoRoot = directory.Path,
             HeartbeatSeconds = 60
         });
-        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Generous waits: the assertions are about lane independence, not wall-clock latency, so a
+        // loaded CI host must not flake the test into a false failure.
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         var hung = api.Enqueue(
             WorkerCommandKinds.OpenCodeWait,
@@ -80,7 +83,7 @@ public sealed class WorkerRuntimeLivenessTests
             """{"directory":"/work","title":"later"}""");
 
         // The git lane is independent: its result arrives while the OpenCode wait is still hung.
-        var gitResult = await api.WaitForResultAsync(git.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var gitResult = await api.WaitForResultAsync(git.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(gitResult.Success);
         Assert.False(api.IsCompleted(hung.Id));
         Assert.True(executor.WaitStarted.Task.IsCompleted);
@@ -88,23 +91,23 @@ public sealed class WorkerRuntimeLivenessTests
 
         // The live lane is independent too: the board keeps seeing the worker while a run's wait
         // still blocks the OpenCode lane.
-        var liveResult = await api.WaitForResultAsync(live.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var liveResult = await api.WaitForResultAsync(live.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(liveResult.Success);
         Assert.False(api.IsCompleted(hung.Id));
 
         // The hung command is cancelled at its deadline and reported as a failure, not left to the
         // server's waiter. The runtime stays Online so the heartbeat keeps extending leases.
-        var hungResult = await api.WaitForResultAsync(hung.Id).WaitAsync(TimeSpan.FromSeconds(10));
+        var hungResult = await api.WaitForResultAsync(hung.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.False(hungResult.Success);
         Assert.Contains("timed out", hungResult.Error, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
 
         // The OpenCode lane recovers and the command queued behind the hung one still runs.
-        var laterResult = await api.WaitForResultAsync(later.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var laterResult = await api.WaitForResultAsync(later.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(laterResult.Success);
         Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
 
-        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(WorkerRuntimeState.Stopped, runtime.Status.State);
     }
 

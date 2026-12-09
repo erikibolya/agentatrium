@@ -93,6 +93,13 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         Assert.Equal(PlatformMaintenanceActionKinds.LoopNeedsAttention, action.Kind);
         Assert.Equal(LoopStopReason.RepeatedFailure.ToString(), action.Reason);
 
+        // The board/API read reports a genuine gate as attention with its typed reason. Only this
+        // disposition may raise the amber banner; a pause or an idle wait must not.
+        var health = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+        Assert.Equal(nameof(LoopMaintenanceDisposition.NeedsAttention), health.State);
+        Assert.True(health.NeedsAttention);
+        Assert.Equal(LoopStopReason.RepeatedFailure.ToString(), health.AttentionReason);
+
         var second = await coordinator.RunTickAsync();
 
         Assert.Equal(0, second.LoopsRecovered);
@@ -193,6 +200,86 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         Assert.Equal(0, result.LoopsNeedingAttention);
         Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
         Assert.Empty(await AuditRowsAsync());
+    }
+
+    [Fact]
+    public async Task QueueEmptyWithoutWork_ReportsAwaitingWorkWithoutAttentionOrReason()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Done);
+        var coordinator = CreateCoordinator();
+
+        var health = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+
+        Assert.Equal(nameof(LoopMaintenanceDisposition.AwaitingWork), health.State);
+        Assert.False(health.NeedsAttention);
+        Assert.Null(health.AttentionReason);
+        Assert.Null(health.EffectiveAttentionReason);
+        Assert.Contains("restart when work appears", health.Detail);
+    }
+
+    [Theory]
+    [InlineData(LoopStopReason.PausedByHuman)]
+    [InlineData(LoopStopReason.PausedForDeploy)]
+    public async Task PausedLoop_ReportsPausedWithoutAttentionOrReason(LoopStopReason reason)
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Paused,
+            reason,
+            WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator();
+
+        var health = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+
+        Assert.Equal(nameof(LoopMaintenanceDisposition.Paused), health.State);
+        Assert.False(health.NeedsAttention);
+        Assert.Null(health.AttentionReason);
+        Assert.Null(health.EffectiveAttentionReason);
+    }
+
+    [Fact]
+    public async Task GetProjectHealth_ForAProjectWithoutALoopRow_DoesNotCreateOne()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            stopReason: null,
+            WorkItemStatus.Done,
+            createLoop: false);
+        var coordinator = CreateCoordinator();
+
+        var health = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+
+        Assert.Equal(nameof(LoopMaintenanceDisposition.AwaitingWork), health.State);
+        Assert.False(health.NeedsAttention);
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.ProjectLoops.AnyAsync(loop => loop.ProjectId == graph.ProjectId));
+    }
+
+    [Fact]
+    public async Task WorkerHealth_UsesTheReportedHeartbeatIntervalInsteadOfTheDefaultWindow()
+    {
+        var worker = await SeedWorkerAsync("slow-worker", Now.AddSeconds(-150), "abc1234", heartbeatSeconds: 120);
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Running,
+            null,
+            WorkItemStatus.Backlog,
+            workerId: worker.Id,
+            agentOverride: false);
+        var coordinator = CreateCoordinator();
+
+        var health = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+
+        var reported = Assert.Single(health.Workers);
+        Assert.Equal(nameof(WorkerHealthState.Online), reported.Health);
+        Assert.False(reported.Stale);
+        Assert.NotNull(reported.HeartbeatAge);
+        Assert.InRange(reported.HeartbeatAge!.Value.TotalSeconds, 149, 152);
     }
 
     [Fact]
@@ -336,7 +423,8 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         WorkItemStatus taskStatus,
         TaskStopReason? taskStopReason = null,
         Guid? workerId = null,
-        bool agentOverride = true)
+        bool agentOverride = true,
+        bool createLoop = true)
     {
         var suffix = Guid.NewGuid().ToString("N");
         await using var db = Database.CreateDbContext();
@@ -379,14 +467,18 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         var task = TestData.NewTask(project, $"maint-task-{suffix}", status: taskStatus);
         task.StopReason = taskStopReason;
         db.AddRange(project, role, agent, task);
-        db.ProjectLoops.Add(new ProjectLoop
+        if (createLoop)
         {
-            ProjectId = project.Id,
-            Status = status,
-            StopReason = stopReason,
-            UpdatedAt = Now.AddMinutes(-5),
-            UpdatedBy = ProjectLoopActors.Human
-        });
+            db.ProjectLoops.Add(new ProjectLoop
+            {
+                ProjectId = project.Id,
+                Status = status,
+                StopReason = stopReason,
+                UpdatedAt = Now.AddMinutes(-5),
+                UpdatedBy = ProjectLoopActors.Human
+            });
+        }
+
         await db.SaveChangesAsync();
         return new ProjectGraph(project.Id, agent.Id, task.Id);
     }
@@ -394,7 +486,8 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
     private async Task<WorkerNode> SeedWorkerAsync(
         string name,
         DateTimeOffset? lastSeenAt,
-        string? buildCommit)
+        string? buildCommit,
+        int? heartbeatSeconds = null)
     {
         await using var db = Database.CreateDbContext();
         var worker = new WorkerNode
@@ -405,6 +498,7 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
             OperatingSystem = "Windows",
             AppVersion = "1.0.0",
             BuildCommit = buildCommit,
+            HeartbeatSeconds = heartbeatSeconds,
             LastSeenAt = lastSeenAt,
             CreatedAt = Now.AddHours(-1)
         };

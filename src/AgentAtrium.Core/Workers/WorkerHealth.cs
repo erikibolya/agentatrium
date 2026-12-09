@@ -21,10 +21,32 @@ public static class WorkerHealthPolicy
     /// <summary>A worker is online for this long after its last heartbeat.</summary>
     public static readonly TimeSpan OnlineWindow = TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds);
 
-    /// <summary>The warning window before the online window expires. Default 90 seconds.</summary>
+    /// <summary>
+    /// The minimum warning window before the online window expires. A worker that has not reported
+    /// its heartbeat interval yet (an older build) is graded against this default of 90 seconds.
+    /// </summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(90);
 
-    public static long StaleAfterSeconds => (long)StaleAfter.TotalSeconds;
+    /// <summary>
+    /// The warning window for one worker. A worker reports its own heartbeat interval, so a slower
+    /// heartbeat (for example 120 s) gets proportionally more room instead of being reported stale
+    /// between every pair of beats. The floor stays <see cref="StaleAfter"/>; a very slow heartbeat
+    /// whose window reaches past <see cref="OnlineWindow"/> simply has no stale band and goes from
+    /// online to offline, which is the honest reading for that configuration.
+    /// </summary>
+    public static TimeSpan StaleAfterFor(int? heartbeatSeconds)
+    {
+        if (heartbeatSeconds is not { } seconds || seconds <= 0)
+        {
+            return StaleAfter;
+        }
+
+        var window = TimeSpan.FromSeconds(seconds * 3.0);
+        return window < StaleAfter ? StaleAfter : window;
+    }
+
+    public static long StaleAfterSeconds(int? heartbeatSeconds = null) =>
+        (long)StaleAfterFor(heartbeatSeconds).TotalSeconds;
 
     public static TimeSpan? Age(DateTimeOffset? lastSeenAt, DateTimeOffset now) =>
         lastSeenAt is { } lastSeen
@@ -34,7 +56,8 @@ public static class WorkerHealthPolicy
     public static WorkerHealthState Classify(
         DateTimeOffset? lastSeenAt,
         DateTimeOffset now,
-        bool revoked)
+        bool revoked,
+        int? heartbeatSeconds = null)
     {
         if (revoked)
         {
@@ -52,7 +75,7 @@ public static class WorkerHealthPolicy
             return WorkerHealthState.Offline;
         }
 
-        return age > StaleAfter
+        return age > StaleAfterFor(heartbeatSeconds)
             ? WorkerHealthState.Stale
             : WorkerHealthState.Online;
     }

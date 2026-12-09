@@ -251,6 +251,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.OperatingSystem).HasMaxLength(100);
             entity.Property(x => x.AppVersion).HasMaxLength(40);
             entity.Property(x => x.BuildCommit).HasMaxLength(64);
+            entity.Property(x => x.HeartbeatSeconds);
             entity.Property(x => x.RepositoriesJson).HasColumnType("jsonb").IsRequired();
             entity.Property(x => x.CapabilitiesJson).HasColumnType("jsonb").IsRequired();
             entity.Property(x => x.PathMappingsJson).HasColumnType("jsonb").IsRequired();

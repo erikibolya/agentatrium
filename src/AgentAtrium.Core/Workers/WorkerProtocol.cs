@@ -26,7 +26,8 @@ public sealed record WorkerHeartbeatRequest(
     IReadOnlyList<WorkerRepositoryInfo> Repositories,
     IReadOnlyList<WorkerPathMapping>? PathMappings = null,
     WorkerHardwareProfile? Hardware = null,
-    string? BuildCommit = null);
+    string? BuildCommit = null,
+    int? HeartbeatSeconds = null);
 
 /// <summary>The authoritative worker identity returned after a heartbeat.</summary>
 /// <param name="AgentCapacity">

@@ -1321,6 +1321,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<string>("HardwareProfileJson")
                         .HasColumnType("jsonb");
 
+                    b.Property<int?>("HeartbeatSeconds")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset?>("LastSeenAt")
                         .HasColumnType("timestamp with time zone");
 

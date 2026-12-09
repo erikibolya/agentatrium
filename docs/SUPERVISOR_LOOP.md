@@ -211,16 +211,23 @@ whose worker has not heartbeated for `WorkerCommandTimeouts.WorkerOfflineAfter` 
 with `WorkerCommandFailureReason.WorkerOffline`, and a running command whose lease is older than
 `WorkerCommandTimeouts.CommandLease` (10 min) is failed with `CommandLeaseExpired`. The command row
 keeps the typed reason and error, and the server waiter sees a normal failed command instead of
-blocking the queue.
+blocking the queue. The audit row is written through `PlatformMaintenanceAuditStore`, whose unique
+idempotency key makes a second app instance recording the same stale command a no-op instead of a
+unique violation that would abort the tick.
 
 Every action writes a `PlatformMaintenanceActions` audit row (`loop.recovered`,
 `loop.needs-attention` or `worker-command.stale`) with a deterministic idempotency key. The unique
 key and the durable loop/command status make a repeated or overlapping tick a no-op. The same
-coordinator exposes `GetProjectHealthAsync`: the loop disposition, the typed attention reason and
-each assigned worker's build commit, heartbeat age and `Online`/`Stale`/`Offline`/`NeverSeen`/`Revoked`
-state. The loop API (`GET /api/loop/{projectId}`) and the loop panel render that view, so an
-offline or stale worker is visible instead of being restarted by a hidden script. No local
-watchdog is a prerequisite for these three duties.
+coordinator exposes the read-only `GetProjectHealthAsync`: the loop disposition, the typed reason
+and each assigned worker's build commit, heartbeat age and
+`Online`/`Stale`/`Offline`/`NeverSeen`/`Revoked` state. Only
+`LoopMaintenanceDisposition.NeedsAttention` is an attention state: a human/deploy pause and an idle
+`QueueEmpty` wait keep their typed reason internally but are not surfaced as attention and carry no
+API attention reason. The health read uses `ProjectLoopStore.GetAsync` and treats a missing loop row
+as `Stopped`, so a board render never inserts loop state. The loop API
+(`GET /api/loop/{projectId}`) and the loop panel render that view, so an offline or stale worker is
+visible instead of being restarted by a hidden script. No local watchdog is a prerequisite for
+these three duties.
 
 Source: `PlatformMaintenanceService.cs`, `PlatformMaintenanceCoordinator.cs`,
 `LoopMaintenancePolicy.cs`, `PlatformMaintenanceAuditStore.cs`, `WorkerHealth.cs`.

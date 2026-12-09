@@ -17,7 +17,11 @@ public static class WorkerBuildInfo
     public static string? BuildCommit => ParseCommit(
         WorkerAssembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
 
-    /// <summary>Returns the source-revision tail of an informational version, or null.</summary>
+    /// <summary>
+    /// Returns the source-revision tail of an informational version, or null. Only the text after
+    /// <c>+</c> is a commit; a plain version like <c>1.0.0</c> is not evidence of a build commit and
+    /// must not be shown as one.
+    /// </summary>
     public static string? ParseCommit(string? informationalVersion)
     {
         if (string.IsNullOrWhiteSpace(informationalVersion))
@@ -27,12 +31,12 @@ public static class WorkerBuildInfo
 
         var value = informationalVersion.Trim();
         var separator = value.IndexOf('+');
-        if (separator >= 0)
+        if (separator < 0)
         {
-            var commit = value[(separator + 1)..].Trim();
-            return commit.Length == 0 ? null : commit;
+            return null;
         }
 
-        return value;
+        var commit = value[(separator + 1)..].Trim();
+        return commit.Length == 0 ? null : commit;
     }
 }

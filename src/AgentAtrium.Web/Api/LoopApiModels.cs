@@ -77,7 +77,9 @@ public sealed record LoopStatusResponse(
             status.PlatformHealth is { } health
                 ? new LoopPlatformHealthResponse(
                     health.State,
-                    health.AttentionReason,
+                    // A paused or idle loop may carry a typed reason internally; it is not an
+                    // attention reason and must not read as one in the payload.
+                    health.EffectiveAttentionReason,
                     health.Detail,
                     health.Workers
                         .Select(worker => new LoopWorkerHealthResponse(
@@ -88,7 +90,8 @@ public sealed record LoopStatusResponse(
                             worker.BuildCommit,
                             worker.LastSeenAt,
                             worker.HeartbeatAge))
-                        .ToArray())
+                        .ToArray(),
+                    health.NeedsAttention)
                 : null);
 }
 
@@ -96,7 +99,8 @@ public sealed record LoopPlatformHealthResponse(
     string State,
     string? AttentionReason,
     string? Detail,
-    IReadOnlyList<LoopWorkerHealthResponse> Workers);
+    IReadOnlyList<LoopWorkerHealthResponse> Workers,
+    bool NeedsAttention = false);
 
 /// <summary>One project worker's reported build commit and heartbeat age.</summary>
 public sealed record LoopWorkerHealthResponse(
