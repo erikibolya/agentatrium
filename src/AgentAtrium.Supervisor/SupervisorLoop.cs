@@ -512,13 +512,15 @@ public sealed class SupervisorLoop(
                     && TerminalRunStatuses.Contains(run.Status));
 
             // Infrastructure failures are retried on their own task budget and must not stop the
-            // project loop as a repeated agent failure. A genuine agent/verify/worktree failure still
-            // counts; the task itself blocks after Supervisor:MaxInfrastructureFailures.
-            var infrastructureReason = RunFailureReason.Infrastructure.ToString();
-            var timeoutReason = RunFailureReason.Timeout.ToString();
+            // project loop as a repeated agent failure. The classification lives in
+            // RunFailureClassifier so the lifecycle, queue recovery, platform maintenance and this
+            // streak cannot drift; lease expiry/loss is infrastructure even though the persisted
+            // reason is not Infrastructure. A genuine agent/verify/worktree failure still counts;
+            // the task itself blocks after Supervisor:MaxInfrastructureFailures.
+            var infrastructureReasons = RunFailureClassifier.InfrastructureReasonNames.ToArray();
             recentRuns = recentRuns.Where(run =>
-                run.FailureReason != infrastructureReason &&
-                run.FailureReason != timeoutReason);
+                run.FailureReason == null ||
+                !infrastructureReasons.Contains(run.FailureReason));
 
             if (loop.StartedAt is { } startedAt)
             {

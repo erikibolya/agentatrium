@@ -250,8 +250,7 @@ public sealed class PlatformMaintenanceCoordinator(
 
         return rows.All(row =>
             row.Status is RunStatus.Failed or RunStatus.TimedOut &&
-            (row.FailureReason == nameof(RunFailureReason.LeaseExpired) ||
-             row.FailureReason == nameof(RunFailureReason.Infrastructure)));
+            RunFailureClassifier.IsInfrastructure(row.FailureReason));
     }
 
     private static Task<bool> HasBlockedReviewMergeFailureAsync(
