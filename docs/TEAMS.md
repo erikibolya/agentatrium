@@ -577,6 +577,14 @@ does not promise that every team can resolve the name; a team without the role a
 shared fallback fails its own review with `ReviewerRoleMissing` instead of borrowing another
 team's role.
 
+This section supersedes the older reviewer-selection wording in two shipped documents:
+`docs/SPEC.md` §Review gate (M3) says the reviewer role is the project role named
+`Supervisor:ReviewerRoleName`, and `docs/ARCHITECTURE.md` §3.11 says the role is
+`Supervisor:ReviewerRoleName`. Both describe the pre-teams global role library. After this slice
+the order above is authoritative: the project `ReviewerRoleName` is tried first, the supervisor
+name is the fallback, a team role beats the shared role inside the same team, and a role scoped to
+another team is never used. The rest of both documents is unchanged.
+
 ## 7. Runtime implications
 
 ### 7.1 Claim
@@ -1018,10 +1026,12 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
   no DOM node of its own (a PixiJS canvas cannot carry a `data-testid`): `BuildState` adds four
   additive fields to every `desks[]` payload entry and every `agents[]` payload entry — `teamId`
   (GUID string), `teamName`, `teamColor` (`#rrggbb`) and `teamIcon` (one of the keys in §3.1).
-  `office-pixel.js` paints an 8×8 pixel team glyph, chosen from a fixed per-key table (`code`
-  `</>`, `megaphone`, `people`, `calculator`, `briefcase`, `wrench`, `folders`, `sparkles`) and
-  filled with `teamColor`, in the plaque's top-right corner immediately left of the `D<n>` tag,
-  plus a 3 px `teamColor` stripe along the plaque's left edge. The agent's own character colour and
+  `office-pixel.js` (rebuilt from `web/src/office-pixel.ts` with `npm run build:js --prefix web`;
+  never edit the generated bundle) paints an 8×8 pixel team glyph, chosen from a fixed per-key
+  table (`code` `</>`, `megaphone`, `people`, `calculator`, `briefcase`, `wrench`, `folders`,
+  `sparkles`) and filled with `teamColor`, in the plaque's top-right corner immediately left of the
+  `D<n>` tag, plus a 3 px `teamColor` stripe along the plaque's left edge. The agent's own
+  character colour and
   the office palette are unchanged; the team colour never replaces them. Geometry, hit rects, desk
   count and selection rings are unchanged; no desk is hidden, moved or invented by collapse.
   Hiding a real agent would violate "the office is a projection of the board". The roster marker
@@ -1047,7 +1057,8 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
   `Orchestrator` role held by an agent in that team). A team without one is rendered as a
   disabled option with `data-orchestrator="false"` and the `Board.NoOrchestratorTeam` title. If no
   team is selectable, `new-task-teams-empty` shows `Board.NoOrchestratorTeam` and Send is
-  disabled. Loading is `new-task-teams-loading`; a read failure is `new-task-teams-error` with
+  disabled. Loading is `new-task-teams-loading` with the existing `Team.Loading` copy
+  (`Loading teams…` / `Načítání týmů…`); a read failure is `new-task-teams-error` with
   `role="alert"` and Send disabled.
 - Submit calls the server with the selected team; the UI's filtering is convenience, not the
   guard. The server revalidates project, team activity and team Orchestrator. Failure shows
@@ -1094,7 +1105,7 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
 | Team with no agents | not applicable | `project-panel-team-agents-empty` | not applicable |
 | Office team roster | not applicable | `office-team-agents-empty` | existing office read state |
 | AI assistant | `team-ai-busy` | `team-ai-idle` before a brief | `team-ai-error` / `team-ai-unavailable` |
-| New task team picker | `new-task-teams-loading` | `new-task-teams-empty` (project has no active team; submit disabled) | `new-task-teams-error` |
+| New task team picker | `new-task-teams-loading` (`Team.Loading`, `Loading teams…` / `Načítání týmů…`) | `new-task-teams-empty` (project has no active team; submit disabled) | `new-task-teams-error` |
 
 Every error names what was not changed, for example `The team was not saved. Nothing changed.`
 No surface renders an optimistic team, role or assignment.
@@ -1165,19 +1176,43 @@ Availability is checked in this order, before any session or scratch directory e
 **The `atrium-role-assistant` agent definition.** The standing instruction lives in one committed
 OpenCode agent file, not in a database row and not in application code:
 
-- Path: `.opencode/agents/atrium-role-assistant.md` at the repository root. OpenCode discovers
-  project agents under `<location>/.opencode/agents/` and walks from the session location up to the
-  filesystem root, so the same file is found by a session whose directory is
-  `<project.RepoPath>/.atrium/role-assistant/<uuid>` (§9.3 scratch) on the server-local OpenCode and
-  on a worker that mounts the same checkout. The file is committed on `dev`; it is the only
-  deployment step, because the OpenCode server and every worker read the repository checkout they
-  already mount. A checkout that does not carry the file fails `SetAgentAsync` with the unknown
-  agent and surfaces as `AssistantRoleMissing`.
+- **Discovery is system-wide, not project-local.** The assistant session's directory is
+  `<project.RepoPath>/.atrium/role-assistant/<uuid>` inside an arbitrary managed project checkout.
+  OpenCode discovers `.opencode/agents/` from that directory upward, so a file committed only to
+  the AgentAtrium checkout is not discovered for another project. The agent is therefore installed
+  in OpenCode's **system agent directory**, which is loaded for every location and every user:
+  `/etc/opencode/agents/atrium-role-assistant.md` on Linux (including the preview, shared and
+  worker containers) and `%ProgramData%\opencode\agents\atrium-role-assistant.md` on Windows. A
+  user-global install at `~/.config/opencode/agents/atrium-role-assistant.md` (or
+  `$XDG_CONFIG_HOME/opencode/agents/atrium-role-assistant.md`) is the equivalent fallback where
+  the system directory is not writable. The file name and the frontmatter `name` both pin the
+  agent id `atrium-role-assistant`, so the installed file must stay exactly
+  `atrium-role-assistant.md` with `name: atrium-role-assistant`.
+- **Committed source and deployment step.** The source of truth is
+  `deploy/opencode/agents/atrium-role-assistant.md`, committed on `dev`. Every OpenCode runtime
+  that serves AgentAtrium installs it before the assistant is enabled:
+  - preview and container runtimes: bind-mount `<repo>/deploy/opencode/agents` read-only at
+    `/etc/opencode/agents` on the `opencode` service (for the preview stack, add it in both
+    `deploy/preview/compose.yaml` and any Komodo override that replaces that service's volumes),
+    or copy the directory into the OpenCode image with
+    `COPY deploy/opencode/agents/ /etc/opencode/agents/`;
+  - an existing host or shared server: install the committed file with
+    `install -D -m 0444 deploy/opencode/agents/atrium-role-assistant.md /etc/opencode/agents/atrium-role-assistant.md`
+    during provisioning;
+  - a Windows worker: copy the same file to
+    `%ProgramData%\opencode\agents\atrium-role-assistant.md` in the worker deployment.
+
+  This is a real deployment step, not a repository-only change, and the AgentAtrium checkout alone
+  does not satisfy it. A runtime that has not installed the file rejects `SetAgentAsync` for the
+  unknown agent; the request fails with `AssistantRoleMissing` (§9.4), `team-ai-unavailable` is
+  shown, and no session or scratch directory is created. Deployment verifies one draft against a
+  test project before `Enabled` is left on in production.
 - Frontmatter and body, exactly (the body is the agent's system prompt; keep it neutral and free of
   any project, review or coding instruction):
 
   ```markdown
   ---
+  name: atrium-role-assistant
   description: Drafts one AgentAtrium role from a short human brief. Read-only.
   mode: primary
   permissions:
@@ -1203,8 +1238,8 @@ OpenCode agent file, not in a database row and not in application code:
   role, review, coding or approval instruction; the brief is the only task.
   ```
 
-  `mode: primary` is required because Atrium selects the agent for a main session. The three
-  permission actions match Atrium's `edit`/`shell`/`subagent` keys one-to-one, so the agent file,
+  `mode: primary` is required because Atrium selects the agent for a main session. The permission
+  actions match Atrium's `edit`/`shell`/`subagent` keys one-to-one, so the agent file,
   the `AssistantRoleUnsafe` gate and the resolved role's deny permissions all express the same
   intent. `read`/`glob`/`grep` are left at their defaults and are harmless: the scratch directory
   is empty and no repository path is passed as the task. The file does not set `hidden`, so the
@@ -1217,12 +1252,12 @@ OpenCode agent file, not in a database row and not in application code:
 (`atrium-role-assistant`), never with `role.AgentName`. The application never sends any
 `Role.SystemPrompt`: a role's stored prompt is authoring metadata used by the role editor and by
 the orchestrator's role-purpose list, and it is not part of the assistant request, the prompt or
-the session. The only standing instruction is the committed
-`.opencode/agents/atrium-role-assistant.md` above, which is neutral and read-only (`edit`, `shell`
-and `subagent` deny); it is not a project role agent. The resolved role's deny permission gate is a
-second check on the same
-intent. The deterministic prompt then restates the task and explicitly says to ignore any earlier
-role, review, coding or approval instruction. Together these mean the shared `Reviewer` role can
+the session. The only standing instruction is the installed
+`/etc/opencode/agents/atrium-role-assistant.md` (or the Windows/system-directory equivalent)
+above, which is neutral and read-only (`edit`, `shell` and `subagent` deny); it is not a project
+role agent. The resolved role's deny permission gate is a second check on the same intent. The
+deterministic prompt then restates the task and explicitly says to ignore any earlier role,
+review, coding or approval instruction. Together these mean the shared `Reviewer` role can
 supply the model and the deny-permission gate without its "review the diff / approve or reject"
 intent ever reaching the drafting session. An unknown `AgentName` at OpenCode maps to
 `AssistantRoleMissing`.
@@ -1571,6 +1606,10 @@ Names are part of the automation contract and are never localized or renamed.
 | Hire and move | `hire-team`, `hire-role`, `hire-team-capacity`, `agent-team`, `agent-move-team`, `agent-move-dialog`, `agent-team-select`, `agent-move-save`, `agent-move-cancel`, `agent-move-error`, `agent-editor-team`, `agent-editor-role`, `agent-editor-busy`, `agent-editor-error` |
 | Boost and metrics | `boost-team`, `metrics-team-filter` |
 
+`new-task-role` is intentionally absent from this contract: no element with that testid may exist
+in the New request composer, and test 63 asserts its absence. `new-task-teams-loading` renders the
+existing `Team.Loading` copy (`Loading teams…` / `Načítání týmů…`).
+
 Shipped IDs this slice reuses unchanged (do not rename them; existing tests assert them):
 `project-panel`, `project-panel-project`, `project-panel-team` (the outer section that wraps all
 team groups), `project-panel-team-heading` (its `id`), `project-panel-agent`,
@@ -1782,7 +1821,8 @@ never only "the handler ran".
     `TeamBoostActive`, no write; after stop the same call archives and the list re-read shows
     `ArchivedAt`.
 63. `TaskIntakeTeamTests.IntakeComposerHasNoRolePickerAndDisablesTeamsWithoutOrchestrator` — the
-    modal renders `new-task-team` and no `new-task-role`; a team without a staffed Orchestrator has
+    modal renders `new-task-team` and no `new-task-role`, and the initial load renders
+    `new-task-teams-loading` with the `Team.Loading` copy; a team without a staffed Orchestrator has
     `data-orchestrator="false"` and is disabled; Send is disabled when no team is selectable; the
     server returns `TeamGone`, `TeamArchived` and `NoOrchestratorTeam` with
     `new-task-error[data-reason]` and creates no row.
@@ -1846,12 +1886,17 @@ never only "the handler ran".
     before clearing `TeamId`, so the clear does not violate the shared index; recreating
     `IX_Roles_Name` then fails with the documented duplicate message and the whole `Down` rolls
     back. With unique names, `Down` recreates `IX_Roles_Name` and loses only team scope.
-78. `RoleAssistantTests.AgentDefinition_IsCommittedNeutralAndReadOnly` — the repository contains
-    `.opencode/agents/atrium-role-assistant.md`; its frontmatter declares `mode: primary` and
-    `deny` rules for `edit`, `shell` and `subagent`, and it is not `hidden`; the body contains no
-    project, review, coding or approval instruction; the configured
-    `Atrium:RoleAssistant:AgentName` equals `atrium-role-assistant`; no `opencode.jsonc` entry in
-    the repository re-declares or disables that id.
+78. `RoleAssistantTests.AgentDefinition_IsCommittedNeutralReadOnlyAndInstalledSystemWide` — the
+    repository contains `deploy/opencode/agents/atrium-role-assistant.md` and a project checkout
+    does not need a `.opencode/agents/atrium-role-assistant.md`; the deployment installs the file
+    at `/etc/opencode/agents/atrium-role-assistant.md` (compose bind mount or image copy) and at
+    `%ProgramData%\opencode\agents\atrium-role-assistant.md` on Windows, and a runtime with no
+    installed copy produces `AssistantRoleMissing` instead of falling back to a project file; the
+    frontmatter declares `name: atrium-role-assistant`, `mode: primary` and `deny` rules for
+    `edit`, `shell` and `subagent`, and it is not `hidden`; the body contains no project, review,
+    coding or approval instruction; the configured `Atrium:RoleAssistant:AgentName` equals
+    `atrium-role-assistant`; no `opencode.jsonc` entry in the repository re-declares, shadows or
+    disables that id.
 
 ## 14. Implementation map (for the later tasks)
 
@@ -1865,12 +1910,12 @@ never only "the handler ran".
 | Claim, count, wait predicate | Specified | `Infrastructure/Data/Queue/DapperTaskQueue.cs` |
 | Capacity, metrics and boosts | Specified | `ProjectRoleCapacity`, `MetricsService`, `TemporaryBoostPlanner` and its stores |
 | Settings UI | Specified | `Components/Pages/ProjectSettings.razor`, new team dialog/components, agent editor team/role fields |
-| Board and office grouping | Specified | `Components/Dashboard/ProjectPanel.razor`, `Components/Office/PixelOfficeView.razor`, `Components/Office/OfficeFloor.cs`, `wwwroot/js/office-pixel.js` payload |
+| Board and office grouping | Specified | `Components/Dashboard/ProjectPanel.razor`, `Components/Office/PixelOfficeView.razor`, `Components/Office/OfficeFloor.cs`, and the canvas source `web/src/office-pixel.ts` (rebuild the committed bundle `src/AgentAtrium.Web/wwwroot/js/office-pixel.js` with `npm run build:js --prefix web`; never edit the generated bundle) |
 | Dashboard team read model | Specified | `Web/Models/DashboardSnapshot.cs` (`TeamCard`, `AgentCard`/`TaskCard` team fields), `Web/Services/DashboardService.cs` |
 | Task creation paths | Specified | `Web/Services/TaskService.cs`, `Web/Services/TaskIntakeService.cs`, `Supervisor/AutonomySessionRunner.cs`, `Supervisor/RunLifecycle.cs`, `Infrastructure/Data/AtriumSeeder.cs` |
 | Task intake and orchestration | Specified | `Web/Services/TaskIntakeService.cs`, `Web/Components/Pages/Home.razor`, `Supervisor/RunExecutor.cs`, `Supervisor/RunLifecycle.cs`, `Core/Delegation/TaskDelegation.cs` |
 | AI role assistant | Specified | new `Web/Services/RoleAssistantService.cs`, `Web/Services/WorkerOpenCodeRouter.cs`, `Core/OpenCode/IOpenCodeRunApi.cs`, `Core/Workers/WorkerProtocol.cs`, `Worker.Core/WorkerGitExecutor.cs`, `Worker.Core/WorkerCommandExecutor.cs`, a fake-server test harness |
-| AI role assistant agent definition | Specified | new `.opencode/agents/atrium-role-assistant.md` (committed, `mode: primary`, `edit`/`shell`/`subagent`/`webfetch`/`websearch` deny; discovered by OpenCode from the session location in the server and worker checkout — no separate install step) |
+| AI role assistant agent definition and install | Specified | new `deploy/opencode/agents/atrium-role-assistant.md` (committed source; `mode: primary`; `edit`/`shell`/`subagent`/`webfetch`/`websearch` deny). Deployment installs it as an OpenCode system agent at `/etc/opencode/agents/atrium-role-assistant.md` (preview compose bind mount or image copy, host provisioning) and at `%ProgramData%\opencode\agents\atrium-role-assistant.md` on Windows; a runtime without it fails `AssistantRoleMissing`, not a project-local fallback |
 | Localization | Specified | `Web/Localization/AtriumText.cs`, `EnglishText.cs`, `CzechText.cs`; `docs/LOCALIZATION.md` §10.1/§11.1 already records this catalog |
 | Tests | Specified | `tests/AgentAtrium.Tests/**`, then `docs/TESTING.md` rows |
 
