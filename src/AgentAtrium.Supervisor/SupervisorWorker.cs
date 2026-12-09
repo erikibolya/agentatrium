@@ -88,9 +88,13 @@ public sealed class SupervisorWorker(
     public static readonly TimeSpan StaffingDiagnosticInterval = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// Set by the current pass when one of its pipelines fails. A failed pipeline leaves the
-    /// status at "error"; the final projection must not replace it with a benign idle result.
-    /// The worker runs one pass at a time, so a single field is enough.
+    /// Set by the current pass when one of its pipelines or its unstaffed diagnostic fails. A
+    /// failure that happens while another pipeline is still in flight cannot project "error"
+    /// immediately without hiding that pipeline, so this flag owns the final projection once the
+    /// pool drains: a later successful pipeline must not hide the failure, and a later failure must
+    /// not leave a stale "running". The flag is reset at the start of every pass, so the next clean
+    /// pass clears the error by projecting its own final status. The worker runs one pass at a time,
+    /// so a single field is enough.
     /// </summary>
     private bool _passHadFailure;
 
@@ -507,13 +511,22 @@ public sealed class SupervisorWorker(
 
         // The state keeps every concurrent pipeline. Only the last one to finish may project the
         // final status, so a drained pool never shows a stale "running". A pipeline that failed
-        // left the status at "error"; the pool must not overwrite that with the idle result.
-        if (!coordinator.HasInFlight && !_passHadFailure)
+        // while another pipeline was still in flight could not project "error" at failure time, so
+        // the pass-level flag owns the final projection here: a later success must not hide the
+        // failure, and a later failure must not leave a stale "running".
+        if (!coordinator.HasInFlight)
         {
-            // A zero-capacity project only produced a diagnostic outcome, not a pipeline. Project
-            // the most informative of the two so a waiting-for-role project is not hidden by an
-            // idle pass (or by another project's generic no-work tick).
-            state.SetStatus(StatusFor(Prefer(last, staffing)));
+            if (_passHadFailure)
+            {
+                state.SetStatus("error");
+            }
+            else
+            {
+                // A zero-capacity project only produced a diagnostic outcome, not a pipeline. Project
+                // the most informative of the two so a waiting-for-role project is not hidden by an
+                // idle pass (or by another project's generic no-work tick).
+                state.SetStatus(StatusFor(Prefer(last, staffing)));
+            }
         }
 
         events.NotifyChanged();
