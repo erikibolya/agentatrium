@@ -1157,6 +1157,160 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
                 task.ProjectId == graph.Project.Id && task.Status == WorkItemStatus.Review));
     }
 
+    [Fact]
+    public async Task FailingPipelineWhileAnotherIsInFlight_EndsTheDrainedPassInError()
+    {
+        // S19: the failing pipeline finishes while the other project's pipeline still owns a
+        // registered claim, so the failure cannot project "error" immediately. The final projection
+        // after the pool drains must still report the error, not leave "running" behind.
+        var scenario = await StartFailingPipelineAlongsideGatedOneAsync();
+
+        Assert.Equal("running", scenario.State.Snapshot().Status);
+
+        Assert.True(scenario.Executor.ReleaseProject(scenario.GatedProjectId));
+        await scenario.Pool.WaitAsync(WaitTimeout);
+
+        var final = scenario.State.Snapshot();
+        Assert.Equal(0, final.ActiveCount);
+        Assert.Equal("error", final.Status);
+        Assert.NotEqual("running", final.Status);
+    }
+
+    [Fact]
+    public async Task CleanPassAfterAFailedPass_ClearsTheErrorAndEndsIdle()
+    {
+        // The pass-level error flag must not pin the board to "error" forever: the next pass with
+        // nothing failing projects its own idle result and clears it.
+        var scenario = await StartFailingPipelineAlongsideGatedOneAsync();
+
+        Assert.True(scenario.Executor.ReleaseProject(scenario.GatedProjectId));
+        await scenario.Pool.WaitAsync(WaitTimeout);
+        Assert.Equal("error", scenario.State.Snapshot().Status);
+
+        await scenario.Worker.RunPoolOnceAsync();
+
+        var cleared = scenario.State.Snapshot();
+        Assert.Equal(0, cleared.ActiveCount);
+        Assert.Equal("idle", cleared.Status);
+    }
+
+    [Fact]
+    public async Task PassWithNoFailures_EndsIdle()
+    {
+        // A clean pass with no running loop still projects its final status instead of keeping the
+        // previous "running" (or a previous error) on the board.
+        await SeedGraphAsync(LoopStatus.Stopped);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.SetStatus("running", Guid.NewGuid());
+        var worker = CreateWorker(
+            state,
+            time,
+            new SwitchableWorkSource(),
+            new RecordingRunExecutor(),
+            new RecordingRunLifecycle(),
+            new RecordingReviewGate(),
+            new SupervisorOptions { WorkerId = WorkerId });
+
+        await worker.RunPoolOnceAsync();
+
+        var final = state.Snapshot();
+        Assert.Equal(0, final.ActiveCount);
+        Assert.Equal("idle", final.Status);
+    }
+
+    /// <summary>
+    /// Starts one pool pass with two Running projects that own one agent each, so both builder
+    /// slots open. The oldest project's executor throws after release, while the second project's
+    /// pipeline stays blocked in its executor. The helper returns only after the failed pipeline has
+    /// removed its claim and the gated pipeline is still in flight, which is the exact interleaving
+    /// S19 describes. The caller releases the gated project and awaits the pool.
+    /// </summary>
+    private async Task<FailingPipelineScenario> StartFailingPipelineAlongsideGatedOneAsync()
+    {
+        var failing = await SeedGraphAsync(
+            LoopStatus.Running,
+            spareAgents: 0,
+            createdAt: Now.AddMinutes(-3));
+        var gated = await SeedGraphAsync(
+            LoopStatus.Running,
+            spareAgents: 0,
+            createdAt: Now.AddMinutes(-2));
+        var failingWork = WorkFor(failing, "failing");
+        var gatedWork = WorkFor(gated, "gated");
+        var source = new OneShotProjectWorkSource(
+            (failing.Project.Id, failingWork),
+            (gated.Project.Id, gatedWork));
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var executor = new GatedRunExecutor
+        {
+            OutcomeFactory = claim =>
+            {
+                if (claim.TaskId == failingWork.TaskId)
+                {
+                    throw new InvalidOperationException("The failing pipeline failed on purpose.");
+                }
+
+                return new RunOutcome
+                {
+                    RunId = Guid.NewGuid(),
+                    Status = RunStatus.Succeeded,
+                    WorktreePath = $"/worktrees/{claim.TaskId:N}",
+                    BranchName = $"atrium/{claim.TaskId:N}"
+                };
+            }
+        };
+        var worker = CreateWorker(
+            state,
+            time,
+            source,
+            executor,
+            new RecordingRunLifecycle(),
+            new RecordingReviewGate(),
+            new SupervisorOptions { WorkerId = WorkerId },
+            capacity: 2);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Equal(2, state.Snapshot().ActiveCount);
+
+        Assert.True(executor.ReleaseProject(failing.Project.Id));
+        await WaitForActiveCountAsync(state, 1);
+
+        return new FailingPipelineScenario(
+            worker,
+            state,
+            executor,
+            pool,
+            gated.Project.Id);
+    }
+
+    private static async Task WaitForActiveCountAsync(SupervisorState state, int count)
+    {
+        var deadline = DateTime.UtcNow + WaitTimeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (state.Snapshot().ActiveCount == count)
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(count, state.Snapshot().ActiveCount);
+    }
+
+    private sealed record FailingPipelineScenario(
+        SupervisorWorker Worker,
+        SupervisorState State,
+        GatedRunExecutor Executor,
+        Task Pool,
+        Guid GatedProjectId);
+
     private SupervisorWorker CreateWorker(
         SupervisorState state,
         TimeProvider time,
@@ -1429,6 +1583,37 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         });
         await db.SaveChangesAsync();
         return task;
+    }
+
+    /// <summary>
+    /// Returns one claim for the named project and nothing afterwards. The two-project failure
+    /// test must answer the project the pipeline asked for, not the global call order.
+    /// </summary>
+    private sealed class OneShotProjectWorkSource : IWorkSource
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<Guid, WorkItem> _items;
+
+        public OneShotProjectWorkSource(params (Guid ProjectId, WorkItem Work)[] items)
+        {
+            _items = items.ToDictionary(item => item.ProjectId, item => item.Work);
+        }
+
+        public Task<WorkItem?> TryGetNextAsync(
+            Guid projectId,
+            string workerId,
+            CancellationToken cancellationToken = default)
+        {
+            lock (_gate)
+            {
+                if (_items.Remove(projectId, out var work))
+                {
+                    return Task.FromResult<WorkItem?>(work);
+                }
+            }
+
+            return Task.FromResult<WorkItem?>(null);
+        }
     }
 
     private sealed class SwitchableWorkSource : IWorkSource
