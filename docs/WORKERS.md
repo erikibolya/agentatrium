@@ -69,6 +69,10 @@ container's server:
   card, so it cannot read as a freshly live session; after the stale window the card reports that
   the worker has not answered yet. An unreachable worker is never replaced by the app's local
   OpenCode.
+- The live probe has a 20 s worker deadline and a 25 s server ceiling. A busy OpenCode server can
+  spend several seconds on `/api/info` and the per-session transcript reads; a missed deadline is
+  shown as **live view delayed** with the last known sessions, not as an offline worker. Only a
+  bridge that cannot answer at all is rendered as unreachable/offline.
 - Completed `opencode.live` rows are pruned after five minutes (checked at most once a minute per
   worker). The live read is recurring telemetry, unlike a run's git/OpenCode commands, so it must
   not grow `WorkerCommands` for as long as a board is open.

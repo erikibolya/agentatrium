@@ -815,6 +815,37 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task GetSnapshot_WhenTheWorkerProbeIsDelayed_ShowsDelayedInsteadOfOffline()
+    {
+        await SeedActiveRunAsync("erik-pc");
+        var at = DateTimeOffset.UtcNow;
+        var workerLive = new FixedWorkerLiveService(requests =>
+        [
+            new WorkerLiveResult(
+                requests[0].WorkerId,
+                requests[0].WorkerName,
+                WorkerOpenCodeLive.Offline(
+                    "Worker 'erik-pc' OpenCode has not answered the live probe within 20 s.",
+                    at),
+                Reachable: true,
+                Delayed: true)
+        ]);
+
+        var snapshot = await CreateService(
+                Database.CreateFactory(),
+                new CountingOpenCodeClient(0),
+                workerLive: workerLive)
+            .GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.True(snapshot.OpenCodeProbeDelayed);
+        Assert.False(snapshot.OpenCode.IsOnline);
+        Assert.Contains("has not answered the live probe", snapshot.OpenCode.Message);
+        Assert.Contains("erik-pc", snapshot.OpenCode.Message);
+        Assert.False(snapshot.OpenCode.Message.Contains("unreachable", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task GetSnapshot_WithTwoActiveWorkers_ShowsTheStaleWorkersOwnLastSeenTime()
     {
         var (staleWorker, freshWorker) = await SeedTwoActiveWorkerRunsAsync("erik-pc", "atlas-2");
