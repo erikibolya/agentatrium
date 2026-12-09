@@ -42,7 +42,9 @@ reachable.
 
 ### What the Holly gate does now
 
-1. Resolve the GHCR digest and compare it with the last deployed digest.
+1. Resolve the GHCR digest and compare it with the last deployed digest. A digest that is new to
+   the state file but already runs is recorded as deployed without a drain; a no-op compose would
+   not restart the process, so a normal deploy pass would fail verification.
 2. Snapshot the live app drain state (the drain row's `instanceId` is logged but is only its
    creator, not a restart proof). Unreachable is a hard stop.
 3. `POST /api/maintenance/drain` with wait. Only `Ready` continues.

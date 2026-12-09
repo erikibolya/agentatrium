@@ -47,6 +47,7 @@ public sealed class HomeLiveRenderingTests
     private static readonly Guid TabRunId = Guid.Parse("e1111111-1111-4111-8111-111111111111");
     private static readonly Guid QueuedTaskId = Guid.Parse("a6666666-6666-4666-8666-666666666666");
     private static readonly Guid BlockedTaskId = Guid.Parse("b1111111-1111-4111-8111-111111111111");
+    private static readonly Guid GuidanceTaskId = Guid.Parse("b2222222-2222-4222-8222-222222222222");
 
     [Fact]
     public async Task Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript()
@@ -2607,6 +2608,42 @@ public sealed class HomeLiveRenderingTests
         await host.InvokeAsync(() => host.Page.RetryBlockedTaskAsync(snapshot.Tasks.Single()));
 
         Assert.Equal([BlockedTaskId], retry.Calls);
+        Assert.Single(retry.GuidanceCalls);
+        Assert.Null(retry.GuidanceCalls[0]);
+        Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
+        Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_BlockedTask_ShowsThePendingGuidanceAndSendsTypedGuidanceOnRetry()
+    {
+        var snapshot = BuildBlockedSnapshot(
+            guidance: "Add the missing empty-state test before touching the selector.",
+            pending: true);
+        var retry = new RecordingTaskRetryService();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot, snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry);
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"needs-attention-guidance\"", html);
+        Assert.Contains("data-guidance-pending=\"true\"", html);
+        Assert.Contains("Guidance pending", rendered);
+        Assert.Contains("Add the missing empty-state test before touching the selector.", rendered);
+        Assert.Contains("data-testid=\"needs-attention-guidance-input\"", html);
+        Assert.Contains("data-testid=\"needs-attention-retry-with-guidance\"", html);
+
+        await host.InputAsync(
+            "needs-attention-guidance-input",
+            "Try the focused empty-state test first.");
+        await host.ClickAsync("needs-attention-retry-with-guidance");
+
+        Assert.Equal([BlockedTaskId], retry.Calls);
+        Assert.Equal(["Try the focused empty-state test first."], retry.GuidanceCalls);
         Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
         Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
     }
@@ -2645,6 +2682,65 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_BlockedTask_ShowsAnAppliedGuidanceNoteAsApplied()
+    {
+        var snapshot = BuildBlockedSnapshot(
+            guidance: "The previous run already received this note.",
+            pending: false);
+
+        var html = await RenderHtmlAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"needs-attention-guidance\"", html);
+        Assert.Contains("data-guidance-pending=\"false\"", html);
+        Assert.Contains("Guidance applied to an earlier run", rendered);
+        Assert.DoesNotContain("last run", rendered);
+        Assert.Contains("The previous run already received this note.", rendered);
+    }
+
+    [Fact]
+    public async Task Home_ReadyTaskWithPendingGuidance_ShowsThePendingBannerOutsideTheBlockedPanel()
+    {
+        var snapshot = BuildGuidanceSnapshot(WorkItemStatus.Ready, pending: true);
+
+        var html = await RenderHtmlAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"retry-guidance-pending\"", html);
+        Assert.Contains($"data-task-id=\"{GuidanceTaskId}\"", html);
+        Assert.Contains("data-testid=\"retry-guidance-pending-item\"", html);
+        Assert.Contains("data-guidance-pending=\"true\"", html);
+        Assert.Contains("Guidance pending", rendered);
+        Assert.Contains("The next run must add the missing empty-state test.", rendered);
+        Assert.Contains("data-testid=\"task-retry-guidance\"", html);
+        // The task is no longer Blocked, so the needs-attention panel is absent; the pending
+        // banner is what keeps the note visible until the next claim applies it.
+        Assert.DoesNotContain("data-testid=\"needs-attention\"", html);
+    }
+
+    [Fact]
+    public async Task Home_ReadyTaskWithAppliedGuidance_ShowsItOnTheRowAndDropsThePendingBanner()
+    {
+        var snapshot = BuildGuidanceSnapshot(WorkItemStatus.Ready, pending: false);
+
+        var html = await RenderHtmlAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.DoesNotContain("data-testid=\"retry-guidance-pending\"", html);
+        Assert.Contains("data-testid=\"task-retry-guidance\"", html);
+        Assert.Contains("data-guidance-pending=\"false\"", html);
+        Assert.Contains("Guidance applied to an earlier run", rendered);
+        Assert.DoesNotContain("last run", rendered);
+        Assert.Contains("The next run must add the missing empty-state test.", rendered);
+    }
+
+    [Fact]
     public async Task Home_RetryAction_OpensTheDialogWithTheExplanationAndPersistsGuidance()
     {
         var projectId = Guid.Parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
@@ -2660,7 +2756,7 @@ public sealed class HomeLiveRenderingTests
             retry: retry,
             explanations: explanations);
 
-        await host.ClickAsync("needs-attention-retry");
+        await host.ClickAsync("needs-attention-remediation");
 
         var html = host.Html;
         var rendered = WebUtility.HtmlDecode(html);
@@ -2674,7 +2770,7 @@ public sealed class HomeLiveRenderingTests
         await host.ClickAsync("retry-dialog-confirm");
 
         Assert.Equal([BlockedTaskId], retry.Calls);
-        Assert.Equal(["Fix the parser test and keep the new null check."], retry.Guidance);
+        Assert.Equal(["Fix the parser test and keep the new null check."], retry.GuidanceCalls);
         // A successful retry closes the dialog and reports the persisted result.
         Assert.DoesNotContain("data-testid=\"retry-dialog\"", host.Html);
         Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
@@ -2738,7 +2834,9 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("Needs attention", WebUtility.HtmlDecode(html));
     }
 
-    private static DashboardSnapshot BuildBlockedSnapshot()
+    private static DashboardSnapshot BuildBlockedSnapshot(
+        string? guidance = null,
+        bool pending = false)
     {
         var blocked = new TaskCard(
             BlockedTaskId,
@@ -2755,6 +2853,11 @@ public sealed class HomeLiveRenderingTests
             LatestRun: null,
             StopReason: TaskStopReason.VerifyFailed,
             StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
+            RetryGuidance: guidance,
+            RetryGuidanceActor: guidance is null ? null : TaskRetryActors.Human,
+            RetryGuidancePending: pending,
+            RetryGuidanceUpdatedAt: guidance is null ? null : Now.AddMinutes(-5),
+            RetryGuidanceAppliedAt: guidance is null || pending ? null : Now.AddMinutes(-4),
             AgentAttempts: 3,
             MaxAttempts: 3);
 
@@ -2765,6 +2868,37 @@ public sealed class HomeLiveRenderingTests
             latestRun: null) with
         {
             Tasks = BoardOrdering.Sort([blocked])
+        };
+    }
+
+    private static DashboardSnapshot BuildGuidanceSnapshot(WorkItemStatus status, bool pending)
+    {
+        var task = new TaskCard(
+            GuidanceTaskId,
+            "Retried with guidance",
+            "Programmer",
+            status,
+            1,
+            "Milo",
+            "MI",
+            "#67e8f9",
+            pending ? null : Now.AddMinutes(-2),
+            "The task is on the board after a retry.",
+            Now.AddHours(-2),
+            LatestRun: null,
+            RetryGuidance: "The next run must add the missing empty-state test.",
+            RetryGuidanceActor: TaskRetryActors.Human,
+            RetryGuidancePending: pending,
+            RetryGuidanceUpdatedAt: Now.AddMinutes(-5),
+            RetryGuidanceAppliedAt: pending ? null : Now.AddMinutes(-4));
+
+        return BuildSnapshot(
+            "Live project",
+            "Placeholder",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null) with
+        {
+            Tasks = BoardOrdering.Sort([task])
         };
     }
 
@@ -3303,28 +3437,28 @@ public sealed class HomeLiveRenderingTests
     {
         public List<Guid> Calls { get; } = [];
 
+        public List<string?> GuidanceCalls { get; } = [];
+
         public TaskRetryResult Next { get; set; } = TaskRetryResult.Retried(Guid.Empty);
 
         public Task<TaskRetryResult> RetryBlockedAsync(
             Guid taskId,
-            string actor = TaskRetryActors.Human,
             string? guidance = null,
+            string actor = TaskRetryActors.Human,
             CancellationToken cancellationToken = default)
         {
             Calls.Add(taskId);
-            Guidance.Add(guidance);
+            GuidanceCalls.Add(guidance);
             return Task.FromResult(Next.Succeeded ? Next with { TaskId = taskId } : Next);
         }
-
-        public List<string?> Guidance { get; } = [];
     }
 
     private sealed class NoopTaskRetryService : ITaskRetryService
     {
         public Task<TaskRetryResult> RetryBlockedAsync(
             Guid taskId,
-            string actor = TaskRetryActors.Human,
             string? guidance = null,
+            string actor = TaskRetryActors.Human,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(TaskRetryResult.Retried(taskId));
     }
@@ -3535,6 +3669,15 @@ public sealed class HomeLiveRenderingTests
                 "onchange",
                 new ChangeEventArgs { Value = value });
 
+        /// <summary>Dispatches the real <c>oninput</c> handler the browser would fire while typing.</summary>
+        public Task InputAsync(string testId, string value) =>
+            _renderer.DispatchEventAsync(
+                _home.ComponentId,
+                "data-testid",
+                testId,
+                "oninput",
+                new ChangeEventArgs { Value = value });
+
         /// <summary>Dispatches the real <c>onclick</c> handler, including a nested dialog's button.</summary>
         public async Task ClickAsync(string testId)
         {
@@ -3549,7 +3692,7 @@ public sealed class HomeLiveRenderingTests
                     testId,
                     "onclick",
                     new MouseEventArgs());
-                await _home.Component.SetParametersAsync(_parameters);
+                await Page.SetParametersAsync(_parameters);
             });
 
             await nextRender.WaitAsync(TimeSpan.FromSeconds(10));

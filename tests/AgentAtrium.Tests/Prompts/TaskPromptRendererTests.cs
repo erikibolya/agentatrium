@@ -443,12 +443,63 @@ public sealed class TaskPromptRendererTests
         Assert.DoesNotContain("## Output language", prompt);
     }
 
+    [Fact]
+    public void Render_WithRetryGuidance_AddsAnIsolatedHumanAdviceSectionThatCannotBypassGates()
+    {
+        var prompt = TaskPromptRenderer.Render(CreateInput(
+            retryGuidance: "The review failed on the empty-state branch. Add the missing test instead of widening the selector.",
+            retryGuidanceActor: "human"));
+
+        const string heading = "## Human guidance for this retry";
+        Assert.Contains(heading, prompt);
+        Assert.Contains("The review failed on the empty-state branch.", prompt);
+        Assert.Contains("Provided by: human", prompt);
+        Assert.Contains("does not change the task, the acceptance criteria, the verify command, the review gate, the budget rules or the safety constraints", prompt);
+        Assert.Contains("acceptance criteria still win", prompt);
+
+        // The advice sits between the acceptance criteria and the verify command: it is visibly
+        // separate from the goal, and the gates it may not bypass are still part of the prompt.
+        Assert.True(
+            prompt.IndexOf("## Acceptance criteria", StringComparison.Ordinal) <
+            prompt.IndexOf(heading, StringComparison.Ordinal));
+        Assert.True(
+            prompt.IndexOf(heading, StringComparison.Ordinal) <
+            prompt.IndexOf("## Verify command", StringComparison.Ordinal));
+        Assert.Contains("## Review evidence (visible UI changes)", prompt);
+        Assert.Contains($"```\n{VerifyCommand}\n```", prompt);
+    }
+
+    [Fact]
+    public void Render_WithRetryGuidance_RedactsSecretsAndControlCharacters()
+    {
+        var prompt = TaskPromptRenderer.Render(CreateInput(
+            retryGuidance: "Use token=super-secret-value\u0000 and Bearer abc.def.ghi then retry."));
+
+        Assert.Contains("token=[redacted]", prompt);
+        Assert.Contains("Bearer [redacted]", prompt);
+        Assert.DoesNotContain("super-secret-value", prompt);
+        Assert.DoesNotContain("abc.def.ghi", prompt);
+        Assert.DoesNotContain('\u0000', prompt);
+    }
+
+    [Fact]
+    public void Render_WithoutRetryGuidance_IsByteIdenticalToThePreGuidancePrompt()
+    {
+        var withNull = TaskPromptRenderer.Render(CreateInput(retryGuidance: null));
+        var withWhitespace = TaskPromptRenderer.Render(CreateInput(retryGuidance: "  \n\t "));
+
+        Assert.Equal(withNull, withWhitespace);
+        Assert.DoesNotContain("## Human guidance", withNull);
+    }
+
     private static TaskPromptInput CreateInput(
         int attempt = 1,
         string? previousFailureReason = null,
         string? previousFeedback = null,
         string? verifyCommand = VerifyCommand,
-        string? outputLanguage = null) =>
+        string? outputLanguage = null,
+        string? retryGuidance = null,
+        string? retryGuidanceActor = null) =>
         new()
         {
             ProjectName = "AgentAtrium",
@@ -465,6 +516,8 @@ public sealed class TaskPromptRendererTests
             Attempt = attempt,
             PreviousFailureReason = previousFailureReason,
             PreviousFeedback = previousFeedback,
+            RetryGuidance = retryGuidance,
+            RetryGuidanceActor = retryGuidanceActor,
             OutputLanguage = outputLanguage
         };
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Guidance;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -90,7 +91,7 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
-    public async Task RetryBlocked_AppendsHumanGuidanceToTheDescriptionAndTheRetryEvent()
+    public async Task RetryBlocked_StoresHumanGuidanceForTheNextAttemptAndTheRetryEvent()
     {
         var graph = await SeedGraphAsync();
         var run = (await AddFailedRunsAsync(graph, 1, 2, 3))[^1];
@@ -104,6 +105,7 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
                 task.StopReason = TaskStopReason.VerifyFailed;
                 task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed).";
             });
+        var descriptionBefore = (await ReadTaskAsync(graph.Task.Id)).Description;
 
         var result = await CreateService().RetryBlockedAsync(
             graph.Task.Id,
@@ -111,8 +113,14 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
 
         Assert.True(result.Succeeded);
         var task = await ReadTaskAsync(graph.Task.Id);
-        Assert.Contains("Human guidance for the next attempt:", task.Description, StringComparison.Ordinal);
-        Assert.Contains("Fix the parser test and keep the new null check.", task.Description, StringComparison.Ordinal);
+        // Guidance lives on its own pending fields and is injected into the next prompt; the task
+        // description itself is never rewritten by a retry.
+        Assert.Equal(
+            "Fix the parser test and keep the new null check.",
+            task.RetryGuidance);
+        Assert.True(task.RetryGuidancePending);
+        Assert.Equal(TaskRetryActors.Human, task.RetryGuidanceActor);
+        Assert.Equal(descriptionBefore, task.Description);
 
         await using var db = Database.CreateDbContext();
         var retried = await db.RunEvents.AsNoTracking()
@@ -121,6 +129,7 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(
             "Fix the parser test and keep the new null check.",
             payload.RootElement.GetProperty("guidance").GetString());
+        Assert.True(payload.RootElement.GetProperty("guidancePending").GetBoolean());
     }
 
     [Fact]
@@ -312,6 +321,273 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RetryBlocked_WithGuidance_PersistsSanitizedNoteActorAndPendingState()
+    {
+        var graph = await SeedGraphAsync();
+        var runs = await AddFailedRunsAsync(graph, 1);
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.VerifyFailed);
+
+        var result = await CreateService().RetryBlockedAsync(
+            graph.Task.Id,
+            "Reuse the existing selector. token=super-secret-value");
+
+        Assert.True(result.Succeeded);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Contains("Reuse the existing selector.", task.RetryGuidance, StringComparison.Ordinal);
+        Assert.Contains("token=[redacted]", task.RetryGuidance, StringComparison.Ordinal);
+        Assert.DoesNotContain("super-secret-value", task.RetryGuidance, StringComparison.Ordinal);
+        Assert.Equal(TaskRetryActors.Human, task.RetryGuidanceActor);
+        Assert.True(task.RetryGuidancePending);
+        Assert.Null(task.RetryGuidanceAppliedAt);
+        Assert.Equal(Now, task.RetryGuidanceUpdatedAt);
+
+        await using var db = Database.CreateDbContext();
+        var retried = await db.RunEvents.AsNoTracking()
+            .SingleAsync(row => row.RunId == runs[0].Id && row.Type == TaskRetryService.RetriedEventType);
+        using var payload = JsonDocument.Parse(retried.PayloadJson);
+        Assert.Equal(task.RetryGuidance, payload.RootElement.GetProperty("guidance").GetString());
+        Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("guidanceActor").GetString());
+        Assert.True(payload.RootElement.GetProperty("guidancePending").GetBoolean());
+        Assert.False(payload.RootElement.GetProperty("guidanceReplaced").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, payload.RootElement.GetProperty("previousGuidance").ValueKind);
+
+        // The retry also writes a durable audit row independent of the run event.
+        var audit = await db.RetryGuidanceAudits.AsNoTracking()
+            .SingleAsync(row => row.TaskId == graph.Task.Id);
+        Assert.Equal(runs[0].Id, audit.RunId);
+        Assert.Equal(TaskRetryActors.Human, audit.Actor);
+        Assert.Equal(task.RetryGuidance, audit.Guidance);
+        Assert.Equal(TaskRetryActors.Human, audit.GuidanceActor);
+        Assert.True(audit.GuidancePending);
+        Assert.Null(audit.PreviousGuidance);
+        Assert.False(audit.GuidanceReplaced);
+        Assert.Equal(Now, audit.CreatedAt);
+    }
+
+    [Fact]
+    public async Task RetryBlocked_WithGuidanceAndNoRun_PersistsTheNoteWithoutInventingARun()
+    {
+        var graph = await SeedGraphAsync();
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.VerifyFailed);
+
+        var result = await CreateService().RetryBlockedAsync(
+            graph.Task.Id,
+            "No run exists yet, but the diagnosis still applies.");
+
+        Assert.True(result.Succeeded);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal("No run exists yet, but the diagnosis still applies.", task.RetryGuidance);
+        Assert.Equal(TaskRetryActors.Human, task.RetryGuidanceActor);
+        Assert.True(task.RetryGuidancePending);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(0, await db.Runs.CountAsync(run => run.TaskId == graph.Task.Id));
+        var audit = await db.RetryGuidanceAudits.AsNoTracking()
+            .SingleAsync(row => row.TaskId == graph.Task.Id);
+        Assert.Null(audit.RunId);
+        Assert.Equal("No run exists yet, but the diagnosis still applies.", audit.Guidance);
+        Assert.Equal(TaskRetryActors.Human, audit.Actor);
+    }
+
+    [Fact]
+    public async Task RetryBlocked_SecondRetryWithANoteAndNoRun_KeepsBothGenerationsInTheDurableAudit()
+    {
+        var graph = await SeedGraphAsync();
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.VerifyFailed);
+        var service = CreateService();
+
+        Assert.True((await service.RetryBlockedAsync(graph.Task.Id, "First diagnosis.")).Succeeded);
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.VerifyFailed);
+
+        Assert.True((await service.RetryBlockedAsync(graph.Task.Id, "Second diagnosis.")).Succeeded);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal("Second diagnosis.", task.RetryGuidance);
+        Assert.True(task.RetryGuidancePending);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(0, await db.Runs.CountAsync(run => run.TaskId == graph.Task.Id));
+        Assert.Equal(
+            2,
+            await db.RetryGuidanceAudits.CountAsync(row => row.TaskId == graph.Task.Id));
+        var firstAudit = await db.RetryGuidanceAudits.AsNoTracking()
+            .SingleAsync(row => row.TaskId == graph.Task.Id && row.Guidance == "First diagnosis.");
+        var secondAudit = await db.RetryGuidanceAudits.AsNoTracking()
+            .SingleAsync(row => row.TaskId == graph.Task.Id && row.Guidance == "Second diagnosis.");
+        Assert.Null(firstAudit.PreviousGuidance);
+        Assert.Null(firstAudit.RunId);
+        Assert.Null(secondAudit.RunId);
+        // The runless replacement keeps the note it overwrote instead of only logging it.
+        Assert.Equal("First diagnosis.", secondAudit.PreviousGuidance);
+        Assert.Equal(TaskRetryActors.Human, secondAudit.PreviousGuidanceActor);
+        Assert.True(secondAudit.PreviousGuidancePending);
+        Assert.Equal(TaskRetryActors.Human, secondAudit.GuidanceActor);
+        Assert.True(secondAudit.GuidanceReplaced);
+    }
+
+    [Theory]
+    [InlineData("\u0000\u0001\u0002\u0003")]
+    [InlineData("\u0007")]
+    public async Task RetryBlocked_WithGuidanceThatHasNoReadableText_IsRejectedWithoutTouchingTheTask(
+        string note)
+    {
+        var graph = await SeedGraphAsync();
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.MaxAttempts);
+
+        var result = await CreateService().RetryBlockedAsync(graph.Task.Id, note);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("no readable text", result.Error, StringComparison.Ordinal);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Null(task.RetryGuidance);
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.RetryGuidanceAudits.AnyAsync(row => row.TaskId == graph.Task.Id));
+    }
+
+    [Fact]
+    public async Task RetryBlocked_WithoutGuidance_KeepsTheCurrentBehaviorAndLeavesGuidanceEmpty()
+    {
+        var graph = await SeedGraphAsync();
+        await AddFailedRunsAsync(graph, 1);
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.MaxAttempts);
+
+        var result = await CreateService().RetryBlockedAsync(graph.Task.Id);
+
+        Assert.True(result.Succeeded);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.RetryGuidance);
+        Assert.Null(task.RetryGuidanceActor);
+        Assert.Null(task.RetryGuidanceUpdatedAt);
+        Assert.False(task.RetryGuidancePending);
+        Assert.Null(task.RetryGuidanceAppliedAt);
+    }
+
+    [Fact]
+    public async Task RetryBlocked_WithTooLongGuidance_IsRejectedWithoutTouchingTheTask()
+    {
+        var graph = await SeedGraphAsync();
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.MaxAttempts);
+
+        var result = await CreateService().RetryBlockedAsync(
+            graph.Task.Id,
+            new string('x', HumanGuidance.MaxLength + 1));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(HumanGuidance.MaxLength.ToString(), result.Error, StringComparison.Ordinal);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Null(task.RetryGuidance);
+    }
+
+    [Fact]
+    public async Task RetryBlocked_WithGuidanceFromANonHumanActor_IsRejected()
+    {
+        var graph = await SeedGraphAsync();
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.MaxAttempts);
+
+        var result = await CreateService().RetryBlockedAsync(
+            graph.Task.Id,
+            "Try the other branch.",
+            actor: "agent");
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Only a human", result.Error, StringComparison.Ordinal);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Null(task.RetryGuidance);
+    }
+
+    [Fact]
+    public async Task RetryBlocked_SecondRetryWithANote_ReplacesThePreviousNoteAndAuditsBoth()
+    {
+        var graph = await SeedGraphAsync();
+        var runs = await AddFailedRunsAsync(graph, 1, 2);
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.VerifyFailed);
+        var service = CreateService();
+
+        Assert.True((await service.RetryBlockedAsync(graph.Task.Id, "First diagnosis.")).Succeeded);
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.VerifyFailed);
+
+        Assert.True((await service.RetryBlockedAsync(graph.Task.Id, "Second diagnosis.")).Succeeded);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal("Second diagnosis.", task.RetryGuidance);
+        Assert.True(task.RetryGuidancePending);
+        Assert.Equal(TaskRetryActors.Human, task.RetryGuidanceActor);
+
+        await using var db = Database.CreateDbContext();
+        var latestRunId = runs[^1].Id;
+        var retried = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == latestRunId && row.Type == TaskRetryService.RetriedEventType)
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .FirstAsync();
+        using var payload = JsonDocument.Parse(retried.PayloadJson);
+        Assert.Equal("First diagnosis.", payload.RootElement.GetProperty("previousGuidance").GetString());
+        Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("previousGuidanceActor").GetString());
+        Assert.Equal(
+            Now,
+            payload.RootElement.GetProperty("previousGuidanceUpdatedAt").GetDateTimeOffset());
+        Assert.True(payload.RootElement.GetProperty("previousGuidancePending").GetBoolean());
+        Assert.Equal("Second diagnosis.", payload.RootElement.GetProperty("guidance").GetString());
+        Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("guidanceActor").GetString());
+        Assert.True(payload.RootElement.GetProperty("guidanceReplaced").GetBoolean());
+    }
+
+    [Fact]
+    public async Task RetryBlocked_SecondRetryWithoutANote_RetainsThePreviousNoteAndSaysSo()
+    {
+        var graph = await SeedGraphAsync();
+        var runs = await AddFailedRunsAsync(graph, 1, 2);
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.VerifyFailed);
+        var service = CreateService();
+
+        Assert.True((await service.RetryBlockedAsync(graph.Task.Id, "Keep this note.")).Succeeded);
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.VerifyFailed);
+
+        Assert.True((await service.RetryBlockedAsync(graph.Task.Id)).Succeeded);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal("Keep this note.", task.RetryGuidance);
+        Assert.True(task.RetryGuidancePending);
+
+        await using var db = Database.CreateDbContext();
+        var latestRunId = runs[^1].Id;
+        var retried = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == latestRunId && row.Type == TaskRetryService.RetriedEventType)
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .FirstAsync();
+        using var payload = JsonDocument.Parse(retried.PayloadJson);
+        Assert.Equal("Keep this note.", payload.RootElement.GetProperty("previousGuidance").GetString());
+        Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("previousGuidanceActor").GetString());
+        Assert.Equal("Keep this note.", payload.RootElement.GetProperty("guidance").GetString());
+        Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("guidanceActor").GetString());
+        Assert.False(payload.RootElement.GetProperty("guidanceReplaced").GetBoolean());
+    }
+
+    [Fact]
+    public async Task RetryBlocked_WithGuidance_DoesNotLiftABudgetGate()
+    {
+        var graph = await SeedGraphAsync();
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.MaxAttempts);
+        await SeedLoopAsync(graph.Project.Id, LoopStopReason.BudgetExhausted);
+
+        var result = await CreateService().RetryBlockedAsync(
+            graph.Task.Id,
+            "Please try again, but the budget is still the budget.");
+
+        Assert.True(result.Succeeded);
+        Assert.False(result.LoopRestarted);
+        var loop = await ReadLoopAsync(graph.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(LoopStopReason.BudgetExhausted, loop.StopReason);
+    }
+
+    [Fact]
     public async Task RetryBlocked_StartsALoopStoppedByTheRepeatedFailureGate()
     {
         var graph = await SeedGraphAsync();
@@ -462,6 +738,19 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         update(task);
         await db.SaveChangesAsync();
     }
+
+    private Task BlockTaskAsync(Guid taskId, TaskStopReason reason) =>
+        UpdateTaskAsync(
+            taskId,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.StopReason = reason;
+                task.StopDetail = "Blocked by TaskRetryServiceTests.";
+                task.LeaseOwner = null;
+                task.LeaseUntil = null;
+                task.StartedAt = null;
+            });
 
     private async Task UpdateAgentAsync(Guid agentId, AgentState state, string? currentTask)
     {

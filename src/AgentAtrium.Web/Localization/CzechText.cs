@@ -413,6 +413,14 @@ public sealed class CzechTaskText : TaskText
     public override string NeedsAttention => "Vyžaduje pozornost";
     public override string NeedsAttentionHint => "Blokovaný úkol potřebuje člověka. Zkuste ho znovu, vrátí se do fronty připravených.";
     public override string Retry => "Zkusit znovu";
+    public override string RetryWithGuidance => "Zkusit znovu s poznámkou";
+    public override string RetryGuidanceLabel => "Volitelná poznámka pro další běh";
+    public override string RetryGuidancePlaceholder => "Co má agent udělat jinak? Je to jen rada; kritéria, revize, ověření a rozpočty platí dál.";
+    public override string RetryGuidancePending => "Poznámka čeká · použije se při dalším převzetí";
+    public override string RetryGuidanceApplied => "Poznámka použitá v dřívějším běhu";
+    public override string RetryGuidanceBy => "od {0}";
+    public override string RetryGuidancePendingTitle => "Poznámka čeká na další běh";
+    public override string RetryGuidancePendingHint => "Lidská poznámka se přidá do promptu dalšího běhu jako rada. Kritéria, revize, ověření a rozpočty platí dál.";
     public override string AgentAttemptsUsed => "pokusy agenta {0} / {1}";
     public override string GoalBadge => "Cíl {0}/{1}";
     public override string GoalDone => "Cíl · hotovo {0}/{1}";
@@ -757,6 +765,9 @@ public sealed class CzechProjectPanelText : ProjectPanelText
     public override string OpenCodeNotQueried => "OpenCode zatím nebyl dotázán.";
     public override string WorkerUnreachable => "OpenCode workera '{0}' není dostupný: {1}";
     public override string WorkerProbeLate => "OpenCode workera '{0}' neodpověděl na živou kontrolu do {1} s.";
+    public override string LiveDelayed => "Živý náhled se zpozdil";
+    public override string StreamDelayed => "sonda zpožděna";
+    public override string WorkerLiveDelayed => "Worker '{0}' je online, ale jeho živý OpenCode náhled se zpozdil. Zobrazují se poslední známé sessiony.";
     public override string WorkerEmptyState => "Worker vrátil prázdný živý stav.";
     public override string WorkerProbeFailed => "Worker '{0}' nevrátil živý stav OpenCode: {1}";
     public override string RunningTool => "{0} · {1}";
@@ -1672,6 +1683,9 @@ public sealed class CzechMessagesText : MessagesText
     public override string TaskRetryGone => "Úkol už neexistuje.";
     public override string TaskRetryOnlyBlocked => "Znovu zkusit lze jen blokovaný úkol; tento úkol je {0}.";
     public override string TaskRetryChanged => "Úkol se změnil během opakování; načtěte znovu a zkuste to.";
+    public override string TaskRetryGuidanceTooLong => "Poznámka k opakování může mít nejvýše {0} znaků.";
+    public override string TaskRetryGuidanceUnusable => "Poznámka k opakování neobsahuje čitelný text. Napište poznámku, nebo opakujte bez ní.";
+    public override string TaskRetryGuidanceRequiresHuman => "Poznámku k opakování může přidat jen člověk.";
     public override string ProjectGoneWithId => "Neexistuje žádný projekt s id {0}.";
     public override string AutonomyAlreadyActive => "Pro tento projekt už běží relace. Než spustíte další, zastavte ji v banneru.";
     public override string AdminOnly => "Tuto akci může provést pouze administrátor.";
