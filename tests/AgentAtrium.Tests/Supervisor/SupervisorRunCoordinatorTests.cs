@@ -25,14 +25,14 @@ public sealed class SupervisorRunCoordinatorTests
         var oldRegistration = coordinator.Register(Claim(task, attempt: 1));
         var newRegistration = coordinator.Register(Claim(task, attempt: 2));
 
-        Assert.Equal(2, coordinator.ActiveCount);
+        Assert.Equal(2, coordinator.ActiveCount());
         Assert.Equal(1, state.Snapshot().ActiveCount);
 
         coordinator.Complete(oldRegistration);
 
         // The old attempt is gone, but the newer pipeline is still registered and still shown.
-        Assert.Equal(1, coordinator.ActiveCount);
-        Assert.True(coordinator.HasInFlight);
+        Assert.Equal(1, coordinator.ActiveCount());
+        Assert.True(coordinator.HasInFlight());
         Assert.Equal(task.Id, Assert.Single(coordinator.ActiveTaskIds));
         var snapshot = state.Snapshot();
         Assert.Equal(1, snapshot.ActiveCount);
@@ -41,8 +41,8 @@ public sealed class SupervisorRunCoordinatorTests
 
         coordinator.Complete(newRegistration);
 
-        Assert.Equal(0, coordinator.ActiveCount);
-        Assert.False(coordinator.HasInFlight);
+        Assert.Equal(0, coordinator.ActiveCount());
+        Assert.False(coordinator.HasInFlight());
         Assert.Empty(coordinator.ActiveTaskIds);
         Assert.Equal(0, state.Snapshot().ActiveCount);
         Assert.Equal("idle", state.Snapshot().Status);
@@ -59,13 +59,13 @@ public sealed class SupervisorRunCoordinatorTests
 
         coordinator.Complete(newRegistration);
 
-        Assert.Equal(1, coordinator.ActiveCount);
+        Assert.Equal(1, coordinator.ActiveCount());
         Assert.Equal(task.Id, Assert.Single(coordinator.ActiveTaskIds));
         Assert.Equal(1, state.Snapshot().ActiveCount);
 
         coordinator.Complete(oldRegistration);
 
-        Assert.Equal(0, coordinator.ActiveCount);
+        Assert.Equal(0, coordinator.ActiveCount());
         Assert.Equal(0, state.Snapshot().ActiveCount);
     }
 
@@ -81,16 +81,16 @@ public sealed class SupervisorRunCoordinatorTests
         var duplicate = coordinator.Register(claim);
 
         Assert.Equal(first, duplicate);
-        Assert.Equal(1, coordinator.ActiveCount);
+        Assert.Equal(1, coordinator.ActiveCount());
         Assert.Equal(1, state.Snapshot().ActiveCount);
 
         coordinator.Complete(first);
 
         // The claim was registered once, so one completion releases it. A second completion is a
         // no-op and cannot remove another claim by accident.
-        Assert.Equal(0, coordinator.ActiveCount);
+        Assert.Equal(0, coordinator.ActiveCount());
         coordinator.Complete(duplicate);
-        Assert.Equal(0, coordinator.ActiveCount);
+        Assert.Equal(0, coordinator.ActiveCount());
         Assert.Equal(0, state.Snapshot().ActiveCount);
     }
 
@@ -104,19 +104,51 @@ public sealed class SupervisorRunCoordinatorTests
 
         // A stale completion from an attempt that was never registered must not match the active
         // claim just because it carries the same task id.
-        coordinator.Complete(new SupervisorRunRegistration(task.Id, 99, "pool-worker"));
+        coordinator.Complete(new SupervisorRunRegistration(task.ProjectId, task.Id, 99, "pool-worker"));
 
-        Assert.Equal(1, coordinator.ActiveCount);
-        Assert.True(coordinator.HasInFlight);
+        Assert.Equal(1, coordinator.ActiveCount());
+        Assert.True(coordinator.HasInFlight());
         Assert.Equal(task.Id, Assert.Single(coordinator.ActiveTaskIds));
 
         coordinator.Complete(registration);
-        Assert.Equal(0, coordinator.ActiveCount);
+        Assert.Equal(0, coordinator.ActiveCount());
     }
 
-    private static TaskItem NewTask() => new()
+    [Fact]
+    public void ActiveCountByProject_OnlyCountsThatProjectsClaims()
+    {
+        var state = new SupervisorState(TimeProvider.System);
+        var coordinator = new SupervisorRunCoordinator(state);
+        var projectA = Guid.NewGuid();
+        var projectB = Guid.NewGuid();
+        var registrationA = coordinator.Register(Claim(NewTask(projectA), attempt: 1));
+        var registrationB = coordinator.Register(Claim(NewTask(projectB), attempt: 1));
+
+        // The global count is the pool/status view. Each project sees only its own pipeline, so a
+        // no-work tick in one project is never held open by a run in another.
+        Assert.Equal(2, coordinator.ActiveCount());
+        Assert.Equal(1, coordinator.ActiveCount(projectA));
+        Assert.Equal(1, coordinator.ActiveCount(projectB));
+        Assert.Equal(0, coordinator.ActiveCount(Guid.NewGuid()));
+        Assert.True(coordinator.HasInFlight(projectA));
+        Assert.True(coordinator.HasInFlight(projectB));
+        Assert.False(coordinator.HasInFlight(Guid.NewGuid()));
+        Assert.Equal(projectA, registrationA.ProjectId);
+        Assert.Equal(projectB, registrationB.ProjectId);
+
+        coordinator.Complete(registrationA);
+
+        Assert.Equal(1, coordinator.ActiveCount());
+        Assert.Equal(0, coordinator.ActiveCount(projectA));
+        Assert.Equal(1, coordinator.ActiveCount(projectB));
+        Assert.False(coordinator.HasInFlight(projectA));
+        Assert.True(coordinator.HasInFlight(projectB));
+    }
+
+    private static TaskItem NewTask(Guid? projectId = null) => new()
     {
         Id = Guid.NewGuid(),
+        ProjectId = projectId ?? Guid.Empty,
         Title = "coordinator test task"
     };
 

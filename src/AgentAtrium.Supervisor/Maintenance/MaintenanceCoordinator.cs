@@ -766,7 +766,7 @@ public sealed class MaintenanceCoordinator(
         // cannot report Ready in the gap and let the restart kill an agent turn that has not been
         // persisted yet. The synthetic entry has no run id; BuildRemainingWork labels it as a
         // pending claim.
-        if (runPool is not null && runPool.ActiveCount > 0)
+        if (runPool is not null && runPool.ActiveCount() > 0)
         {
             var persistedTaskIds = activeRuns.Select(run => run.TaskId).ToHashSet();
             var pendingTaskIds = runPool.ActiveTaskIds

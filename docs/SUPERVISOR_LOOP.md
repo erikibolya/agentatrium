@@ -842,7 +842,7 @@ scope task in Ready/Running/Review). The loop uses it to distinguish these cases
 | A Ready row is blocked by an unfinished dependency | unclaimable; not queued work | can still reach `QueueEmpty`; the claim loop itself does not spin (but see the keep-alive caveat below) |
 | A Ready row is blocked by an earlier same-scope `Ready`/`Running`/`Review` task | unclaimable; not queued work | can still reach `QueueEmpty`; the claim loop itself does not spin (but see the keep-alive caveat below) |
 | An active run (`Starting`/`Running`/`WaitingForApproval`) exists | `NoWork` | stays `Running` |
-| Another pipeline of this coordinator is in flight | `NoWork` | stays `Running` |
+| Another pipeline of this project is in flight | `NoWork` | stays `Running` |
 | A `Review` task has an actionable latest succeeded run (missing verdict, reviewer reject/error, autonomous approve) and is not held by an infrastructure backoff | `NoWork`; the loop advances the review gate | stays `Running` |
 | A `Review` task is held by an infrastructure backoff (`AvailableAt` in the future) | `NoWork`; the reviewer is not retried until the backoff | stays `Running` |
 | A `Review` task is reviewer-approved and waiting for a human (`Human` mode) | `NoWork` with "waiting for a human review decision" | stays `Running` |

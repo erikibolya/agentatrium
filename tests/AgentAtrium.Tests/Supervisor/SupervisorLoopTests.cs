@@ -90,6 +90,151 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ExecuteBuilderOnce_WhenAnotherProjectHasAnInFlightRun_StopsTheEmptyProjectWithQueueEmpty()
+    {
+        // Regression for S20: the no-work guard used the global active count, so this empty project
+        // waited for the other project's long run instead of writing its own QueueEmpty stop.
+        var empty = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        var busy = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            attempts: 1);
+        var busyClaim = TestClaim.For(busy.Task);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(busy.Task.Id, busy.Project.Id, busy.Task.Title, busyClaim)
+        };
+        var executor = new GatedRunExecutor();
+        var loop = CreateLoop(source, new ManualTimeProvider(Now), executor);
+        loop.Coordinator.SetCapacity(2);
+
+        var busyPipeline = loop.ExecuteBuilderOnceAsync(busy.Project.Id);
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The busy project holds a real claim and blocks inside the executor. The empty project has
+        // no work, no active run and no pipeline of its own.
+        Assert.Equal(1, loop.Coordinator.ActiveCount(busy.Project.Id));
+        Assert.Equal(0, loop.Coordinator.ActiveCount(empty.Project.Id));
+        Assert.Equal(1, loop.Coordinator.ActiveCount());
+
+        source.Next = null;
+        var outcome = await loop.ExecuteBuilderOnceAsync(empty.Project.Id)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.QueueEmpty, outcome.StopReason);
+        Assert.Equal(1, executor.StartedCount);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var emptyLoop = await db.ProjectLoops.AsNoTracking()
+                .SingleAsync(row => row.ProjectId == empty.Project.Id);
+            Assert.Equal(LoopStatus.Stopped, emptyLoop.Status);
+            Assert.Equal(LoopStopReason.QueueEmpty, emptyLoop.StopReason);
+
+            // The other project's pipeline and loop are untouched and still running.
+            var busyLoop = await db.ProjectLoops.AsNoTracking()
+                .SingleAsync(row => row.ProjectId == busy.Project.Id);
+            Assert.Equal(LoopStatus.Running, busyLoop.Status);
+            Assert.Null(busyLoop.StopReason);
+        }
+
+        executor.ReleaseAll();
+        var busyOutcome = await busyPipeline.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.RanTask, busyOutcome.Kind);
+        Assert.Equal(0, loop.Coordinator.ActiveCount());
+    }
+
+    [Fact]
+    public async Task ExecuteBuilderOnce_WhenTheSameProjectHasAnInFlightRun_DoesNotWriteQueueEmpty()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            attempts: 1);
+        var claim = TestClaim.For(graph.Task);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim)
+        };
+        var executor = new GatedRunExecutor();
+        var loop = CreateLoop(source, new ManualTimeProvider(Now), executor);
+        loop.Coordinator.SetCapacity(2);
+
+        var firstPipeline = loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+
+        // A second tick for the same project sees no work, but the first pipeline is registered
+        // under the claim gate. It must wait and leave the loop Running, not stop QueueEmpty.
+        source.Next = null;
+        var outcome = await loop.ExecuteBuilderOnceAsync(graph.Project.Id)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.True(loop.Coordinator.HasInFlight(graph.Project.Id));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var loopRow = await db.ProjectLoops.AsNoTracking()
+                .SingleAsync(row => row.ProjectId == graph.Project.Id);
+            Assert.Equal(LoopStatus.Running, loopRow.Status);
+            Assert.Null(loopRow.StopReason);
+        }
+
+        executor.ReleaseAll();
+        var firstOutcome = await firstPipeline.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.RanTask, firstOutcome.Kind);
+        Assert.False(loop.Coordinator.HasInFlight(graph.Project.Id));
+    }
+
+    [Fact]
+    public async Task ExecuteBuilderOnce_ClaimRegisteredUnderTheGate_StillPreventsAQueueEmptyStop()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            attempts: 1);
+        var loop = CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now));
+        loop.Coordinator.SetCapacity(2);
+
+        // Hold the gate exactly as a claiming pipeline does, start this project's no-work tick,
+        // register this project's claim, then release the gate. The tick must observe the claim and
+        // wait; it may not write QueueEmpty while a pipeline for the same project can still claim.
+        await loop.Coordinator.EnterClaimGateAsync();
+        var tick = loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+        var registration = loop.Coordinator.Register(TestClaim.For(graph.Task));
+        loop.Coordinator.ExitClaimGate();
+
+        var outcome = await tick.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.True(loop.Coordinator.HasInFlight(graph.Project.Id));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var loopRow = await db.ProjectLoops.AsNoTracking()
+                .SingleAsync(row => row.ProjectId == graph.Project.Id);
+            Assert.Equal(LoopStatus.Running, loopRow.Status);
+            Assert.Null(loopRow.StopReason);
+        }
+
+        loop.Coordinator.Complete(registration);
+        var stopped = await loop.ExecuteBuilderOnceAsync(graph.Project.Id)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.Stopped, stopped.Kind);
+        Assert.Equal(LoopStopReason.QueueEmpty, stopped.StopReason);
+    }
+
+    [Fact]
     public async Task ExecuteOnce_WithReadyWorkForAnUnstaffedRole_WaitsAndNamesTheRoleInsteadOfStopping()
     {
         var graph = await SeedProjectWithLoopAsync(
@@ -1025,8 +1170,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         // Regression: the early claim-time budget return used to skip Coordinator.Complete, leaking
         // an in-flight slot forever. The block must leave the pool and state idle, and the next
         // tick must still be able to claim and execute a different task.
-        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount);
-        Assert.False(supervisorLoop.Coordinator.HasInFlight);
+        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount());
+        Assert.False(supervisorLoop.Coordinator.HasInFlight());
         var idle = state.Snapshot();
         Assert.Equal(0, idle.ActiveCount);
         Assert.Equal("idle", idle.Status);
@@ -1057,8 +1202,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(RunLifecycleAction.ReviewPending, secondOutcome.LifecycleResult!.Action);
         var executed = Assert.Single(executor.Claims);
         Assert.Equal(secondTask.Id, executed.TaskId);
-        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount);
-        Assert.False(supervisorLoop.Coordinator.HasInFlight);
+        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount());
+        Assert.False(supervisorLoop.Coordinator.HasInFlight());
         Assert.Equal(0, state.Snapshot().ActiveCount);
     }
 
@@ -1244,8 +1389,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             Assert.Null(loop.StopDetail);
         }
 
-        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount);
-        Assert.False(supervisorLoop.Coordinator.HasInFlight);
+        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount());
+        Assert.False(supervisorLoop.Coordinator.HasInFlight());
         Assert.Equal(0, state.Snapshot().ActiveCount);
 
         source.Next = new WorkItem(
@@ -1259,8 +1404,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(RunLifecycleAction.ReviewPending, secondOutcome.LifecycleResult!.Action);
         Assert.Equal(2, executor.Claims.Count);
         Assert.Equal(secondTask.Id, executor.Claims[^1].TaskId);
-        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount);
-        Assert.False(supervisorLoop.Coordinator.HasInFlight);
+        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount());
+        Assert.False(supervisorLoop.Coordinator.HasInFlight());
         Assert.Equal(0, state.Snapshot().ActiveCount);
 
         await using (var verify = Database.CreateDbContext())
@@ -2349,8 +2494,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(RunLifecycleAction.ReviewPending, builder.LifecycleResult!.Action);
         Assert.Equal(ReviewGateOutcome.Skipped, builder.Review!.Outcome);
         Assert.Empty(reviewGate.Calls);
-        Assert.False(loop.Coordinator.HasInFlight);
-        Assert.Equal(0, loop.Coordinator.ActiveCount);
+        Assert.False(loop.Coordinator.HasInFlight());
+        Assert.Equal(0, loop.Coordinator.ActiveCount());
 
         var reviewed = await loop.ReviewPendingRunAsync(
             builder.Work!.Claim!,
@@ -2492,7 +2637,7 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     private SupervisorLoop CreateLoop(
         IWorkSource source,
         TimeProvider time,
-        RecordingRunExecutor? executor = null,
+        IRunExecutor? executor = null,
         IRunLifecycle? lifecycle = null,
         SupervisorState? state = null,
         SupervisorOptions? options = null,

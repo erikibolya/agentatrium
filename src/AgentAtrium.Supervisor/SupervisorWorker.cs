@@ -508,7 +508,7 @@ public sealed class SupervisorWorker(
         // The state keeps every concurrent pipeline. Only the last one to finish may project the
         // final status, so a drained pool never shows a stale "running". A pipeline that failed
         // left the status at "error"; the pool must not overwrite that with the idle result.
-        if (!coordinator.HasInFlight && !_passHadFailure)
+        if (!coordinator.HasInFlight() && !_passHadFailure)
         {
             // A zero-capacity project only produced a diagnostic outcome, not a pipeline. Project
             // the most informative of the two so a waiting-for-role project is not hidden by an
@@ -708,7 +708,7 @@ public sealed class SupervisorWorker(
         {
             logger.LogError(ex, "Supervisor pool tick failed; retrying on the next poll or signal.");
             state.Tick();
-            if (!loop.Coordinator.HasInFlight)
+            if (!loop.Coordinator.HasInFlight())
             {
                 state.SetStatus("error");
             }
@@ -730,7 +730,7 @@ public sealed class SupervisorWorker(
             return false;
         }
 
-        if (!loop.Coordinator.HasInFlight)
+        if (!loop.Coordinator.HasInFlight())
         {
             state.SetStatus("draining");
         }
@@ -909,7 +909,7 @@ public sealed class SupervisorWorker(
 
         // The state keeps every concurrent pipeline. Only the last one to finish may project the
         // outcome's status; projecting it earlier would clear another pipeline's active task.
-        if (!loop.Coordinator.HasInFlight)
+        if (!loop.Coordinator.HasInFlight())
         {
             state.SetStatus(StatusFor(outcome));
         }
@@ -1054,7 +1054,7 @@ public sealed class SupervisorWorker(
                     ex,
                     "The unstaffed diagnostic for project {ProjectId} failed; the pool keeps the other projects and retries on the next poll or signal.",
                     projectId);
-                if (!loop.Coordinator.HasInFlight)
+                if (!loop.Coordinator.HasInFlight())
                 {
                     state.SetStatus("error");
                 }
@@ -1156,7 +1156,7 @@ public sealed class SupervisorWorker(
                 ex,
                 "A supervisor pipeline for project {ProjectId} failed; the pool keeps the other pipelines and retries on the next poll or signal.",
                 projectId);
-            if (!loop.Coordinator.HasInFlight)
+            if (!loop.Coordinator.HasInFlight())
             {
                 state.SetStatus("error");
             }

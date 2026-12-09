@@ -547,6 +547,71 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task EmptyProject_StopsQueueEmpty_WhileAnotherProjectsRunIsInFlight()
+    {
+        // Regression for S20: the empty project must stop on its own empty queue even when another
+        // project's pipeline is still in flight. The global count is the pool/status count only;
+        // the QueueEmpty decision is scoped to the project that made it.
+        var empty = await SeedGraphAsync(LoopStatus.Running, spareAgents: 0);
+        var busy = await SeedGraphAsync(LoopStatus.Running, spareAgents: 0);
+        var ready = Assert.Single(await AddReadyTasksAsync(busy, count: 1));
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
+        var coordinator = new SupervisorRunCoordinator(state);
+
+        // Register the busy project's claim before the pass, exactly as a pipeline that is already
+        // in flight would hold it. The worker's own claim for the same attempt is the same exact
+        // identity, so its registration is idempotent.
+        coordinator.Register(TestClaim.For(ready, owner: WorkerId));
+
+        var executor = new GatedRunExecutor();
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            new RecordingRunLifecycle { Result = ReviewPending() },
+            new RecordingReviewGate(),
+            options,
+            capacity: 2,
+            coordinator: coordinator);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+
+        Assert.Equal(1, coordinator.ActiveCount(busy.Project.Id));
+        Assert.Equal(0, coordinator.ActiveCount(empty.Project.Id));
+        Assert.Equal(1, coordinator.ActiveCount());
+
+        // The busy project is blocked; let the empty project's parallel tick finish and write its
+        // own stop without waiting for the busy run to end.
+        await WaitForLoopStatusAsync(empty.Project.Id, LoopStatus.Stopped);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var emptyLoop = await db.ProjectLoops.AsNoTracking()
+                .SingleAsync(row => row.ProjectId == empty.Project.Id);
+            Assert.Equal(LoopStatus.Stopped, emptyLoop.Status);
+            Assert.Equal(LoopStopReason.QueueEmpty, emptyLoop.StopReason);
+
+            var busyLoop = await db.ProjectLoops.AsNoTracking()
+                .SingleAsync(row => row.ProjectId == busy.Project.Id);
+            Assert.Equal(LoopStatus.Running, busyLoop.Status);
+            Assert.Null(busyLoop.StopReason);
+        }
+
+        Assert.Equal(1, executor.StartedCount);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+        Assert.Equal(0, coordinator.ActiveCount());
+    }
+
+    [Fact]
     public async Task LeaseExpiredAndRequeuedWhileTheOldPipelineRuns_KeepsTheNewClaimActiveAndNeverStopsQueueEmpty()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
@@ -604,15 +669,15 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
         var newClaim = executor.Claims.Single(claim => claim.Attempt == 2);
         Assert.Equal(task.Id, newClaim.TaskId);
-        Assert.Equal(2, coordinator.ActiveCount);
+        Assert.Equal(2, coordinator.ActiveCount());
 
         // Release only the old pipeline. Its completion removes the old claim; the new claim must
         // stay registered and keep the task in the state projection.
         executor.ReleaseNext();
         await oldPipeline.WaitAsync(WaitTimeout);
 
-        Assert.Equal(1, coordinator.ActiveCount);
-        Assert.True(coordinator.HasInFlight);
+        Assert.Equal(1, coordinator.ActiveCount());
+        Assert.True(coordinator.HasInFlight());
         Assert.Equal(task.Id, Assert.Single(coordinator.ActiveTaskIds));
         var active = state.Snapshot();
         Assert.Equal(1, active.ActiveCount);
@@ -635,8 +700,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         executor.ReleaseAll();
         await newPipeline.WaitAsync(WaitTimeout);
 
-        Assert.Equal(0, coordinator.ActiveCount);
-        Assert.False(coordinator.HasInFlight);
+        Assert.Equal(0, coordinator.ActiveCount());
+        Assert.False(coordinator.HasInFlight());
         Assert.Equal(0, state.Snapshot().ActiveCount);
     }
 
@@ -1157,6 +1222,29 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
                 task.ProjectId == graph.Project.Id && task.Status == WorkItemStatus.Review));
     }
 
+    private async Task WaitForLoopStatusAsync(Guid projectId, LoopStatus expected)
+    {
+        var deadline = DateTimeOffset.UtcNow + WaitTimeout;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await using var db = Database.CreateDbContext();
+            var status = await db.ProjectLoops
+                .AsNoTracking()
+                .Where(row => row.ProjectId == projectId)
+                .Select(row => row.Status)
+                .SingleAsync();
+
+            if (status == expected)
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+
+        Assert.Fail($"Project {projectId} did not reach loop status {expected} within {WaitTimeout}.");
+    }
+
     private SupervisorWorker CreateWorker(
         SupervisorState state,
         TimeProvider time,
@@ -1168,11 +1256,12 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         int capacity = 1,
         ISupervisorCapacity? capacitySource = null,
         SupervisorSignal? signal = null,
-        ITaskQueue? queue = null)
+        ITaskQueue? queue = null,
+        SupervisorRunCoordinator? coordinator = null)
     {
         var factory = Database.CreateFactory();
         var supervisorOptions = Options.Create(options);
-        var coordinator = new SupervisorRunCoordinator(state);
+        coordinator ??= new SupervisorRunCoordinator(state);
         var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
         var taskQueue = queue ?? new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
         var loop = new SupervisorLoop(
