@@ -357,6 +357,7 @@ app.MapProjectSyncApi();
 // Administrator-only project sharing and revocation. The group re-checks the admin role on every
 // call; the project page only renders the same controls after the same check.
 app.MapProjectMembershipApi();
+app.MapTaskApi();
 
 // Administrator-only account administration: paginated users, global role changes and
 // deactivation. A regular user is refused by the same server-side check on every call.
