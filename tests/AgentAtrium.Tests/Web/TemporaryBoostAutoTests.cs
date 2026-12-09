@@ -192,6 +192,29 @@ public sealed class TemporaryBoostAutoTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task AutoReconcile_TwoActiveBoosts_ShareTheSameWorkLanesAcrossRestart()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        // Three physical lanes, one reserved for the reviewer/live session: two work lanes. Two
+        // persisted Active auto boosts and two waiting tasks in two roles are the regression case:
+        // planning each boost from the same pre-pass snapshot opened four externalists.
+        var graph = await SeedAutoGraphAsync(
+            now,
+            workerLaneCapacity: 3,
+            roles: [("Build", 1), ("Design", 1)]);
+        await SeedActiveAutoBoostAsync(graph.Project.Id, ceiling: 4, minutes: 60, now);
+        await SeedActiveAutoBoostAsync(graph.Project.Id, ceiling: 4, minutes: 60, now);
+
+        await NewService(clock).ReconcileAutoAsync(TemporaryBoostActors.Supervisor);
+        await AssertLiveExternalistsAsync(graph.Project.Id, expected: 2);
+
+        // A restarted process reads the persisted boosts and agents and must reach the same cap.
+        await NewService(clock).ReconcileAutoAsync(TemporaryBoostActors.Supervisor);
+        await AssertLiveExternalistsAsync(graph.Project.Id, expected: 2);
+    }
+
+    [Fact]
     public async Task AutoBoost_StopsAtDeadlineAndCleansUp()
     {
         var now = DateTimeOffset.UtcNow;
@@ -475,6 +498,44 @@ public sealed class TemporaryBoostAutoTests(PostgresFixture fixture) : DatabaseT
 
         await db.SaveChangesAsync();
         return new AutoGraph(project, roleMap);
+    }
+
+    private async Task AssertLiveExternalistsAsync(Guid projectId, int expected)
+    {
+        await using var db = Database.CreateDbContext();
+        var agents = await db.Agents.AsNoTracking()
+            .Where(agent => agent.ProjectId == projectId
+                && agent.TemporaryBoostId != null
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > DateTimeOffset.UtcNow))
+            .Include(agent => agent.Role)
+            .ToListAsync();
+        Assert.Equal(expected, agents.Count);
+        Assert.All(agents, agent => Assert.NotNull(agent.TemporaryBoostId));
+    }
+
+    private async Task SeedActiveAutoBoostAsync(
+        Guid projectId,
+        int ceiling,
+        int minutes,
+        DateTimeOffset now)
+    {
+        await using var db = Database.CreateDbContext();
+        db.TemporaryBoosts.Add(new TemporaryBoost
+        {
+            ProjectId = projectId,
+            Mode = TemporaryBoostMode.Auto,
+            Status = TemporaryBoostStatus.Active,
+            RequestedAgents = 0,
+            GrantedAgents = 0,
+            Ceiling = ceiling,
+            Roles = [],
+            TaskSetTaskIds = [],
+            CreatedBy = TemporaryBoostActors.Human,
+            CreatedAt = now,
+            StatusChangedAt = now,
+            ExpiresAt = now.AddMinutes(minutes)
+        });
+        await db.SaveChangesAsync();
     }
 
     private async Task SeedReadyTaskAsync(Guid projectId, Guid roleId, string title, DateTimeOffset now)

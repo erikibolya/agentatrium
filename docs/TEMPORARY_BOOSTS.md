@@ -90,6 +90,12 @@ transaction under `pg_advisory_xact_lock('temporary-boost-auto')`, so the superv
 reaper and a human stop are serial. It re-reads the persisted boost and its deadline inside that
 lock; an expired or stopped boost can never gain an agent.
 
+Several auto boosts may be active in one project. A pass reads that project's claimable demand once,
+then hands the deficit to the active boosts in creation order, capped by each boost's remaining
+`Ceiling`. The worker lane, per-project temporary and fair-share counters are incremented in memory
+after every creation (pending rows are not visible to the next SQL read), so a second boost cannot
+spend a lane the first already took; it only staffs demand the earlier boosts left.
+
 `TemporaryBoost.Ceiling` is the hard maximum live externalists for an auto boost. `GrantedAgents`
 and `Roles` are recomputed from the persisted live externalists after each pass, so the dialog and
 the office show the actual composition rather than the request.
@@ -175,15 +181,17 @@ Verified on 2026-12-09 after merging the current `dev` (auth model, worker hardw
 into the boost branch:
 
 - `dotnet build AgentAtrium.slnx` — exit 0, 0 errors.
-- `dotnet test AgentAtrium.slnx` — 2026 passed, 0 failed, 0 skipped (11 m 27 s). This includes
+- `dotnet test AgentAtrium.slnx` — 2073 passed, 0 failed, 0 skipped (5 m 31 s). This includes
   the duration, task-set, worker-cap, fair-share, reviewer-lane, restart-recovery, stop-now,
-  cleanup and audit tests listed in `docs/TESTING.md`.
+  cleanup, multi-boost accounting and audit tests listed in `docs/TESTING.md`.
 - Auto mode was verified with the focused suite
   `TemporaryBoostAutoTests` / `TemporaryBoostPlannerTests` / `TemporaryBoostFlowTests` /
   `TemporaryBoostApiTests` / `PixelOfficeViewRenderingTests`: two-role demand creates only the
   needed externalists and reuses them, no work creates none and completes, the worker cap prevents
   oversubscription, fair share and the reviewer lane stay intact, deadline/stop cleanup removes the
-  agents, restart resumes from persisted rows, and the permanent roster is unchanged.
+  agents, restart resumes from persisted rows, and the permanent roster is unchanged. Two active
+  auto boosts in one project were verified to staff the same two work lanes once, across a restart,
+  instead of each planning against the same pre-pass snapshot.
 - Manual restart check: an active task-set boost was started in the running app, the process was
   stopped and started again against the same database, and the boost was still active and visible
   with its externalist and remaining snapshot task. Stopping it removed the externalist, restored

@@ -735,9 +735,26 @@ public sealed class TemporaryBoostService(
             var desks = new Dictionary<Guid, int>();
             var changed = false;
 
-            foreach (var boost in boosts)
+            // One read of the global temporary footprint: a later project in this pass must see the
+            // agents an earlier project created, even though those rows are still pending.
+            var activeTemporaryGlobalAtStart = boosts.Count == 0
+                ? 0
+                : await db.Agents.CountAsync(
+                    agent => agent.Project.ArchivedAt == null
+                        && agent.TemporaryBoostId != null
+                        && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                        && agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active,
+                    cancellationToken);
+            var createdGlobalThisPass = 0;
+
+            // Several Auto boosts may be active in one project. They share one worker lane pool and
+            // one per-project temporary budget, so the pass must read the project's demand and
+            // capacity once and hand the grant out boost by boost. Planning each boost from the same
+            // pre-pass snapshot would let two boosts each spend the same free lanes.
+            foreach (var projectBoosts in boosts.GroupBy(boost => boost.ProjectId))
             {
-                if (!boost.IsActive(now))
+                var liveBoosts = projectBoosts.Where(boost => boost.IsActive(now)).ToList();
+                if (liveBoosts.Count == 0)
                 {
                     // The reaper owns the end state; the scheduler must never add capacity to a
                     // boost whose boundary has passed even before the status row is written.
@@ -746,14 +763,14 @@ public sealed class TemporaryBoostService(
 
                 var project = await db.Projects
                     .AsNoTracking()
-                    .SingleOrDefaultAsync(row => row.Id == boost.ProjectId && row.ArchivedAt == null,
+                    .SingleOrDefaultAsync(row => row.Id == projectBoosts.Key && row.ArchivedAt == null,
                         cancellationToken);
                 if (project is null)
                 {
                     continue;
                 }
 
-                var demand = await ReadAutoDemandAsync(db, boost.ProjectId, now, cancellationToken);
+                var demand = await ReadAutoDemandAsync(db, project.Id, now, cancellationToken);
                 if (demand.Count == 0)
                 {
                     continue;
@@ -761,41 +778,38 @@ public sealed class TemporaryBoostService(
 
                 var existing = await db.Agents
                     .AsNoTracking()
-                    .Where(agent => agent.TemporaryBoostId == boost.Id
-                        && (agent.TemporaryUntil == null || agent.TemporaryUntil > now))
-                    .Select(agent => new { agent.RoleId, Role = agent.Role.Name })
+                    .Where(agent => agent.ProjectId == project.Id
+                        && agent.TemporaryBoostId != null
+                        && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                        && agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active)
+                    .Select(agent => new
+                    {
+                        BoostId = agent.TemporaryBoostId!.Value,
+                        agent.RoleId,
+                        Role = agent.Role.Name
+                    })
                     .ToListAsync(cancellationToken);
-                var remainingCeiling = Math.Min(MaxAgents, boost.Ceiling ?? MaxAgents) - existing.Count;
-                if (remainingCeiling <= 0)
-                {
-                    continue;
-                }
+                var existingByBoost = existing
+                    .GroupBy(agent => agent.BoostId)
+                    .ToDictionary(group => group.Key, group => group.ToList());
 
                 var permanent = await db.Agents.CountAsync(
-                    agent => agent.ProjectId == boost.ProjectId
+                    agent => agent.ProjectId == project.Id
                         && agent.TemporaryBoostId == null
                         && agent.TemporaryUntil == null,
                     cancellationToken);
-                var activeTemporaryInProject = await db.Agents.CountAsync(
-                    agent => agent.ProjectId == boost.ProjectId
-                        && agent.TemporaryBoostId != null
-                        && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
-                        && agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active,
-                    cancellationToken);
+                // The live temporary agents of every active boost in this project, including the
+                // ones created earlier in this pass (see the increments below).
+                var activeTemporaryInProject = existing.Count;
                 var totalPermanent = await db.Agents.CountAsync(
                     agent => agent.Project.ArchivedAt == null
                         && agent.TemporaryBoostId == null
                         && agent.TemporaryUntil == null,
                     cancellationToken);
-                var activeTemporaryGlobal = await db.Agents.CountAsync(
-                    agent => agent.Project.ArchivedAt == null
-                        && agent.TemporaryBoostId != null
-                        && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
-                        && agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active,
-                    cancellationToken);
+                var activeTemporaryGlobal = activeTemporaryGlobalAtStart + createdGlobalThisPass;
                 var otherReadyProjects = await db.TaskItems
                     .AsNoTracking()
-                    .Where(task => task.ProjectId != boost.ProjectId
+                    .Where(task => task.ProjectId != project.Id
                         && task.Project.ArchivedAt == null
                         && task.Status == WorkItemStatus.Ready
                         && task.AvailableAt <= now)
@@ -804,83 +818,107 @@ public sealed class TemporaryBoostService(
                     .CountAsync(cancellationToken);
 
                 var worker = await ReadWorkerCapacityAsync(db, project, now, cancellationToken);
-                var requested = demand.Sum(role => role.Agents);
-                var plan = TemporaryBoostPlanner.Plan(new TemporaryBoostPlanningInput(
-                    requested,
-                    remainingCeiling,
-                    MaxActiveAgentsPerProject,
-                    activeTemporaryInProject,
-                    permanent,
-                    totalPermanent,
-                    activeTemporaryGlobal,
-                    worker.LaneCapacity,
-                    ReviewerReservedLanes,
-                    otherReadyProjects));
-                if (plan.GrantedAgents == 0)
+                var remainingDemand = demand.ToList();
+                var remainingDeficit = remainingDemand.Sum(role => role.Agents);
+
+                foreach (var boost in liveBoosts)
                 {
-                    if (boost.Warning != plan.Warning)
+                    var boostExisting = existingByBoost.GetValueOrDefault(boost.Id) ?? [];
+                    var remainingCeiling = Math.Min(MaxAgents, boost.Ceiling ?? MaxAgents) - boostExisting.Count;
+                    if (remainingCeiling <= 0 || remainingDeficit <= 0)
                     {
-                        boost.Warning = plan.Warning;
-                        changed = true;
+                        continue;
                     }
 
-                    continue;
+                    // Only the demand no earlier boost in this pass already staffed is requested.
+                    // The planner then applies the still-unchanged worker, project and fair-share
+                    // caps against the live counters that include this pass's creations.
+                    var requested = Math.Min(remainingDeficit, remainingCeiling);
+                    var plan = TemporaryBoostPlanner.Plan(new TemporaryBoostPlanningInput(
+                        requested,
+                        remainingCeiling,
+                        MaxActiveAgentsPerProject,
+                        activeTemporaryInProject,
+                        permanent,
+                        totalPermanent,
+                        activeTemporaryGlobal,
+                        worker.LaneCapacity,
+                        ReviewerReservedLanes,
+                        otherReadyProjects));
+                    if (plan.GrantedAgents == 0)
+                    {
+                        if (boost.Warning != plan.Warning)
+                        {
+                            boost.Warning = plan.Warning;
+                            changed = true;
+                        }
+
+                        continue;
+                    }
+
+                    var allocations = TemporaryBoostPlanner.DistributeDemand(remainingDemand, plan.GrantedAgents);
+                    if (!desks.TryGetValue(project.Id, out var nextDesk))
+                    {
+                        nextDesk = await NextDeskAsync(db, project.Id, now, cancellationToken);
+                        desks[project.Id] = nextDesk;
+                    }
+
+                    var created = AddTemporaryAgents(
+                        db,
+                        project.Id,
+                        boost,
+                        allocations,
+                        project.DefaultWorkerId,
+                        ref nextDesk,
+                        now);
+                    desks[project.Id] = nextDesk;
+
+                    // Pending rows are invisible to the next SQL read but they are real capacity:
+                    // count them now so a second boost in this project cannot spend the same lane.
+                    activeTemporaryInProject += created;
+                    activeTemporaryGlobal += created;
+                    createdGlobalThisPass += created;
+                    remainingDemand = SubtractAutoDemand(remainingDemand, allocations).ToList();
+                    remainingDeficit = remainingDemand.Sum(role => role.Agents);
+
+                    // The role mix is the actual live composition: what the boost already had plus
+                    // what this pass added. A later pass recomputes it from persisted rows, so it can
+                    // never drift from the agents the office renders.
+                    var roleCounts = boostExisting
+                        .GroupBy(row => row.RoleId)
+                        .ToDictionary(
+                            group => group.Key,
+                            group => new TemporaryBoostRoleAllocation(
+                                group.Key,
+                                group.First().Role,
+                                group.Count()));
+                    foreach (var allocation in allocations)
+                    {
+                        roleCounts[allocation.RoleId] = roleCounts.TryGetValue(allocation.RoleId, out var current)
+                            ? current with { Agents = current.Agents + allocation.Agents }
+                            : allocation;
+                    }
+
+                    boost.Roles = roleCounts.Values
+                        .OrderBy(role => role.RoleName, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(role => role.RoleId)
+                        .ToList();
+                    boost.GrantedAgents = boost.Roles.Sum(role => role.Agents);
+                    var warning = plan.Warning;
+                    var warningChanged = boost.Warning != warning;
+                    boost.Warning = warning;
+
+                    AddEvent(db, boost, TemporaryBoostEventTypes.Expanded, actor, now,
+                        $"Added {created} externalist(s) for the waiting roles: " +
+                        string.Join(", ", allocations.Select(role => $"{role.RoleName} × {role.Agents}")) + ".");
+                    if (warningChanged && warning is not null)
+                    {
+                        AddEvent(db, boost, TemporaryBoostEventTypes.Capped, actor, now, warning);
+                    }
+
+                    views.Add(ToView(boost, now, remainingTaskSet: null));
+                    changed = true;
                 }
-
-                var allocations = TemporaryBoostPlanner.DistributeDemand(demand, plan.GrantedAgents);
-                if (!desks.TryGetValue(boost.ProjectId, out var nextDesk))
-                {
-                    nextDesk = await NextDeskAsync(db, boost.ProjectId, now, cancellationToken);
-                    desks[boost.ProjectId] = nextDesk;
-                }
-
-                var created = AddTemporaryAgents(
-                    db,
-                    boost.ProjectId,
-                    boost,
-                    allocations,
-                    project.DefaultWorkerId,
-                    ref nextDesk,
-                    now);
-                desks[boost.ProjectId] = nextDesk;
-
-                // The role mix is the actual live composition: what the boost already had plus what
-                // this pass added. A later pass recomputes it from persisted rows, so it can never
-                // drift from the agents the office renders.
-                var roleCounts = existing
-                    .GroupBy(row => row.RoleId)
-                    .ToDictionary(
-                        group => group.Key,
-                        group => new TemporaryBoostRoleAllocation(
-                            group.Key,
-                            group.First().Role,
-                            group.Count()));
-                foreach (var allocation in allocations)
-                {
-                    roleCounts[allocation.RoleId] = roleCounts.TryGetValue(allocation.RoleId, out var current)
-                        ? current with { Agents = current.Agents + allocation.Agents }
-                        : allocation;
-                }
-
-                boost.Roles = roleCounts.Values
-                    .OrderBy(role => role.RoleName, StringComparer.OrdinalIgnoreCase)
-                    .ThenBy(role => role.RoleId)
-                    .ToList();
-                boost.GrantedAgents = boost.Roles.Sum(role => role.Agents);
-                var warning = plan.Warning;
-                var warningChanged = boost.Warning != warning;
-                boost.Warning = warning;
-
-                AddEvent(db, boost, TemporaryBoostEventTypes.Expanded, actor, now,
-                    $"Added {created} externalist(s) for the waiting roles: " +
-                    string.Join(", ", allocations.Select(role => $"{role.RoleName} × {role.Agents}")) + ".");
-                if (warningChanged && warning is not null)
-                {
-                    AddEvent(db, boost, TemporaryBoostEventTypes.Capped, actor, now, warning);
-                }
-
-                views.Add(ToView(boost, now, remainingTaskSet: null));
-                changed = true;
             }
 
             if (changed)
@@ -957,6 +995,26 @@ public sealed class TemporaryBoostService(
         }
 
         return created;
+    }
+
+    /// <summary>
+    /// Removes the externalists an earlier auto boost already staffed from the project's remaining
+    /// per-role deficit, so a later boost in the same pass never asks for the same waiting task twice.
+    /// </summary>
+    private static IReadOnlyList<TemporaryBoostRoleAllocation> SubtractAutoDemand(
+        IReadOnlyList<TemporaryBoostRoleAllocation> demand,
+        IReadOnlyList<TemporaryBoostRoleAllocation> created)
+    {
+        var createdByRole = created
+            .GroupBy(role => role.RoleId)
+            .ToDictionary(group => group.Key, group => group.Sum(role => role.Agents));
+        return demand
+            .Select(role => role with
+            {
+                Agents = Math.Max(0, role.Agents - createdByRole.GetValueOrDefault(role.RoleId))
+            })
+            .Where(role => role.Agents > 0)
+            .ToArray();
     }
 
     private async Task<TemporaryBoostPreviewResult> BuildPreviewAsync(
