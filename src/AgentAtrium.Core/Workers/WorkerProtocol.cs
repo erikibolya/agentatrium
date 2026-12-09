@@ -123,6 +123,19 @@ public static class WorkerCommandKinds
     public const string GitResetToCommit = "git.resetToCommit";
     public const string GitRemove = "git.remove";
     public const string GitDeleteBranch = "git.deleteBranch";
+
+    /// <summary>Reads the project's shared checkout on the worker (branch, dirtiness, ahead/behind).</summary>
+    public const string GitInspectCheckout = "git.inspectCheckout";
+
+    /// <summary>Merges the remote default into the worker-local default and repairs auto-sync branches.</summary>
+    public const string GitSyncCheckout = "git.syncCheckout";
+
+    /// <summary>Pushes a fresh auto-sync branch and opens (or reuses) its pull request with gh.</summary>
+    public const string ForgePublishAutoSync = "forge.publishAutoSync";
+
+    /// <summary>Backs up, closes and deletes stale auto-sync branches and their pull requests.</summary>
+    public const string ForgeSupersedeAutoSync = "forge.supersedeAutoSync";
+
     public const string CommandRun = "command.run";
     public const string FileWrite = "files.write";
 

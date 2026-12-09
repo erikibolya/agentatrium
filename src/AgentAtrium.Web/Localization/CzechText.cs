@@ -588,6 +588,8 @@ public sealed class CzechProjectPanelText : ProjectPanelText
     public override string SelectionDescription => "Limetkový stůl + prstenec postavy a značka";
     public override string Supervisor => "Supervizor";
     public override string OpenCode => "OpenCode";
+    public override string RepositorySync => "Synchronizace repozitáře";
+    public override string PullRequest => "Otevřít pull request";
     public override string NeedsApproval => "Čeká na schválení";
     public override string Reasoning => "Uvažuje";
     public override string StreamLive => "stream živě";
