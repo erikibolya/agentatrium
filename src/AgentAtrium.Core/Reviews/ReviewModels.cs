@@ -38,6 +38,29 @@ public static class ReviewActors
 {
     public const string Human = "human";
     public const string Supervisor = "supervisor";
+
+    /// <summary>
+    /// A human action is written as the authenticated account's 32-character id. This reads the
+    /// id back from a decision actor, so the payload can carry a structured <c>accountId</c> while
+    /// the existing <c>actor</c> field stays compatible.
+    /// </summary>
+    public static Guid? ParseAccountId(string? actor)
+    {
+        if (string.IsNullOrWhiteSpace(actor))
+        {
+            return null;
+        }
+
+        var trimmed = actor.Trim();
+        if (trimmed.Length == 32 && Guid.TryParseExact(trimmed, "N", out var accountId))
+        {
+            return accountId;
+        }
+
+        return trimmed.Length == 36 && Guid.TryParseExact(trimmed, "D", out accountId)
+            ? accountId
+            : null;
+    }
 }
 
 /// <summary>One file/line finding from the reviewer.</summary>
@@ -193,6 +216,10 @@ public sealed record ReviewDecisionPayload
     public Guid RunId { get; init; }
     public ReviewDecisionKind Decision { get; init; }
     public string Actor { get; init; } = "human";
+
+    /// <summary>The authenticated account that decided, when the actor is an account id.</summary>
+    public Guid? AccountId { get; init; }
+
     public string? Feedback { get; init; }
     public ReviewVerdict? ReviewerVerdict { get; init; }
     public string? ReviewerSummary { get; init; }

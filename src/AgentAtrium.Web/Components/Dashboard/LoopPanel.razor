@@ -3,6 +3,7 @@
 @using Microsoft.Extensions.Logging
 @inject LoopControlService LoopControl
 @inject SupervisorEvents SupervisorEvents
+@inject IServiceProvider Services
 @inject ILogger<LoopPanel> Logger
 @implements IDisposable
 
@@ -575,10 +576,11 @@
             var next = _status.ReviewMode == ReviewMode.Autonomous
                 ? ReviewMode.Human
                 : ReviewMode.Autonomous;
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
             var result = await LoopControl.SetReviewModeAsync(
                 projectId,
                 next,
-                ProjectLoopActors.Human,
+                actor,
                 CancellationToken.None);
 
             if (result.Succeeded)
@@ -621,7 +623,8 @@
         {
             // Nothing is shown as changed until the transition is durable and the service has
             // re-read the row. The requested status is never projected onto the UI first.
-            var result = await operation(projectId, ProjectLoopActors.Human, CancellationToken.None);
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await operation(projectId, actor, CancellationToken.None);
 
             if (result.Succeeded)
             {

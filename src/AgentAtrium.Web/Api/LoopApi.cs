@@ -50,7 +50,8 @@ public static class LoopApi
                 return denied;
             }
 
-            return await ExecuteAsync(loops.StartAsync(projectId, ProjectLoopActors.Human, cancellationToken));
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
+            return await ExecuteAsync(loops.StartAsync(projectId, actor, cancellationToken));
         });
 
         group.MapPost("/{projectId:guid}/pause", async (
@@ -67,7 +68,8 @@ public static class LoopApi
                 return denied;
             }
 
-            return await ExecuteAsync(loops.PauseAsync(projectId, ProjectLoopActors.Human, cancellationToken));
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
+            return await ExecuteAsync(loops.PauseAsync(projectId, actor, cancellationToken));
         });
 
         group.MapPost("/{projectId:guid}/resume", async (
@@ -84,7 +86,8 @@ public static class LoopApi
                 return denied;
             }
 
-            return await ExecuteAsync(loops.ResumeAsync(projectId, ProjectLoopActors.Human, cancellationToken));
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
+            return await ExecuteAsync(loops.ResumeAsync(projectId, actor, cancellationToken));
         });
 
         group.MapPost("/{projectId:guid}/stop", async (
@@ -101,7 +104,8 @@ public static class LoopApi
                 return denied;
             }
 
-            return await ExecuteAsync(loops.StopAsync(projectId, ProjectLoopActors.Human, cancellationToken));
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
+            return await ExecuteAsync(loops.StopAsync(projectId, actor, cancellationToken));
         });
 
         group.MapPost("/{projectId:guid}/review-mode", async (
@@ -126,10 +130,11 @@ public static class LoopApi
                     "mode must be 'human' or 'autonomous'."));
             }
 
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
             return await ExecuteAsync(loops.SetReviewModeAsync(
                 projectId,
                 mode,
-                ProjectLoopActors.Human,
+                actor,
                 cancellationToken));
         });
 
