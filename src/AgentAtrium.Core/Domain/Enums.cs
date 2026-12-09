@@ -11,6 +11,17 @@ public enum WorkItemStatus
     Cancelled
 }
 
+/// <summary>
+/// What a task produces. <see cref="Implementation"/> is the normal delivery task. A
+/// <see cref="DesignStudy"/> task belongs to the Design Studio: it is created in Backlog, is not
+/// claimable until its brief is approved, and never merges into the application.
+/// </summary>
+public enum TaskKind
+{
+    Implementation,
+    DesignStudy
+}
+
 public enum RunStatus
 {
     Starting,

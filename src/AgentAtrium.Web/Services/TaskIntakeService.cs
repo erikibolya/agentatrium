@@ -28,6 +28,7 @@ public interface ITaskIntakeService
         string message,
         IReadOnlyList<IntakeAttachment> attachments,
         decimal? budgetUsd = null,
+        bool visualChange = false,
         CancellationToken cancellationToken = default);
 }
 
@@ -36,7 +37,8 @@ public sealed class TaskIntakeService(
     IDbContextFactory<AtriumDbContext> factory,
     WorkerCommandService commands,
     TimeProvider time,
-    IProjectAccess? access = null) : ITaskIntakeService
+    IProjectAccess? access = null,
+    IDesignService? designs = null) : ITaskIntakeService
 {
     public const int MaxMessageLength = 8000;
     public const int MaxAttachments = 5;
@@ -48,6 +50,7 @@ public sealed class TaskIntakeService(
         string message,
         IReadOnlyList<IntakeAttachment> attachments,
         decimal? budgetUsd = null,
+        bool visualChange = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(attachments);
@@ -169,6 +172,31 @@ public sealed class TaskIntakeService(
             ? text
             : text + "\n\n" + UiText.Messages.IntakeAttachmentHeading + "\n" +
                 string.Join("\n", relativePaths.Select(path => "- " + path));
+
+        // A visual request opens a design study with a Backlog design task. The admin still has to
+        // approve the brief before the Designer can run; the intake never claims or runs it.
+        if (visualChange)
+        {
+            if (designs is null)
+            {
+                return IntakeResult.Failed(UiText.Design.LoadFailed);
+            }
+
+            var study = await designs.CreateAsync(
+                projectId,
+                new DesignCreateInput
+                {
+                    Title = title,
+                    Brief = description,
+                    Priority = 2,
+                    BudgetUsd = budgetUsd
+                },
+                cancellationToken: cancellationToken);
+
+            return study.Succeeded && study.Study is { } created
+                ? IntakeResult.Created(created.TaskId)
+                : IntakeResult.Failed(study.Message ?? UiText.Design.SaveFailed);
+        }
 
         // The board's active project and the signed-in account are the only source of the goal's
         // project and creator; a request body can neither choose nor override either.

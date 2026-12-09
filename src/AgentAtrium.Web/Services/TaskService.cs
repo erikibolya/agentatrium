@@ -23,6 +23,12 @@ public sealed class TaskCreateInput
 
     /// <summary>Optional per-task budget. Null disables the cap; zero allows no spend.</summary>
     public decimal? BudgetUsd { get; set; }
+
+    /// <summary>
+    /// Opt-in Design Studio intake. When set, the submission opens a design study with a Backlog
+    /// design task instead of a Ready implementation task; the admin must approve the brief first.
+    /// </summary>
+    public bool VisualChange { get; set; }
 }
 
 /// <summary>The persisted result of a task create request.</summary>
@@ -49,7 +55,9 @@ public sealed record TaskReadResult(
     decimal? BudgetUsd,
     Guid? CreatedByAccountId,
     DateTimeOffset CreatedAt,
-    DateTimeOffset AvailableAt);
+    DateTimeOffset AvailableAt,
+    TaskKind Kind = TaskKind.Implementation,
+    Guid? SourceDesignStudyId = null);
 
 /// <summary>Why a board priority change did or did not persist.</summary>
 public enum TaskPriorityOutcome
@@ -121,7 +129,8 @@ public interface ITaskService
 public sealed class TaskService(
     IDbContextFactory<AtriumDbContext> factory,
     TimeProvider time,
-    IProjectAccess? access = null) : ITaskService
+    IProjectAccess? access = null,
+    IDesignService? designs = null) : ITaskService
 {
     public async Task<TaskFormOptions> GetFormAsync(
         Guid projectId,
@@ -205,6 +214,33 @@ public sealed class TaskService(
         {
             return TaskCreateResult.Failed(
                 UiText.Messages.BudgetNotNegative);
+        }
+
+        // A visual change is a design study, not an implementation task. The selected role is
+        // deliberately ignored: the study runs as the project's Designer, and the task stays in
+        // Backlog until an administrator approves the brief.
+        if (input.VisualChange)
+        {
+            if (designs is null)
+            {
+                return TaskCreateResult.Failed(UiText.Design.LoadFailed);
+            }
+
+            var study = await designs.CreateAsync(
+                projectId,
+                new DesignCreateInput
+                {
+                    Title = title,
+                    Brief = description,
+                    AcceptanceCriteria = acceptance,
+                    Priority = input.Priority,
+                    BudgetUsd = input.BudgetUsd
+                },
+                cancellationToken: cancellationToken);
+
+            return study.Succeeded && study.Study is { } created
+                ? TaskCreateResult.Created(created.TaskId)
+                : TaskCreateResult.Failed(study.Message ?? UiText.Design.SaveFailed);
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -291,7 +327,9 @@ public sealed class TaskService(
                 task.BudgetUsd,
                 task.CreatedByAccountId,
                 task.CreatedAt,
-                task.AvailableAt))
+                task.AvailableAt,
+                task.Kind,
+                task.SourceDesignStudyId))
             .SingleOrDefaultAsync(cancellationToken);
     }
 

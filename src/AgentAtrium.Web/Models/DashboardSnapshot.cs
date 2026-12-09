@@ -79,7 +79,18 @@ public sealed record TaskCard(
     string? StopDetail = null,
     int Attempts = 0,
     int AgentAttempts = 0,
-    int MaxAttempts = 0);
+    int MaxAttempts = 0,
+    TaskKind Kind = TaskKind.Implementation,
+    Guid? DesignStudyId = null,
+    string? DesignStudyTitle = null,
+    DesignStudyStatus? DesignStudyStatus = null)
+{
+    /// <summary>A design task belongs to the Design Studio, not the implementation lane.</summary>
+    public bool IsDesignTask => Kind == TaskKind.DesignStudy;
+
+    /// <summary>An implementation task created from an approved design study.</summary>
+    public bool IsFromDesign => Kind == TaskKind.Implementation && DesignStudyId is not null;
+}
 
 /// <summary>
 /// The newest persisted run of a task, projected for the board card. It carries only columns
