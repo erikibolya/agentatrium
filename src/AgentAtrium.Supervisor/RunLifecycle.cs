@@ -322,6 +322,27 @@ public sealed class RunLifecycle(
                 cancellationToken);
         }
 
+        // A terminal autonomy session is a closed envelope. A plan that would reassign the goal
+        // or create children must not run, because the next claim would start a new run outside
+        // the session. Refuse before any write and block the goal for a human instead.
+        if (claim.Task.AutonomySessionId is { } terminalSessionId && specs.Count > 0)
+        {
+            var sessionStatus = await ReadAutonomySessionStatusAsync(
+                terminalSessionId,
+                cancellationToken);
+            if (sessionStatus is { } status &&
+                !AutonomySessionStateMachine.AcceptsNewWork(status))
+            {
+                return await BlockEndedAutonomySessionAsync(
+                    outcome,
+                    claim,
+                    terminalSessionId,
+                    status,
+                    specs.Count,
+                    cancellationToken);
+            }
+        }
+
         // An autonomy proposal is exactly one small improvement. A multi-task plan is not a
         // proposal we can review safely, so reject it before any child is created. This guard is
         // in the lifecycle, not the prompt, so a model cannot bypass it.
@@ -675,6 +696,96 @@ public sealed class RunLifecycle(
             AgentUpdated = completion.AgentRows == 1,
             CostAddedUsd = costAdded
         };
+    }
+
+    /// <summary>
+    /// Blocks a plan that would create or requeue work under an autonomy session that has already
+    /// ended. The task becomes <see cref="WorkItemStatus.Blocked"/> with a typed
+    /// <see cref="TaskStopReason.AutonomySessionEnded"/> instead of Ready, so the supervisor
+    /// cannot claim it outside the session. The session row is never changed: its terminal status
+    /// and audit fields remain the durable record of why the work is refused. The run cost is still
+    /// recorded because the orchestrator run did happen.
+    /// </summary>
+    private async Task<RunLifecycleResult> BlockEndedAutonomySessionAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        Guid autonomySessionId,
+        AutonomySessionStatus sessionStatus,
+        int plannedTaskCount,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Running;
+        var to = PlanTransition(from, WorkItemStatus.Blocked);
+        var stopReason = TaskStopReason.AutonomySessionEnded;
+        var detail = CapText(
+            $"Orchestrator run {outcome.RunId} planned {plannedTaskCount} task(s) for autonomy session {autonomySessionId:N}, but the session is already {sessionStatus}. A stopped session must not create new runs, so the goal is blocked for a human and no task was reassigned or created.",
+            StopDetailCapBytes);
+
+        var applied = await queue.BlockAsync(claim, stopReason, detail, cancellationToken);
+        if (!applied)
+        {
+            return await GuardRejected(outcome, claim, "block");
+        }
+
+        var run = await LoadRunAsync(outcome.RunId, cancellationToken);
+        var agent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = from.ToString(),
+                to = to.ToString(),
+                actor = SupervisorActor,
+                reason = "AutonomySessionEnded",
+                stopReason = stopReason.ToString(),
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                autonomySessionId,
+                autonomySessionStatus = sessionStatus.ToString(),
+                autonomyProposalId = claim.Task.AutonomyProposalId,
+                requestedTaskCount = plannedTaskCount,
+                agentId = run?.AgentInstanceId,
+                costUsd = agent.CostAddedUsd
+            },
+            CancellationToken.None);
+
+        logger.LogWarning(
+            "Orchestrator run {RunId} for autonomy goal {TaskId} planned {TaskCount} task(s) but session {SessionId} is already {Status}; the goal is blocked and no new work was created.",
+            outcome.RunId,
+            claim.TaskId,
+            plannedTaskCount,
+            autonomySessionId,
+            sessionStatus);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Blocked,
+            FromStatus = from,
+            ToStatus = to,
+            StopReason = stopReason,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = agent.Updated,
+            CostAddedUsd = agent.CostAddedUsd
+        };
+    }
+
+    /// <summary>Reads the durable status of one autonomy session without tracking it.</summary>
+    private async Task<AutonomySessionStatus?> ReadAutonomySessionStatusAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await db.AutonomySessions
+            .AsNoTracking()
+            .Where(row => row.Id == sessionId)
+            .Select(row => (AutonomySessionStatus?)row.Status)
+            .SingleOrDefaultAsync(cancellationToken);
     }
 
     /// <summary>

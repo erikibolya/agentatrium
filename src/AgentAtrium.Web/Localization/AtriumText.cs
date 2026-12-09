@@ -314,6 +314,7 @@ public class TaskText
     public virtual string BlockedMaxAttempts => "Max attempts";
     public virtual string BudgetExhaustedStop => "Budget exhausted";
     public virtual string MaxAttemptsStop => "Max attempts";
+    public virtual string AutonomySessionEnded => "Autonomy session ended";
     public virtual string Assigned => "Assigned {0}";
     public virtual string NotStarted => "Not started";
     public virtual string NotStartedHint => "Not started — no run yet";
@@ -1318,6 +1319,7 @@ public class StatusText
     public virtual string StopReviewMergeFailed => "Merge failed";
     public virtual string StopReviewCheckoutNotReady => "Checkout not ready";
     public virtual string StopReviewerConfigFailed => "Reviewer configuration blocked";
+    public virtual string StopAutonomySessionEnded => "Autonomy session ended";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";
