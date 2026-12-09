@@ -1,10 +1,10 @@
-using AgentAtrium.Core.Workers;
+﻿using AgentAtrium.Core.Workers;
 
 namespace AgentAtrium.Tests.Worker;
 
 /// <summary>
-/// The recommendation formula is pure and conservative: CPU, RAM and an optional detected GPU can
-/// only lower the result, and the hard ceiling keeps a large machine from being oversubscribed.
+/// The recommendation formula is pure and conservative: API-model sessions are CPU/RAM bound, the
+/// GPU is informational, and the hard ceiling keeps a large machine from being oversubscribed.
 /// </summary>
 public sealed class WorkerHardwareCapacityTests
 {
@@ -46,7 +46,7 @@ public sealed class WorkerHardwareCapacityTests
     }
 
     [Fact]
-    public void Recommend_LetsADetectedGpuLowerButNeverRaiseTheResult()
+    public void Recommend_IgnoresTheGpuForApiModelSessions()
     {
         var profile = Profile(
             logical: 32,
@@ -58,13 +58,14 @@ public sealed class WorkerHardwareCapacityTests
 
         var recommendation = WorkerHardwareCapacity.Recommend(profile);
 
-        // cpu 14; ram 31; gpu 8 / 8 = 1. The GPU is detected, so it bounds the result.
-        Assert.Equal(1, recommendation.RecommendedSessions);
-        Assert.Contains("gpu", recommendation.Formula);
+        // cpu 14, ram 31, hard ceiling 12. The 8 GiB GPU must not turn a 16-core machine into one
+        // session: the model runs through an API, so VRAM is not part of the scheduling capacity.
+        Assert.Equal(WorkerHardwareCapacity.HardCeiling, recommendation.RecommendedSessions);
+        Assert.Contains("GPU is informational", recommendation.Formula);
     }
 
     [Fact]
-    public void Recommend_DoesNotInventAGpuWhenOnlyAPartialReportArrives()
+    public void Recommend_APartialGpuReportDoesNotChangeCapacity()
     {
         var nameOnly = Profile(
             logical: 16,
@@ -77,7 +78,7 @@ public sealed class WorkerHardwareCapacityTests
         var recommendation = WorkerHardwareCapacity.Recommend(nameOnly);
 
         Assert.Equal(6, recommendation.RecommendedSessions);
-        Assert.DoesNotContain("gpu", recommendation.Formula);
+        Assert.Contains("GPU is informational", recommendation.Formula);
     }
 
     [Fact]
