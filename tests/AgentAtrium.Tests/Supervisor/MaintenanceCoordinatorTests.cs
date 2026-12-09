@@ -771,6 +771,212 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task ARetriedDrainRenewsAStrandedDeadlineInsteadOfTimingOutImmediately()
+    {
+        // A3: a cancelled or abandoned waiter leaves a Draining row behind. Once its deadline
+        // expires, a retried drain used to join that row and WaitForDrainAsync immediately wrote
+        // TimedOut, denying the deploy even though the retried request had its own budget.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var runId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var start = RoundToSecond(DateTimeOffset.UtcNow);
+        var time = new ManualTimeProvider(start);
+        var coordinator = CreateCoordinator(
+            new MaintenanceGate(),
+            "maintenance-test-instance",
+            out var gate,
+            time: time);
+
+        var stranded = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 1));
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), stranded.State);
+        Assert.Equal(start.AddSeconds(1), stranded.DeadlineAt);
+
+        // The waiter is cancelled (or a proxy times out): the row stays Draining with no owner.
+        using (var cancelWaiter = new CancellationTokenSource())
+        {
+            var waiter = coordinator.WaitForDrainAsync(stranded.DrainId!.Value, cancelWaiter.Token);
+            await Task.Delay(100);
+            cancelWaiter.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
+        }
+
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
+
+        // The stranded deadline expires while the run is still live.
+        time.Advance(TimeSpan.FromSeconds(2));
+
+        var retried = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-retry",
+            TimeoutSeconds: 30,
+            Reason: "retry after a cancelled drain"));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), retried.State);
+        Assert.Equal(stranded.DrainId, retried.DrainId);
+        Assert.Equal(start.AddSeconds(32), retried.DeadlineAt);
+        Assert.Equal("ci-retry", retried.Actor);
+        Assert.Contains("retry after a cancelled drain", retried.Message, StringComparison.Ordinal);
+        Assert.Contains("renewed", retried.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, retried.ActiveRunCount);
+        Assert.True(retried.ClaimsBlocked);
+        Assert.True(gate.ClaimsBlocked);
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+
+        // The retry must not write TimedOut from the old deadline on its first read.
+        var status = await coordinator.GetStatusAsync();
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), status.State);
+        Assert.Equal(stranded.DrainId, status.DrainId);
+        Assert.Equal(start.AddSeconds(32), status.DeadlineAt);
+        Assert.Equal(runId, Assert.Single(status.ActiveRuns).RunId);
+
+        // The run finishes inside the renewed budget; the retried drain is usable and becomes Ready.
+        await SetRunStatusAsync(runId, RunStatus.Succeeded);
+        var ready = await coordinator.WaitForDrainAsync(retried.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.ActiveRunCount);
+        Assert.Empty(ready.RemainingWork);
+    }
+
+    [Fact]
+    public async Task AJoinedDrainWithLiveWorkRenewsItsDeadlineAndAbortStillResumesTheLoops()
+    {
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var runId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var start = RoundToSecond(DateTimeOffset.UtcNow);
+        var time = new ManualTimeProvider(start);
+        var coordinator = CreateCoordinator(
+            new MaintenanceGate(),
+            "maintenance-test-instance",
+            out var gate,
+            time: time);
+
+        var first = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 1));
+        Assert.Equal(start.AddSeconds(1), first.DeadlineAt);
+
+        // A second deploy request joins the still-live drain halfway through its short budget.
+        time.Advance(TimeSpan.FromMilliseconds(500));
+        var joined = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy-retry",
+            TimeoutSeconds: 30,
+            Reason: "redeploy retry"));
+
+        Assert.Equal(first.DrainId, joined.DrainId);
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), joined.State);
+        Assert.Equal(start.AddSeconds(30.5), joined.DeadlineAt);
+        Assert.Equal("ci-deploy-retry", joined.Actor);
+        Assert.Contains("renewed", joined.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, joined.ActiveRunCount);
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
+
+        // The original deadline passes; the joined drain still owns its renewed budget.
+        time.Advance(TimeSpan.FromSeconds(1));
+        var status = await coordinator.GetStatusAsync();
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), status.State);
+        Assert.Equal(first.DrainId, status.DrainId);
+        Assert.Equal(start.AddSeconds(30.5), status.DeadlineAt);
+        Assert.Equal(runId, Assert.Single(status.ActiveRuns).RunId);
+
+        // Abort still works on the renewed row and releases the gate and the paused loop.
+        var aborted = await coordinator.AbortAsync("ci-deploy-retry");
+
+        Assert.Equal(nameof(MaintenanceDrainState.Aborted), aborted.State);
+        Assert.False(aborted.ClaimsBlocked);
+        Assert.False(gate.ClaimsBlocked);
+        Assert.Equal(LoopStatus.Running, await PersistedLoopStatusAsync(graph.Project.Id));
+        Assert.Null(await PersistedLoopReasonAsync(graph.Project.Id));
+        Assert.Equal(1, aborted.ActiveRunCount);
+    }
+
+    [Fact]
+    public async Task AJoinedDrainNeverShortensALongerExistingBudget()
+    {
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var start = RoundToSecond(DateTimeOffset.UtcNow);
+        var time = new ManualTimeProvider(start);
+        var coordinator = CreateCoordinator(
+            new MaintenanceGate(),
+            "maintenance-test-instance",
+            out _,
+            time: time);
+
+        var first = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+        Assert.Equal(start.AddSeconds(30), first.DeadlineAt);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        var joined = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy-retry",
+            TimeoutSeconds: 10));
+
+        Assert.Equal(first.DrainId, joined.DrainId);
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), joined.State);
+        Assert.Equal(start.AddSeconds(30), joined.DeadlineAt);
+    }
+
+    [Fact]
+    public async Task AReadyDrainDoesNotDenyAFreshAttemptWhenLiveWorkAppeared()
+    {
+        // A Ready row is only reusable while the live counts stay zero. A run inserted after Ready
+        // (or a worker command from an API path outside the claim gate) must open a fresh Draining
+        // row with its own budget instead of returning the old Ready answer.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var start = RoundToSecond(DateTimeOffset.UtcNow);
+        var time = new ManualTimeProvider(start);
+        var coordinator = CreateCoordinator(
+            new MaintenanceGate(),
+            "maintenance-test-instance",
+            out var gate,
+            time: time);
+
+        var first = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 1));
+        var firstReady = await coordinator.WaitForDrainAsync(first.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), firstReady.State);
+
+        // Work appears after Ready was recorded; the same drain must not report Ready for it.
+        var runId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+
+        var fresh = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-retry",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), fresh.State);
+        Assert.NotEqual(first.DrainId, fresh.DrainId);
+        Assert.Equal(start.AddSeconds(30), fresh.DeadlineAt);
+        Assert.Equal(1, fresh.ActiveRunCount);
+        Assert.Equal(runId, Assert.Single(fresh.ActiveRuns).RunId);
+        Assert.True(fresh.ClaimsBlocked);
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+
+        var status = await coordinator.GetStatusAsync();
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), status.State);
+        Assert.Equal(fresh.DrainId, status.DrainId);
+
+        await SetRunStatusAsync(runId, RunStatus.Succeeded);
+        var ready = await coordinator.WaitForDrainAsync(fresh.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Empty(ready.RemainingWork);
+
+        // Resume still releases the gate and resumes the loop after the fresh attempt.
+        var resumed = await coordinator.ResumeAsync("ci-retry");
+        Assert.Equal(nameof(MaintenanceDrainState.Resumed), resumed.State);
+        Assert.False(resumed.ClaimsBlocked);
+        Assert.False(gate.ClaimsBlocked);
+        Assert.Equal(LoopStatus.Running, await PersistedLoopStatusAsync(graph.Project.Id));
+    }
+
+    [Fact]
     public async Task ADrainWithoutAnyLiveWorkBecomesReadyWithEveryCountZero()
     {
         await SeedRunningProjectAsync(WorkItemStatus.Ready);
@@ -1094,6 +1300,10 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         await using var db = Database.CreateDbContext();
         return (await db.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == projectId)).StopReason;
     }
+
+    /// <summary>PostgreSQL timestamps keep microseconds; whole seconds keep assertions exact.</summary>
+    private static DateTimeOffset RoundToSecond(DateTimeOffset value) =>
+        value.AddTicks(-(value.Ticks % TimeSpan.TicksPerSecond));
 
     private async Task<MaintenanceDrainState> PersistedStateAsync()
     {
