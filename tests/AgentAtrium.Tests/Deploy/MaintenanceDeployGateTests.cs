@@ -112,6 +112,27 @@ public sealed class MaintenanceDeployGateTests
     }
 
     [Fact]
+    public async Task MaintenanceScript_WithoutTheDeploymentKeyFailsClosedBeforeCallingTheApp()
+    {
+        await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
+
+        var environment = new Dictionary<string, string>(app.Environment(TimeSpan.FromSeconds(5)))
+        {
+            ["ATRIUM_MAINTENANCE_KEY"] = string.Empty
+        };
+
+        var result = DeployScriptHarness.RunScript(
+            "deploy/komodo/atrium-maintenance.sh",
+            ["drain"],
+            environment);
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("ATRIUM_MAINTENANCE_KEY is not set", result.Stderr, StringComparison.Ordinal);
+        Assert.Contains("Maintenance__ApiKey", result.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
+    }
+
+    [Fact]
     public async Task MaintenanceScript_CallsDrainAndWaitsForResumeAgainstTheRealHttpApi()
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
@@ -123,6 +144,8 @@ public sealed class MaintenanceDeployGateTests
         Assert.Equal(0, drain.ExitCode);
         Assert.Contains("ready", drain.Stdout, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(app.Calls, call => call == "POST /api/maintenance/drain");
+        // The script must send the deployment key in the header; the real API returns 401 without it.
+        Assert.Contains(app.Calls, call => call == "key:deploy-gate-test-key");
 
         // The deploy restarts the app; the new process recovers the drain at startup. Without the
         // restart the status would stay Ready, so wait-resumed must not pass yet.

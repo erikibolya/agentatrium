@@ -175,6 +175,11 @@ loop.
 # Required: reachable from Holly, never exposed publicly.
 ATRIUM_MAINTENANCE_URL=https://agent-atrium.ibolya.cz
 
+# Required: the deployment key sent as X-Atrium-Maintenance-Key. Must equal the app's
+# Maintenance__ApiKey. The maintenance API returns 401 without it and atrium-maintenance.sh
+# fails closed before calling it.
+ATRIUM_MAINTENANCE_KEY=<same value as Maintenance__ApiKey>
+
 # The image tag the gate watches. Keep it to the tag CI writes after its tests.
 ATRIUM_GATE_IMAGE=ghcr.io/erikibolya/agentatrium:dev
 
@@ -213,9 +218,10 @@ ATRIUM_GATE_STATE_FILE=/var/lib/agentatrium/deploy-gate.state
 # ATRIUM_GATE_REGISTRY_TOKEN=<token>
 ```
 
-The maintenance API is unauthenticated and LAN/VPN-only. Do not put it behind a public URL, do not
-add it to `ATRIUM_GATE_*` examples as a public host, and do not disable its drain to make a runner
-work. The gate is the only thing that needs to reach it.
+The maintenance API is a machine surface with its own deployment key, not a browser session. It
+returns `401` without `ATRIUM_MAINTENANCE_KEY`, and it stays LAN/VPN-only anyway. Do not put it
+behind a public URL, do not add it to `ATRIUM_GATE_*` examples as a public host, and do not disable
+its drain to make a runner work. The gate is the only thing that needs to reach it.
 
 ### systemd timer
 
@@ -239,10 +245,12 @@ use a dedicated group rather than root where possible. The unit sets
 `/var/lib/agentatrium` owned by `User=:Group=` before `ExecStart`. If you change
 `ATRIUM_GATE_STATE_FILE`, change the StateDirectory (or create and chown the new parent) with it.
 
-A cron entry is equivalent:
+A cron entry is equivalent. `set -a` is required: the env file assigns shell variables and cron
+starts a fresh shell, so without allexport the gate child process sees none of the
+`ATRIUM_GATE_*` settings and refuses at the single-deployer guard.
 
 ```cron
-*/5 * * * * . /etc/agentatrium/deploy-gate.env; bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --once >> /var/log/agentatrium-deploy-gate.log 2>&1
+*/5 * * * * set -a; . /etc/agentatrium/deploy-gate.env; set +a; bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --once >> /var/log/agentatrium-deploy-gate.log 2>&1
 ```
 
 The unit lists the expected gate outcomes in `SuccessExitStatus=0 2 3 4 5 10 17`, so a denied
@@ -352,7 +360,7 @@ bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --assert-single-deploye
 # expected: single deployer verified: the Komodo Global Auto Update schedule is disabled.
 
 # 2. The app is reachable from Holly (and only from Holly/LAN/VPN).
-curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status"
+curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status"   -H "X-Atrium-Maintenance-Key: $ATRIUM_MAINTENANCE_KEY"
 # expected: 200 with state, instanceId (the drain row's creator), resumedBy, claimsBlocked,
 # activeRunCount, reviewerSessionCount.
 

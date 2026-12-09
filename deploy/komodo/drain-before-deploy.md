@@ -144,14 +144,20 @@ order:
    CI no longer calls the gate, so the publish is green even though the running image is older.
 2. Deploy the image once with the old path (manual Komodo deploy) while no run or reviewer session
    is live. This is the only ungated restart, and it exists solely to install the drain-capable app.
-3. Verify the endpoint and the configuration from Holly:
+3. Set the deployment key on both sides before the first gate run: `ATRIUM_MAINTENANCE_KEY` in the
+   Holly gate environment file and `Maintenance__ApiKey` in the app environment, with the same
+   random value. The maintenance API returns `401` without it and `atrium-maintenance.sh` fails
+   closed before calling it, so the gate cannot drain until the two values match.
+4. Verify the endpoint and the configuration from Holly:
 
    ```bash
-   curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status"
+   curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status" \
+     -H "X-Atrium-Maintenance-Key: $ATRIUM_MAINTENANCE_KEY"
    ```
 
-   `200` with a JSON report means the bootstrap is complete.
-4. Install the gate with a writable state directory, record the baseline, and give it the Komodo
+   `200` with a JSON report means the bootstrap is complete. A `401` means the app key and the gate
+   environment key do not match.
+5. Install the gate with a writable state directory, record the baseline, and give it the Komodo
    credentials so its single-deployer guard can disable the Global Auto Update schedule (see
    [`holly-deploy-gate.md`](holly-deploy-gate.md#the-single-deployer-guard)). The gate disables the
    live schedule itself on every pass; the stack template keeps `auto_update = false`:
@@ -177,6 +183,7 @@ secrets. The gate environment is documented in [`holly-deploy-gate.md`](holly-de
 | Name | Kind | Meaning |
 |---|---|---|
 | `ATRIUM_MAINTENANCE_URL` | Holly env file | Base URL of the app, reachable from Holly (LAN/VPN). Never public. |
+| `ATRIUM_MAINTENANCE_KEY` | Holly env file | Deployment key sent as `X-Atrium-Maintenance-Key`; must equal the app's `Maintenance__ApiKey`. |
 | `ATRIUM_GATE_IMAGE` | Holly env file | Image tag to poll, default `ghcr.io/erikibolya/agentatrium:dev`. |
 | `ATRIUM_GATE_DEPLOY_COMMAND` | Holly env file | The only deploy command; runs only after `Ready`. |
 | `ATRIUM_GATE_CONTAINER` | Holly env file | Running container for the digest check. |
@@ -184,9 +191,10 @@ secrets. The gate environment is documented in [`holly-deploy-gate.md`](holly-de
 | `ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS` | Holly env file | Optional wait for the new app to report `Resumed`. |
 | `ATRIUM_GATE_STATE_FILE` | Holly env file | Last deployed digest and status. |
 
-The maintenance API is unauthenticated, so do not expose it to the public internet. The GitHub
-runner does not need to reach it. A GitHub-hosted runner cannot reach a LAN-only URL; that is now
-expected, not a failed gate.
+The maintenance API is a machine surface with its own deployment key, not a browser session. It
+returns `401` without the key, so do not expose it to the public internet even with the key
+configured. The GitHub runner does not need to reach it. A GitHub-hosted runner cannot reach a
+LAN-only URL; that is now expected, not a failed gate.
 
 ### The scheduled Komodo path must be disabled
 

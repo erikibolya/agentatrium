@@ -4,8 +4,9 @@ This is the reproducible live deployment for `agentatrium-preview`. The Docker C
 in this directory is for local review and manual starts; **Komodo owns the live stack** with
 `files_on_host = true`. Do not edit a live stack through `docker compose` while Komodo manages it.
 
-> LAN/VPN only. No application authentication. The Traefik IP allowlist is defense in depth, not
-> auth. The M5 auth boundary is required before any public exposure.
+> LAN/VPN only. The app requires a first-party account session; bootstrap the administrator from
+> the deployment secret store for the first start (see `docs/AUTH.md`). The Traefik IP allowlist is
+> defense in depth, not auth. Keep the route off the public internet.
 
 ## Paths
 
@@ -252,7 +253,9 @@ unit; the database volume is not versioned, so a schema rollback needs a migrati
 
 ## 8. Security reminders
 
-- The preview has no application auth. Keep the Traefik route on LAN/VPN and keep the IP allowlist.
+- The preview requires a first-party account session; bootstrap the administrator from the secret
+  store for the first start (`docs/AUTH.md`). Keep the Traefik route on LAN/VPN and keep the IP
+  allowlist.
 - The OpenCode auth file is a read-only secret; never copy it into git, chat or a report.
 - The dedicated OpenCode service has only the preview clone at `/workspace`; no Docker socket and
   no whole-`/mnt/user` mount. Do not attach it to the shared `opencode_internal` network or mount

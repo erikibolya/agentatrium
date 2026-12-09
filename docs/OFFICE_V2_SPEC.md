@@ -636,8 +636,8 @@ that run's session. They never accept input and never send a prompt.
   no composer, no send button, no retry, no interrupt.
 - Cap each message at 8 KB in the view with `Show more`; cap the section at 100 messages; the full
   transcript remains on `/runs/{id}`.
-- Do not show raw user secrets that the page did not already show; the view is local/LAN and
-  read-only, and the M5 auth boundary still applies before any public exposure.
+- Do not show raw user secrets that the page did not already show; the view is read-only, requires
+  the first-party cookie session (`docs/AUTH.md`) and stays on the LAN/VPN.
 - Empty: `No transcript messages recorded.`
 
 #### Generated images
@@ -753,8 +753,9 @@ The close-up is a projection of the same read, not a second dashboard:
   equivalent, no remote iframes. Links, if any, are http(s) and open with `rel="noreferrer"`.
 - Images are local, content-addressed and served with `nosniff`; no CDN, no third-party
   thumbnailer, no external URL that could leak a private run.
-- The view follows the existing auth boundary: local/LAN only until M5. An operator must not
-  expose the close-up publicly before then.
+- The view follows the first-party cookie boundary in `docs/AUTH.md`: an anonymous page request is
+  redirected to `/login` and an anonymous API call returns `401`. An operator must not expose the
+  close-up publicly without the configured HTTPS cookie policy and the documented sign-in.
 
 ### 7.10 Tests for the live desk
 

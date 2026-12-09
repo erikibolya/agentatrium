@@ -76,7 +76,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
                 directory,
                 title,
                 timeoutMilliseconds = CommandTimeoutMilliseconds,
-                reviewer = sessionKind == OpenCodeSessionKind.Review
+                reviewer = sessionKind == OpenCodeSessionKind.Review,
+                chat = sessionKind == OpenCodeSessionKind.Chat
             },
             _serverTimeout,
             cancellationToken);
@@ -130,7 +131,7 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
             await SendRawAsync(
                 workerId.Value,
                 WorkerCommandKinds.OpenCodeWait,
-                MarkReviewer(sessionId, new { sessionId, deadline }),
+                MarkSessionLane(sessionId, new { sessionId, deadline }),
                 timeout,
                 cancellationToken);
         }
@@ -201,7 +202,7 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
             await SendRawAsync(
                 workerId.Value,
                 kind,
-                MarkReviewer(sessionId, payload),
+                MarkSessionLane(sessionId, payload),
                 timeout,
                 cancellationToken);
         }
@@ -227,27 +228,35 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         return await SendAsync<T>(
             id,
             kind,
-            MarkReviewer(sessionId, payload),
+            MarkSessionLane(sessionId, payload),
             timeout,
             cancellationToken);
     }
 
     /// <summary>
-    /// Marks every command of a reviewer session so the worker keeps it on the reserved reviewer
-    /// lane. The create-session call already carries the flag; later calls learn the kind from the
-    /// session id the worker returned.
+    /// Marks every command of a reviewer or remediation-chat session so the worker keeps it on the
+    /// matching lane. The create-session call already carries the flag; later calls learn the kind
+    /// from the session id the worker returned.
     /// </summary>
-    private object MarkReviewer(string sessionId, object payload)
+    private object MarkSessionLane(string sessionId, object payload)
     {
         if (!_sessionKinds.TryGetValue(sessionId, out var kind) ||
-            kind != OpenCodeSessionKind.Review)
+            kind == OpenCodeSessionKind.Run)
         {
             return payload;
         }
 
         var node = JsonSerializer.SerializeToNode(payload, JsonOptions) as JsonObject
             ?? new JsonObject();
-        node["reviewer"] = true;
+        if (kind == OpenCodeSessionKind.Review)
+        {
+            node["reviewer"] = true;
+        }
+        else if (kind == OpenCodeSessionKind.Chat)
+        {
+            node["chat"] = true;
+        }
+
         return node;
     }
 

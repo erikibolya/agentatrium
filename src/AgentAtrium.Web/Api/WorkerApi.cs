@@ -8,8 +8,17 @@ public static class WorkerApi
 {
     public static IEndpointRouteBuilder MapWorkerApi(this IEndpointRouteBuilder app)
     {
+        // The registry UI is a human surface and uses the cookie. Worker-facing calls carry a
+        // per-worker bearer token and are checked by the service, so they stay off the cookie
+        // challenge and return 401 themselves.
         var admin = app.MapGroup("/api/workers");
-        var worker = app.MapGroup("/api/worker");
+        admin.AddEndpointFilter(async (context, next) =>
+        {
+            var denied = await context.HttpContext.AuthorizeInstanceAdminAsync(
+                context.HttpContext.RequestAborted);
+            return denied ?? await next(context);
+        });
+        var worker = app.MapGroup("/api/worker").AllowAnonymous();
 
         admin.MapGet("/", async (
             WorkerRegistryService workers,

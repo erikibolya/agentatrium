@@ -7,6 +7,7 @@
 @inject IProjectDirectory Directory
 @inject NavigationManager Navigation
 @inject IMetricsService Metrics
+@inject IServiceProvider Services
 @inject ILogger<ProjectSettings> Logger
 
 <PageTitle>@UiText.Settings.PageTitle</PageTitle>
@@ -31,7 +32,14 @@
     </header>
 
     <main class="mx-auto max-w-6xl p-4 lg:p-6">
-        @if (_settings is null)
+        @if (_forbidden)
+        {
+            <section data-testid="settings-forbidden" class="rounded-3xl border border-amber-300/25 bg-amber-300/[0.06] p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-200/80">@UiText.Messages.AdminOnly</p>
+                <p class="mt-2 text-sm text-amber-100">@UiText.Settings.AdminOnlyPage</p>
+            </section>
+        }
+        else if (_settings is null)
         {
             <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-6">
                 <p class="text-sm text-slate-400">@UiText.Settings.NoProject</p>
@@ -414,6 +422,91 @@
             </section>
             </div>
 
+            <section data-testid="project-people"
+                     class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">@UiText.Settings.People</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.PeopleSubtitle</h2>
+                        <p class="mt-2 max-w-3xl text-[11px] leading-5 text-slate-400">@UiText.Settings.PeopleHint</p>
+                    </div>
+                    <span class="rounded-full border border-lime-300/25 bg-lime-300/10 px-3 py-1 font-mono text-[9px] uppercase tracking-[0.14em] text-lime-100">@UiText.Settings.AdminBypass</span>
+                </div>
+
+                @if (_membersMessage is not null)
+                {
+                    <p data-testid="project-people-message" role="status" class="mt-3 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_membersMessage</p>
+                }
+                @if (_membersError is not null)
+                {
+                    <p data-testid="project-people-error" role="alert" class="mt-3 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_membersError</p>
+                }
+
+                <div class="mt-4 space-y-2">
+                    @if (_members.Count == 0)
+                    {
+                        <p data-testid="project-people-empty" class="text-[11px] text-slate-500">@UiText.Settings.PeopleEmpty</p>
+                    }
+                    else
+                    {
+                        @foreach (var member in _members)
+                        {
+                            <div data-testid="project-member"
+                                 data-account-id="@member.AccountId"
+                                 data-can-review="@(member.CanReview ? "true" : "false")"
+                                 class="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-black/20 px-3 py-2">
+                                <div class="min-w-0 flex-1">
+                                    <p class="truncate text-[12px] font-medium text-white">@member.DisplayName</p>
+                                    <p class="truncate text-[10px] text-slate-400">@member.Email</p>
+                                </div>
+                                <span class="rounded-full border border-white/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-slate-300">
+                                    @(member.IsAdmin ? UiText.Settings.AdminBypass : member.CanReview ? UiText.Settings.MemberReviewYes : UiText.Settings.MemberReviewNo)
+                                </span>
+                                @if (!member.IsAdmin)
+                                {
+                                    <button type="button"
+                                            data-testid="project-member-review-toggle"
+                                            class="@LifecycleButtonClass"
+                                            disabled="@_membersBusy"
+                                            @onclick="() => ToggleMemberReviewAsync(member)">
+                                        @(member.CanReview ? UiText.Settings.MemberReviewNo : UiText.Settings.MemberCanReview)
+                                    </button>
+                                    <button type="button"
+                                            data-testid="project-member-remove"
+                                            aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.MemberRemoveAria, member.Email)"
+                                            class="@DangerButtonClass"
+                                            disabled="@_membersBusy"
+                                            @onclick="() => RemoveMemberAsync(member)">
+                                        @UiText.Settings.MemberRemove
+                                    </button>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+
+                <div class="mt-5 grid gap-3 border-t border-white/10 pt-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
+                    <label>
+                        <span class="@LabelClass">@UiText.Settings.MemberAccount</span>
+                        <select data-testid="project-member-account" class="@InputClass" @bind="_memberAccountId">
+                            @foreach (var account in _memberAccounts)
+                            {
+                                <option value="@account.Id">@account.DisplayName · @account.Email</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="flex items-center gap-2 pb-2">
+                        <input data-testid="project-member-can-review" type="checkbox" @bind="_memberCanReview" class="h-4 w-4 rounded border-white/20 bg-black/30" />
+                        <span class="text-[11px] text-slate-300">@UiText.Settings.MemberCanReview</span>
+                    </label>
+                    <button type="button"
+                            data-testid="project-member-save"
+                            class="@ButtonClass"
+                            disabled="@(_membersBusy || _memberAccountId == Guid.Empty)"
+                            @onclick="SaveMemberAsync">@UiText.Settings.MemberSave</button>
+                </div>
+            </section>
+
             <section data-testid="project-danger-zone"
                      aria-describedby="project-danger-description"
                      class="mt-4 rounded-3xl border border-red-300/20 bg-red-950/[0.18] p-5 lg:p-6">
@@ -543,6 +636,14 @@
     private string? _returnFocusId;
     private int _directoryVersion;
     private int _activeProjectCount;
+    private bool _forbidden;
+    private readonly List<ProjectMemberView> _members = [];
+    private readonly List<ProjectAccountOption> _memberAccounts = [];
+    private Guid _memberAccountId;
+    private bool _memberCanReview;
+    private bool _membersBusy;
+    private string? _membersMessage;
+    private string? _membersError;
 
     /// <summary>The lifecycle dialog instance, exposed so tests drive the real confirmation path.</summary>
     public ProjectLifecycleDialog? Dialog => _dialog;
@@ -562,6 +663,17 @@
     /// <summary>Reload the persisted project after a lifecycle action.</summary>
     public async Task LoadAsync()
     {
+        _forbidden = false;
+        if (Services.GetService<IProjectAccess>() is { } access &&
+            !await access.IsAdminAsync())
+        {
+            _forbidden = true;
+            _settings = null;
+            _members.Clear();
+            _memberAccounts.Clear();
+            return;
+        }
+
         try
         {
             var settings = await Settings.GetAsync(ProjectId);
@@ -572,6 +684,7 @@
             }
 
             Apply(settings);
+            await LoadMembersAsync(settings.ProjectId);
 
             var metrics = await Metrics.GetSettingsAsync();
             _metrics = metrics.ToUpdate();
@@ -597,6 +710,139 @@
 
     /// <summary>Test seam: re-render after a method was called outside a Blazor event handler.</summary>
     public Task RefreshUiAsync() => InvokeAsync(StateHasChanged);
+
+    private async Task LoadMembersAsync(Guid projectId)
+    {
+        _members.Clear();
+        _memberAccounts.Clear();
+        if (Services.GetService<ProjectMembershipService>() is not { } members)
+        {
+            return;
+        }
+
+        var list = await members.ListAsync(projectId);
+        if (list is not null)
+        {
+            _members.AddRange(list);
+        }
+
+        if (await members.ListAccountsAsync() is { } accounts)
+        {
+            var memberIds = _members.Select(member => member.AccountId).ToHashSet();
+            _memberAccounts.AddRange(accounts.Where(account => !memberIds.Contains(account.Id)));
+        }
+
+        if (_memberAccountId == Guid.Empty || _memberAccounts.All(account => account.Id != _memberAccountId))
+        {
+            _memberAccountId = _memberAccounts.FirstOrDefault()?.Id ?? Guid.Empty;
+        }
+    }
+
+    private async Task SaveMemberAsync()
+    {
+        if (_settings is null || _membersBusy ||
+            Services.GetService<ProjectMembershipService>() is not { } members)
+        {
+            return;
+        }
+
+        _membersBusy = true;
+        _membersMessage = null;
+        _membersError = null;
+        try
+        {
+            var result = await members.SetAsync(_settings.ProjectId, _memberAccountId, _memberCanReview);
+            if (result.Succeeded)
+            {
+                _membersMessage = result.Message ?? UiText.Messages.MemberSaved;
+                _memberCanReview = false;
+                await LoadMembersAsync(_settings.ProjectId);
+            }
+            else
+            {
+                _membersError = result.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Project membership could not be saved.");
+            _membersError = UiText.Settings.WriteFailedHint;
+        }
+        finally
+        {
+            _membersBusy = false;
+        }
+    }
+
+    private async Task ToggleMemberReviewAsync(ProjectMemberView member)
+    {
+        if (_settings is null || _membersBusy ||
+            Services.GetService<ProjectMembershipService>() is not { } members)
+        {
+            return;
+        }
+
+        _membersBusy = true;
+        _membersMessage = null;
+        _membersError = null;
+        try
+        {
+            var result = await members.SetAsync(_settings.ProjectId, member.AccountId, !member.CanReview);
+            if (result.Succeeded)
+            {
+                _membersMessage = result.Message ?? UiText.Messages.MemberSaved;
+                await LoadMembersAsync(_settings.ProjectId);
+            }
+            else
+            {
+                _membersError = result.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Project review permission could not be changed.");
+            _membersError = UiText.Settings.WriteFailedHint;
+        }
+        finally
+        {
+            _membersBusy = false;
+        }
+    }
+
+    private async Task RemoveMemberAsync(ProjectMemberView member)
+    {
+        if (_settings is null || _membersBusy ||
+            Services.GetService<ProjectMembershipService>() is not { } members)
+        {
+            return;
+        }
+
+        _membersBusy = true;
+        _membersMessage = null;
+        _membersError = null;
+        try
+        {
+            var result = await members.RemoveAsync(_settings.ProjectId, member.AccountId);
+            if (result.Succeeded)
+            {
+                _membersMessage = result.Message ?? UiText.Messages.MemberRemoved;
+                await LoadMembersAsync(_settings.ProjectId);
+            }
+            else
+            {
+                _membersError = result.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Project membership could not be revoked.");
+            _membersError = UiText.Settings.WriteFailedHint;
+        }
+        finally
+        {
+            _membersBusy = false;
+        }
+    }
 
     private void Apply(ProjectSettingsView settings)
     {

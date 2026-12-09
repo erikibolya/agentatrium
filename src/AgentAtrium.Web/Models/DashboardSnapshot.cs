@@ -20,7 +20,9 @@ public sealed record DashboardSnapshot(
     Guid? OpenCodeWorkerId = null,
     string? OpenCodeWorkerName = null,
     DateTimeOffset? OpenCodeWorkerFetchedAt = null,
-    bool OpenCodeWorkerStale = false);
+    bool OpenCodeWorkerStale = false,
+    bool CanManage = true,
+    bool CanReview = true);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);
@@ -59,7 +61,10 @@ public sealed record TaskCard(
     int ChildTasksRunning = 0,
     string? AcceptanceCriteria = null,
     TaskStopReason? StopReason = null,
-    string? StopDetail = null);
+    string? StopDetail = null,
+    int Attempts = 0,
+    int AgentAttempts = 0,
+    int MaxAttempts = 0);
 
 /// <summary>
 /// The newest persisted run of a task, projected for the board card. It carries only columns

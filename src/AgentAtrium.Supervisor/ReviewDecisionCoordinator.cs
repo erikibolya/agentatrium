@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Processes;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
@@ -1163,6 +1164,7 @@ public sealed class ReviewDecisionCoordinator(
                 verifyExitCode = verify?.ExitCode,
                 verifyTimedOut = verify?.TimedOut,
                 verifyDurationMs = verify is null ? (int?)null : (int)Math.Min(int.MaxValue, verify.Duration.TotalMilliseconds),
+                verifyStdout = verify is null ? null : Cap(verify.Stdout, 1024),
                 verifyStderr = verify is null ? null : Cap(verify.Stderr, 1024),
                 detail = Cap(detail, IntegrationDetailCapBytes),
                 branch = context.Run.BranchName,
@@ -1486,7 +1488,7 @@ public sealed class ReviewDecisionCoordinator(
         // The review budget is the normal agent budget, never the monotonic claim counter: an
         // infrastructure retry gives AgentAttempts back but still advances Attempts, so comparing
         // Attempts here would block a task that still has agent attempts left.
-        var block = task.AgentAttempts >= task.MaxAttempts;
+        var block = TaskAttemptBudget.IsAgentBudgetExhausted(task.AgentAttempts, task.MaxAttempts);
         var target = block ? WorkItemStatus.Blocked : WorkItemStatus.Ready;
         var availableAt = block
             ? now

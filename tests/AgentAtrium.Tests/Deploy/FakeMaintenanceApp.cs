@@ -91,6 +91,7 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
         ["ATRIUM_MAINTENANCE_ENABLED"] = "true",
         ["ATRIUM_MAINTENANCE_DRAINED"] = "0",
         ["ATRIUM_MAINTENANCE_ACTOR"] = "deploy-gate-test",
+        ["ATRIUM_MAINTENANCE_KEY"] = "deploy-gate-test-key",
         ["ATRIUM_MAINTENANCE_TIMEOUT_SECONDS"] = Math.Max(1, (int)timeout.TotalSeconds).ToString(),
         ["ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS"] = Math.Max(1, (int)timeout.TotalSeconds).ToString(),
         ["ATRIUM_MAINTENANCE_POLL_SECONDS"] = "1"
@@ -161,9 +162,12 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
             await next();
         });
 
-        app.MapPost("/api/maintenance/drain", () =>
+        app.MapPost("/api/maintenance/drain", (HttpContext http) =>
         {
             fake.Record("POST /api/maintenance/drain");
+            // The real API returns 401 without the deployment key; record what the script sent so a
+            // regression that stops sending it is visible here too.
+            fake.Record("key:" + http.Request.Headers["X-Atrium-Maintenance-Key"].ToString());
 
             // A new drain is a new row. The creator is the currently running process, which is the
             // old process for a deploy; a restart never rewrites it.

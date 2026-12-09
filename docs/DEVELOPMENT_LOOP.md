@@ -110,8 +110,8 @@ AgentAtrium's own loop mirrors this process:
   captions into the ignored `.agentatrium/evidence` folder. The review gate copies them into the
   project's `.atrium/evidence/<run>` store. The run page renders a gallery; images are served by
   `/api/runs/{runId}/evidence/...`. Missing evidence for a visible UI change is reviewer feedback.
-- The review and loop HTTP endpoints are unauthenticated local/LAN surfaces until the M5 auth
-  boundary. Do not expose them publicly.
+- The review and loop HTTP endpoints follow the first-party cookie boundary: anonymous API calls
+  return `401` and pages redirect to `/login`. See `docs/AUTH.md`.
 - `/settings` is the in-app project configuration surface: project fields, review mode, reviewer
   role, the agent roster, per-agent model overrides and the shared role library. No agent name,
   model or reviewer choice should be hardcoded in the UI or deployment; edit it there.

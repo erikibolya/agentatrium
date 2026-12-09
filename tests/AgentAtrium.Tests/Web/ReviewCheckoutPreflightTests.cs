@@ -343,6 +343,15 @@ public sealed class ReviewCheckoutPreflightTests(PostgresFixture fixture) : Data
                     "verifyExitCode",
                     StringComparison.OrdinalIgnoreCase));
             Assert.Equal(1, verifyExitCode.Value.GetInt32());
+
+            // A build/test failure usually explains itself on stdout (MSBuild errors, test names);
+            // stderr is often empty, so both streams are durable evidence.
+            var verifyStdout = payload.RootElement.EnumerateObject()
+                .Single(property => string.Equals(
+                    property.Name,
+                    "verifyStdout",
+                    StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(JsonValueKind.String, verifyStdout.Value.ValueKind);
         }
 
         Assert.Equal(

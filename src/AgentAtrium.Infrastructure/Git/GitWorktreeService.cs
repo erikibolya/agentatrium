@@ -2389,16 +2389,21 @@ public sealed class GitWorktreeService : IWorktreeService
 
         var branchName = defaultBranch.Trim();
 
-        var remoteRef = $"refs/remotes/origin/{branchName}";
-        if (await RefExistsAsync(repositoryPath, remoteRef, cancellationToken))
-        {
-            return new BaseRefSelection("origin/" + branchName, remoteRef);
-        }
-
+        // The project checkout is the integration target: the reviewer merges into this local
+        // default branch. Basing the run on origin instead would make every run start behind the
+        // tree it is merged into, so once the checkout is ahead of its remote each review would
+        // integrate a diverged tree and fail. The auto-sync/watchdog moves origin forward; the
+        // branch base always follows the local integration branch.
         var localRef = $"refs/heads/{branchName}";
         if (await RefExistsAsync(repositoryPath, localRef, cancellationToken))
         {
             return new BaseRefSelection(branchName, localRef);
+        }
+
+        var remoteRef = $"refs/remotes/origin/{branchName}";
+        if (await RefExistsAsync(repositoryPath, remoteRef, cancellationToken))
+        {
+            return new BaseRefSelection("origin/" + branchName, remoteRef);
         }
 
         // Last chance for a tag, sha or a caller-provided ref; git's stderr explains a miss.

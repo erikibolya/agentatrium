@@ -32,6 +32,12 @@ public enum WorkerCommandLane
     /// </summary>
     OpenCodeLive,
 
+    /// <summary>
+    /// A bounded lane for task-scoped remediation chats. A chat waits for its own slot instead of
+    /// occupying a builder's run lane or the reserved reviewer lane.
+    /// </summary>
+    OpenCodeChat,
+
     Git,
     CommandRun,
     FileWrite
@@ -42,6 +48,9 @@ public static class WorkerCommandLanes
 {
     /// <summary>The payload flag the server sets on every command of a reviewer session.</summary>
     public const string ReviewerPayloadFlag = "reviewer";
+
+    /// <summary>The payload flag the server sets on every command of a remediation chat session.</summary>
+    public const string ChatPayloadFlag = "chat";
 
     public static WorkerCommandLane Resolve(string kind, string? payloadJson = null)
     {
@@ -54,6 +63,11 @@ public static class WorkerCommandLanes
 
         if (kind.StartsWith("opencode.", StringComparison.Ordinal))
         {
+            if (IsChatPayload(payloadJson))
+            {
+                return WorkerCommandLane.OpenCodeChat;
+            }
+
             return IsReviewerPayload(payloadJson)
                 ? WorkerCommandLane.OpenCodeReview
                 : WorkerCommandLane.OpenCode;
@@ -70,7 +84,14 @@ public static class WorkerCommandLanes
     }
 
     /// <summary>True when the server marked the command as belonging to a reviewer session.</summary>
-    public static bool IsReviewerPayload(string? payloadJson)
+    public static bool IsReviewerPayload(string? payloadJson) =>
+        HasTrueFlag(payloadJson, ReviewerPayloadFlag);
+
+    /// <summary>True when the server marked the command as belonging to a remediation chat session.</summary>
+    public static bool IsChatPayload(string? payloadJson) =>
+        HasTrueFlag(payloadJson, ChatPayloadFlag);
+
+    private static bool HasTrueFlag(string? payloadJson, string flagName)
     {
         if (string.IsNullOrWhiteSpace(payloadJson))
         {
@@ -81,7 +102,7 @@ public static class WorkerCommandLanes
         {
             using var document = JsonDocument.Parse(payloadJson);
             return document.RootElement.ValueKind == JsonValueKind.Object &&
-                   document.RootElement.TryGetProperty(ReviewerPayloadFlag, out var flag) &&
+                   document.RootElement.TryGetProperty(flagName, out var flag) &&
                    flag.ValueKind == JsonValueKind.True;
         }
         catch (JsonException)
@@ -114,6 +135,7 @@ public sealed class WorkerCommandDispatcher : IWorkerCommandExecutor, IDisposabl
         WorkerCommandLanes.Resolve(kind) is WorkerCommandLane.OpenCode
             or WorkerCommandLane.OpenCodeReview
             or WorkerCommandLane.OpenCodeLive
+            or WorkerCommandLane.OpenCodeChat
             ? _openCode.ExecuteAsync(kind, payloadJson, cancellationToken)
             : _git.ExecuteAsync(kind, payloadJson, cancellationToken);
 

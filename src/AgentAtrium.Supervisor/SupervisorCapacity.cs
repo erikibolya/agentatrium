@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -8,36 +9,238 @@ namespace AgentAtrium.Supervisor;
 /// The supervisor's pool width. Capacity is not a setting: it is the persisted roster. A role with
 /// N agents may run at most N tasks at once, and each agent runs at most one task.
 /// </summary>
+/// <remarks>
+/// Capacity is exposed per project because an agent is scoped to the project that owns it. The
+/// worker sums only the projects eligible in the current pass; a stopped, paused or archived
+/// project therefore contributes no slots to another project's share. <see cref="GetCapacityAsync"/>
+/// remains the whole non-archived roster total for callers that need it, but the pool itself uses
+/// <see cref="GetProjectCapacitiesAsync"/>.
+/// </remarks>
 public interface ISupervisorCapacity
 {
-    /// <summary>Total agents the pool may run in parallel across active projects.</summary>
+    /// <summary>
+    /// Usable agents per non-archived project: one run per agent, expired temporary agents
+    /// excluded. The worker sums only the projects it schedules, so a project that is not running
+    /// contributes zero slots even though its roster still exists.
+    /// </summary>
+    Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Total usable agents across every non-archived project.</summary>
     Task<int> GetCapacityAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>
-/// Reads the roster at the start of a pool pass and again before every refill. A newly hired agent
-/// is therefore usable inside the running pass, without a process restart or a global maximum.
+/// Reads the per-project roster at the start of a pool pass and again before every refill. A newly
+/// hired agent, an expiring temporary boost, a project pause or a resume is therefore usable inside
+/// the running pass, without a process restart or a global maximum.
 /// </summary>
 public sealed class RosterSupervisorCapacity(
+    IDbContextFactory<AtriumDbContext> factory,
+    TimeProvider? time = null) : ISupervisorCapacity
+{
+    private TimeProvider Clock => time ?? TimeProvider.System;
+
+    /// <summary>
+    /// One run per agent. Every non-archived project is reported, including a project with zero
+    /// usable agents, so the caller can distinguish "this project has no agents" from "there is no
+    /// roster evidence at all". A missing roster still reports one safe slot through
+    /// <see cref="GetCapacityAsync"/> so the loop can observe and stop an empty queue honestly.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var now = Clock.GetUtcNow();
+        var rows = await db.Projects
+            .AsNoTracking()
+            .Where(project => project.ArchivedAt == null)
+            .Select(project => new
+            {
+                project.Id,
+                Count = project.Agents.Count(
+                    agent => agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows.ToDictionary(row => row.Id, row => row.Count);
+    }
+
+    /// <summary>
+    /// The whole non-archived roster total. The pool no longer uses this number as its width,
+    /// because an agent of a stopped project cannot execute an eligible project's task. It remains
+    /// for the live-hire checks and for a caller that wants the overall roster size.
+    /// </summary>
+    public async Task<int> GetCapacityAsync(CancellationToken cancellationToken = default)
+    {
+        var capacities = await GetProjectCapacitiesAsync(cancellationToken);
+        return Math.Max(1, capacities.Values.Sum());
+    }
+}
+
+/// <summary>
+/// The production pool width: the roster total, capped by the sum of the effective session
+/// capacities of the online workers. A hire still raises capacity, but only while the machines that
+/// run the sessions have room; once every worker is at its limit the pool stops claiming and the
+/// extra tasks stay Ready and wait visibly.
+/// </summary>
+/// <remarks>
+/// Every online worker contributes its effective capacity, including a worker that has not reported
+/// hardware yet: such a worker contributes the conservative
+/// <see cref="WorkerHardwareCapacity.DefaultWithoutProfile"/>, never an unbounded slot. A mixed
+/// fleet therefore keeps the legacy worker in the sum instead of silently dropping it the moment one
+/// upgraded worker reports a cap. A deployment with no online workers at all (server-local
+/// OpenCode, or every worker offline) keeps the roster-only behaviour so the local runtime is not
+/// accidentally capped by an unrelated offline row. The per-worker claim guard in the queue is the
+/// hard limit; this provider only keeps the pool from starting more pipelines than the cluster can
+/// serve.
+/// </remarks>
+public sealed class HardwareAwareSupervisorCapacity(
     IDbContextFactory<AtriumDbContext> factory) : ISupervisorCapacity
 {
     /// <summary>
-    /// One run per agent; archived projects are history and are not scheduled. A missing roster
-    /// reports one slot so the loop can still observe an empty queue and stop honestly instead of
-    /// silently never running.
+    /// The roster split per non-archived project, trimmed to the cluster's session room. The pool
+    /// sums the projects it schedules, so the per-project numbers must add up to no more than the
+    /// cluster total; the trim is proportional (largest remainder) and deterministic for equal
+    /// counts so two reads of the same roster report the same split.
     /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var projects = await db.Projects
+            .AsNoTracking()
+            .Where(project => project.ArchivedAt == null)
+            .Select(project => new
+            {
+                project.Id,
+                Count = project.Agents.Count(
+                    agent => agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+            })
+            .ToListAsync(cancellationToken);
+
+        var roster = projects.ToDictionary(row => row.Id, row => row.Count);
+        var clusterCapacity = await ReadClusterCapacityAsync(db, now, cancellationToken);
+        if (clusterCapacity is null)
+        {
+            return roster;
+        }
+
+        return TrimToClusterCapacity(roster, clusterCapacity.Value);
+    }
+
     public async Task<int> GetCapacityAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = DateTimeOffset.UtcNow;
-        var count = await db.Agents
+        var roster = await db.Agents
             .AsNoTracking()
             .CountAsync(
                 agent => agent.Project.ArchivedAt == null
                     && (agent.TemporaryUntil == null || agent.TemporaryUntil > now),
                 cancellationToken);
 
-        return Math.Max(1, count);
+        roster = Math.Max(1, roster);
+
+        var clusterCapacity = await ReadClusterCapacityAsync(db, now, cancellationToken);
+        return clusterCapacity is null
+            ? roster
+            : (int)Math.Max(1, Math.Min(roster, clusterCapacity.Value));
+    }
+
+    /// <summary>
+    /// The summed effective session capacity of every online worker, or <c>null</c> when no worker
+    /// is online. A worker that has not reported hardware contributes the conservative default
+    /// instead of being dropped or treated as unbounded.
+    /// </summary>
+    private static async Task<long?> ReadClusterCapacityAsync(
+        AtriumDbContext db,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var onlineSince = now.AddSeconds(-WorkerTokens.OnlineSeconds);
+        var workers = await db.Workers
+            .AsNoTracking()
+            .Where(worker => worker.RevokedAt == null
+                && worker.LastSeenAt != null
+                && worker.LastSeenAt >= onlineSince)
+            .Select(worker => new
+            {
+                worker.EffectiveSessionCapacity,
+                worker.RecommendedSessionCapacity
+            })
+            .ToListAsync(cancellationToken);
+
+        if (workers.Count == 0)
+        {
+            return null;
+        }
+
+        return workers.Sum(worker =>
+            (long)WorkerHardwareCapacity.EffectiveOrDefault(
+                worker.EffectiveSessionCapacity,
+                worker.RecommendedSessionCapacity));
+    }
+
+    /// <summary>
+    /// Splits <paramref name="clusterCapacity"/> session slots across projects in proportion to
+    /// their rosters. When the roster fits, every project keeps all of its agents. The remainder is
+    /// handed to the largest fractional shares, with the project id as a stable tie-break.
+    /// </summary>
+    internal static IReadOnlyDictionary<Guid, int> TrimToClusterCapacity(
+        IReadOnlyDictionary<Guid, int> roster,
+        long clusterCapacity)
+    {
+        var total = roster.Values.Sum(count => (long)count);
+        if (total <= clusterCapacity)
+        {
+            return roster;
+        }
+
+        var budget = (int)Math.Clamp(clusterCapacity, 0, int.MaxValue);
+        var shares = roster
+            .Select(pair => new
+            {
+                pair.Key,
+                Count = pair.Value,
+                Quotient = total == 0 ? 0 : (int)((long)pair.Value * budget / total),
+                Remainder = total == 0 ? 0 : (long)pair.Value * budget % total
+            })
+            .ToList();
+
+        var allocated = shares.ToDictionary(share => share.Key, share => share.Quotient);
+        var leftover = budget - allocated.Values.Sum();
+        foreach (var share in shares
+            .OrderByDescending(share => share.Remainder)
+            .ThenBy(share => share.Key)
+            .Take(Math.Max(0, leftover)))
+        {
+            if (allocated[share.Key] < share.Count)
+            {
+                allocated[share.Key]++;
+            }
+        }
+
+        // Rounding can still leave a slot unassigned when the biggest remainder already owns its
+        // whole roster; hand out the rest one per project, largest roster first, and never more
+        // than the project actually has.
+        foreach (var share in shares
+            .OrderByDescending(share => share.Count)
+            .ThenBy(share => share.Key))
+        {
+            if (allocated.Values.Sum() >= budget)
+            {
+                break;
+            }
+
+            if (allocated[share.Key] < share.Count)
+            {
+                allocated[share.Key]++;
+            }
+        }
+
+        return allocated;
     }
 }
 

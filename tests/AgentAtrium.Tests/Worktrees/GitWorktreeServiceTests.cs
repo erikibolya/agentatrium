@@ -502,7 +502,7 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
-    public async Task Create_PrefersTheOriginDefaultBranchWhenItExists()
+    public async Task Create_PrefersTheLocalIntegrationDefaultWhenOriginExists()
     {
         using var repo = new ToyRepoFixture();
         var remote = repo.RunGit(
@@ -519,15 +519,14 @@ public sealed class GitWorktreeServiceTests
 
         var handle = await CreateService().CreateAsync(project, task);
 
-        Assert.Equal("origin/" + ToyRepoFixture.BaseBranch, handle.BaseRef);
+        Assert.Equal(ToyRepoFixture.BaseBranch, handle.BaseRef);
+        Assert.False(handle.BaseRef.StartsWith("origin/", StringComparison.Ordinal));
 
-        var originSha = repo.RunGit(
-            "rev-parse",
-            $"refs/remotes/origin/{ToyRepoFixture.BaseBranch}");
+        var localSha = repo.RunGit("rev-parse", $"refs/heads/{ToyRepoFixture.BaseBranch}");
         var headSha = Git(repo, handle.Path, "rev-parse", "HEAD");
-        Assert.True(originSha.Succeeded, originSha.ToString());
+        Assert.True(localSha.Succeeded, localSha.ToString());
         Assert.True(headSha.Succeeded, headSha.ToString());
-        Assert.Equal(originSha.StandardOutput.Trim(), headSha.StandardOutput.Trim());
+        Assert.Equal(localSha.StandardOutput.Trim(), headSha.StandardOutput.Trim());
     }
 
     [Fact]
@@ -815,6 +814,30 @@ public sealed class GitWorktreeServiceTests
         Assert.Contains("agent-only.txt", diff, StringComparison.Ordinal);
         Assert.DoesNotContain("README.md", diff, StringComparison.Ordinal);
         Assert.Matches("1 file changed", diff);
+    }
+
+    [Fact]
+    public async Task ResolveHandle_PrefersTheLocalIntegrationDefaultOverOrigin()
+    {
+        using var repo = new ToyRepoFixture();
+        var localSha = repo.RunGit("rev-parse", ToyRepoFixture.BaseBranch).StandardOutput.Trim();
+        var remote = repo.RunGit(
+            "update-ref",
+            $"refs/remotes/origin/{ToyRepoFixture.BaseBranch}",
+            localSha);
+        Assert.True(remote.Succeeded, remote.ToString());
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+
+        var resolved = await service.ResolveHandleAsync(project, task);
+
+        // The reviewer merges into the project checkout, so the run must start from that same
+        // local default; origin only matters when the local branch is missing.
+        Assert.Equal(ToyRepoFixture.BaseBranch, resolved.BaseRef);
+        Assert.False(
+            resolved.BaseRef.StartsWith("origin/", StringComparison.Ordinal),
+            $"the local integration branch must win, got '{resolved.BaseRef}'");
     }
 
     [Fact]

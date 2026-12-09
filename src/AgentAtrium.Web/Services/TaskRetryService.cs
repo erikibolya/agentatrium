@@ -1,4 +1,5 @@
 ﻿using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
@@ -33,11 +34,14 @@ public interface ITaskRetryService
     /// next claim gets a new run attempt. An infrastructure block also clears the separate
     /// infrastructure budget. The blocked task keeps its prior stop reason in the emitted
     /// <c>task.retried</c> event; the row itself no longer shows a stop reason. A retry by a human
-    /// also restarts a loop that the repeated-failure gate stopped.
+    /// also restarts a loop that the repeated-failure gate stopped. An optional guidance note is
+    /// appended to the task description before the next attempt so the builder sees the human's
+    /// expected fix.
     /// </summary>
     Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
         string actor = TaskRetryActors.Human,
+        string? guidance = null,
         CancellationToken cancellationToken = default);
 }
 
@@ -72,18 +76,27 @@ public sealed class TaskRetryService(
     SupervisorEvents supervisorEvents,
     ProjectLoopStore loops,
     TimeProvider time,
-    ILogger<TaskRetryService> logger) : ITaskRetryService
+    ILogger<TaskRetryService> logger,
+    IProjectAccess? access = null) : ITaskRetryService
 {
     /// <summary>Run event emitted when a human retries a blocked task.</summary>
     public const string RetriedEventType = "task.retried";
 
+    /// <summary>The maximum guidance note appended to a task description by a retry.</summary>
+    public const int MaxGuidanceChars = 1000;
+
     public async Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
         string actor = TaskRetryActors.Human,
+        string? guidance = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actor);
 
+        var guidanceText = NormalizeGuidance(guidance);
+        var descriptionSuffix = guidanceText is null
+            ? string.Empty
+            : "\n\nHuman guidance for the next attempt:\n" + guidanceText;
         var now = time.GetUtcNow();
         var blocked = WorkItemStatus.Blocked.ToString();
         var ready = WorkItemStatus.Ready.ToString();
@@ -94,6 +107,10 @@ public sealed class TaskRetryService(
         TaskStopReason? previousStopReason = null;
         string? previousStopDetail = null;
         string? title = null;
+        int? previousAttempts = null;
+        int? previousAgentAttempts = null;
+        int? previousMaxAttempts = null;
+        var newMaxAttempts = TaskAttemptBudget.DefaultMaxAttempts;
 
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
@@ -108,6 +125,9 @@ public sealed class TaskRetryService(
                     candidate.Title,
                     candidate.StopReason,
                     candidate.StopDetail,
+                    candidate.Attempts,
+                    candidate.AgentAttempts,
+                    candidate.MaxAttempts,
                     LatestRunId = candidate.Runs
                         .OrderByDescending(run => run.StartedAt)
                         .ThenByDescending(run => run.Id)
@@ -117,6 +137,11 @@ public sealed class TaskRetryService(
                 .SingleOrDefaultAsync(cancellationToken);
 
             if (task is null)
+            {
+                return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGone);
+            }
+
+            if (!await access.AllowsAsync(task.ProjectId, ProjectCapability.SubmitTask, cancellationToken))
             {
                 return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGone);
             }
@@ -140,16 +165,24 @@ public sealed class TaskRetryService(
             previousStopReason = task.StopReason;
             previousStopDetail = task.StopDetail;
             title = task.Title;
+            previousAttempts = task.Attempts;
+            previousAgentAttempts = task.AgentAttempts;
+            previousMaxAttempts = task.MaxAttempts;
+            // A hand-repaired non-positive maximum would still make AgentAttempts = 0 unclaimable
+            // (0 >= 0). Repair it here so a direct retry always produces a claimable row.
+            newMaxAttempts = TaskAttemptBudget.NormalizeMaxAttempts(task.MaxAttempts);
 
             var rows = await db.Database.ExecuteSqlInterpolatedAsync(
                 $"""
                 UPDATE "TaskItems"
                 SET "Status" = {ready},
                     "AgentAttempts" = 0,
+                    "MaxAttempts" = {newMaxAttempts},
                     "InfrastructureAttempts" = CASE
                         WHEN "StopReason" = {infrastructureFailed} THEN 0
                         ELSE "InfrastructureAttempts"
                     END,
+                    "Description" = "Description" || {descriptionSuffix},
                     "AvailableAt" = {now},
                     "StartedAt" = NULL,
                     "CompletedAt" = NULL,
@@ -192,6 +225,15 @@ public sealed class TaskRetryService(
                         actor,
                         previousStopReason = previousStopReason?.ToString(),
                         previousStopDetail,
+                        previousAttempts,
+                        previousAgentAttempts,
+                        previousMaxAttempts,
+                        // Attempts is the claim sequence and does not move on a retry; the retry
+                        // only grants a fresh agent budget, so that is the number that changes.
+                        newAttempts = previousAttempts,
+                        newAgentAttempts = 0,
+                        newMaxAttempts,
+                        guidance = guidanceText,
                         loopRestarted,
                         retriedAt = now
                     },
@@ -220,6 +262,23 @@ public sealed class TaskRetryService(
             loopRestarted);
 
         return TaskRetryResult.Retried(taskId, loopRestarted);
+    }
+
+    /// <summary>
+    /// Trims a human guidance note and bounds it. Blank guidance is not stored and does not change
+    /// the task description.
+    /// </summary>
+    private static string? NormalizeGuidance(string? guidance)
+    {
+        if (string.IsNullOrWhiteSpace(guidance))
+        {
+            return null;
+        }
+
+        var trimmed = guidance.Trim();
+        return trimmed.Length <= MaxGuidanceChars
+            ? trimmed
+            : trimmed[..MaxGuidanceChars];
     }
 
     /// <summary>
