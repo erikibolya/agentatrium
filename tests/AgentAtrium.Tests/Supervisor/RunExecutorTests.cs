@@ -1099,6 +1099,104 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_VerifyWritesIntoTheWorktree_FailsWithVerifyDirtyTreeAndKeepsTheVerifiedCommit()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+
+        // Verify passes but writes a file into the worktree. The run commit is already written,
+        // so the file must never enter the commit the reviewer would be given.
+        var verifyWritesOutput = OperatingSystem.IsWindows()
+            ? "call verify.cmd && echo verify evidence> verify-output.txt"
+            : "sh './verify.sh' && printf 'verify evidence\\n' > verify-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = verifyWritesOutput);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyDirtyTree, outcome.FailureReason);
+        Assert.NotNull(outcome.RunId);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+
+        Assert.Equal(RunStatus.Failed, stored.Run.Status);
+        Assert.Equal("VerifyDirtyTree", stored.Run.FailureReason);
+        Assert.Equal(0, stored.Run.VerifyExitCode);
+        Assert.Contains("verified", stored.Run.VerifyStdout, StringComparison.Ordinal);
+        Assert.Contains("not the tree that was verified", stored.Run.Feedback, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.NotNull(stored.Run.BranchName);
+        Assert.Contains("verify.completed", stored.Events);
+        Assert.Contains("verify.dirty", stored.Events);
+        Assert.Contains("run.failed", stored.Events);
+
+        // The verify output stays in the worktree as evidence ...
+        Assert.True(File.Exists(Path.Combine(stored.Run.WorktreePath, "verify-output.txt")));
+
+        // ... but the run commit contains only the agent tree verify ran on.
+        var branch = repo.RunGit("rev-parse", $"refs/heads/{stored.Run.BranchName}");
+        Assert.True(branch.Succeeded, branch.ToString());
+        var verifiedCommit = branch.StandardOutput.Trim();
+        var committedFiles = repo.RunGit(
+            "show",
+            "--pretty=format:",
+            "--name-only",
+            verifiedCommit);
+        Assert.True(committedFiles.Succeeded, committedFiles.ToString());
+        Assert.Contains("verified.marker", committedFiles.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("verify-output.txt", committedFiles.StandardOutput, StringComparison.Ordinal);
+
+        using var dirty = await LoadEventPayloadAsync(outcome.RunId!.Value, "verify.dirty");
+        Assert.Equal(verifiedCommit, dirty.RootElement.GetProperty("commitSha").GetString());
+    }
+
+    [Fact]
+    public async Task Execute_CleanVerify_RecordsExactlyTheVerifiedCommitAndLeavesTheWorktreeClean()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.NotNull(outcome.CommitSha);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(outcome.CommitSha, stored.Run.CommitSha);
+
+        var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var handle = new WorktreeHandle(
+            stored.Run.WorktreePath!,
+            stored.Run.BranchName!,
+            ToyRepoFixture.BaseBranch);
+        Assert.False(await worktrees.IsDirtyAsync(handle));
+        Assert.Equal(stored.Run.CommitSha, await worktrees.ResolveHeadAsync(handle));
+
+        var committedFiles = repo.RunGit(
+            "show",
+            "--pretty=format:",
+            "--name-only",
+            stored.Run.CommitSha!);
+        Assert.True(committedFiles.Succeeded, committedFiles.ToString());
+        Assert.Contains("verified.marker", committedFiles.StandardOutput, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Execute_Timeout_InterruptsOnceAndKeepsPartialEvidence()
     {
         using var repo = new ToyRepoFixture();
