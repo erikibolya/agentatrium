@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Threading.Channels;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Worker.Core;
 
@@ -559,6 +558,70 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task OpenCodeLaneAtQueueCapacity_LeavesItsBacklogPendingAndKeepsGitMoving()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new LaneAwareBlockingExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 1,
+            // One executing command plus one queued command fill the lane; the third OpenCode
+            // command must stay Pending instead of being claimed into a full or failed lane.
+            LaneQueueCapacity = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var executing = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/one","title":"executing"}""");
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(5));
+
+        var queued = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/two","title":"queued"}""");
+        var unclaimable = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/three","title":"unclaimable"}""");
+        var git = api.Enqueue(WorkerCommandKinds.GitResolveHandle, "{}");
+
+        // The single OpenCode consumer is busy and its queue holds one command. Git is a different
+        // lane, so it must run while the OpenCode lane is saturated.
+        var gitResult = await api.WaitForResultAsync(git.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(gitResult.Success);
+        Assert.True(api.WasClaimed(queued.Id));
+        Assert.False(api.IsCompleted(executing.Id));
+        Assert.False(api.IsCompleted(queued.Id));
+
+        // The third OpenCode command was never claimed and was not failed by the worker.
+        Assert.False(api.WasClaimed(unclaimable.Id));
+        Assert.Contains(api.PendingCommands, command => command.Id == unclaimable.Id);
+        Assert.DoesNotContain(api.PendingCommands, command => command.Id == queued.Id);
+        Assert.False(api.IsCompleted(unclaimable.Id));
+
+        // Draining the lane lets the queued and the previously unclaimable command execute.
+        executor.ReleaseAll();
+        Assert.True((await api.WaitForResultAsync(executing.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(queued.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(unclaimable.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task WorkerRuntime_StopsEvenWhenAnExecutorIgnoresCancellation()
     {
         using var directory = new TemporaryDirectory();
@@ -999,8 +1062,9 @@ public sealed class WorkerRuntimeLivenessTests
 
     private sealed class QueueWorkerApiClient : IWorkerApiClient
     {
-        private readonly Channel<WorkerCommandView> _commands =
-            Channel.CreateUnbounded<WorkerCommandView>();
+        private readonly object _commandGate = new();
+        private readonly List<WorkerCommandView> _pendingCommands = [];
+        private readonly HashSet<Guid> _claimedCommands = [];
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<WorkerCommandResultRequest>>
             _results = new();
 
@@ -1022,8 +1086,33 @@ public sealed class WorkerRuntimeLivenessTests
                 now,
                 now.AddMinutes(10),
                 expiresAt ?? now.AddMinutes(10));
-            _commands.Writer.TryWrite(command);
+            lock (_commandGate)
+            {
+                _pendingCommands.Add(command);
+            }
+
             return command;
+        }
+
+        /// <summary>Commands a lane-aware server has not claimed; they are still Pending.</summary>
+        public IReadOnlyList<WorkerCommandView> PendingCommands
+        {
+            get
+            {
+                lock (_commandGate)
+                {
+                    return _pendingCommands.ToArray();
+                }
+            }
+        }
+
+        /// <summary>True when the fake server handed the command to the worker.</summary>
+        public bool WasClaimed(Guid commandId)
+        {
+            lock (_commandGate)
+            {
+                return _claimedCommands.Contains(commandId);
+            }
         }
 
         public Task<WorkerCommandResultRequest> WaitForResultAsync(Guid commandId) =>
@@ -1067,16 +1156,26 @@ public sealed class WorkerRuntimeLivenessTests
                 DateTimeOffset.UtcNow,
                 null));
 
-        public async Task<WorkerCommandView?> NextCommandAsync(
+        public Task<WorkerCommandView?> NextCommandAsync(
+            IReadOnlyList<WorkerCommandLane>? availableLanes = null,
             CancellationToken cancellationToken = default)
         {
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_commandGate)
             {
-                return await _commands.Reader.ReadAsync(cancellationToken);
-            }
-            catch (ChannelClosedException)
-            {
-                return null;
+                var index = _pendingCommands.FindIndex(command =>
+                    availableLanes is null ||
+                    availableLanes.Contains(
+                        WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson)));
+                if (index < 0)
+                {
+                    return Task.FromResult<WorkerCommandView?>(null);
+                }
+
+                var command = _pendingCommands[index];
+                _pendingCommands.RemoveAt(index);
+                _claimedCommands.Add(command.Id);
+                return Task.FromResult<WorkerCommandView?>(command);
             }
         }
 
@@ -1129,7 +1228,9 @@ public sealed class WorkerRuntimeLivenessTests
                 result.Success ? null : result.Error);
         }
 
-        public void Dispose() => _commands.Writer.TryComplete();
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class NoOpExecutor : IWorkerCommandExecutor
@@ -1195,6 +1296,88 @@ public sealed class WorkerRuntimeLivenessTests
                     """{"id":"ses_later","directory":"/work","title":"later"}""",
                 _ => "null"
             });
+        }
+    }
+
+    /// <summary>
+    /// Blocks the OpenCode lane only, so a test can prove other lanes keep running while the run
+    /// queue is saturated. Git commands complete immediately.
+    /// </summary>
+    private sealed class LaneAwareBlockingExecutor : IWorkerCommandExecutor
+    {
+        private readonly object _gate = new();
+        private readonly List<TaskCompletionSource> _waiters = [];
+        private readonly List<(int Count, TaskCompletionSource Completion)> _startWaiters = [];
+        private bool _autoRelease;
+        private int _started;
+
+        public Task WaitForStartedAsync(int count)
+        {
+            lock (_gate)
+            {
+                if (_started >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _startWaiters.Add((count, completion));
+                return completion.Task;
+            }
+        }
+
+        public void ReleaseAll()
+        {
+            lock (_gate)
+            {
+                _autoRelease = true;
+                foreach (var waiter in _waiters)
+                {
+                    waiter.TrySetResult();
+                }
+
+                _waiters.Clear();
+            }
+        }
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            if (WorkerCommandLanes.Resolve(kind, payloadJson) != WorkerCommandLane.OpenCode)
+            {
+                return kind == WorkerCommandKinds.GitResolveHandle
+                    ? """{"path":"/work","branch":"feat/test","workerId":"4c0f9f5e-6a16-4fc6-9d5a-3b4b2c6f7a10"}"""
+                    : "null";
+            }
+
+            TaskCompletionSource? waiter = null;
+            lock (_gate)
+            {
+                _started++;
+                for (var index = _startWaiters.Count - 1; index >= 0; index--)
+                {
+                    if (_startWaiters[index].Count <= _started)
+                    {
+                        _startWaiters[index].Completion.TrySetResult();
+                        _startWaiters.RemoveAt(index);
+                    }
+                }
+
+                if (!_autoRelease)
+                {
+                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiters.Add(waiter);
+                }
+            }
+
+            if (waiter is not null)
+            {
+                await waiter.Task.WaitAsync(cancellationToken);
+            }
+
+            return """{"id":"ses_lane","directory":"/work","title":"lane"}""";
         }
     }
 

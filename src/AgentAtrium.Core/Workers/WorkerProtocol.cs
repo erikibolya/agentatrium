@@ -127,6 +127,15 @@ public sealed record WorkerCommandView(
     DateTimeOffset? ExpiresAt = null);
 
 /// <summary>
+/// One claim request. <paramref name="Lanes"/> is the set of lane families whose bounded queue has
+/// a free slot right now; the server claims only a Pending command that resolves to one of them.
+/// A null or omitted value is an older worker that cannot report lane pressure, so the server keeps
+/// the unconditional claim for it. An empty list means no lane has room, so nothing is claimed and
+/// the command rows stay Pending.
+/// </summary>
+public sealed record WorkerCommandClaimRequest(IReadOnlyList<string>? Lanes = null);
+
+/// <summary>
 /// A command platform maintenance failed because its worker went silent or its running lease
 /// expired. The result is also the audit evidence the coordinator records.
 /// </summary>

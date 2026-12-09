@@ -200,6 +200,86 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task CommandQueue_NextHonorsTheWorkersAvailableLanes()
+    {
+        await using var host = await WorkerApiHost.StartAsync(Database);
+        var created = await host.Client.PostAsJsonAsync(
+            "/api/workers",
+            new WorkerCreateRequest("erik-pc"));
+        created.EnsureSuccessStatusCode();
+        var worker = (await created.Content.ReadFromJsonAsync<WorkerCreateResponse>())!;
+
+        var heartbeat = new HttpRequestMessage(HttpMethod.Post, "/api/worker/heartbeat")
+        {
+            Content = JsonContent.Create(new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", []))
+        };
+        heartbeat.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(heartbeat)).StatusCode);
+
+        var now = DateTimeOffset.UtcNow;
+        var openCodeId = Guid.CreateVersion7();
+        var gitId = Guid.CreateVersion7();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.WorkerCommands.AddRange(
+                new WorkerCommand
+                {
+                    Id = openCodeId,
+                    WorkerId = worker.Worker.Id,
+                    Kind = WorkerCommandKinds.OpenCodeCreateSession,
+                    PayloadJson = """{"directory":"/work"}""",
+                    Status = WorkerCommandStatus.Pending,
+                    CreatedAt = now.AddSeconds(-2),
+                    ExpiresAt = now.AddMinutes(10)
+                },
+                new WorkerCommand
+                {
+                    Id = gitId,
+                    WorkerId = worker.Worker.Id,
+                    Kind = WorkerCommandKinds.GitResolveHandle,
+                    PayloadJson = "{}",
+                    Status = WorkerCommandStatus.Pending,
+                    CreatedAt = now.AddSeconds(-1),
+                    ExpiresAt = now.AddMinutes(5)
+                });
+            await db.SaveChangesAsync();
+        }
+
+        // The OpenCode lane is full at the worker, so the claim request advertises only Git. The
+        // older OpenCode row stays Pending instead of blocking the Git command.
+        var gitClaim = new HttpRequestMessage(HttpMethod.Post, "/api/worker/commands/next")
+        {
+            Content = JsonContent.Create(new WorkerCommandClaimRequest(["Git"]))
+        };
+        gitClaim.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        var gitResponse = await host.Client.SendAsync(gitClaim);
+        Assert.Equal(HttpStatusCode.OK, gitResponse.StatusCode);
+        var gitCommand = await gitResponse.Content.ReadFromJsonAsync<WorkerCommandView>();
+        Assert.NotNull(gitCommand);
+        Assert.Equal(gitId, gitCommand!.Id);
+
+        var openCodeClaim = new HttpRequestMessage(HttpMethod.Post, "/api/worker/commands/next")
+        {
+            Content = JsonContent.Create(new WorkerCommandClaimRequest(["OpenCode"]))
+        };
+        openCodeClaim.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        var openCodeResponse = await host.Client.SendAsync(openCodeClaim);
+        Assert.Equal(HttpStatusCode.OK, openCodeResponse.StatusCode);
+        var openCodeCommand = await openCodeResponse.Content.ReadFromJsonAsync<WorkerCommandView>();
+        Assert.NotNull(openCodeCommand);
+        Assert.Equal(openCodeId, openCodeCommand!.Id);
+
+        // No body keeps the older worker's unconditional claim; with both rows claimed there is
+        // nothing left, and an explicit empty lane set also claims nothing.
+        var empty = new HttpRequestMessage(HttpMethod.Post, "/api/worker/commands/next")
+        {
+            Content = JsonContent.Create(new WorkerCommandClaimRequest([]))
+        };
+        empty.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.SendAsync(empty)).StatusCode);
+    }
+
+    [Fact]
     public async Task HeartbeatWithoutAValidToken_IsUnauthorized()
     {
         await using var host = await WorkerApiHost.StartAsync(Database);

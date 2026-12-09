@@ -36,28 +36,47 @@ public sealed record WorkerRuntimeStatus(
 /// <summary>
 /// The worker's heartbeat and command client. The poll loop claims commands continuously and hands
 /// them to bounded per-family lanes; it never waits for a command to finish before claiming the
-/// next one. Each execution has a deadline, so a hung command is cancelled and reported as failed
-/// instead of wedging the worker or the server's waiter.
+/// next one, and it only asks for commands in lanes whose queue has room, so one full lane cannot
+/// starve the others. Each execution has a deadline, so a hung command is cancelled and reported as
+/// failed instead of wedging the worker or the server's waiter.
 /// </summary>
 public sealed class WorkerRuntime : IAsyncDisposable
 {
     /// <summary>
     /// One command family and its consumers. The OpenCode lane can grow when the server reports a
-    /// larger roster; the other lanes keep their fixed width.
+    /// larger roster; the other lanes keep their fixed width. The queue is bounded, and a claim is
+    /// made only while the lane can accept the command, so a full lane never holds up the others.
     /// </summary>
     private sealed class LaneRuntime(
         WorkerCommandLane lane,
         Channel<WorkerCommandView> queue,
-        int minimumConcurrency)
+        int minimumConcurrency,
+        int queueCapacity)
     {
+        private int _deferredWrites;
+
         public WorkerCommandLane Lane { get; } = lane;
 
         public Channel<WorkerCommandView> Queue { get; } = queue;
 
         public int MinimumConcurrency { get; } = minimumConcurrency;
 
+        public int QueueCapacity { get; } = queueCapacity;
+
         /// <summary>Consumers started so far. Never decreases, so a hire only ever adds slots.</summary>
         public int Consumers { get; set; }
+
+        /// <summary>
+        /// True while the bounded queue has a free slot. A claimed command waiting in a deferred
+        /// write counts against the same capacity, so an older server that ignores the lane hint
+        /// cannot make the worker claim past the bound either.
+        /// </summary>
+        public bool HasQueueCapacity =>
+            Queue.Reader.Count + Volatile.Read(ref _deferredWrites) < QueueCapacity;
+
+        public void ReserveDeferredWrite() => Interlocked.Increment(ref _deferredWrites);
+
+        public void ReleaseDeferredWrite() => Interlocked.Decrement(ref _deferredWrites);
     }
 
     /// <summary>The upper bound on OpenCode consumers a roster can add to one worker.</summary>
@@ -336,10 +355,20 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             while (!cancellationToken.IsCancellationRequested)
             {
+                // A lane that has no free queue slot is not offered to the server. The server then
+                // claims the next Pending command in an available lane instead of blocking this
+                // single loop on one full queue, and the skipped commands stay Pending.
+                var availableLanes = AvailableLanes(lanes);
+                if (availableLanes.Count == 0)
+                {
+                    await DelayAsync(_options.PollInterval, cancellationToken);
+                    continue;
+                }
+
                 WorkerCommandView? command;
                 try
                 {
-                    command = await client.NextCommandAsync(cancellationToken);
+                    command = await client.NextCommandAsync(availableLanes, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -368,19 +397,11 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 // the queue must renew the command, not fail it as abandoned. The lane consumer
                 // removes the id once the result is posted (or the command is cancelled).
                 TrackCommand(command.Id);
+                LaneRuntime lane;
                 try
                 {
                     var family = WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson);
-                    var lane = lanes.First(candidate => candidate.Lane == family);
-
-                    // A bounded queue is backpressure, not execution: the loop keeps claiming as
-                    // long as this lane has room, independent of how long its commands run.
-                    await lane.Queue.Writer.WriteAsync(command, cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    EndCommandTracking(command.Id);
-                    break;
+                    lane = lanes.First(candidate => candidate.Lane == family);
                 }
                 catch (Exception ex)
                 {
@@ -388,12 +409,25 @@ public sealed class WorkerRuntime : IAsyncDisposable
                     SetStatus(Status with
                     {
                         State = WorkerRuntimeState.Error,
-                        Message = "A command lane rejected work; retrying.",
+                        Message = "A command lane could not be resolved; retrying.",
                         ActiveCommand = null,
                         LastError = ex.Message
                     });
                     await DelayAsync(_options.PollFailureDelay, cancellationToken);
+                    continue;
                 }
+
+                if (lane.Queue.Writer.TryWrite(command))
+                {
+                    continue;
+                }
+
+                // The command was claimed but its lane filled up in the meantime (an older server
+                // that ignores the lane hint, or a writer race). It must not block the claim loop
+                // and it must not be failed: hand it to a deferred writer and let other lanes keep
+                // claiming. The deferred slot counts against this lane's capacity.
+                lane.ReserveDeferredWrite();
+                _ = WriteDeferredAsync(lane, command, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -409,6 +443,54 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 ActiveCommand = null,
                 LastError = ex.Message
             });
+        }
+    }
+
+    private static List<WorkerCommandLane> AvailableLanes(IReadOnlyList<LaneRuntime> lanes)
+    {
+        var available = new List<WorkerCommandLane>(lanes.Count);
+        foreach (var lane in lanes)
+        {
+            if (lane.HasQueueCapacity)
+            {
+                available.Add(lane.Lane);
+            }
+        }
+
+        return available;
+    }
+
+    /// <summary>
+    /// Queues a claimed command once its lane has room. The command stays in the heartbeat's active
+    /// set while it waits, so its lease is renewed; shutdown simply abandons it to the server's
+    /// lease handling instead of wedging the claim loop.
+    /// </summary>
+    private async Task WriteDeferredAsync(
+        LaneRuntime lane,
+        WorkerCommandView command,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await lane.Queue.Writer.WriteAsync(command, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Normal shutdown; the server's lease expiry settles the claimed command.
+        }
+        catch (Exception ex)
+        {
+            SetStatus(Status with
+            {
+                State = WorkerRuntimeState.Online,
+                Message = "A deferred command could not enter its lane; heartbeat continues.",
+                ActiveCommand = null,
+                LastError = ex.Message
+            });
+        }
+        finally
+        {
+            lane.ReleaseDeferredWrite();
         }
     }
 
@@ -1053,11 +1135,14 @@ public sealed class WorkerRuntime : IAsyncDisposable
                     FullMode = BoundedChannelFullMode.Wait,
                     // The OpenCode lane can grow after a heartbeat reports a larger roster, so a
                     // lane is never a single-reader channel even when it starts with one consumer.
+                    // Writes normally come from the claim loop, but a deferred handoff (an older
+                    // server that ignores the lane hint) can add another writer, so the channel
+                    // must use its multi-writer synchronization.
                     SingleReader = false,
-                    SingleWriter = true,
+                    SingleWriter = false,
                     AllowSynchronousContinuations = false
                 });
-            lanes.Add(new LaneRuntime(lane, queue, concurrency));
+            lanes.Add(new LaneRuntime(lane, queue, concurrency, options.LaneQueueCapacity));
         }
 
         return lanes;

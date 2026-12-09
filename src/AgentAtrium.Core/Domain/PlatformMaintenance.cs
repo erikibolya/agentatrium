@@ -25,7 +25,13 @@ public enum WorkerCommandFailureReason
     /// The worker instance that claimed the command no longer reports it as active. The worker
     /// restarted, lost the claim response or shut down between the claim and the result.
     /// </summary>
-    WorkerInstanceAbandoned
+    WorkerInstanceAbandoned,
+
+    /// <summary>
+    /// A newer live read replaced a Pending live poll before a worker claimed it. The old poll's
+    /// waiter is gone or no longer needs it; keeping the stale read would only grow the queue.
+    /// </summary>
+    WorkerCommandSuperseded
 }
 
 /// <summary>

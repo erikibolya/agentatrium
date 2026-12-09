@@ -1862,8 +1862,12 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
                 ?? throw new InvalidOperationException("The test worker disappeared.");
 
         public Task<WorkerCommandView?> NextCommandAsync(
+            IReadOnlyList<WorkerCommandLane>? availableLanes = null,
             CancellationToken cancellationToken = default) =>
-            commands.NextAsync(workerId, cancellationToken);
+            commands.NextAsync(
+                workerId,
+                availableLanes?.Select(lane => lane.ToString()).ToArray(),
+                cancellationToken);
 
         public async Task<WorkerCommandCompletionResult> CompleteCommandAsync(
             Guid commandId,

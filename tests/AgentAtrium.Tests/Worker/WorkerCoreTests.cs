@@ -113,6 +113,24 @@ public sealed class WorkerCoreTests
     }
 
     [Fact]
+    public async Task WorkerApiClient_SendsTheAvailableLanesOnTheClaim()
+    {
+        var handler = new RecordingHandler { StatusCode = HttpStatusCode.NoContent };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://atrium.test/") };
+        using var client = new WorkerApiClient(http);
+
+        var command = await client.NextCommandAsync(
+            [WorkerCommandLane.Git, WorkerCommandLane.OpenCodeLive]);
+
+        Assert.Null(command);
+        Assert.Equal("POST", handler.Method);
+        Assert.Equal("https://atrium.test/api/worker/commands/next", handler.Uri);
+        Assert.Contains("\"lanes\"", handler.Body, StringComparison.Ordinal);
+        Assert.Contains("\"Git\"", handler.Body, StringComparison.Ordinal);
+        Assert.Contains("\"OpenCodeLive\"", handler.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task WorkerApiClient_MapsACompletionThatLostItsRowToATerminalOutcome()
     {
         var handler = new RecordingHandler { StatusCode = HttpStatusCode.NotFound };
@@ -358,7 +376,9 @@ public sealed class WorkerCoreTests
                 DateTimeOffset.UtcNow,
                 null));
 
-        public Task<WorkerCommandView?> NextCommandAsync(CancellationToken cancellationToken = default) =>
+        public Task<WorkerCommandView?> NextCommandAsync(
+            IReadOnlyList<WorkerCommandLane>? availableLanes = null,
+            CancellationToken cancellationToken = default) =>
             Task.FromResult<WorkerCommandView?>(null);
 
         public Task<WorkerCommandCompletionResult> CompleteCommandAsync(

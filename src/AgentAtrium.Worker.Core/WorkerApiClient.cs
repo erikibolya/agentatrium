@@ -14,7 +14,9 @@ public interface IWorkerApiClient : IDisposable
 
     Task<WorkerView> GetMeAsync(CancellationToken cancellationToken = default);
 
-    Task<WorkerCommandView?> NextCommandAsync(CancellationToken cancellationToken = default);
+    Task<WorkerCommandView?> NextCommandAsync(
+        IReadOnlyList<WorkerCommandLane>? availableLanes = null,
+        CancellationToken cancellationToken = default);
 
     Task<WorkerCommandCompletionResult> CompleteCommandAsync(
         Guid commandId,
@@ -88,10 +90,17 @@ public sealed class WorkerApiClient : IWorkerApiClient
         return await ReadAsync<WorkerView>(response, timeout.Token);
     }
 
-    public async Task<WorkerCommandView?> NextCommandAsync(CancellationToken cancellationToken = default)
+    public async Task<WorkerCommandView?> NextCommandAsync(
+        IReadOnlyList<WorkerCommandLane>? availableLanes = null,
+        CancellationToken cancellationToken = default)
     {
         using var timeout = CreateTimeout(cancellationToken, DefaultRequestTimeout);
-        using var response = await _http.PostAsync("api/worker/commands/next", null, timeout.Token);
+        var claim = new WorkerCommandClaimRequest(
+            availableLanes?.Select(lane => lane.ToString()).ToArray());
+        using var response = await _http.PostAsJsonAsync(
+            "api/worker/commands/next",
+            claim,
+            timeout.Token);
         if (response.StatusCode == HttpStatusCode.NoContent)
         {
             return null;

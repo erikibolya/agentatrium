@@ -83,6 +83,7 @@ public static class WorkerApi
 
         worker.MapPost("/commands/next", async (
             HttpContext context,
+            WorkerCommandClaimRequest? claim,
             WorkerRegistryService workers,
             WorkerCommandService commands,
             CancellationToken cancellationToken) =>
@@ -93,7 +94,9 @@ public static class WorkerApi
                 return Results.Unauthorized();
             }
 
-            var command = await commands.NextAsync(worker.Id, cancellationToken);
+            // Older workers send no body and keep the unconditional claim. A current worker sends
+            // exactly the lanes whose bounded queue has room, so a full lane cannot starve the rest.
+            var command = await commands.NextAsync(worker.Id, claim?.Lanes, cancellationToken);
             return command is null ? Results.NoContent() : Results.Ok(command);
         });
 
