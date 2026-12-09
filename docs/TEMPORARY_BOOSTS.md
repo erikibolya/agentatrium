@@ -133,6 +133,21 @@ A refused call returns the standard project-access response (404 for a project t
 see, 403 for a member without the capability), so a boost cannot be started by a regular member or
 an unauthenticated caller through the API.
 
+## Verification
+
+Verified on 2026-12-09 after merging the current `dev` (auth model, worker hardware capacity)
+into the boost branch:
+
+- `dotnet build AgentAtrium.slnx` — exit 0, 0 errors.
+- `dotnet test AgentAtrium.slnx` — 2026 passed, 0 failed, 0 skipped (11 m 27 s). This includes
+  the duration, task-set, worker-cap, fair-share, reviewer-lane, restart-recovery, stop-now,
+  cleanup and audit tests listed in `docs/TESTING.md`.
+- Manual restart check: an active task-set boost was started in the running app, the process was
+  stopped and started again against the same database, and the boost was still active and visible
+  with its externalist and remaining snapshot task. Stopping it removed the externalist, restored
+  the permanent six-agent roster and released its desk. Evidence images are in
+  `.agentatrium/evidence/`.
+
 ## Consequences
 
 - The permanent roster, hiring projection and fixed cost baseline are unchanged by a boost.
