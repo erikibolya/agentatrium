@@ -36,6 +36,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<TemporaryBoostEvent> TemporaryBoostEvents => Set<TemporaryBoostEvent>();
     public DbSet<RemediationChat> RemediationChats => Set<RemediationChat>();
     public DbSet<RemediationChatMessage> RemediationChatMessages => Set<RemediationChatMessage>();
+    public DbSet<TaskRecovery> TaskRecoveries => Set<TaskRecovery>();
     public DbSet<KnowledgeDocument> KnowledgeDocuments => Set<KnowledgeDocument>();
     public DbSet<KnowledgeCitation> KnowledgeCitations => Set<KnowledgeCitation>();
     public DbSet<KnowledgeEntry> KnowledgeEntries => Set<KnowledgeEntry>();
@@ -122,6 +123,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.DailyBudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.ReviewMode).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.ReviewerRoleName).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.AutoRecoveryEnabled).HasDefaultValue(true).IsRequired();
+            entity.Property(x => x.RecoveryDailyCap).HasDefaultValue(2).IsRequired();
             entity.HasIndex(x => x.Name).IsUnique();
             entity.HasIndex(x => x.DefaultWorkerId);
 
@@ -526,6 +529,59 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasOne(x => x.Chat)
                 .WithMany(x => x.Messages)
                 .HasForeignKey(x => x.ChatId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TaskRecovery>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Action).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.FailureSignature).HasMaxLength(600).IsRequired();
+            entity.Property(x => x.StopDetail).HasMaxLength(4000);
+            // Text, not jsonb: an invalid plan must still be stored as audit evidence before the
+            // recovery escalates.
+            entity.Property(x => x.PlanJson).HasColumnType("text");
+            entity.Property(x => x.Guidance).HasMaxLength(1000);
+            entity.Property(x => x.Summary).HasMaxLength(4000);
+            entity.Property(x => x.Attempt).HasDefaultValue(1);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            var remediationTaskIds = new ValueConverter<List<Guid>, string>(
+                ids => JsonSerializer.Serialize(ids, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<Guid>>(json, DependsOnJsonOptions) ?? new List<Guid>());
+            var remediationTaskIdsComparer = new ValueComparer<List<Guid>>(
+                (left, right) => left!.SequenceEqual(right!),
+                ids => ids.Aggregate(0, (hash, id) => HashCode.Combine(hash, id)),
+                ids => ids.ToList());
+
+            entity.Property(x => x.RemediationTaskIds)
+                .HasColumnType("jsonb")
+                .HasConversion(remediationTaskIds, remediationTaskIdsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
+
+            // The fence: one automatic recovery per task and failure signature. A new run or a new
+            // commit is a new signature and may be recovered again.
+            entity.HasIndex(x => new { x.TaskId, x.FailureSignature })
+                .IsUnique()
+                .HasDatabaseName("ux_task_recoveries_task_signature");
+
+            entity.HasIndex(x => new { x.ProjectId, x.Status, x.CreatedAt })
+                .HasDatabaseName("ix_task_recoveries_project_status_created");
+            entity.HasIndex(x => new { x.TaskId, x.CreatedAt })
+                .HasDatabaseName("ix_task_recoveries_task_created");
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Task)
+                .WithMany()
+                .HasForeignKey(x => x.TaskId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

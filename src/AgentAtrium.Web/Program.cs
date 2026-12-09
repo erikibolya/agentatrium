@@ -204,6 +204,9 @@ builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
+builder.Services.AddScoped<TaskRecoveryCoordinator>();
+builder.Services.AddScoped<ITaskRecoveryService>(services =>
+    services.GetRequiredService<TaskRecoveryCoordinator>());
 builder.Services.AddScoped<TaskFailureExplanationService>();
 builder.Services.AddScoped<ITaskFailureExplanationService>(services =>
     services.GetRequiredService<TaskFailureExplanationService>());
