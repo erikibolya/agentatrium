@@ -162,15 +162,19 @@ for diagnostics and future local-inference adapters, but it is **not** part of t
 ```
 physical = profile.PhysicalCores                       // when reported
 physical = ceil(profile.LogicalCores / 2)              // otherwise: assume SMT
-cpuSlots = max(1, physical - 2)                        // keep two cores for the OS/worker/verify
+cpuSlots = max(1, (physical - 1) * 2)                  // one core reserve, two API sessions/core
 ramSource = AvailableRamBytes ?? TotalRamBytes
-ramSlots = max(1, (ramSource - 4 GiB) / 4 GiB)         // keep 4 GiB reserve, 4 GiB/session
+ramSlots = max(1, (ramSource - 4 GiB) / 1 GiB)         // keep 4 GiB reserve, 1 GiB/session
 recommended = clamp(min(cpuSlots, ramSlots), 1, 12)
 ```
 
-The GPU badge on the worker card stays visible, but it never lowers the session count. A local
-inference worker needs a separate adapter and formula; the shared default must not assume VRAM is
-consumed by API calls.
+The one-core reserve and 1 GiB/session are enough because a session is mostly waiting on the
+remote provider. The heavy local commands are serialized by the worker's `GitConcurrency = 1` and
+`CommandRunConcurrency = 1`; the 4 GiB reserve absorbs a build/verify spike. If those lanes are
+widened, revisit this formula. Two sessions per remaining physical core is deliberately not 1:1
+with cores; a slow provider only holds its slot longer. The GPU badge on the worker card stays
+visible, but it never lowers the session count. A local inference worker needs a separate adapter
+and formula; the shared default must not assume VRAM is consumed by API calls.
 
 An operator can set a per-worker cap on `/workers`. The override may only **lower** the effective
 cap: `effective = min(override, recommended)`. The page rejects a value above the recommendation

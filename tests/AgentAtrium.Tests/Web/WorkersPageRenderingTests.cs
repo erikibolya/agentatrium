@@ -61,8 +61,8 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("data-testid=\"worker-hardware\"", html);
         Assert.Contains("8 physical", html);
         Assert.Contains("data-testid=\"worker-capacity\"", html);
-        Assert.Contains("recommended 6", html);
-        Assert.Contains("effective 6", html);
+        Assert.Contains("recommended 12", html);
+        Assert.Contains("effective 12", html);
 
         // The operator can lower the cap from the page; the rendered value must follow the
         // persisted effective capacity, not just the button handler.

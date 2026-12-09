@@ -17,21 +17,21 @@ public sealed class WorkerHardwareCapacityTests
 
         var recommendation = WorkerHardwareCapacity.Recommend(profile);
 
-        // cpu 8 - 2 = 6; ram (32 - 4) / 4 = 7; the CPU bound wins.
-        Assert.Equal(6, recommendation.RecommendedSessions);
-        Assert.Equal(6, recommendation.EffectiveSessions);
+        // cpu (8 - 1) * 2 = 14; ram (32 - 4) / 1 = 28; the hard ceiling clamps the result to 12.
+        Assert.Equal(WorkerHardwareCapacity.HardCeiling, recommendation.RecommendedSessions);
+        Assert.Equal(WorkerHardwareCapacity.HardCeiling, recommendation.EffectiveSessions);
         Assert.Contains("ceiling", recommendation.Formula);
     }
 
     [Fact]
     public void Recommend_IsRamBoundOnAManyCoreSmallMachine()
     {
-        var profile = Profile(logical: 32, physical: 16, totalRam: 16 * GiB, availableRam: 16 * GiB);
+        var profile = Profile(logical: 32, physical: 16, totalRam: 8 * GiB, availableRam: 8 * GiB);
 
         var recommendation = WorkerHardwareCapacity.Recommend(profile);
 
-        // cpu 16 - 2 = 14; ram (16 - 4) / 4 = 3.
-        Assert.Equal(3, recommendation.RecommendedSessions);
+        // cpu (16 - 1) * 2 = 30; ram (8 - 4) / 1 = 4; RAM is the bound.
+        Assert.Equal(4, recommendation.RecommendedSessions);
     }
 
     [Fact]
@@ -41,8 +41,8 @@ public sealed class WorkerHardwareCapacityTests
 
         var recommendation = WorkerHardwareCapacity.Recommend(profile);
 
-        // physical = ceil(8 / 2) = 4; cpu 4 - 2 = 2; ram is not the bound.
-        Assert.Equal(2, recommendation.RecommendedSessions);
+        // physical = ceil(8 / 2) = 4; cpu (4 - 1) * 2 = 6; ram is not the bound.
+        Assert.Equal(6, recommendation.RecommendedSessions);
     }
 
     [Fact]
@@ -58,8 +58,9 @@ public sealed class WorkerHardwareCapacityTests
 
         var recommendation = WorkerHardwareCapacity.Recommend(profile);
 
-        // cpu 14, ram 31, hard ceiling 12. The 8 GiB GPU must not turn a 16-core machine into one
-        // session: the model runs through an API, so VRAM is not part of the scheduling capacity.
+        // cpu (16 - 1) * 2 = 30, ram (128 - 4) / 1 = 124, hard ceiling 12. The 8 GiB GPU must not
+        // turn a 16-core machine into one session: the model runs through an API, so VRAM is not
+        // part of the scheduling capacity.
         Assert.Equal(WorkerHardwareCapacity.HardCeiling, recommendation.RecommendedSessions);
         Assert.Contains("GPU is informational", recommendation.Formula);
     }
@@ -77,7 +78,7 @@ public sealed class WorkerHardwareCapacityTests
 
         var recommendation = WorkerHardwareCapacity.Recommend(nameOnly);
 
-        Assert.Equal(6, recommendation.RecommendedSessions);
+        Assert.Equal(WorkerHardwareCapacity.HardCeiling, recommendation.RecommendedSessions);
         Assert.Contains("GPU is informational", recommendation.Formula);
     }
 
@@ -102,7 +103,7 @@ public sealed class WorkerHardwareCapacityTests
 
         var recommendation = WorkerHardwareCapacity.Recommend(profile, overrideSessions: 2);
 
-        Assert.Equal(6, recommendation.RecommendedSessions);
+        Assert.Equal(WorkerHardwareCapacity.HardCeiling, recommendation.RecommendedSessions);
         Assert.Equal(2, recommendation.EffectiveSessions);
         Assert.Equal(2, recommendation.OverrideSessions);
         Assert.True(recommendation.UsesOverride);
@@ -113,12 +114,12 @@ public sealed class WorkerHardwareCapacityTests
     {
         var profile = Profile(logical: 16, physical: 8, totalRam: 32 * GiB, availableRam: 32 * GiB);
 
-        var recommendation = WorkerHardwareCapacity.Recommend(profile, overrideSessions: 10);
+        var recommendation = WorkerHardwareCapacity.Recommend(profile, overrideSessions: 20);
 
-        Assert.Equal(6, recommendation.RecommendedSessions);
-        // The operator asked for 10, but the hardware formula is a hard ceiling for scheduling.
-        Assert.Equal(6, recommendation.EffectiveSessions);
-        Assert.Equal(10, recommendation.OverrideSessions);
+        Assert.Equal(WorkerHardwareCapacity.HardCeiling, recommendation.RecommendedSessions);
+        // The operator asked for 20, but the hardware formula is a hard ceiling for scheduling.
+        Assert.Equal(WorkerHardwareCapacity.HardCeiling, recommendation.EffectiveSessions);
+        Assert.Equal(20, recommendation.OverrideSessions);
         Assert.True(recommendation.OverrideExceedsRecommendation);
     }
 
@@ -142,7 +143,7 @@ public sealed class WorkerHardwareCapacityTests
 
         var recommendation = WorkerHardwareCapacity.Recommend(profile, overrideSessions: null);
 
-        Assert.Equal(6, recommendation.EffectiveSessions);
+        Assert.Equal(WorkerHardwareCapacity.HardCeiling, recommendation.EffectiveSessions);
         Assert.Null(recommendation.OverrideSessions);
         Assert.False(recommendation.UsesOverride);
     }
