@@ -1558,6 +1558,9 @@ public sealed class CzechMessagesText : MessagesText
     public override string WorkerOffline => "Worker projektu je offline: {0}";
     public override string WorkerStoreFailed => "Worker nemohl přílohu uložit: {0}";
     public override string WorkerTimedOut => "Workerovi vypršel čas při ukládání přílohy: {0}";
+    public override string OrchestratorWorkerOffline => "Worker orchestrátora je offline: {0}";
+    public override string OrchestratorWorkerStoreFailed => "Worker orchestrátora nemohl přílohu uložit: {0}";
+    public override string OrchestratorWorkerTimedOut => "Workerovi orchestrátora vypršel čas při ukládání přílohy: {0}";
     public override string AttachmentStoreFailed => "Přílohu se nepodařilo uložit: {0}";
     public override string ProjectNameInvalid => "Název projektu je povinný a může mít nejvýše {0} znaků.";
     public override string RepositoryPathInvalid => "Cesta k repozitáři je povinná a může mít nejvýše {0} znaků.";
