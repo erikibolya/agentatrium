@@ -332,7 +332,8 @@ public sealed class DashboardService(
                             or WorkItemStatus.Blocked
                             or WorkItemStatus.Cancelled))
                     : null,
-                boost.Warning))
+                boost.Warning,
+                boost.Mode == TemporaryBoostMode.TaskSet ? boost.TaskSetTaskIds.Count : 0))
             .ToArray();
 
         // Child progress is a separate grouped read so the board card can say "2/3 done" and

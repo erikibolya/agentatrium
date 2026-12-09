@@ -29,13 +29,18 @@ public sealed record DashboardSnapshot(
     bool CanSubmitTask = true);
 
 /// <summary>Active temporary capacity shown beside the permanent roster.</summary>
+/// <param name="TaskSetSize">
+/// The immutable task-set size for a task-set boost, so the board/office badge can show progress
+/// without a second read. Zero for duration and auto boosts.
+/// </param>
 public sealed record TemporaryBoostSummary(
     Guid Id,
     TemporaryBoostMode Mode,
     int GrantedAgents,
     DateTimeOffset? ExpiresAt,
     int? RemainingTaskSetTasks,
-    string? Warning);
+    string? Warning,
+    int TaskSetSize = 0);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);

@@ -126,6 +126,19 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         Assert.DoesNotContain("One Stop action ends all", host.Html);
 
         await host.ClickAsync("temporary-boost-stop");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-stop-confirm\"", StringComparison.Ordinal));
+        Assert.Contains("Stop the temporary boost?", host.Html);
+        Assert.Contains("permanent roster", host.Html);
+
+        // The first click only asks; the persisted boost must still be active until confirmation.
+        await using (var beforeConfirm = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                TemporaryBoostStatus.Active,
+                (await beforeConfirm.TemporaryBoosts.AsNoTracking().SingleAsync(row => row.ProjectId == project.Id)).Status);
+        }
+
+        await host.ClickAsync("temporary-boost-stop-confirm-button");
         await host.WaitForAsync(html => html.Contains("Stopped 2 temporary externalist", StringComparison.Ordinal));
 
         await using var verify = Database.CreateDbContext();
@@ -172,6 +185,8 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("Stop all", html);
 
         await host.ClickAsync("temporary-boost-stop");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-stop-confirm-button\"", StringComparison.Ordinal));
+        await host.ClickAsync("temporary-boost-stop-confirm-button");
         await host.WaitForAsync(html => html.Contains("Stopped 4 temporary externalist", StringComparison.Ordinal));
 
         await using var verify = Database.CreateDbContext();
@@ -227,6 +242,76 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
                 agent.ProjectId == project.Id
                 && agent.TemporaryBoostId == boost.Id
                 && agent.RoleId == role.Id));
+    }
+
+    [Fact]
+    public async Task Board_RendersTheActiveBoostBadgeWithCountdownAndTaskSetProgress()
+    {
+        var time = TimeProvider.System;
+        var (project, _) = await SeedProjectAsync(time);
+        var boostId = Guid.NewGuid();
+        var summaries = new TemporaryBoostSummary[]
+        {
+            new(
+                boostId,
+                TemporaryBoostMode.TaskSet,
+                GrantedAgents: 2,
+                ExpiresAt: null,
+                RemainingTaskSetTasks: 1,
+                Warning: null,
+                TaskSetSize: 4)
+        };
+
+        await using var host = await BoostHost.StartAsync(
+            Database.CreateFactory(),
+            time,
+            project.Id,
+            canManage: true,
+            boosts: summaries);
+        await host.WaitForAsync(html => html.Contains("data-testid=\"board-active-boost-badge\"", StringComparison.Ordinal));
+
+        var html = host.Html;
+        Assert.Contains("data-active-boost-count=\"1\"", html);
+        Assert.Contains("data-active-boost-agents=\"2\"", html);
+        Assert.Contains("data-testid=\"board-active-boost-countdown\"", html);
+        Assert.Contains("Ends when the task set is terminal", html);
+        Assert.Contains("3 of 4 task(s) done · 1 left", html);
+        Assert.Contains("aria-valuenow=\"3\"", html);
+        Assert.Contains("width: 75%", html);
+        Assert.Contains("data-testid=\"board-active-boost-manage\"", html);
+        Assert.Contains("data-testid=\"board-active-boost-stop\"", html);
+        Assert.Contains("data-testid=\"boost-button-header\"", html);
+    }
+
+    [Fact]
+    public async Task NonManager_SeesNoTemporaryCapacityActionOrBadge()
+    {
+        var time = TimeProvider.System;
+        var (project, _) = await SeedProjectAsync(time);
+        var summaries = new TemporaryBoostSummary[]
+        {
+            new(
+                Guid.NewGuid(),
+                TemporaryBoostMode.Duration,
+                GrantedAgents: 2,
+                ExpiresAt: DateTimeOffset.UtcNow.AddMinutes(20),
+                RemainingTaskSetTasks: null,
+                Warning: null)
+        };
+
+        await using var host = await BoostHost.StartAsync(
+            Database.CreateFactory(),
+            time,
+            project.Id,
+            canManage: false,
+            boosts: summaries);
+        await host.WaitForAsync(html => html.Contains("data-testid=\"board\"", StringComparison.Ordinal));
+
+        var html = host.Html;
+        Assert.DoesNotContain("boost-button-header", html);
+        Assert.DoesNotContain("boost-button-sidebar", html);
+        Assert.DoesNotContain("board-active-boost-badge", html);
+        Assert.DoesNotContain("Temporary boost", html);
     }
 
     private async Task<(Project Project, Role Role)> SeedProjectAsync(
@@ -355,7 +440,9 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         public static async Task<BoostHost> StartAsync(
             IDbContextFactory<AtriumDbContext> factory,
             TimeProvider time,
-            Guid projectId)
+            Guid projectId,
+            bool canManage = true,
+            IReadOnlyList<TemporaryBoostSummary>? boosts = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -367,7 +454,11 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
             services.AddSingleton<IJSRuntime>(js);
             services.AddSingleton<NavigationManager>(new BoostNavigationManager());
             services.AddSingleton<IDashboardService>(new FixedDashboardService(
-                OfficeTestSupport.CreateSnapshot(projectId)));
+                OfficeTestSupport.CreateSnapshot(projectId) with
+                {
+                    CanManage = canManage,
+                    TemporaryBoosts = boosts
+                }));
             services.AddSingleton<IRunQueryService>(new NullRunQueryService());
             services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
             services.AddSingleton<ITaskService>(new StubTaskService());
