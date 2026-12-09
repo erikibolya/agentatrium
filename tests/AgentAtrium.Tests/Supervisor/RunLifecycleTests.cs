@@ -217,6 +217,159 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_AutonomyOneTaskPlan_WhenTheSessionEnded_BlocksWithoutReassigningOrRequeueing()
+    {
+        var graph = await SeedGraphAsync();
+        var (session, proposal) = await AttachAutonomyAsync(graph);
+        var claim = await ClaimAsync(graph);
+        var endedAt = Clock.AddMinutes(-5);
+        await SetAutonomySessionEndedAsync(
+            session.Id,
+            AutonomySessionStatus.Completed,
+            AutonomyStopReason.EndTimeReached,
+            endedAt);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.12m);
+        var originalTitle = graph.Task.Title;
+        var originalRoleId = graph.Task.RoleId;
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "One specialist task",
+            "Do the whole request.",
+            "The specialist completes and verifies it.",
+            1,
+            3);
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "One specialist can own this.",
+            CompletesTask = true,
+            DelegatedTasks = [spec]
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Blocked, result.ToStatus);
+        Assert.Equal(TaskStopReason.AutonomySessionEnded, result.StopReason);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.12m, result.CostAddedUsd);
+        Assert.Contains("already Completed", result.Detail, StringComparison.Ordinal);
+        Assert.Contains("no task was reassigned or created", result.Detail, StringComparison.Ordinal);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.AutonomySessionEnded, task.StopReason);
+        Assert.Equal(originalTitle, task.Title);
+        Assert.Equal(originalRoleId, task.RoleId);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Null(task.ClaimedAgentId);
+        Assert.Equal(session.Id, task.AutonomySessionId);
+        Assert.Equal(proposal.Id, task.AutonomyProposalId);
+        Assert.Equal(1, task.Attempts);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            Assert.False(await verify.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+
+            // The terminal session is the audit record: the refusal never rewrites it.
+            var savedSession = await verify.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+            Assert.Equal(AutonomySessionStatus.Completed, savedSession.Status);
+            Assert.Equal(AutonomyStopReason.EndTimeReached, savedSession.StopReason);
+            Assert.Equal(endedAt, savedSession.EndedAt);
+            Assert.Equal("the persisted end reason", savedSession.Error);
+        }
+
+        var events = await ReadEventsAsync(run.Id);
+        Assert.DoesNotContain(events, row => row.Type == "task.reassigned");
+        var transition = Assert.Single(events, row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal("Blocked", payload.RootElement.GetProperty("to").GetString());
+        Assert.Equal("AutonomySessionEnded", payload.RootElement.GetProperty("reason").GetString());
+        Assert.Equal(TaskStopReason.AutonomySessionEnded.ToString(), payload.RootElement.GetProperty("stopReason").GetString());
+        Assert.Equal(session.Id, payload.RootElement.GetProperty("autonomySessionId").GetGuid());
+        Assert.Equal("Completed", payload.RootElement.GetProperty("autonomySessionStatus").GetString());
+
+        // The blocked task is not a Ready row the queue can claim outside the session.
+        Assert.Null(await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "ended-session-worker",
+            TimeSpan.FromMinutes(1)));
+    }
+
+    [Fact]
+    public async Task Apply_AutonomyMultiTaskPlan_WhenTheSessionEnded_BlocksWithoutCreatingAChild()
+    {
+        var graph = await SeedGraphAsync();
+        var (session, proposal) = await AttachAutonomyAsync(graph);
+        var claim = await ClaimAsync(graph);
+        var endedAt = Clock.AddMinutes(-5);
+        await SetAutonomySessionEndedAsync(
+            session.Id,
+            AutonomySessionStatus.Cancelled,
+            AutonomyStopReason.StoppedByHuman,
+            endedAt);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.2m);
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "First autonomy child",
+            "Do part one.",
+            "Part one is done.",
+            2,
+            3);
+        var second = spec with { Title = "Second autonomy child" };
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "Split into two tasks.",
+            CompletesTask = true,
+            DelegatedTasks = [spec, second]
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.AutonomySessionEnded, result.StopReason);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.2m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.AutonomySessionEnded, task.StopReason);
+        Assert.Contains("planned 2 task(s)", task.StopDetail, StringComparison.Ordinal);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            Assert.False(await verify.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+
+            // No child was created and neither the proposal nor the session audit changed.
+            var savedProposal = await verify.AutonomyProposals.AsNoTracking().SingleAsync(row => row.Id == proposal.Id);
+            Assert.Equal(AutonomyProposalStatus.Submitted, savedProposal.Status);
+            Assert.Null(savedProposal.DecidedAt);
+
+            var savedSession = await verify.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+            Assert.Equal(AutonomySessionStatus.Cancelled, savedSession.Status);
+            Assert.Equal(AutonomyStopReason.StoppedByHuman, savedSession.StopReason);
+            Assert.Equal(endedAt, savedSession.EndedAt);
+            Assert.Equal("the persisted end reason", savedSession.Error);
+        }
+
+        var events = await ReadEventsAsync(run.Id);
+        Assert.DoesNotContain(events, row => row.Type == "task.delegated");
+        Assert.Single(events, row => row.Type == RunLifecycle.TransitionedEventType);
+
+        Assert.Null(await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "ended-session-worker",
+            TimeSpan.FromMinutes(1)));
+    }
+
+    [Fact]
     public async Task Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce()
     {
         var graph = await SeedGraphAsync();
@@ -446,6 +599,39 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(RunLifecycle.SupervisorActor, payload.RootElement.GetProperty("actor").GetString());
         Assert.Equal(claim.Attempt, payload.RootElement.GetProperty("attempt").GetInt32());
         Assert.Equal(run.Id, payload.RootElement.GetProperty("runId").GetGuid());
+    }
+
+    [Fact]
+    public async Task Apply_SuccessAfterLeaseRecovery_FindsTheMarkerAndDoesNotAddTheCostAgain()
+    {
+        // The crash window: the run succeeded with its commit but the executor never committed the
+        // task transition, so recovery moves the task to Review and writes the lifecycle evidence.
+        // The late lifecycle application must then be a no-op rather than charge the run twice.
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAwaitingRecoveryAsync(graph, claim, cost: 0.25m);
+
+        var recovered = await Queue.RecoverExpiredAsync(
+            graph.Project.Id,
+            DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        Assert.Equal(WorkItemStatus.Review, (await ReadTaskAsync(graph.Task.Id)).Status);
+        Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+        Assert.Single(
+            await ReadEventsAsync(run.Id),
+            row => row.Type == RunLifecycle.ReviewPendingEventType);
+
+        var result = await CreateLifecycle(autoCompleteReview: false)
+            .ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.NoOp, result.Action);
+        Assert.False(result.AgentUpdated);
+        Assert.Equal(0m, result.CostAddedUsd);
+        Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+        Assert.Single(
+            await ReadEventsAsync(run.Id),
+            row => row.Type == RunLifecycle.ReviewPendingEventType);
     }
 
     [Fact]
@@ -887,10 +1073,18 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
-    public async Task Apply_ActiveRunExists_RequeuesWithoutTouchingTheAgent()
+    public async Task Apply_ActiveRunExists_RequeuesWithoutSpendingTheAgentAttempt()
     {
-        var graph = await SeedGraphAsync();
+        var graph = await SeedGraphAsync(attempts: 1);
         var claim = await ClaimAsync(graph);
+        Assert.Equal(2, claim.Task.Attempts);
+        Assert.Equal(2, claim.Task.AgentAttempts);
+
+        // The executor returns ActiveRunExists when ux_runs_active_task rejects the insert for this
+        // claim. Model that durable state: an earlier non-terminal run still owns the task and the
+        // fresh claim has already spent one agent attempt.
+        var activeRun = await PersistActiveRunAsync(graph, attempt: 1);
+
         var outcome = RunOutcome.NotStarted(
             RunFailureReason.ActiveRunExists,
             "Another run is already active for this task.");
@@ -899,15 +1093,26 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         var result = await lifecycle.ApplyAsync(outcome, claim);
 
         Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Ready, result.ToStatus);
         Assert.False(result.AgentUpdated);
         Assert.Equal(0m, result.CostAddedUsd);
 
         var task = await ReadTaskAsync(graph.Task.Id);
         Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(2, task.Attempts); // the monotonic claim sequence still advances
+        Assert.Equal(1, task.AgentAttempts); // the claim's agent attempt was given back
+        Assert.Equal(1, task.InfrastructureAttempts); // charged to the separate budget
         Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
         Assert.Null(task.LeaseOwner);
         Assert.Null(task.LeaseUntil);
+        Assert.Null(task.StartedAt);
+        Assert.Null(task.ClaimedAgentId);
         Assert.Null(task.StopReason);
+        Assert.Null(task.StopDetail);
+
+        // The run that still owns the task is not the lifecycle's to change.
+        Assert.Equal(RunStatus.Running, (await ReadRunAsync(activeRun.Id)).Status);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
         Assert.Equal(AgentState.Working, agent.State);
@@ -915,6 +1120,49 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(Clock.AddMinutes(-10), agent.StateChangedAt);
         Assert.Equal(SeedCost, agent.CostToday);
 
+        Assert.Empty(await ReadAllEventsAsync());
+    }
+
+    [Fact]
+    public async Task Apply_RepeatedActiveRunExists_BlocksOnTheInfrastructureBudget()
+    {
+        var graph = await SeedGraphAsync(attempts: 1);
+        graph.Task.InfrastructureAttempts = 4;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TaskItems.Update(graph.Task);
+            await db.SaveChangesAsync();
+        }
+
+        var claim = await ClaimAsync(graph);
+        await PersistActiveRunAsync(graph, attempt: 1);
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(
+            RunOutcome.NotStarted(
+                RunFailureReason.ActiveRunExists,
+                "Another run is already active for this task."),
+            claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.InfrastructureFailed, result.StopReason);
+        Assert.Contains("ActiveRunExists", result.Detail, StringComparison.Ordinal);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.InfrastructureFailed, task.StopReason);
+        Assert.Contains("5 of 5", task.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("ActiveRunExists", task.StopDetail, StringComparison.Ordinal);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Null(task.ClaimedAgentId);
+
+        // The agent still owns the active run, so a run-less collision decision must not touch it.
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(graph.Task.Title, agent.CurrentTask);
+        Assert.Equal(SeedCost, agent.CostToday);
         Assert.Empty(await ReadAllEventsAsync());
     }
 
@@ -1009,7 +1257,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
-    public async Task Apply_LeaseLostWhileTheClaimStillOwnsTheTask_RetriesNormally()
+    public async Task Apply_LeaseLostWhileTheClaimStillOwnsTheTask_RetriesOnTheInfrastructureBudget()
     {
         var graph = await SeedGraphAsync();
         var claim = await ClaimAsync(graph);
@@ -1024,6 +1272,9 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
 
+        // A lost lease is infrastructure, like an expired one: the normal agent attempt is given
+        // back and the separate infrastructure budget advances. Only repeated infrastructure
+        // failures block the task.
         Assert.Equal(RunLifecycleAction.Retried, result.Action);
         Assert.True(result.AgentUpdated);
 
@@ -1031,6 +1282,8 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(WorkItemStatus.Ready, task.Status);
         Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
         Assert.Null(task.LeaseOwner);
+        Assert.Equal(0, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
 
         Assert.Equal(SeedCost + 0.2m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
     }
@@ -1053,6 +1306,61 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(0m, second.CostAddedUsd);
         Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
         Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+    }
+
+    [Fact]
+    public async Task Apply_StaleAutoCompleteForAnEarlierAttempt_DoesNotCompleteTheNewerReview()
+    {
+        var graph = await SeedGraphAsync();
+        var firstClaim = await ClaimAsync(graph);
+        var firstRun = await PersistSucceededRunAsync(graph, firstClaim, cost: 0.25m);
+
+        // The first review was sent back, so attempt 2 is the latest run and now waits in Review.
+        await RequeueReviewTaskAsync(graph.Task.Id, firstClaim.Attempt);
+        var secondClaim = await ClaimAsync(graph);
+        Assert.Equal(firstClaim.Attempt + 1, secondClaim.Attempt);
+        var secondRun = await PersistSucceededRunAsync(graph, secondClaim, cost: 0.5m);
+
+        var lifecycle = CreateLifecycle();
+
+        // A delayed application for attempt 1 must not complete attempt 2's review or add its cost.
+        var stale = await lifecycle.ApplyAsync(RunOutcome.FromRun(firstRun), firstClaim);
+
+        Assert.Equal(RunLifecycleAction.NoOp, stale.Action);
+        Assert.False(stale.AgentUpdated);
+        Assert.Equal(0m, stale.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Equal(secondClaim.Attempt, task.Attempts);
+        Assert.Null(task.CompletedAt);
+        Assert.Empty(await ReadEventsAsync(firstRun.Id));
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(SeedCost, agent.CostToday);
+
+        // The current attempt still completes under the unchanged AutoCompleteReview policy.
+        var current = await lifecycle.ApplyAsync(RunOutcome.FromRun(secondRun), secondClaim);
+
+        Assert.Equal(RunLifecycleAction.Completed, current.Action);
+        Assert.True(current.AgentUpdated);
+        Assert.Equal(0.5m, current.CostAddedUsd);
+
+        task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.Equal(Clock, task.CompletedAt);
+
+        agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Equal(SeedCost + 0.5m, agent.CostToday);
+
+        var transition = Assert.Single(
+            await ReadEventsAsync(secondRun.Id),
+            row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal(secondClaim.Attempt, payload.RootElement.GetProperty("attempt").GetInt32());
+        Assert.Equal(secondRun.Id, payload.RootElement.GetProperty("runId").GetGuid());
     }
 
     [Fact]
@@ -1166,7 +1474,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(TaskStopReason.SessionDirectory, RunLifecycle.MapStopReason(RunFailureReason.SessionDirectory, RunStatus.Failed));
         Assert.Equal(TaskStopReason.HumanBlocked, RunLifecycle.MapStopReason(RunFailureReason.AgentMissing, null));
         Assert.Equal(TaskStopReason.MaxAttempts, RunLifecycle.MapStopReason(RunFailureReason.Unexpected, RunStatus.Failed));
-        Assert.Equal(TaskStopReason.MaxAttempts, RunLifecycle.MapStopReason(RunFailureReason.LeaseLost, RunStatus.Failed));
+        Assert.Equal(TaskStopReason.MaxAttempts, RunLifecycle.MapStopReason(RunFailureReason.SupersededByMigration, RunStatus.Failed));
         Assert.Equal(TaskStopReason.Cancelled, RunLifecycle.MapStopReason(RunFailureReason.None, RunStatus.Cancelled));
     }
 
@@ -1262,6 +1570,25 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         return (session, proposal);
     }
 
+    private async Task SetAutonomySessionEndedAsync(
+        Guid sessionId,
+        AutonomySessionStatus status,
+        AutonomyStopReason reason,
+        DateTimeOffset endedAt)
+    {
+        await using var db = Database.CreateDbContext();
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "AutonomySessions"
+            SET "Status" = {status.ToString()},
+                "StopReason" = {reason.ToString()},
+                "EndedAt" = {endedAt},
+                "Error" = {"the persisted end reason"}
+            WHERE "Id" = {sessionId}
+            """);
+        Assert.Equal(1, rows);
+    }
+
     private async Task<TaskClaim> ClaimAsync(TaskGraph graph)
     {
         var claim = await Queue.TryClaimAsync(
@@ -1310,6 +1637,73 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         Assert.Equal(1, rows);
         return run;
+    }
+
+    /// <summary>
+    /// Reproduces the recovery crash window: the run is already Succeeded with its commit, but the
+    /// task is still Running under a lease that has expired. Recovery, not the lifecycle, must
+    /// apply the review-pending evidence.
+    /// </summary>
+    private async Task<Run> PersistSucceededRunAwaitingRecoveryAsync(
+        TaskGraph graph,
+        TaskClaim claim,
+        decimal cost)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            OpenCodeSessionId = $"ses_{Guid.NewGuid():N}",
+            Status = RunStatus.Succeeded,
+            Attempt = claim.Attempt,
+            WorktreePath = "/tmp/agentatrium-tests/worktree",
+            BranchName = $"atrium/{graph.Task.Id:N}",
+            CommitSha = new string('b', 40),
+            Summary = "the fake agent completed the task",
+            StartedAt = Clock,
+            EndedAt = Clock.AddMinutes(5),
+            CostUsd = cost
+        };
+
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "TaskItems"
+            SET "LeaseUntil" = {Clock.AddMinutes(-1)}
+            WHERE "Id" = {graph.Task.Id}
+              AND "Status" = 'Running'
+              AND "Attempts" = {claim.Attempt}
+            """);
+
+        Assert.Equal(1, rows);
+        return run;
+    }
+
+    /// <summary>
+    /// Reproduces a review that was sent back: the task returns to Ready at the same claim attempt,
+    /// so the next claim increments the attempt while the earlier succeeded run stays in history.
+    /// </summary>
+    private async Task RequeueReviewTaskAsync(Guid taskId, int expectedAttempt)
+    {
+        await using var db = Database.CreateDbContext();
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "TaskItems"
+            SET "Status" = 'Ready',
+                "LeaseOwner" = NULL,
+                "LeaseUntil" = NULL,
+                "ClaimedAgentId" = NULL,
+                "StartedAt" = NULL,
+                "AvailableAt" = {Clock}
+            WHERE "Id" = {taskId}
+              AND "Status" = 'Review'
+              AND "Attempts" = {expectedAttempt}
+            """);
+
+        Assert.Equal(1, rows);
     }
 
     /// <summary>Reproduces the orchestrator success state: run Succeeded, goal still Running and leased.</summary>
@@ -1412,6 +1806,28 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         return task.Id;
     }
+
+    /// <summary>
+    /// Reproduces the durable state behind <see cref="RunFailureReason.ActiveRunExists"/>: a
+    /// non-terminal run row already owns the claimed task, so the executor cannot insert another.
+    /// </summary>
+    private async Task<Run> PersistActiveRunAsync(TaskGraph graph, int attempt)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = attempt,
+            StartedAt = Clock.AddMinutes(-1)
+        };
+
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+        return run;
+    }
+
     private async Task SimulateRecoveryAsync(Guid taskId)
     {
         await using var db = Database.CreateDbContext();
@@ -1435,6 +1851,12 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     {
         await using var db = Database.CreateDbContext();
         return await db.Agents.AsNoTracking().SingleAsync(agent => agent.Id == agentId);
+    }
+
+    private async Task<Run> ReadRunAsync(Guid runId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.Runs.AsNoTracking().SingleAsync(run => run.Id == runId);
     }
 
     private async Task<List<RunEvent>> ReadEventsAsync(Guid runId)

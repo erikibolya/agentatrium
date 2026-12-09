@@ -2,6 +2,7 @@ using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Supervisor;
 using AgentAtrium.Web.Models;
@@ -178,8 +179,8 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
         var graph = await SeedBlockedGraphAsync();
         await AddRunAsync(graph);
         var guard = new FakeWorktreeGuard();
-        guard.States.Enqueue("0123abc|clean");
-        guard.States.Enqueue("4567def|dirty");
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Captured("0123abc|clean"));
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Captured("4567def|dirty"));
         var service = CreateService(out var agent, guard);
         var chat = await GetChatAsync(service, graph);
 
@@ -241,8 +242,8 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
     {
         var graph = await SeedBlockedGraphAsync();
         var guard = new FakeWorktreeGuard();
-        guard.States.Enqueue("0123abc|clean");
-        guard.States.Enqueue("4567def|dirty");
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Captured("0123abc|clean"));
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Captured("4567def|dirty"));
         var service = CreateService(out var agent, guard);
         var chat = await GetChatAsync(service, graph);
         Assert.False(chat.HasRun);
@@ -254,13 +255,159 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
             "Propose a fix.");
 
         // The no-run chat creates its session in the project checkout, so that is the directory
-        // the read-only guard must snapshot before and after the exchange.
+        // the read-only guard must snapshot before and after the exchange. The project has no
+        // default worker, so the guard stays on the app-local checkout.
         Assert.Equal(graph.Project.RepoPath, agent.CreatedSessions[0].Directory);
         Assert.Equal(2, guard.Calls);
         Assert.All(guard.Paths, path => Assert.Equal(graph.Project.RepoPath, path));
+        Assert.All(guard.WorkerIds, workerId => Assert.Null(workerId));
         Assert.Equal(RemediationChatStatus.Closed, result.Chat?.Status);
         Assert.Equal("read_only_violation", result.Chat?.LastErrorCode);
         Assert.True(agent.Stopped);
+    }
+
+    [Fact]
+    public async Task Send_WithAWorkerRun_GuardsTheWorkerCheckoutAndAcceptsACleanExchange()
+    {
+        var graph = await SeedBlockedGraphAsync();
+        var worker = await AddWorkerAsync("guard-clean-worker");
+        var run = await AddRunAsync(
+            graph,
+            workerId: worker.Id,
+            worktreePath: @"C:\Workers\atrium\worktrees\blocked-parser");
+        var guard = new FakeWorktreeGuard();
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Captured("abc123|clean"));
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Captured("abc123|clean"));
+        var service = CreateService(out var agent, guard);
+        var chat = await GetChatAsync(service, graph);
+
+        var result = await service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Propose a fix.");
+
+        // A clean worker checkout passes, and both snapshots name the same worker and path as the
+        // chat session. Without the worker id the guard would inspect the app container instead.
+        Assert.True(result.Succeeded);
+        Assert.Equal(RemediationChatStatus.Active, result.Chat?.Status);
+        Assert.Contains(
+            result.Chat!.Messages,
+            message => message.Author == RemediationChatAuthor.Agent && message.Content == agent.Answer);
+        Assert.Equal(2, guard.Calls);
+        Assert.All(guard.Paths, path => Assert.Equal(run.WorktreePath, path));
+        Assert.All(guard.WorkerIds, workerId => Assert.Equal(worker.Id, workerId));
+        Assert.Equal(run.WorktreePath, agent.CreatedSessions[0].Directory);
+    }
+
+    [Fact]
+    public async Task Send_WhenTheWorkerGuardCannotReadTheCheckoutBeforeThePrompt_ClosesWithoutAsking()
+    {
+        var graph = await SeedBlockedGraphAsync();
+        var worker = await AddWorkerAsync("guard-before-worker");
+        await AddRunAsync(
+            graph,
+            workerId: worker.Id,
+            worktreePath: @"C:\Workers\atrium\worktrees\blocked-parser");
+        var guard = new FakeWorktreeGuard();
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Failed(WorktreeFailureReason.WorkerUnavailable));
+        var service = CreateService(out var agent, guard);
+        var chat = await GetChatAsync(service, graph);
+
+        var result = await service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Propose a fix.");
+
+        // The guard cannot inspect the worker checkout, so the exchange must fail closed. It never
+        // prompts the read-only agent in a checkout it cannot verify.
+        Assert.True(result.Succeeded);
+        Assert.Equal(RemediationChatStatus.Closed, result.Chat?.Status);
+        Assert.Equal("guard_unavailable", result.Chat?.LastErrorCode);
+        Assert.False(result.Chat!.CanSend);
+        Assert.Null(result.Chat.OpenCodeSessionId);
+        Assert.Equal(0, agent.CreateCalls);
+        Assert.Equal(0, agent.AskCalls);
+        Assert.DoesNotContain(
+            result.Chat.Messages,
+            message => message.Author == RemediationChatAuthor.Agent);
+        Assert.Contains(
+            result.Chat.Messages,
+            message => message.Kind == RemediationChatMessageKind.Notice &&
+                       message.Content.Contains("worker checkout", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Send_WhenTheWorkerGuardCannotReadTheCheckoutAfterTheAnswer_DiscardsItAndCloses()
+    {
+        var graph = await SeedBlockedGraphAsync();
+        var worker = await AddWorkerAsync("guard-after-worker");
+        await AddRunAsync(
+            graph,
+            workerId: worker.Id,
+            worktreePath: @"C:\Workers\atrium\worktrees\blocked-parser");
+        var guard = new FakeWorktreeGuard();
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Captured("abc123|clean"));
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Failed(WorktreeFailureReason.Timeout));
+        var service = CreateService(out var agent, guard);
+        agent.Answer = "A fix that must never become retry guidance.";
+        var chat = await GetChatAsync(service, graph);
+
+        var result = await service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Propose a fix.");
+
+        // The prompt ran, but the after snapshot could not be read. Two unusable snapshots must not
+        // mean "no violation": the answer is discarded, the session is abandoned and the chat closes.
+        Assert.True(result.Succeeded);
+        Assert.Equal(RemediationChatStatus.Closed, result.Chat?.Status);
+        Assert.Equal("guard_unavailable", result.Chat?.LastErrorCode);
+        Assert.Null(result.Chat?.OpenCodeSessionId);
+        Assert.DoesNotContain(
+            result.Chat!.Messages,
+            message => message.Author == RemediationChatAuthor.Agent);
+        Assert.Contains(
+            result.Chat.Messages,
+            message => message.Kind == RemediationChatMessageKind.Notice &&
+                       message.Content.Contains("worker checkout", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(1, agent.AskCalls);
+        Assert.True(agent.Stopped);
+    }
+
+    [Fact]
+    public async Task Send_ForAWorkerBackedProjectWithoutARun_UsesTheProjectDefaultWorker()
+    {
+        var graph = await SeedBlockedGraphAsync();
+        var worker = await AddWorkerAsync("guard-project-worker");
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(candidate => candidate.Id == graph.Project.Id);
+            project.DefaultWorkerId = worker.Id;
+            await db.SaveChangesAsync();
+        }
+
+        var guard = new FakeWorktreeGuard();
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Captured("abc123|clean"));
+        guard.States.Enqueue(RemediationChatWorktreeSnapshot.Captured("abc123|clean"));
+        var service = CreateService(out var agent, guard);
+        var chat = await GetChatAsync(service, graph);
+        Assert.False(chat.HasRun);
+
+        var result = await service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Propose a fix.");
+
+        // A no-run chat on a worker-backed project runs in the project checkout on that worker.
+        Assert.True(result.Succeeded);
+        Assert.Equal(RemediationChatStatus.Active, result.Chat?.Status);
+        Assert.Equal(graph.Project.RepoPath, agent.CreatedSessions[0].Directory);
+        Assert.All(guard.WorkerIds, workerId => Assert.Equal(worker.Id, workerId));
+        Assert.All(guard.Paths, path => Assert.Equal(graph.Project.RepoPath, path));
     }
 
     [Fact]
@@ -602,7 +749,11 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
         return new TaskGraph(graph.Project, graph.Role, graph.Agent, task);
     }
 
-    private async Task<Run> AddRunAsync(TaskGraph graph, string? verifyStderr = null)
+    private async Task<Run> AddRunAsync(
+        TaskGraph graph,
+        string? verifyStderr = null,
+        Guid? workerId = null,
+        string? worktreePath = null)
     {
         await using var db = Database.CreateDbContext();
         var run = new Run
@@ -621,7 +772,8 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
             VerifyDurationMs = 4321,
             DiffStat = "2 files changed, 10 insertions(+), 3 deletions(-)",
             BranchName = "atrium/blocked-parser",
-            WorktreePath = "/tmp/worktrees/blocked-parser",
+            WorktreePath = worktreePath ?? "/tmp/worktrees/blocked-parser",
+            WorkerId = workerId,
             CommitSha = "0123456789abcdef0123456789abcdef01234567",
             CostUsd = 0.84m,
             Tokens = 18400
@@ -629,6 +781,20 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
         db.Runs.Add(run);
         await db.SaveChangesAsync();
         return run;
+    }
+
+    private async Task<WorkerNode> AddWorkerAsync(string name)
+    {
+        await using var db = Database.CreateDbContext();
+        var worker = new WorkerNode
+        {
+            Name = name,
+            TokenHash = Convert.ToHexString(Guid.NewGuid().ToByteArray()),
+            LastSeenAt = Now
+        };
+        db.Workers.Add(worker);
+        await db.SaveChangesAsync();
+        return worker;
     }
 
     private async Task AddReviewAsync(Guid runId, Guid taskId, string summary, string feedback)
@@ -740,22 +906,29 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
         }
     }
 
-    /// <summary>Returns queued opaque worktree states, or null, without touching git.</summary>
+    /// <summary>Returns queued opaque worktree snapshots, without touching git.</summary>
     private sealed class FakeWorktreeGuard : IRemediationChatWorktreeGuard
     {
-        public Queue<string?> States { get; } = new();
+        public Queue<RemediationChatWorktreeSnapshot?> States { get; } = new();
 
         public List<string?> Paths { get; } = [];
 
+        public List<Guid?> WorkerIds { get; } = [];
+
         public int Calls { get; private set; }
 
-        public Task<string?> CaptureStateAsync(
+        public Task<RemediationChatWorktreeSnapshot> CaptureStateAsync(
             string? worktreePath,
+            Guid? workerId,
             CancellationToken cancellationToken = default)
         {
             Calls++;
             Paths.Add(worktreePath);
-            return Task.FromResult(States.Count > 0 ? States.Dequeue() : null);
+            WorkerIds.Add(workerId);
+            var next = States.Count > 0
+                ? States.Dequeue()
+                : null;
+            return Task.FromResult(next ?? RemediationChatWorktreeSnapshot.Failed(null));
         }
     }
 }

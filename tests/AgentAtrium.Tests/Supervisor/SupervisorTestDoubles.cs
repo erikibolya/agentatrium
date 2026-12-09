@@ -218,8 +218,10 @@ internal sealed class FixedSupervisorCapacity(int capacity) : ISupervisorCapacit
         Task.FromResult(Math.Max(1, Capacity));
 
     // These pool tests assert a global width directly. No per-project roster is supplied, so the
-    // worker must keep the historical even split instead of inventing a project cap of zero.
+    // worker must keep the historical even split instead of inventing a project cap of zero. The
+    // scheduled set is ignored: this double has no per-project breakdown to trim.
     public Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        IReadOnlyCollection<Guid>? scheduledProjectIds,
         CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyDictionary<Guid, int>>(new Dictionary<Guid, int>());
 }
@@ -722,11 +724,45 @@ internal sealed class BlockingReviewGate : IReviewGate
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<bool> _release =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _gate = new();
+    private readonly List<Guid> _startedTaskIds = [];
+    private readonly List<(Guid? RunId, Guid TaskId, ReviewGateResult Result)> _reviews = [];
     private int _calls;
 
     public Task Started => _started.Task;
 
     public int Calls => Volatile.Read(ref _calls);
+
+    /// <summary>
+    /// The exact task each reviewer call started (blocked or completed), in start order. Rotation
+    /// tests use it to prove which project's review took the single lane before it is released.
+    /// </summary>
+    public IReadOnlyList<Guid> StartedTaskIds
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _startedTaskIds.ToArray();
+            }
+        }
+    }
+
+    /// <summary>
+    /// One entry per completed reviewer call, in completion order. It records the exact run and the
+    /// returned approval so a pool test can prove each completed builder run was reviewed once
+    /// instead of only counting the calls that were still blocked.
+    /// </summary>
+    public IReadOnlyList<(Guid? RunId, Guid TaskId, ReviewGateResult Result)> Reviews
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _reviews.ToArray();
+            }
+        }
+    }
 
     public Task<ReviewGateResult> ReviewAsync(
         RunOutcome outcome,
@@ -740,16 +776,27 @@ internal sealed class BlockingReviewGate : IReviewGate
         CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _calls);
+        lock (_gate)
+        {
+            _startedTaskIds.Add(taskId);
+        }
+
         _started.TrySetResult(true);
         await _release.Task.WaitAsync(cancellationToken);
 
-        return new ReviewGateResult(
+        var result = new ReviewGateResult(
             ReviewGateOutcome.Approved,
             outcome.RunId,
             null,
             null,
             null,
             $"reviewed {taskId:N}");
+        lock (_gate)
+        {
+            _reviews.Add((outcome.RunId, taskId, result));
+        }
+
+        return result;
     }
 
     public void Complete() => _release.TrySetResult(true);
@@ -764,10 +811,14 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
 {
     private readonly object _gate = new();
     private int _recoveryCalls;
+    private int _unstaffedCalls;
     private int _failuresRemaining;
 
     /// <summary>Number of <see cref="RecoverExpiredAsync"/> attempts, including failed ones.</summary>
     public int RecoveryCalls => Volatile.Read(ref _recoveryCalls);
+
+    /// <summary>Number of <see cref="GetUnstaffedReadyAsync"/> reads, including diagnostic reads.</summary>
+    public int UnstaffedCalls => Volatile.Read(ref _unstaffedCalls);
 
     /// <summary>When positive, that many recovery attempts throw before reaching the real queue.</summary>
     public int FailuresRemaining
@@ -837,15 +888,28 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         CancellationToken cancellationToken = default) =>
         inner.CountReadyAsync(projectId, cancellationToken);
 
+    public Task<bool> HasClaimableWorkAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        inner.HasClaimableWorkAsync(projectId, cancellationToken);
+
     public Task<DateTimeOffset?> GetNextReadyAtAsync(
         Guid projectId,
         CancellationToken cancellationToken = default) =>
         inner.GetNextReadyAtAsync(projectId, cancellationToken);
 
-    public Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
+    public Task<int> CountDeferredReadyAsync(
         Guid projectId,
         CancellationToken cancellationToken = default) =>
-        inner.GetUnstaffedReadyAsync(projectId, cancellationToken);
+        inner.CountDeferredReadyAsync(projectId, cancellationToken);
+
+    public Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _unstaffedCalls);
+        return inner.GetUnstaffedReadyAsync(projectId, cancellationToken);
+    }
 
     public Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
         Guid projectId,

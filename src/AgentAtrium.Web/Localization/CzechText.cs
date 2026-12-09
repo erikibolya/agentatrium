@@ -188,6 +188,8 @@ public sealed class CzechRemediationChatText : RemediationChatText
     public override string AgentFailed => "Výměnu v konzultaci nešlo dokončit. Zprávy jsou uložené.";
     public override string ReadOnlyViolation =>
         "Pracovní strom se během výměny jen pro čtení změnil, takže se konzultace zastavila a odpověď agenta byla zahozena. Úkol se nezměnil; začněte novou konverzaci.";
+    public override string GuardUnavailable =>
+        "Guard jen pro čtení nedokázal zkontrolovat checkout na workeru, takže výměna nebyla považována za bezpečnou a konverzace se zastavila. Žádná odpověď nebyla přijata; začněte novou konverzaci, až bude worker dosažitelný.";
     public override string Stopped => "Konverzaci ukončil člověk. Úkol se nezměnil.";
     public override string UnassignedRole => "Nepřiřazeno";
 }
@@ -421,6 +423,7 @@ public sealed class CzechTaskText : TaskText
     public override string Infrastructure => "Infrastruktura";
     public override string BlockedMaxAttempts => "Maximální počet pokusů";
     public override string BudgetExhaustedStop => "Rozpočet vyčerpán";
+    public override string AutonomySessionEnded => "Autonomní relace skončila";
     public override string MaxAttemptsStop => "Maximální počet pokusů";
     public override string Assigned => "Přiřazeno {0}";
     public override string NotStarted => "Nezahájeno";
@@ -620,6 +623,7 @@ public sealed class CzechLoopText : LoopText
     public override string ActiveRuns => "{0} / {1} aktivní";
     public override string ReviewModeNotChanged => "Režim revize se nezměnil.";
     public override string ReviewModeFailed => "Přepnutí režimu revize selhalo. Načtěte stránku znovu.";
+    public override string ReviewModeChangedWhileApplying => "Režim revize se změnil během přepnutí; nyní je {0}. Načtěte znovu a zkuste to.";
     public override string ActionNotApplied => "Akce {0} se neprovedla.";
     public override string ActionFailed => "Akce {0} selhala. Načtěte stránku znovu.";
     public override string CouldNotRead => "Smyčku supervizora se nepodařilo načíst.";
@@ -647,6 +651,7 @@ public sealed class CzechLoopText : LoopText
     public override string ChangedWhileApplying => "Smyčka se změnila během akce {0}; nyní je {1}. Načtěte znovu a zkuste to.";
     public override string CannotApplyWhile => "Akci {0} nelze provést, dokud je smyčka {1}.";
     public override string PlatformHealth => "Stav platformy";
+    public override string ClaimsBlocked => "Přidělování práce zablokováno · probíhá nasazení";
     public override string NeedsAttention => "Vyžaduje pozornost";
     public override string NoAssignedWorker => "K tomuto projektu není přiřazen žádný worker.";
     public override string WorkerBuildTitle => "Build commit nahlášený workerem";
@@ -656,6 +661,7 @@ public sealed class CzechLoopText : LoopText
     public override string AttemptBudgetExhausted => "Vyčerpán rozpočet pokusů";
     public override string ReviewMergeFailed => "Sloučení revize selhalo";
     public override string ReviewCheckoutNotReady => "Checkout revize není připraven";
+    public override string ReviewerConfigFailed => "Konfigurace recenze zablokována";
 
     public override string PlatformState(string state) => state switch
     {
@@ -665,6 +671,7 @@ public sealed class CzechLoopText : LoopText
         "NeedsAttention" => NeedsAttention,
         "StoppedByHuman" => StoppedByHuman,
         "RestartQueueEmpty" or "RestartInfrastructure" => "Připraveno k obnovení",
+        "HeldByDrain" => "Pozdrženo probíhajícím nasazením",
         _ => state
     };
 
@@ -694,6 +701,7 @@ public sealed class CzechLoopText : LoopText
         "MaxAttempts" => AttemptBudgetExhausted,
         "ReviewMergeFailed" => ReviewMergeFailed,
         "ReviewCheckoutNotReady" => ReviewCheckoutNotReady,
+        "ReviewerConfigFailed" => ReviewerConfigFailed,
         _ => reason
     };
 
@@ -1471,7 +1479,9 @@ public sealed class CzechStatusText : StatusText
     public override string StopEmptyDiff => "Prázdný diff";
     public override string StopSessionDirectory => "Adresář relace";
     public override string StopReviewMergeFailed => "Sloučení selhalo";
+    public override string StopAutonomySessionEnded => "Autonomní relace skončila";
     public override string StopReviewCheckoutNotReady => "Checkout není připraven";
+    public override string StopReviewerConfigFailed => "Konfigurace recenze zablokována";
     public override string StopNone => "Zastaveno";
     public override string StopOther => "Blokováno";
     public override string Stopped => "Zastaveno";
@@ -1610,6 +1620,9 @@ public sealed class CzechMessagesText : MessagesText
     public override string WorkerOffline => "Worker projektu je offline: {0}";
     public override string WorkerStoreFailed => "Worker nemohl přílohu uložit: {0}";
     public override string WorkerTimedOut => "Workerovi vypršel čas při ukládání přílohy: {0}";
+    public override string OrchestratorWorkerOffline => "Worker orchestrátora je offline: {0}";
+    public override string OrchestratorWorkerStoreFailed => "Worker orchestrátora nemohl přílohu uložit: {0}";
+    public override string OrchestratorWorkerTimedOut => "Workerovi orchestrátora vypršel čas při ukládání přílohy: {0}";
     public override string AttachmentStoreFailed => "Přílohu se nepodařilo uložit: {0}";
     public override string ProjectNameInvalid => "Název projektu je povinný a může mít nejvýše {0} znaků.";
     public override string RepositoryPathInvalid => "Cesta k repozitáři je povinná a může mít nejvýše {0} znaků.";

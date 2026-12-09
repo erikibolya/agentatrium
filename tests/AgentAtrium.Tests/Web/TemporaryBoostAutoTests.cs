@@ -75,6 +75,46 @@ public sealed class TemporaryBoostAutoTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task AutoStart_RecordsTheAccountOnCreationAndTheSupervisorLabelOnInternalExpansion()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedAutoGraphAsync(
+            now,
+            workerLaneCapacity: 6,
+            roles: [("Build", 2)]);
+        var service = NewService(clock);
+        var accountId = Guid.NewGuid().ToString("N");
+
+        var started = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Auto(minutes: 30, ceiling: 4),
+            accountId);
+        Assert.True(started.Succeeded, started.Error);
+
+        await using var db = Database.CreateDbContext();
+        var boost = await db.TemporaryBoosts.AsNoTracking()
+            .SingleAsync(row => row.Id == started.Boost!.Id);
+        Assert.Equal(accountId, boost.CreatedBy);
+
+        var events = await db.TemporaryBoostEvents.AsNoTracking()
+            .Where(row => row.BoostId == boost.Id)
+            .ToListAsync();
+        Assert.Equal(
+            accountId,
+            Assert.Single(events, row => row.Type == TemporaryBoostEventTypes.Created).Actor);
+        Assert.Equal(
+            accountId,
+            Assert.Single(events, row => row.Type == TemporaryBoostEventTypes.Started).Actor);
+
+        // The first capacity pass is internal: it keeps its supervisor label even though the boost
+        // itself was started by the account.
+        Assert.Equal(
+            TemporaryBoostActors.Supervisor,
+            Assert.Single(events, row => row.Type == TemporaryBoostEventTypes.Expanded).Actor);
+    }
+
+    [Fact]
     public async Task AutoStart_WithNoReadyWork_CreatesNoneAndCompletes()
     {
         var now = DateTimeOffset.UtcNow;

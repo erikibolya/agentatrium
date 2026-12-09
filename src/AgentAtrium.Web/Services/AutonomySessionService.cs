@@ -315,7 +315,7 @@ public sealed class AutonomySessionService(
             .Where(run => run.Task.AutonomySessionId == sessionId
                 && TerminalRunStatuses.Contains(run.Status)
                 && run.StartedAt >= from)
-            .SumAsync(run => run.CostUsd, cancellationToken);
+            .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
 
         return new AutonomySessionDetail(
             session.Id,

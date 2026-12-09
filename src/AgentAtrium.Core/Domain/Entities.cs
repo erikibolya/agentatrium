@@ -260,6 +260,17 @@ public sealed class TaskItem
     public string? StopDetail { get; set; }
 
     /// <summary>
+    /// The durable review-decision claim currently applying to this task. A decision must acquire
+    /// the claim before it merges or transitions the task, so a concurrent reject or request
+    /// changes cannot win the status CAS while a merge is in flight. The claim is cleared on every
+    /// terminal decision path; an expired claim is reclaimable after a crash.
+    /// </summary>
+    public Guid? DecisionClaimToken { get; set; }
+
+    /// <summary>When <see cref="DecisionClaimToken"/> stops blocking another decision. Null means no claim.</summary>
+    public DateTimeOffset? DecisionClaimUntil { get; set; }
+
+    /// <summary>
     /// Optional hard budget in USD for this task. Null disables the per-task cap; zero allows no
     /// spend and blocks the task immediately. A negative value is rejected at creation and treated
     /// as an invalid, exhausted budget if it reaches evaluation. Spend is the persisted cost of the
@@ -353,11 +364,36 @@ public sealed class Run
     public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? EndedAt { get; set; }
     public decimal CostUsd { get; set; }
+
+    /// <summary>
+    /// Reviewer spend attributed to this run, accumulated from <see cref="ReviewCosts"/>. It is
+    /// separate from <see cref="CostUsd"/> so the builder's own spend is never counted twice; the
+    /// budget gates sum both columns. The review approval payload keeps the per-session evidence.
+    /// </summary>
+    public decimal ReviewCostUsd { get; set; }
+
     public long Tokens { get; set; }
     public string? Summary { get; set; }
     public List<RunEvent> Events { get; set; } = [];
     public List<Approval> Approvals { get; set; } = [];
     public List<KnowledgeCitation> KnowledgeCitations { get; set; } = [];
+    public List<RunReviewCost> ReviewCosts { get; set; } = [];
+}
+
+/// <summary>
+/// One reviewer session's durable cost. The unique <c>(RunId, SessionId)</c> key makes a repeated
+/// write for the same session idempotent; distinct reviewer attempts accumulate on
+/// <see cref="Run.ReviewCostUsd"/>. This is the ledger behind that column, not a second budget input.
+/// </summary>
+public sealed class RunReviewCost
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid RunId { get; set; }
+    public Run Run { get; set; } = null!;
+    public string SessionId { get; set; } = string.Empty;
+    public decimal CostUsd { get; set; }
+    public long Tokens { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 public sealed class RunEvent
@@ -443,6 +479,15 @@ public sealed class WorkerCommand
     public WorkerCommandFailureReason? FailureReason { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Absolute deadline for the command to be claimed and executed. The enqueueing waiter and the
+    /// worker claim share it, so a command left behind by a crashed server cannot run after its
+    /// caller is gone. Null is a legacy row enqueued before the deadline was persisted; such a row
+    /// stays claimable and is covered by the heartbeat and lease sweep instead.
+    /// </summary>
+    public DateTimeOffset? ExpiresAt { get; set; }
+
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset? LeaseUntil { get; set; }

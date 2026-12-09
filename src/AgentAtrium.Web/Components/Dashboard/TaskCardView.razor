@@ -143,6 +143,7 @@
         TaskStopReason.MaxAttempts => UiText.Task.BlockedAttempts,
         TaskStopReason.VerifyFailed => UiText.Task.BlockedVerify,
         TaskStopReason.HumanBlocked => UiText.Task.BlockedHuman,
+        TaskStopReason.AutonomySessionEnded => UiText.Task.AutonomySessionEnded,
         null or TaskStopReason.None => string.Empty,
         var reason => UiText.Task.BlockedPrefix + reason
     };

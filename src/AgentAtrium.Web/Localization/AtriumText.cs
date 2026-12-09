@@ -316,6 +316,7 @@ public class TaskText
     public virtual string BlockedMaxAttempts => "Max attempts";
     public virtual string BudgetExhaustedStop => "Budget exhausted";
     public virtual string MaxAttemptsStop => "Max attempts";
+    public virtual string AutonomySessionEnded => "Autonomy session ended";
     public virtual string Assigned => "Assigned {0}";
     public virtual string NotStarted => "Not started";
     public virtual string NotStartedHint => "Not started — no run yet";
@@ -525,6 +526,7 @@ public class LoopText
     public virtual string ActiveRuns => "{0} / {1} active";
     public virtual string ReviewModeNotChanged => "The review mode was not changed.";
     public virtual string ReviewModeFailed => "The review mode switch failed. Reload and try again.";
+    public virtual string ReviewModeChangedWhileApplying => "The review mode changed while the switch was being applied; it is now {0}. Reload and try again.";
     public virtual string ActionNotApplied => "The {0} action was not applied.";
     public virtual string ActionFailed => "The {0} action failed. Reload and try again.";
     public virtual string CouldNotRead => "Could not read the supervisor loop.";
@@ -552,6 +554,7 @@ public class LoopText
     public virtual string ChangedWhileApplying => "The loop changed while {0} was being applied; it is now {1}. Reload and try again.";
     public virtual string CannotApplyWhile => "Cannot {0} the loop while it is {1}.";
     public virtual string PlatformHealth => "Platform health";
+    public virtual string ClaimsBlocked => "Claims blocked · deployment drain";
     public virtual string NeedsAttention => "Needs attention";
     public virtual string NoAssignedWorker => "No worker is assigned to this project.";
     public virtual string WorkerBuildTitle => "Build commit reported by the worker";
@@ -561,6 +564,7 @@ public class LoopText
     public virtual string AttemptBudgetExhausted => "Attempt budget exhausted";
     public virtual string ReviewMergeFailed => "Review merge failed";
     public virtual string ReviewCheckoutNotReady => "Review checkout not ready";
+    public virtual string ReviewerConfigFailed => "Reviewer configuration blocked";
 
     /// <summary>The user-facing label of a project platform-health state.</summary>
     public virtual string PlatformState(string state) => state switch
@@ -571,6 +575,7 @@ public class LoopText
         "NeedsAttention" => NeedsAttention,
         "StoppedByHuman" => StoppedByHuman,
         "RestartQueueEmpty" or "RestartInfrastructure" => "Ready to recover",
+        "HeldByDrain" => "Held by deployment drain",
         _ => state
     };
 
@@ -602,6 +607,7 @@ public class LoopText
         "MaxAttempts" => AttemptBudgetExhausted,
         "ReviewMergeFailed" => ReviewMergeFailed,
         "ReviewCheckoutNotReady" => ReviewCheckoutNotReady,
+        "ReviewerConfigFailed" => ReviewerConfigFailed,
         _ => reason
     };
 
@@ -1382,6 +1388,8 @@ public class StatusText
     public virtual string StopSessionDirectory => "Session directory";
     public virtual string StopReviewMergeFailed => "Merge failed";
     public virtual string StopReviewCheckoutNotReady => "Checkout not ready";
+    public virtual string StopReviewerConfigFailed => "Reviewer configuration blocked";
+    public virtual string StopAutonomySessionEnded => "Autonomy session ended";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";
@@ -1529,6 +1537,9 @@ public class MessagesText
     public virtual string WorkerOffline => "The project worker is offline: {0}";
     public virtual string WorkerStoreFailed => "The worker could not store the attachment: {0}";
     public virtual string WorkerTimedOut => "The worker timed out while storing the attachment: {0}";
+    public virtual string OrchestratorWorkerOffline => "The orchestrator's worker is offline: {0}";
+    public virtual string OrchestratorWorkerStoreFailed => "The orchestrator's worker could not store the attachment: {0}";
+    public virtual string OrchestratorWorkerTimedOut => "The orchestrator's worker timed out while storing the attachment: {0}";
     public virtual string AttachmentStoreFailed => "The attachment could not be stored: {0}";
     public virtual string ProjectNameInvalid => "Project name is required and must be at most {0} characters.";
     public virtual string RepositoryPathInvalid => "Repository path is required and must be at most {0} characters.";
@@ -1755,6 +1766,8 @@ public class RemediationChatText
     public virtual string AgentFailed => "The remediation chat could not complete the exchange. Your messages are saved.";
     public virtual string ReadOnlyViolation =>
         "The worktree changed during a read-only exchange, so this chat stopped and the agent's answer was discarded. The task was not changed; start a new conversation.";
+    public virtual string GuardUnavailable =>
+        "The read-only guard could not inspect the worker checkout, so the exchange was not trusted and this chat stopped. No answer was accepted; start a new conversation when the worker is reachable.";
     public virtual string Stopped => "Conversation stopped by the human. The task was not changed.";
     public virtual string UnassignedRole => "Unassigned";
 }

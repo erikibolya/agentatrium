@@ -299,7 +299,7 @@ public sealed class DashboardService(
                         r.VerifyExitCode,
                         r.CommitSha,
                         r.BranchName,
-                        r.CostUsd,
+                        r.CostUsd + r.ReviewCostUsd,
                         r.StartedAt,
                         r.EndedAt,
                         r.Agent.DisplayName,

@@ -4,7 +4,10 @@ using AgentAtrium.Web.Services;
 
 namespace AgentAtrium.Web.Api;
 
-/// <summary>Request body for a human review decision. The actor is the local human constant, not a client claim.</summary>
+/// <summary>
+/// Request body for a human review decision. The actor is resolved from the authenticated
+/// account, never from a client claim.
+/// </summary>
 public sealed record ReviewDecisionRequest(string? Decision, string? Feedback);
 
 /// <summary>One reviewer finding as returned by the HTTP surface.</summary>
@@ -44,6 +47,7 @@ public sealed record ReviewDecisionEvidenceResponse(
     Guid ApprovalId,
     string Decision,
     string Actor,
+    Guid? AccountId,
     string? Feedback,
     string? ReviewerVerdict,
     string? ReviewerSummary,
@@ -115,6 +119,7 @@ public sealed record ReviewResponse(
                     view.Decision.ApprovalId,
                     view.Decision.Decision.ToString(),
                     view.Decision.Actor,
+                    view.Decision.AccountId,
                     view.Decision.Feedback,
                     view.Decision.ReviewerVerdict?.ToString(),
                     view.Decision.ReviewerSummary,
@@ -183,10 +188,11 @@ public static class ReviewApi
                     "decision must be 'approve', 'reject' or 'request-changes'."));
             }
 
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
             var result = await reviews.DecideAsync(
                 runId,
                 decision,
-                ReviewService.HumanActor,
+                actor,
                 request.Feedback,
                 cancellationToken);
 

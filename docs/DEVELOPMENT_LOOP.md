@@ -85,9 +85,14 @@ AgentAtrium's own loop mirrors this process:
 - A verified run stays in `Review`; the supervisor starts a read-only reviewer session in the run
   worktree. The reviewer verdict is evidence; the project's **review mode** decides what happens
   next.
-- **Reviewer reject or reviewer error is never a human decision.** The supervisor returns the task
+- **Reviewer reject or reviewer output error is never a human decision.** The supervisor returns the task
   to `Ready` automatically with the reviewer feedback or typed error and a backoff, or blocks it at
   the attempt budget. The worktree and branch are kept, and the next prompt carries the evidence.
+  A reviewer **configuration or run-evidence** failure is different: the reviewer never ran, a
+  builder retry cannot repair it, and the task is blocked immediately with
+  `TaskStopReason.ReviewerConfigFailed` and the reviewer error code for a human. An unreadable
+  stored `review` payload is the same terminal attention state with `MalformedApprovalPayload` in
+  the stop detail, so the corrupt row leaves `Review` instead of retrying forever.
 - **Reviewer approve** is the only path a human sees:
   - `Human` mode (default): the task stays in `Review` for an explicit human approve/reject.
   - `Autonomous` mode: the supervisor merges the verified commit into the project default branch,
@@ -210,10 +215,15 @@ The reviewer JSON stored on the `Approvals` row (`Kind="review"`, `schema="revie
 }
 ```
 
-A malformed verdict is a typed reviewer error, not an approval. The supervisor returns the task to
-`Ready` automatically (or blocks it at the attempt budget); no human approval is offered for a
-failed review. A decision is stored as `Kind="review.decision"` with the actor, time, feedback,
-reviewer evidence snapshot and merge/prune outcome.
+A malformed verdict is a typed reviewer output error, not an approval. The supervisor returns the
+task to `Ready` automatically (or blocks it at the attempt budget); no human approval is offered for
+a failed review. A reviewer configuration or run-evidence failure (`ReviewerRoleMissing`,
+`ReviewerModelInvalid`, `WorktreeMissing`, `BranchMissing`, `CommitMissing`) is not a builder
+failure: the task is blocked with `TaskStopReason.ReviewerConfigFailed` and the reviewer error code
+for a human, and no builder attempt is spent. An unreadable stored `review` payload blocks the same
+way with `MalformedApprovalPayload`; a malformed verdict remains a retryable reviewer output error.
+A decision is stored as `Kind="review.decision"` with the actor, time, feedback, reviewer evidence
+snapshot and merge/prune outcome.
 
 The CI Watcher reports only:
 

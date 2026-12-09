@@ -3,6 +3,7 @@
 @using Microsoft.Extensions.Logging
 @inject LoopControlService LoopControl
 @inject SupervisorEvents SupervisorEvents
+@inject IServiceProvider Services
 @inject ILogger<LoopPanel> Logger
 @implements IDisposable
 
@@ -129,11 +130,19 @@
             <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2"
                  data-testid="@($"{IdPrefix}loop-platform-health")"
                  data-platform-state="@platformHealth.State"
+                 data-claims-blocked="@(platformHealth.ClaimsBlocked ? "true" : "false")"
                  data-attention-reason="@(platformHealth.EffectiveAttentionReason ?? string.Empty)">
                 <div class="flex items-center justify-between gap-2">
                     <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.PlatformHealth</p>
                     <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] @PlatformTone(platformHealth)">@PlatformStateLabel(platformHealth)</span>
                 </div>
+                @if (platformHealth.ClaimsBlocked)
+                {
+                    <p data-testid="@($"{IdPrefix}loop-claims-blocked")"
+                       class="mt-1.5 rounded-lg border border-sky-300/25 bg-sky-300/[0.08] px-2 py-1.5 text-[10px] leading-4 text-sky-100">
+                        @UiText.Loop.ClaimsBlocked
+                    </p>
+                }
                 @if (platformHealth.NeedsAttention)
                 {
                     <p data-testid="@($"{IdPrefix}loop-platform-attention")"
@@ -215,10 +224,18 @@
             <p class="mt-1 text-[10px] leading-4 text-slate-500">@ReviewModeHint</p>
             @if (CanManage)
             {
+                // The click carries the mode this rendered label promises and the mode it was
+                // rendered from. A later refresh must not turn the click into the opposite of
+                // the new state, and the service rejects the switch when another admin won.
+                var renderedReviewMode = _status.ReviewMode;
+                var reviewModeTarget = renderedReviewMode == ReviewMode.Autonomous
+                    ? ReviewMode.Human
+                    : ReviewMode.Autonomous;
+
                 <button type="button"
                         data-loop-action="@($"{ActionPrefix}toggle-review-mode")"
                         disabled="@_busy"
-                        @onclick="ToggleReviewModeAsync"
+                        @onclick="() => ToggleReviewModeAsync(reviewModeTarget, renderedReviewMode)"
                         class="mt-2 w-full rounded-xl border border-violet-300/30 bg-violet-300/10 px-2.5 py-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-violet-100 transition hover:border-violet-300/50 disabled:cursor-not-allowed disabled:opacity-40">@ReviewModeAction</button>
             }
         </div>
@@ -548,12 +565,15 @@
     public Task StopLoopAsync() => ApplyAsync("stop", LoopControl.StopAsync);
 
     /// <summary>
-    /// Switches the review policy and re-reads the project. It does not depend on the loop status:
-    /// the mode is a project property and applies to the next reviewer-approved run.
+    /// Switches the review policy to <paramref name="desiredMode"/>, the mode the rendered button
+    /// label promised. <paramref name="renderedMode"/> is sent as the expected value: if another
+    /// admin changed the project in the meantime the service returns a typed conflict and the
+    /// panel re-reads their state instead of writing the stale opposite. It does not depend on the
+    /// loop status: the mode is a project property and applies to the next reviewer-approved run.
     /// </summary>
-    public async Task ToggleReviewModeAsync()
+    public async Task ToggleReviewModeAsync(ReviewMode desiredMode, ReviewMode renderedMode)
     {
-        if (ProjectId is not { } projectId || _busy || _status is null)
+        if (ProjectId is not { } projectId || _busy)
         {
             return;
         }
@@ -564,13 +584,12 @@
 
         try
         {
-            var next = _status.ReviewMode == ReviewMode.Autonomous
-                ? ReviewMode.Human
-                : ReviewMode.Autonomous;
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
             var result = await LoopControl.SetReviewModeAsync(
                 projectId,
-                next,
-                ProjectLoopActors.Human,
+                desiredMode,
+                renderedMode,
+                actor,
                 CancellationToken.None);
 
             if (result.Succeeded)
@@ -613,7 +632,8 @@
         {
             // Nothing is shown as changed until the transition is durable and the service has
             // re-read the row. The requested status is never projected onto the UI first.
-            var result = await operation(projectId, ProjectLoopActors.Human, CancellationToken.None);
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await operation(projectId, actor, CancellationToken.None);
 
             if (result.Succeeded)
             {
