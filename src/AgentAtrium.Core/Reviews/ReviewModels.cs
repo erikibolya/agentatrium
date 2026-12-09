@@ -225,7 +225,11 @@ public sealed record ReviewDecisionPayload
     /// <summary>True when an automatic integration recovered a conflicting merge.</summary>
     public bool IntegrationRecovered { get; init; }
 
-    /// <summary>The run branch tip after the successful integration, including the integrated default branch.</summary>
+    /// <summary>
+    /// The run branch tip after the successful integration, including the integrated default
+    /// branch. A later approval retry reuses this exact tip; the merge is refused unless the
+    /// reviewed commit is still its ancestor.
+    /// </summary>
     public string? IntegrationCommitSha { get; init; }
 
     /// <summary>A bounded summary of the automatic integration attempts.</summary>

@@ -42,7 +42,8 @@ public sealed record WorkerMergeRequest(
     WorkerProjectRef Project,
     string SourceBranch,
     string ExpectedCommitSha,
-    string? Message);
+    string? Message,
+    string? IntegrationCommitSha = null);
 
 /// <summary>Asks the worker to integrate its default branch into the run worktree.</summary>
 public sealed record WorkerIntegrationRequest(

@@ -104,7 +104,8 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                     payload.SourceBranch,
                     payload.ExpectedCommitSha,
                     payload.Message,
-                    cancellationToken);
+                    cancellationToken,
+                    integrationCommitSha: payload.IntegrationCommitSha);
                 return Serialize(result);
             }
             case WorkerCommandKinds.GitIntegrateDefaultBranch:

@@ -531,6 +531,12 @@ public sealed class ReviewDecisionCoordinator(
         // preflight failures are deliberately excluded: cleaning a dirty checkout or checking
         // out the default branch repairs the target without moving its head, so counting those
         // events would permanently refuse the recovered checkout.
+        //
+        // A verified integration recorded by an earlier, crashed decision has already changed the
+        // merge subject. Only failures after that record count, so the recorded integration tip is
+        // tried once; a failure of that retry is recorded after the integration and still trips the
+        // guard on the next pass.
+        var recordedIntegration = await LoadRecordedIntegrationAsync(run, cancellationToken);
         var defaultHead = await TryReadDefaultBranchHeadAsync(project, cancellationToken);
         var attemptKey = BuildMergeAttemptKey(project, run, defaultHead);
         var maxRepeatedFailures = options.Value.MaxRepeatedMergeFailures;
@@ -539,6 +545,7 @@ public sealed class ReviewDecisionCoordinator(
             var priorFailures = await CountMergeAttemptFailuresAsync(
                 task.Id,
                 attemptKey,
+                recordedIntegration?.RecordedAt,
                 cancellationToken);
             if (priorFailures >= maxRepeatedFailures)
             {
@@ -567,8 +574,18 @@ public sealed class ReviewDecisionCoordinator(
         MergeResolution resolution;
         try
         {
+            // A crash or CAS loss after an automatic integration leaves the run branch on the
+            // verified integration commit. The recorded integration tip is passed separately; the
+            // worktree service proves it still contains the reviewed commit before merging it, and
+            // rejects any other moved tip. When the branch is back on the reviewed commit the
+            // normal exact-tip path is used.
             resolution = new MergeResolution(
-                await MergeOnceAsync(project, run, run.CommitSha!, cancellationToken),
+                await MergeOnceAsync(
+                    project,
+                    run,
+                    run.CommitSha!,
+                    cancellationToken,
+                    recordedIntegration?.CommitSha),
                 IntegrationAttempts: 0,
                 IntegrationRecovered: false,
                 IntegrationCommitSha: null,
@@ -947,7 +964,8 @@ public sealed class ReviewDecisionCoordinator(
         Project project,
         Run run,
         string expectedCommitSha,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? recordedIntegrationCommitSha = null)
     {
         using var lease = await ProjectCheckoutMutationGate.AcquireAsync(cancellationToken);
         return await worktrees.MergeIntoDefaultBranchAsync(
@@ -956,7 +974,8 @@ public sealed class ReviewDecisionCoordinator(
             expectedCommitSha,
             $"chore: merge reviewed run {run.BranchName}",
             cancellationToken,
-            run.WorkerId);
+            run.WorkerId,
+            recordedIntegrationCommitSha);
     }
 
     /// <summary>
@@ -1251,7 +1270,8 @@ public sealed class ReviewDecisionCoordinator(
                 verify,
                 detail: null,
                 attemptKey,
-                CancellationToken.None);
+                CancellationToken.None,
+                integrationCommitSha: integrationSha);
 
             try
             {
@@ -1336,7 +1356,8 @@ public sealed class ReviewDecisionCoordinator(
         CommandResult? verify,
         string? detail,
         string attemptKey,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? integrationCommitSha = null)
     {
         await EmitSafeAsync(
             context.Run.Id,
@@ -1357,6 +1378,9 @@ public sealed class ReviewDecisionCoordinator(
                 detail = Cap(detail, IntegrationDetailCapBytes),
                 branch = context.Run.BranchName,
                 reviewedCommitSha = context.Run.CommitSha,
+                // Only a verified integration attempt records the tip. A failed verify is reset and
+                // must never be merged later from a stale attempt event.
+                integrationCommitSha,
                 defaultBranch = context.Project.DefaultBranch,
                 attemptKey
             },
@@ -1428,14 +1452,17 @@ public sealed class ReviewDecisionCoordinator(
 
     /// <summary>
     /// Counts earlier automatic merge, integration or verify failures for the exact same attempt
-    /// key. A repaired default branch changes the key and the retry is allowed. Checkout preflight
-    /// failures are not counted: a dirty or wrong-branch checkout can be repaired without moving
-    /// the default-branch head, and the preflight failure already blocks the task instead of
+    /// key. A repaired default branch changes the key and the retry is allowed. When <paramref name="after"/>
+    /// is set, only failures recorded after that instant count: a verified integration changes the
+    /// merge subject, so failures it already replaced must not block the recovery retry. Checkout
+    /// preflight failures are not counted: a dirty or wrong-branch checkout can be repaired without
+    /// moving the default-branch head, and the preflight failure already blocks the task instead of
     /// requeueing it.
     /// </summary>
     private async Task<int> CountMergeAttemptFailuresAsync(
         Guid taskId,
         string attemptKey,
+        DateTimeOffset? after,
         CancellationToken cancellationToken)
     {
         string[] failureTypes =
@@ -1446,9 +1473,15 @@ public sealed class ReviewDecisionCoordinator(
         ];
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var payloads = await db.RunEvents
+        var query = db.RunEvents
             .AsNoTracking()
-            .Where(row => row.Run.TaskId == taskId && failureTypes.Contains(row.Type))
+            .Where(row => row.Run.TaskId == taskId && failureTypes.Contains(row.Type));
+        if (after is { } cutoff)
+        {
+            query = query.Where(row => row.CreatedAt > cutoff);
+        }
+
+        var payloads = await query
             .OrderByDescending(row => row.CreatedAt)
             .ThenByDescending(row => row.Id)
             .Take(100)
@@ -1476,6 +1509,109 @@ public sealed class ReviewDecisionCoordinator(
         catch (JsonException)
         {
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads the most recent verified integration tip recorded for this exact run and reviewed
+    /// commit. A crash or CAS loss after an integration leaves the run branch on that tip; the
+    /// durable event is the evidence that the extra commit came from the automatic integration and
+    /// not from an unrelated branch move. The record time also scopes the repeated-failure guard to
+    /// failures after the integration, which is the point where the merge subject changed.
+    /// </summary>
+    private async Task<RecordedIntegration?> LoadRecordedIntegrationAsync(
+        Run run,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(run.CommitSha))
+        {
+            return null;
+        }
+
+        var reviewedTip = run.CommitSha.Trim();
+        string[] integrationTypes = ["review.integration_succeeded", "review.integration_attempt"];
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var payloads = await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.RunId == run.Id && integrationTypes.Contains(row.Type))
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .Take(100)
+            .Select(row => new { row.Type, row.PayloadJson, row.CreatedAt })
+            .ToListAsync(cancellationToken);
+
+        foreach (var payload in payloads)
+        {
+            var tip = ReadVerifiedIntegrationTip(payload.Type, payload.PayloadJson, reviewedTip);
+            if (tip is not null)
+            {
+                return new RecordedIntegration(tip, payload.CreatedAt);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reads <c>integrationCommitSha</c> only from an event that names this exact reviewed commit.
+    /// A <c>review.integration_attempt</c> event counts only when the attempt outcome shows the
+    /// integration landed and the verify exit code is zero; the notification is written before the
+    /// merge retry.
+    /// </summary>
+    internal static string? ReadVerifiedIntegrationTip(
+        string eventType,
+        string payloadJson,
+        string reviewedCommitSha)
+    {
+        if (string.IsNullOrWhiteSpace(payloadJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payloadJson);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("integrationCommitSha", out var integration) ||
+                integration.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(integration.GetString()) ||
+                !root.TryGetProperty("reviewedCommitSha", out var reviewed) ||
+                reviewed.ValueKind != JsonValueKind.String ||
+                !string.Equals(
+                    reviewed.GetString(),
+                    reviewedCommitSha.Trim(),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (string.Equals(eventType, "review.integration_attempt", StringComparison.Ordinal))
+            {
+                var outcome = root.TryGetProperty("outcome", out var value) && value.ValueKind == JsonValueKind.String
+                    ? value.GetString()
+                    : null;
+                if (!string.Equals(outcome, "Merged", StringComparison.Ordinal) &&
+                    !string.Equals(outcome, "AlreadyIntegrated", StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                if (!root.TryGetProperty("verifyExitCode", out var verifyExitCode) ||
+                    verifyExitCode.ValueKind != JsonValueKind.Number ||
+                    !verifyExitCode.TryGetInt32(out var exitCode) ||
+                    exitCode != 0)
+                {
+                    return null;
+                }
+            }
+
+            return integration.GetString()!.Trim();
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -2237,6 +2373,9 @@ public sealed class ReviewDecisionCoordinator(
     }
 
     private sealed record ApprovalSet(Approval? Review, Approval? Decision);
+
+    /// <summary>A verified integration tip and when its event was recorded.</summary>
+    private sealed record RecordedIntegration(string CommitSha, DateTimeOffset RecordedAt);
 
     private sealed record MergeResolution(
         WorktreeMergeResult Merge,
