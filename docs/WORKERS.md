@@ -155,17 +155,26 @@ blocks a heartbeat (the profile is cached and refreshed every 10 minutes), and n
 the host did not name. On Windows the kernel32 call is a single cheap query, not WMI, so the real
 worker host reports the same physical-core count the formula uses.
 
-The recommended capacity is conservative and deliberately simple:
+The recommended capacity is conservative and deliberately simple. The model runs through an API,
+so one session is local CPU/RAM work (OpenCode, edits, git, builds and tests); the GPU is reported
+for diagnostics and future local-inference adapters, but it is **not** part of this formula:
 
 ```
 physical = profile.PhysicalCores                       // when reported
 physical = ceil(profile.LogicalCores / 2)              // otherwise: assume SMT
-cpuSlots = max(1, physical - 2)                        // keep two cores for the OS/worker/verify
+cpuSlots = max(1, (physical - 1) * 2)                  // one core reserve, two API sessions/core
 ramSource = AvailableRamBytes ?? TotalRamBytes
-ramSlots = max(1, (ramSource - 4 GiB) / 4 GiB)         // keep 4 GiB reserve, 4 GiB/session
-gpuSlots = GpuVramBytes / 8 GiB                        // only when a GPU was actually detected
-recommended = clamp(min(cpuSlots, ramSlots, gpuSlots), 1, 12)
+ramSlots = max(1, (ramSource - 4 GiB) / 1 GiB)         // keep 4 GiB reserve, 1 GiB/session
+recommended = clamp(min(cpuSlots, ramSlots), 1, 12)
 ```
+
+The one-core reserve and 1 GiB/session are enough because a session is mostly waiting on the
+remote provider. The heavy local commands are serialized by the worker's `GitConcurrency = 1` and
+`CommandRunConcurrency = 1`; the 4 GiB reserve absorbs a build/verify spike. If those lanes are
+widened, revisit this formula. Two sessions per remaining physical core is deliberately not 1:1
+with cores; a slow provider only holds its slot longer. The GPU badge on the worker card stays
+visible, but it never lowers the session count. A local inference worker needs a separate adapter
+and formula; the shared default must not assume VRAM is consumed by API calls.
 
 An operator can set a per-worker cap on `/workers`. The override may only **lower** the effective
 cap: `effective = min(override, recommended)`. The page rejects a value above the recommendation
@@ -180,8 +189,8 @@ predicate caps it at 2. It is never treated as unlimited. This keeps the display
 to the value the scheduler enforces; a mixed fleet keeps the unprobed worker in the sum instead of
 silently dropping it once an upgraded worker reports a cap.
 
-CPU and RAM are not a perfect predictor of model/provider latency, so the formula does not try to
-measure latency per tick. A slow provider only makes a session hold its slot longer; the cap limits
+Provider latency is remote; the local work is CPU/RAM bound. The formula does not try to measure
+latency per tick. A slow provider only makes a session hold its slot longer; the cap limits
 concurrent sessions and the supervisor waits for a free lane instead of queueing a createSession.
 The fixed reserve (two cores and 4 GiB for the OS, the worker, git and verify) plus the 12-session
 ceiling is deliberately conservative. Observed saturation is visible in the loop's

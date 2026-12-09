@@ -1,11 +1,13 @@
-using System.Globalization;
+﻿using System.Globalization;
 
 namespace AgentAtrium.Core.Workers;
 
 /// <summary>
 /// A cheap snapshot of the machine that hosts a worker. It is intentionally a measurement, not a
 /// benchmark: cores, memory, an optional GPU report and the OS/architecture. A missing value means
-/// "not detectable" and is never replaced by a guess on the server.
+/// "not detectable" and is never replaced by a guess on the server. The GPU is reported for
+/// diagnostics and future local-inference adapters; API-model sessions are CPU/RAM bound and the
+/// scheduling formula does not use it.
 /// </summary>
 /// <param name="LogicalCores">Cores reported by the runtime/OS, including SMT siblings.</param>
 /// <param name="PhysicalCores">Physical cores when the platform exposes them; otherwise null.</param>
@@ -56,10 +58,13 @@ public sealed record HardwareCapacityRecommendation(
 }
 
 /// <summary>
-/// Derives a conservative number of OpenCode sessions a worker can serve. CPU and RAM are not a
-/// perfect predictor of model latency, so the formula keeps a reserve for the OS, the worker, the
-/// OpenCode process and the git/verify lanes, and it never exceeds a hard ceiling. A GPU only ever
-/// lowers the result: it is included only when the host actually reported one.
+/// Derives a conservative number of OpenCode sessions a worker can serve. The model runs through
+/// an API, so a session is mostly waiting on the provider; the local work is event handling, file
+/// edits and bounded git/build/test commands. The worker serializes the heavy command lanes
+/// (`GitConcurrency = 1`, `CommandRunConcurrency = 1`), so sessions do not each need a dedicated
+/// core or several GiB of RAM. The formula keeps a one-core and 4 GiB reserve for the OS, worker
+/// and verify spikes, allows two sessions per remaining physical core, budgets 1 GiB per session,
+/// and never exceeds a hard ceiling. A GPU does not constrain API-model sessions.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -68,26 +73,30 @@ public sealed record HardwareCapacityRecommendation(
 /// choice (a non-SMT machine is then under-provisioned, never oversubscribed).
 /// </para>
 /// <para>
-/// <c>cpuSlots = max(1, physical - ReserveCores)</c>.
-/// <c>ramSource = AvailableRamBytes ?? TotalRamBytes</c>;
-/// <c>ramSlots = max(1, (ramSource - RamReserveBytes) / RamPerSessionBytes)</c> when the memory is
-/// known, otherwise 1. When a GPU is detected, <c>gpuSlots = max(1, GpuVramBytes / GpuVramPerSessionBytes)</c>;
-/// otherwise it does not constrain the result.
+/// <c>cpuSlots = max(1, (physical - ReserveCores) * SessionsPerPhysicalCore)</c>. Two API sessions
+/// per remaining physical core is deliberately not 1:1: a session waits on the remote provider
+/// while the worker's git/verify lanes run one heavy command at a time. <c>ramSource =
+/// AvailableRamBytes ?? TotalRamBytes</c>; <c>ramSlots = max(1, (ramSource - RamReserveBytes) /
+/// RamPerSessionBytes)</c> when the memory is known, otherwise 1. The GPU is deliberately absent:
+/// API-model sessions are not VRAM-bound, and a local-inference worker will need its own adapter
+/// and formula rather than this shared default.
 /// </para>
 /// <para>
-/// <c>recommended = clamp(min(cpuSlots, ramSlots, gpuSlots), 1, HardCeiling)</c>. An operator
+/// <c>recommended = clamp(min(cpuSlots, ramSlots), 1, HardCeiling)</c>. An operator
 /// override can only lower the effective value: <c>effective = min(override, recommended)</c>.
 /// Both values are shown in the UI so nothing changes silently, and a stored legacy override above
 /// the recommendation is clamped rather than allowed to widen the machine.
 /// </para>
 /// <para>
-/// <b>Why a fixed reserve instead of measuring latency:</b> CPU and RAM do not predict model
-/// provider latency, and a per-tick latency measurement would make capacity jitter and could
-/// oversubscribe a slow provider. The fixed reserve (two cores and 4 GiB for the OS, the worker,
-/// git and verify) plus the 12-session ceiling keeps the *concurrent* session count bounded while a
-/// slow provider merely holds its slot longer. Observed saturation is not hidden: the supervisor
-/// reports "waiting for worker lane" when a worker's cap is full, the worker page shows the cap, the
-/// boost dialog shows how many agents already share it, and the operator can lower the override.
+/// <b>Why these reserves:</b> one physical core and 4 GiB are kept for the OS, the worker and the
+/// serialized verify/build lane. The 2x per-core allowance is safe because the worker's
+/// `GitConcurrency` and `CommandRunConcurrency` are one; if those lanes are ever widened, this
+/// formula must be revisited. The 12-session ceiling keeps a large machine from being
+/// oversubscribed; a slow provider merely holds its slot longer. Observed saturation is not hidden:
+/// the supervisor reports "waiting for worker lane" when a worker's cap is full, the worker page
+/// shows the cap, the boost dialog shows how many agents already share it, and the operator can
+/// lower the override. If builds start starving the machine, lower the override or the worker's
+/// OpenCode lane count.
 /// Available RAM is read at probe time, so a machine already under memory pressure recommends fewer
 /// sessions. This is deliberately
 /// conservative: the cost of under-provisioning is slower throughput, the cost of oversubscribing is
@@ -114,17 +123,25 @@ public static class WorkerHardwareCapacity
     /// </summary>
     public const int MaxOverrideSessions = 64;
 
-    /// <summary>One physical core is left for the OS, the worker process and the verify lane.</summary>
-    public const int ReserveCores = 2;
+    /// <summary>One physical core is left for the OS, the worker process and the serialized verify lane.</summary>
+    public const int ReserveCores = 1;
 
     /// <summary>Memory kept for the OS, git and verify before any model sessions are counted.</summary>
     public const long RamReserveBytes = 4L * 1024 * 1024 * 1024;
 
-    /// <summary>Memory budgeted for one OpenCode/model session.</summary>
-    public const long RamPerSessionBytes = 4L * 1024 * 1024 * 1024;
+    /// <summary>
+    /// API sessions are mostly waiting on the provider; 1 GiB covers the OpenCode client, the
+    /// shell/editor and the event stream. The 4 GiB reserve absorbs a verify/build spike because
+    /// the command lanes are serialized.
+    /// </summary>
+    public const long RamPerSessionBytes = 1L * 1024 * 1024 * 1024;
 
-    /// <summary>VRAM budgeted for one session when a GPU is actually reported.</summary>
-    public const long GpuVramPerSessionBytes = 8L * 1024 * 1024 * 1024;
+    /// <summary>
+    /// API sessions are not 1:1 with physical cores; the provider wait leaves the core mostly idle.
+    /// Two sessions per remaining physical core, with the serialized git/verify lanes, is the
+    /// conservative default. Revisit this if `GitConcurrency` or `CommandRunConcurrency` grows.
+    /// </summary>
+    public const int SessionsPerPhysicalCore = 2;
 
     /// <summary>
     /// Recommendation used by a worker that has not reported hardware yet. It is enforced, not only
@@ -181,7 +198,9 @@ public static class WorkerHardwareCapacity
             ? profile.PhysicalCores.Value
             : (int)Math.Ceiling(logical / 2d);
 
-        var cpuSlots = Math.Max(MinimumSessions, physical - ReserveCores);
+        var cpuSlots = Math.Max(
+            MinimumSessions,
+            (physical - ReserveCores) * SessionsPerPhysicalCore);
 
         var ramSource = profile.AvailableRamBytes is > 0
             ? profile.AvailableRamBytes.Value
@@ -190,12 +209,8 @@ public static class WorkerHardwareCapacity
             ? Math.Max(MinimumSessions, (int)((ramSource - RamReserveBytes) / RamPerSessionBytes))
             : MinimumSessions;
 
-        var gpuSlots = profile.GpuDetected && profile.GpuVramBytes is { } vram
-            ? Math.Max(MinimumSessions, (int)(vram / GpuVramPerSessionBytes))
-            : int.MaxValue;
-
         return Math.Clamp(
-            Math.Min(Math.Min(cpuSlots, ramSlots), gpuSlots),
+            Math.Min(cpuSlots, ramSlots),
             MinimumSessions,
             HardCeiling);
     }
@@ -206,7 +221,9 @@ public static class WorkerHardwareCapacity
         var physical = profile.PhysicalCores is > 0
             ? profile.PhysicalCores.Value
             : (int)Math.Ceiling(logical / 2d);
-        var cpuSlots = Math.Max(MinimumSessions, physical - ReserveCores);
+        var cpuSlots = Math.Max(
+            MinimumSessions,
+            (physical - ReserveCores) * SessionsPerPhysicalCore);
 
         var ramSource = profile.AvailableRamBytes is > 0
             ? profile.AvailableRamBytes.Value
@@ -219,30 +236,20 @@ public static class WorkerHardwareCapacity
         {
             string.Format(
                 CultureInfo.InvariantCulture,
-                "min(cpu {0} = {1} physical - {2} reserve, ram {3} = {4} - {5} reserve / {6} per session",
+                "min(cpu {0} = ({1} physical - {2} reserve) x {3} sessions/core, ram {4} = {5} - {6} reserve / {7} per session",
                 cpuSlots,
                 physical,
                 ReserveCores,
+                SessionsPerPhysicalCore,
                 ramSlots,
                 FormatBytes(ramSource),
                 FormatBytes(RamReserveBytes),
                 FormatBytes(RamPerSessionBytes))
         };
 
-        if (profile.GpuDetected && profile.GpuVramBytes is { } vram)
-        {
-            var gpuSlots = Math.Max(MinimumSessions, (int)(vram / GpuVramPerSessionBytes));
-            parts.Add(
-                string.Format(
-                    CultureInfo.InvariantCulture,
-                    "gpu {0} = {1} / {2}",
-                    gpuSlots,
-                    FormatBytes(vram),
-                    FormatBytes(GpuVramPerSessionBytes)));
-        }
-
         parts.Add(string.Format(CultureInfo.InvariantCulture, "ceiling {0})", HardCeiling));
-        return string.Join(", ", parts) + $"; recommended {recommended}.";
+        return string.Join(", ", parts) +
+            $"; recommended {recommended}. GPU is informational; API-model sessions are CPU/RAM bound.";
     }
 
     /// <summary>Stable, compact size text for status lines and the worker page.</summary>
