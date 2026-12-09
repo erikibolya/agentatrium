@@ -10,7 +10,8 @@ Related reading: `docs/SPEC.md` §4 (core concepts), §5 (roles), §10 (data mod
 `docs/DEVELOPMENT_LOOP.md` (role library and settings); `docs/LOCALIZATION.md` (EN/CS catalog,
 copy style and the Czech glossary); `docs/PROJECT_LIFECYCLE.md` §10.3 (`data-testid` convention);
 `docs/METRICS.md` (role-scoped metrics); `docs/TEMPORARY_BOOSTS.md` (boosts); `docs/BOARD_TABS.md`
-(board tabs); `docs/TESTING.md` (test policy and inventory).
+(board tabs); `docs/WORKERS.md` (worker command bridge, lanes and path mapping); `docs/TESTING.md`
+(test policy and inventory).
 
 Where this document and an older summary disagree about teams and role scope, this document wins.
 Nothing else about the task lifecycle, review gate, queues or office geometry changes.
@@ -24,12 +25,13 @@ Nothing else about the task lifecycle, review gate, queues or office geometry ch
 | Default team | Exactly one per project, `IsDefault = true`, created by the migration for every existing project and by project creation afterwards. |
 | Agent scope | `AgentInstance.TeamId` is required. Every agent belongs to one team in its own project. |
 | Task scope | `TaskItem.TeamId` is required. A task belongs to one team for its whole life and can never change team. |
+| Intake | The New request composer chooses a team. The goal is always the team's `Orchestrator` role; the composer has **no** role picker. |
 | Role scope | `Role.TeamId` is nullable. `NULL` is the shared role library; a non-null value scopes the role to one team. |
 | Role scope changes | Immutable after creation. A shared role never becomes a team role and a team role never becomes shared or moves team. |
 | Boost scope | `TemporaryBoost.TeamId` is required. A boost adds temporary agents to one team only. |
 | Reviewer | Resolved per task team: the task team's role with the configured name, then the shared role with that name, then the same order for `Supervisor:ReviewerRoleName`. A role scoped to another team is never used. |
 | Writes | Teams, agent placement and roles are administrator-only, using the existing `IsAdminOrSystemAsync` boundary. Project members may read. |
-| AI role assistant | Read-only, one round trip, human confirmation required. It never writes a role, an audit row or a database row. |
+| AI role assistant | Read-only, one round trip, human confirmation required. It runs as a dedicated neutral OpenCode agent and never writes a role, an audit row or a database row. |
 | Localization | Every new label, state and error has an English and a Czech catalog entry. Test IDs and identifiers stay English. |
 | Budgets | Per-team budgets are a non-goal. Project, daily and task budgets are unchanged. |
 
@@ -119,9 +121,10 @@ EF mappings:
   WHERE "TeamId" IS NOT NULL`. Two different teams may both have a role named `Reviewer`; one
   team may not have two.
 - Names are stored exactly as typed; only comparison is case-insensitive. Role names are never
-  translated. `Role.AgentName`, `Role.Model`, `Role.SystemPrompt` and `Role.PermissionsJson` keep
-  their current meaning and column sizes (`AgentName` 120, `Model` 200, prompt and permissions
-  text).
+  translated. `Role.Name` keeps the existing `character varying(120)` column and the cap is
+  1–120 characters, so no column change and no pre-existing name is shortened. `Role.AgentName`
+  (120), `Role.Model` (200), the prompt (`text`) and permissions (`text`) also keep their current
+  column sizes and meaning.
 
 ### 3.4 Integrity rules the database cannot express
 
@@ -421,7 +424,7 @@ All role writes (shared and team) use one validator:
 
 | Field | Rule | Failure |
 |---|---|---|
-| `Name` | Trimmed, 1–60 chars, no control characters, not only whitespace. Unique by scope (case-insensitive). | `RoleNameRequired`, `RoleNameTooLong`, `RoleNameInvalid`, `RoleNameTaken` |
+| `Name` | Trimmed, 1–120 chars (the existing `character varying(120)` column), no control characters, not only whitespace. Unique by scope (case-insensitive). | `RoleNameRequired`, `RoleNameTooLong`, `RoleNameInvalid`, `RoleNameTaken` |
 | `AgentName` | Trimmed, 1–120 chars, `^[A-Za-z0-9][A-Za-z0-9._-]*$`. Passed to OpenCode exactly as stored. | `RoleAgentNameInvalid` |
 | `Model` | Optional. Blank becomes `NULL`. When set, max 200 chars and must parse with `OpenCodeModelRefParser` (`provider/id` plus optional `#variant`). | `RoleModelInvalid` |
 | `SystemPrompt` | Trimmed, 1–16,384 chars. Required: an empty prompt is never a valid role. | `RolePromptRequired`, `RolePromptTooLong` |
@@ -491,6 +494,14 @@ in team A still reviews team B through the shared fallback; if no shared fallbac
 gets a typed reviewer error rather than borrowing team A's role. The Settings reviewer dropdown
 groups options as `Shared library` and each team; it stores the name, not the id, so the same name
 in two teams is intentionally resolved by team at review time.
+
+Saving the project reviewer name uses the same scope rule: the trimmed name is accepted when a
+shared role with that name exists **or** any active team of this project has a team role with that
+name. A name that exists only in another project, only in an archived team, or in no scope is
+rejected with the existing `ReviewerRoleMissing` message and the project is not saved. The setting
+does not promise that every team can resolve the name; a team without the role and without a
+shared fallback fails its own review with `ReviewerRoleMissing` instead of borrowing another
+team's role.
 
 ## 7. Runtime implications
 
@@ -580,16 +591,53 @@ queued work for an empty-queue decision.
 
 ### 7.6 Task creation, orchestrator and runs
 
-- The New task panel gains a team picker. The role list is shared roles plus the selected team's
-  team roles. A team role forces the team; a shared role keeps the chosen team. The server
-  rejects `RoleTeamMismatch` and `TeamArchived`.
+The shipped New request panel (`new-task-modal`) is the Aria intake composer: one message, up to
+five attachments and an optional task budget. It has no role picker, and this slice does not add
+one. Creating a task still means "talk to Aria"; the goal is always assigned to the team's
+`Orchestrator` role and Aria plans the child roles. The only new control is the team picker
+described in §8.6.
+
+- `ITaskIntakeService.CreateAsync` gains a `Guid? teamId` parameter after `attachments` and before
+  `budgetUsd`. The UI always sends the selected active team; `null` is accepted only for an API
+  caller and resolves to the project's default team. The server reads the team, requires it to be
+  in the project and active, and stamps the goal's `TaskItem.TeamId` once. A missing team is
+  `TeamGone`, an archived team is `TeamArchived`; a project with no default team (unreachable after
+  the migration) is also `TeamGone` and writes nothing.
+- `IntakeResult` gains a nullable `Code` (`TeamGone`, `TeamArchived`,
+  `NoOrchestratorTeam`) alongside `Error`. The message is localized in the UI; the code is the
+  stable test and log value. The existing `Created(TaskId)` / `Failed(Error)` helpers gain
+  overloads; no other result shape changes.
+- The goal role is resolved **inside the selected team**: among the team's agents
+  (`AgentInstance.TeamId = teamId`), prefer an agent whose role is a team role named
+  `Orchestrator`, then a team agent whose role is the shared `Orchestrator`. The role id of the
+  first match by desk index, then agent id becomes `TaskItems.RoleId`. An agent of another team,
+  even one with the shared `Orchestrator` role, is never chosen. With no such agent the result is
+  `NoOrchestratorTeam` and no row is written. This replaces the current project-wide
+  `Role.Name == "Orchestrator"` agent lookup, which would otherwise pick an agent in another team.
+- Seeded Aria lives in the project's default team after the backfill. A newly created team has no
+  Orchestrator until an administrator hires or moves an Orchestrator agent into it; the picker
+  shows that honestly and the server refuses the submit. There is no implicit Orchestrator share
+  between teams, because a claim requires `agent.TeamId = task.TeamId` (§7.1).
+- A team-scoped Orchestrator role is allowed and takes precedence over the shared `Orchestrator`
+  in its own team. It must still be staffed by an agent in that team. `RunExecutor` selects the
+  orchestration path by role name (`Orchestrator`), so a team Orchestrator role gets the same
+  delegation-only execution as the shared one; no extra role flag is stored and the role validator
+  adds no name-specific rule beyond §6.3.
 - `TaskItem.TeamId` is written once at creation and immutable. A task can never be moved between
   teams; create a new task instead. Priority, retry, cancel and status transitions do not change
-  it.
-- `TaskRoleOption` gains `TeamId`/`TeamName`; the board task card gains a team chip.
-- Orchestrator delegation: the goal task's team is the planning team. Each planned role name is
-  resolved within that team first, then the shared library; a team role from another team is
-  invalid and fails the plan with `UnknownRole`. Children inherit the goal's `TeamId`. The
+  it. The board task card gains a team chip (`task-team`, §8.6); `TaskRoleOption` is not added
+  because there is no task role picker.
+- Orchestrator delegation: the goal task's team is the planning team. `RunExecutor` loads
+  `assignable` roles from agents whose `TeamId` equals the goal team only, grouped by role id. A
+  shared role and a team role with the same name are deduplicated by name in that team, with the
+  team role winning. The orchestrator prompt lists those names, and
+  `TaskDelegationParser.Parse` is given the same name→role-id dictionary. A planned name therefore
+  resolves to the goal team's team role first, then the shared role. A role that exists only in
+  another team is not in the dictionary and fails the plan as `DelegationPlanInvalid` (the
+  existing failure reason, whose message lists the available team roles). The document does not
+  introduce an `UnknownRole` code.
+- Every child created by `CompleteDelegationAsync` and every goal reassigned by
+  `ReassignGoalAsync` receives `TeamId = claim.Task.TeamId` in the same transaction. The
   orchestrator still cannot plan a `Reviewer` task; the automatic reviewer uses §6.5.
 - Runs, run events, leases, approval payloads, retries, worktrees, verify, review and merge are
   unchanged. A run keeps its task's team through the task; no `Run.TeamId` column is added.
@@ -688,7 +736,8 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
 - States: idle hint `team-ai-idle`; busy `team-ai-busy` (`aria-busy="true"`, spinner, cancel
   enabled); draft preview `team-ai-preview` with editable `team-ai-display-name`,
   `team-ai-agent-name`, `team-ai-prompt`, `team-ai-permissions`; failure `team-ai-error` with
-  `role="alert"` and `data-reason` (the typed code from §9.4); unavailable
+  `role="alert"` and `data-reason` (the typed code from §9.4, or `TeamGone`/`TeamArchived` from
+  §5.7 for a deleted or archived team); unavailable
   `team-ai-unavailable` with the reason and a disabled generate button.
 - Closing or discarding writes nothing and clears the draft. Nothing from the dialog is persisted
   until the human presses the role editor's Save.
@@ -748,19 +797,31 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
 - An archived team renders with its archived badge and the same counts; its agents are still drawn
   because they exist.
 
-### 8.6 Task assignment UI
+### 8.6 New request and task rows
 
-- New task panel (`new-task-modal`) adds a team picker `new-task-team` before the role picker.
-  Teams are active only; the initial selection is `_selectedTeamId` when it is an active team,
-  otherwise the default team (see §8.4).
-  The role picker `new-task-role` lists shared roles and the selected team's team roles. Selecting
-  a team role sets/locks the team picker to the role's team; selecting a shared role unlocks it.
-  Changing the team resets a role that is not valid for the new team and shows a hint.
-- The submit path revalidates on the server; the UI's filtering is convenience, not the guard.
-  Failure shows `new-task-error` with the typed message and creates no task.
-- Task rows and cards show `task-team` (icon + name, `data-testid`), with the full name in `title`.
-  The board tabs and columns are unchanged; team is a chip, not a new tab.
-- Orchestrator plans inherit the goal's team; the plan UI shows the team name on child rows.
+- `new-task-modal` keeps its shipped Aria intake composer: message `new-task-message`,
+  attachments, optional budget `new-task-budget` and Send `new-task-send`. It adds exactly one
+  control, the team picker `new-task-team`, placed above the composer. There is **no**
+  `new-task-role`, no role list and no "assign to role" field. A test asserts that the modal
+  contains no role picker, so a future change cannot reintroduce one accidentally.
+- `new-task-team` is a native `<select>` of the project's active teams, default first then by
+  name. Its `data-selected-team-id` is the initial selection. The initial value is
+  `_selectedTeamId` when it is an active, selectable team; otherwise the default team when it is
+  selectable; otherwise the first selectable team in list order. Archived teams are not listed.
+- A team is selectable only when it has a staffed Orchestrator agent (a team or shared
+  `Orchestrator` role held by an agent in that team). A team without one is rendered as a
+  disabled option with `data-orchestrator="false"` and the `Board.NoOrchestratorTeam` title. If no
+  team is selectable, `new-task-teams-empty` shows `Board.NoOrchestratorTeam` and Send is
+  disabled. Loading is `new-task-teams-loading`; a read failure is `new-task-teams-error` with
+  `role="alert"` and Send disabled.
+- Submit calls the server with the selected team; the UI's filtering is convenience, not the
+  guard. The server revalidates project, team activity and team Orchestrator. Failure shows
+  `new-task-error` with the localized message and `data-reason` set to the `IntakeResult.Code`
+  (`TeamGone`, `TeamArchived`, `NoOrchestratorTeam`), and creates no task.
+- The goal is assigned to the team's Orchestrator (§7.6). Aria plans the child roles; the human
+  never picks a role in this flow. The plan UI shows the team name on child rows.
+- Task rows and cards show `task-team` (icon + name), with the full name in `title`. The board tabs
+  and columns are unchanged; team is a chip, not a new tab.
 
 ### 8.7 Hire, move and boost
 
@@ -819,48 +880,114 @@ One request contains:
   If the context exceeds the cap, it is truncated at a line boundary and a `[truncated]` marker is
   appended; that is not an error.
 
-### 9.3 Session and safety
+### 9.3 Session, worker and safety
 
-- The server resolves `Atrium:RoleAssistantRoleName` (default `Reviewer`) in the **shared** role
-  library only. A team role with that name is never used, so the assistant behaves the same in
-  every team.
-- `AssistantDisabled` means the configured name is blank or the feature is switched off;
-  `AssistantRoleMissing` means the name is set but no shared role matches.
-- The role must exist, have a non-blank `AgentName`, a valid model and `edit`, `shell` and
-  `subagent` all effectively `deny`. Otherwise the assistant is unavailable
-  (`AssistantRoleMissing`, `AssistantRoleUnsafe`, `AssistantModelInvalid`) and no session is
-  created.
-- The session directory is a fresh, empty `<repo>/.atrium/role-assistant/<uuid>` directory, created
-  by the server. Before the session starts the server writes
-  `<repo>/.atrium/role-assistant/.gitignore` containing `*` so the scratch area can never dirty the
-  checkout, and it removes the closed session directory afterwards. The project checkout itself is
-  not opened by the assistant.
-- The prompt is deterministic and bounded: system header plus the brief and context, at most
-  16 KB. It asks for exactly one JSON object with exactly these keys:
-  `displayName`, `agentName`, `systemPrompt`, `permissions` (object with optional `edit`, `shell`,
-  `subagent`, each `allow`/`ask`/`deny`). No prose outside the object; one fenced JSON block is
-  tolerated by the parser.
-- The session is read-only by role permissions and by intent. After the session the server checks
-  that the scratch directory still contains no files and that the repository `HEAD` and dirty
-  state are unchanged. A created file or a changed checkout discards the draft as
-  `AssistantWroteFiles`. The scratch directory is deleted after the check.
-- Timeout: `Atrium:RoleAssistantTimeoutSeconds`, default 60, allowed 10–300. On timeout the
-  server interrupts the session exactly once and returns `AssistantTimeout`. A failed interrupt
-  does not change the typed failure.
-- The session runs in a dedicated worker lane (`roleAssistant`), holding at most one slot, so it
-  never takes the builder, reviewer, live or remediation-chat lanes. If the lane is busy, the
-  request waits up to the timeout and then fails with `AssistantTimeout`; it is never promoted to
-  another lane.
+Configuration lives in one options group, `Atrium:RoleAssistant`:
+
+| Option | Default | Rule |
+|---|---|---|
+| `Enabled` | `true` | `false` makes every request `AssistantDisabled`; the dialog shows the unavailable state. |
+| `RoleName` | `Reviewer` | Resolved in the **shared** library only. A team role with this name is never used. |
+| `AgentName` | `atrium-role-assistant` | The dedicated neutral read-only OpenCode agent that actually runs the session. |
+| `TimeoutSeconds` | `60` | Clamped to 10–300. |
+| `MaxContextBytes` | `4096` | Truncates at a line boundary with `[truncated]`. |
+| `MaxPromptBytes` | `16384` | The deterministic prompt cap. |
+| `MaxResponseBytes` | `32768` | The OpenCode answer cap. |
+
+The brief cap is fixed at 1–1,000 characters and 4,000 UTF-8 bytes; it is not configurable, so
+the `AssistantBriefTooLong` copy stays accurate. The remaining caps above are deployment settings
+with the stated defaults.
+
+Availability is checked in this order, before any session or scratch directory exists:
+
+1. The caller must be an administrator (`IsAdminOrSystemAsync`); otherwise `AdminOnly`.
+2. `Enabled` false or a blank `RoleName` is `AssistantDisabled`.
+3. No shared role with `RoleName` is `AssistantRoleMissing`.
+4. The role must have `edit`, `shell` and `subagent` all effectively `deny` (missing keys count as
+   `deny`), a model that parses with `OpenCodeModelRefParser`, and a configured `AgentName` that
+   is non-blank and **does not equal, case-insensitively, the `AgentName` of any role** (shared or
+   team) in the database. A failure is `AssistantRoleUnsafe` or `AssistantModelInvalid`. The last
+   check is the neutralisation guard: a role agent such as `reviewer`, `programmer` or
+   `orchestrator` can never be selected by misconfiguration.
+5. The brief is required and bounded; otherwise `AssistantBriefRequired` / `AssistantBriefTooLong`.
+6. For team scope the team must exist and be active; otherwise `TeamGone` / `TeamArchived`.
+
+**Prompt neutralisation.** The session is created with the configured `AgentName`
+(`atrium-role-assistant`), never with `role.AgentName`. The application never sends any
+`Role.SystemPrompt`: a role's stored prompt is authoring metadata used by the role editor and by
+the orchestrator's role-purpose list, and it is not part of the assistant request, the prompt or
+the session. The only standing instruction is the deployment's `atrium-role-assistant` OpenCode
+agent configuration, which is neutral and read-only (`edit`, `shell` and `subagent` deny); it is
+not a project role agent. The resolved role's deny permission gate is a second check on the same
+intent. The deterministic prompt then restates the task and explicitly says to ignore any earlier
+role, review, coding or approval instruction. Together these mean the shared `Reviewer` role can
+supply the model and the deny-permission gate without its "review the diff / approve or reject"
+intent ever reaching the drafting session. An unknown `AgentName` at OpenCode maps to
+`AssistantRoleMissing`.
+
+**Worker-aware scratch.** The assistant never opens a repository path on the server. It uses three
+new worker commands, each on the existing `FileWrite` lane and each with a server-local
+implementation used when `project.DefaultWorkerId` is null:
+
+| Command | Request | Result | Behaviour |
+|---|---|---|---|
+| `files.prepareRoleAssistant` | `WorkerRoleAssistantScratchRequest(WorkerProjectRef Project, string ServerPath)` | `WorkerRoleAssistantScratchResult(ServerPath, LocalPath, HeadSha, Dirty)` | Maps the path, creates `<repo>/.atrium/role-assistant/<uuid>` recursively, ensures `<repo>/.atrium/.gitignore` contains `*` when absent (the same self-ignoring rule as `files.prepareEvidence`), then reads `HEAD` and the dirty state through the existing git helper. |
+| `files.inspectRoleAssistant` | same request | `WorkerRoleAssistantInspection(int FileCount, string HeadSha, bool Dirty)` | Counts files below the scratch directory (excluding the directory itself) and re-reads `HEAD` and dirty state. It never deletes. |
+| `files.removeRoleAssistant` | same request | `WorkerRoleAssistantRemoval(bool Removed, int FileCount)` | Refuses a path outside `.atrium/role-assistant/`, deletes the directory recursively and returns the file count it removed. |
+
+- The server path is `<project.RepoPath>/.atrium/role-assistant/<uuid>`. The worker maps it with
+  the same path mapping as runs; the server stores and passes only that server path. The server
+  never calls `Directory.CreateDirectory`, `File.*` or a git API on a worker-local path.
+- `.atrium/` is already self-ignoring in this repository (`.gitignore` line `.atrium/`). The
+  prepare command additionally writes `<repo>/.atrium/.gitignore` containing `*` when it is
+  absent, exactly like `files.prepareEvidence`, so a project whose own checkout lacks the entry
+  stays clean. No tracked `.gitignore` is edited and the server writes no `.gitignore`.
+- The session directory is the prepared scratch directory. `IOpenCodeRunApi.CreateSessionAsync`
+  gains a `Guid? workerId = null` overload used only by the assistant: it sends the command to
+  that worker instead of looking up a `Run` by worktree, because a role draft has no run. The
+  assistant passes `project.DefaultWorkerId`; `null` keeps the session on the server-local
+  OpenCode. The worker maps the directory before calling its OpenCode.
+- Before creating the session the service records `HeadSha` and `Dirty` from prepare. After the
+  session it calls inspect. A non-zero `FileCount`, a changed `HeadSha` or a changed dirty state
+  discards the draft as `AssistantWroteFiles`. `.atrium` is ignored, so the file count is the
+  check that catches a write into the scratch area; a write into another ignored path is outside
+  this check, the same limitation as the reviewer gate.
+- Cleanup (`files.removeRoleAssistant`) always runs in a `finally`, including on timeout,
+  cancellation, invalid output and availability failures after prepare. A cleanup failure is
+  logged with the code and does not by itself discard an otherwise valid draft; the scratch path is
+  never reused.
+
+- The prompt is deterministic and bounded: a system header, the redacted brief and the redacted
+  context, at most `MaxPromptBytes` (16 KB). It asks for exactly one JSON object with exactly these
+  keys: `displayName`, `agentName`, `systemPrompt`, `permissions` (object with optional `edit`,
+  `shell`, `subagent`, each `allow`/`ask`/`deny`). No prose outside the object; one fenced JSON
+  block is tolerated by the parser.
+- Timeout: the total request deadline is `TimeoutSeconds` from admission. On expiry the server
+  interrupts the session exactly once and returns `AssistantTimeout`; a failed interrupt does not
+  change the typed failure. Cleanup still runs.
+- The session uses a new `OpenCodeSessionKind.RoleAssistant`. `WorkerOpenCodeRouter` marks the
+  create-session command and every later command of that session with `roleAssistant: true`. The
+  worker registers a bounded `OpenCodeRoleAssistant` lane (`OpenCodeRoleAssistantConcurrency`,
+  default 1, clamped 1–2) and accepts only commands carrying the flag. An older worker that does
+  not know the flag ignores the unknown boolean and runs the command on its default OpenCode lane;
+  that is the documented fallback, and the deployment updates workers before relying on lane
+  isolation. The lane is separate from the builder, reviewer, live and remediation-chat lanes.
+- The server also holds one assistant slot per application instance (`SemaphoreSlim(1, 1)`,
+  acquired with `Wait(0)`). If it is not free, the request fails immediately with `AssistantBusy`
+  and no session or scratch is created; it never waits and never queues behind itself. A worker
+  lane that is busy is different: the command waits inside the worker queue and is bounded by the
+  request timeout, which surfaces as `AssistantTimeout`.
 - Only one assistant request per administrator circuit at a time. A second generate click is
   ignored while the first is in flight.
 
 ### 9.4 Output, caps and typed failures
 
-Response body cap: 32 KB. Parsed and validated with the same rules as manual role creation:
+Response body cap: 32 KB (`MaxResponseBytes`). Parsed and validated with the same rules as manual
+role creation:
 
 | Field | Rule |
 |---|---|
-| `displayName` | 1–60 chars after trim; used to prefill `Role.Name`. |
+| `displayName` | 1–120 chars after trim (the existing `Role.Name` column and cap); used to prefill `Role.Name`. |
 | `agentName` | 1–120 chars, `^[A-Za-z0-9][A-Za-z0-9._-]*$`; used to prefill `Role.AgentName`. |
 | `systemPrompt` | 1–16,384 chars after trim. |
 | `permissions` | JSON object with only `edit`, `shell`, `subagent`, each `allow`/`ask`/`deny`; at most 4,096 bytes. |
@@ -869,16 +996,33 @@ The parser accepts a raw object or exactly one fenced JSON block, rejects unknow
 wrong types, extra top-level values and trailing prose, and never guesses. A valid draft is
 returned to the dialog only; it is not written anywhere.
 
-Typed failures (`code`, stable English in the API/log, localized in the UI):
+Typed failures (`code`, stable English in the API/log, localized in the UI). Every code below is
+reachable and is raised by exactly the condition named:
 
-`AssistantDisabled` (no role configured), `AssistantRoleMissing`, `AssistantRoleUnsafe`,
-`AssistantModelInvalid`, `AssistantBriefRequired`, `AssistantBriefTooLong`,
-`AssistantUnreachable`, `AssistantTimeout`, `AssistantCancelled`, `AssistantOutputTooLarge`,
-`AssistantInvalidOutput`, `AssistantWroteFiles`, `AssistantBusy`.
+| Code | Raised when |
+|---|---|
+| `AssistantDisabled` | `Enabled` is false or `RoleName` is blank. |
+| `AssistantRoleMissing` | The shared role does not exist, or OpenCode rejects the configured `AgentName` as unknown. |
+| `AssistantRoleUnsafe` | The resolved role's permissions are not all `deny`, or `AgentName` is blank or equals any role's `AgentName`. |
+| `AssistantModelInvalid` | The resolved role's model does not parse. |
+| `AssistantBriefRequired` | The brief is empty or whitespace. |
+| `AssistantBriefTooLong` | The brief exceeds 1,000 chars or 4,000 UTF-8 bytes. |
+| `AssistantUnreachable` | The worker is offline/revoked, or the OpenCode transport fails for a reason other than a timeout or an unknown agent. |
+| `AssistantTimeout` | The total request deadline expires, including a wait inside the worker's assistant lane. The session is interrupted once. |
+| `AssistantCancelled` | The human cancels or the circuit closes while the request is in flight. |
+| `AssistantOutputTooLarge` | The answer exceeds 32 KB. |
+| `AssistantInvalidOutput` | The answer is not one valid object matching the field rules above. |
+| `AssistantWroteFiles` | The scratch file count is non-zero or the checkout `HEAD`/dirty state changed. |
+| `AssistantBusy` | The per-instance single assistant slot is already held; the request fails immediately. |
 
-Each failure: no role, no team and no audit row is written; the human can retry. The server logs
-the code and the run duration only, never the brief, context, prompt or raw output. The response
-never echoes secrets and never stores the draft in memory beyond the request.
+There is no generic `AssistantUnavailable` failure code: the UI's `team-ai-unavailable` state shows
+the specific `AssistantDisabled` / `AssistantRoleMissing` / `AssistantRoleUnsafe` message, or the
+`AssistantUnreachable` message when the worker is offline.
+
+Each failure: no role, no team and no audit row is written; the human can retry after the cause is
+fixed. The server logs the code and the request duration only, never the brief, context, prompt or
+raw output. The response never echoes secrets and never stores the draft in memory beyond the
+request.
 
 ### 9.5 Human confirmation
 
@@ -901,8 +1045,8 @@ is the shipped implementation: where `docs/LOCALIZATION.md` §10.1 still sketche
 migration, this document follows the shipped catalog and the existing `LocalizationCatalogTests`
 parity rule; do not add a `Resources` folder for this slice. Keys are stable and never localized;
 only the values are. Test IDs and `data-*` values are not translated. Every typed code in §5.7,
-§6.3, §6.5 and §9.4 has exactly one `Errors.*` row below, so no code can reach the UI without a
-localized message.
+§6.3, §6.5, §7.6 and §9.4 has exactly one `Errors.*` row below, so no code can reach the UI without
+a localized message.
 
 ### 10.1 Teams and roles
 
@@ -1013,6 +1157,7 @@ localized message.
 | `Board.TaskTeam` | Team {0} | Tým {0} |
 | `Board.TeamRequired` | Choose a team for this task. | Vyberte pro úkol tým. |
 | `Board.NoTeams` | No active team in this project. | V projektu není žádný aktivní tým. |
+| `Board.NoOrchestratorTeam` | This team has no Orchestrator agent. Hire or move an Orchestrator agent into this team first. | Tento tým nemá agenta Orchestrátor. Nejprve do týmu přidejte nebo přesuňte agenta Orchestrátor. |
 | `Hire.Team` | Team | Tým |
 | `Hire.TeamLocked` | This role belongs to this team. | Tato role patří tomuto týmu. |
 | `Office.TeamCount(int busy, int total)` | `{0} busy / 1 agent`; `{0} busy / {1} agents` | `{0} zaneprázdněno / 1 agent`; `{0} zaneprázdněno / {1} agenti`; `{0} zaneprázdněno / {1} agentů` |
@@ -1053,6 +1198,7 @@ localized message.
 | `Errors.TeamInUse` | The team has agents, tasks, roles or boosts. Archive it instead. | Tým má agenty, úkoly, role nebo navýšení. Místo smazání jej archivujte. |
 | `Errors.TeamInvariantBroken` | The project has no valid team assignment. Reload or contact an administrator. | Projekt nemá platné přiřazení týmu. Načtěte stránku znovu nebo kontaktujte správce. |
 | `Errors.TeamGone` | The team no longer exists. Reload the page. | Tým už neexistuje. Načtěte stránku znovu. |
+| `Errors.NoOrchestratorTeam` | This team has no Orchestrator agent. Add or move one into this team first. | Tento tým nemá agenta Orchestrátor. Nejprve do něj agenta přidejte nebo přesuňte. |
 | `Errors.ProjectGone` | The project no longer exists. Reload the page. | Projekt už neexistuje. Načtěte stránku znovu. |
 | `Errors.ProjectArchived` | This project is archived. Restore it first. | Projekt je archivovaný. Nejprve jej obnovte. |
 | `Errors.AdminOnly` | Only an administrator can change teams and roles. | Týmy a role může měnit pouze správce. |
@@ -1062,7 +1208,7 @@ localized message.
 | `Errors.RoleGone` | The role no longer exists. Reload the page. | Role už neexistuje. Načtěte stránku znovu. |
 | `Errors.RoleTeamMismatch` | This role belongs to another team. | Tato role patří jinému týmu. |
 | `Errors.RoleNameRequired` | Enter a role name. | Zadejte název role. |
-| `Errors.RoleNameTooLong` | The role name is longer than 60 characters. | Název role je delší než 60 znaků. |
+| `Errors.RoleNameTooLong` | The role name is longer than 120 characters. | Název role je delší než 120 znaků. |
 | `Errors.RoleNameInvalid` | The role name contains characters that are not allowed. | Název role obsahuje nepovolené znaky. |
 | `Errors.RoleNameTaken` | A role with this name already exists in this scope. | Role s tímto názvem už v tomto rozsahu existuje. |
 | `Errors.RoleAgentNameInvalid` | Use 1–120 letters, digits, dots, underscores or hyphens; start with a letter or digit. | Použijte 1–120 písmen, číslic, teček, podtržítek nebo pomlček; začněte písmenem nebo číslicí. |
@@ -1081,7 +1227,6 @@ localized message.
 | `Errors.ReviewerRoleUnsafe` | The reviewer role must keep edit, shell and subagent set to deny. | Role recenzenta musí mít edit, shell a subagent nastavené na deny. |
 | `Errors.RoleScopeImmutable` | A role cannot change between shared and team scope. Create a new role instead. | Role nemůže změnit rozsah mezi sdílenou a týmovou. Vytvořte novou roli. |
 | `Errors.BoostTeamMismatch` | Every task in this boost must belong to the boost team. | Každý úkol v tomto navýšení musí patřit týmu navýšení. |
-| `Errors.AssistantUnavailable` | The role assistant is not available. Nothing was saved. | Asistent role není dostupný. Nic nebylo uloženo. |
 | `Errors.AssistantBriefRequired` | Enter a short brief for the role. | Zadejte krátké zadání role. |
 | `Errors.AssistantBriefTooLong` | The brief is longer than 1,000 characters. | Zadání je delší než 1 000 znaků. |
 | `Errors.AssistantTimeout` | The draft timed out. Try again. Nothing was saved. | Návrh vypršel. Zkuste to znovu. Nic nebylo uloženo. |
@@ -1092,8 +1237,8 @@ localized message.
 | `Errors.AssistantBusy` | The assistant is busy. Try again in a moment. | Asistent je zaneprázdněný. Zkuste to za chvíli. |
 | `Errors.AssistantCancelled` | The draft was cancelled. Nothing was saved. | Návrh byl zrušen. Nic nebylo uloženo. |
 | `Errors.AssistantDisabled` | The role assistant is switched off. | Asistent role je vypnutý. |
-| `Errors.AssistantRoleMissing` | The assistant's role does not exist. | Role asistenta neexistuje. |
-| `Errors.AssistantRoleUnsafe` | The assistant's role must keep edit, shell and subagent set to deny. | Role asistenta musí mít edit, shell a subagent nastavené na deny. |
+| `Errors.AssistantRoleMissing` | The assistant's role or agent does not exist. | Role nebo agent asistenta neexistuje. |
+| `Errors.AssistantRoleUnsafe` | The assistant must use the dedicated read-only agent; keep edit, shell and subagent set to deny. | Asistent musí používat vyhrazeného agenta pouze pro čtení; ponechte edit, shell a subagent na deny. |
 | `Errors.AssistantModelInvalid` | The assistant's role has an invalid model. | Role asistenta má neplatný model. |
 
 Copy rules: English sentence case, no exclamation marks, no trailing period on buttons and labels;
@@ -1117,25 +1262,28 @@ Names are part of the automation contract and are never localized or renamed.
 | AI assistant | `team-ai-dialog`, `team-ai-brief`, `team-ai-context`, `team-ai-context-item`, `team-ai-generate`, `team-ai-cancel`, `team-ai-discard`, `team-ai-apply`, `team-ai-idle`, `team-ai-busy`, `team-ai-preview`, `team-ai-display-name`, `team-ai-agent-name`, `team-ai-prompt`, `team-ai-permissions`, `team-ai-error`, `team-ai-unavailable` |
 | Board left panel | `project-panel-team-group`, `project-panel-team-title`, `project-panel-team-toggle`, `project-panel-team-agent-count`, `project-panel-team-role-count`, `project-panel-team-task-count`, `project-panel-team-agents-empty`, `project-panel-team-archived`, `project-panel-team-empty` |
 | Office | `office-team-group`, `office-team-title`, `office-team-toggle`, `office-team-count`, `office-team-agents-empty` |
-| Tasks | `new-task-team`, `new-task-teams-loading`, `new-task-teams-empty`, `new-task-teams-error`, `new-task-role`, `task-team` |
+| Tasks | `new-task-team`, `new-task-teams-loading`, `new-task-teams-empty`, `new-task-teams-error`, `task-team` |
 | Hire and move | `hire-team`, `hire-role`, `hire-team-capacity`, `agent-team`, `agent-move-team`, `agent-move-dialog`, `agent-team-select`, `agent-move-save`, `agent-move-cancel`, `agent-move-error` |
 | Boost and metrics | `boost-team`, `metrics-team-filter` |
 
 Required data attributes:
 
 - `team-card`: `data-team-id`, `data-default`, `data-archived`.
-- `team-delete-error`, `team-dialog-error`, `role-error`, `team-ai-error`: `data-reason` set to
-  the stable machine code from §5.7, §6.3 or §9.4.
+- `team-delete-error`, `team-dialog-error`, `role-error`, `team-ai-error`, `new-task-error`:
+  `data-reason` set to the stable machine code from §5.7, §6.3, §7.6 or §9.4.
 - `team-role`: `data-role-id`, `data-team-id`, `data-scope="team"`.
 - `project-panel-team-group` and `office-team-group`: `data-team-id`, `data-archived`.
 - `project-panel-team-toggle` and `office-team-toggle`: `aria-expanded`, `aria-controls`.
 - `task-team`: `data-team-id`, `title` with the full team name.
 - `new-task-team` and `hire-team`: `data-selected-team-id`.
+- `new-task-team` options: `data-orchestrator="true|false"`; a `false` option is disabled.
 - `agent-team`: `data-team-id`.
 
 ## 12. Non-goals
 
 - Cross-project teams or a team shared between projects. A team belongs to one project.
+- A role picker in the Aria New request composer. The goal is always the selected team's
+  Orchestrator; only Aria chooses child roles.
 - Per-team budgets, per-team cost gates or per-team capacity settings. Project/daily/task budgets
   and the persisted roster remain the only limits.
 - A second fair-share layer between teams inside a project; the project pool and per-team roster
@@ -1213,7 +1361,9 @@ never only "the handler ran".
    `ReviewerRoleMissing`.
 33. `ReviewerResolutionTests.Resolve_FallsBackToSupervisorNameOnlyForTheSameTeamThenShared` — a
    team-only project reviewer name still reviews other teams through the shared supervisor name;
-   without it the other team gets a typed error.
+   without it the other team gets a typed error. Saving the project reviewer accepts a name that
+   exists only in the project's active team, rejects a name only in another project or an
+   archived team, and stores the typed name.
 34. `ReviewerResolutionTests.Resolve_RejectsAnotherTeamsReviewerUnsafePermissionsAndInvalidModel` —
    `ReviewerRoleUnsafe`, `ReviewerRoleInvalid`, `ReviewerModelInvalid`; no approval row.
 35. `TeamClaimTests.TryClaim_OnlyTakesATaskWithAnAgentInTheSameTeamAndCompatibleRole` — a shared
@@ -1232,8 +1382,11 @@ never only "the handler ran".
 41. `MetricsTests.TeamFilter_NarrowsTasksRunsAndCapacityWaitAndLabelsTeamRoles` — team filter,
    role filter and combined filter; two same-named team roles are separate rows; the hire link
    carries the team id.
-42. `OrchestratorTeamTests.Plan_ResolvesRolesInTheGoalTeamThenSharedAndRejectsAnotherTeamsRole` —
-   valid plan children inherit the goal team; an unresolved role fails the plan with `UnknownRole`.
+42. `OrchestratorTeamTests.Plan_LoadsOnlyTheGoalTeamsStaffedRolesAndChildrenInheritTheTeam` — the
+   assignable list is the goal team's staffed roles; a team and shared role with the same name are
+   deduplicated with the team role winning; a role staffed only in another team is absent and the
+   plan fails with `DelegationPlanInvalid` (not `UnknownRole`); every child and the reassigned goal
+   keep the goal team.
 43. `BoardTeamPanelTests.RendersTeamsInOrderWithCountsBadgesAndEmptyAgents` — default first, active
    by name, archived last; counts, badges, `data-team-id`, `data-archived`.
 44. `BoardTeamPanelTests.CollapsePersistsInLocalStorageAndDoesNotChangeTheSnapshot` — toggle,
@@ -1243,9 +1396,12 @@ never only "the handler ran".
    role heading.
 46. `OfficeTeamGroupingTests.RosterGroupsByTeamWithCountsAndKeepsEveryDesk` — collapse hides list
    rows only; canvas payload still contains every desk; `office-team-count` and empty state.
-47. `TaskCreationTeamTests.NewTaskFiltersRolesByTeamAndServerRejectsMismatch` — team role forces
-   the team; shared role keeps it; `task-team` renders; persisted `TeamId` is correct.
-48. `TaskCreationTeamTests.TaskTeamIsImmutableAcrossRetryPriorityAndOrchestration`.
+47. `TaskIntakeTeamTests.GoalGetsTheSelectedTeamAndItsTeamOrchestrator` — the composer sends the
+   selected team; the persisted goal has that `TeamId` and the team's Orchestrator role id (team
+   role preferred over shared); the goal title, description, attachments and budget are unchanged;
+   the goal row shows `task-team` with the team name; no role picker is present.
+48. `TaskIntakeTeamTests.TaskTeamIsImmutableAcrossRetryPriorityAndDelegation` — priority edits,
+   retry, cancel and orchestration never change `TaskItems.TeamId`; the goal's children keep it.
 49. `SettingsTeamsUiTests.CreateEditArchiveRestoreDeleteRoundTrip` — dialog fields, busy state,
    typed error `data-reason`, re-read ordering and the exact success copy.
 50. `SettingsTeamsUiTests.NonAdminSeesReadOnlyAndAdminOnlyNote` — controls disabled, no write
@@ -1253,15 +1409,22 @@ never only "the handler ran".
 51. `RoleEditorUiTests.TeamRoleAndSharedRoleScopesRenderDistinctly` — scope text, delete blocked
    note, agent count and the role row after a save.
 52. `RoleAssistantTests.Generate_ReturnsAValidatedDraftAndWritesNothing` — fake OpenCode server;
-   draft preview fields; database role count unchanged.
+   the session uses the configured `atrium-role-assistant` agent and the resolved shared role's
+   model, never `role.AgentName`; the draft preview fields; the database role, team and audit
+   counts are unchanged.
 53. `RoleAssistantTests.Generate_RejectsInvalidOutputOversizeAndTrailingProse` — each typed code;
    no draft shown; no row written.
-54. `RoleAssistantTests.Generate_TimesOutInterruptsOnceAndReportsAssistantTimeout`.
-55. `RoleAssistantTests.Generate_DiscardsWhenTheAssistantChangedFilesOrTheScratchDirectory`.
+54. `RoleAssistantTests.Generate_TimesOutInterruptsOnceAndReportsAssistantTimeout` — the interrupt
+   is attempted exactly once, cleanup still removes the scratch.
+55. `RoleAssistantTests.Generate_DiscardsWhenTheAssistantChangedTheScratchOrTheCheckout` — a file
+   in the scratch directory, a changed `HeadSha` or a dirty checkout each yields
+   `AssistantWroteFiles`; the scratch is removed and the draft is not shown.
 56. `RoleAssistantTests.Generate_RedactsSecretsAndBoundsBriefAndContext` — the fake server sees no
-   bearer token/key assignment and no more than the caps.
-57. `RoleAssistantTests.Generate_UsesTheSharedSafeRoleOnlyAndRejectsTeamRoleOrUnsafePermissions` —
-   `AssistantRoleMissing`, `AssistantRoleUnsafe`.
+   bearer token/key assignment and no more than the brief, context and prompt caps; no
+   `Role.SystemPrompt` appears in the prompt.
+57. `RoleAssistantTests.Generate_UsesTheSharedSafeRoleOnlyAndRejectsTeamRoleOrUnsafeConfiguration` —
+   a team role with the configured name is ignored; `AssistantRoleMissing`, `AssistantRoleUnsafe`
+   (permissions or an agent name that collides with a role) and `AssistantModelInvalid`.
 58. `RoleAssistantTests.Apply_IsNotASaveAndTeamArchiveBeforeSaveWritesNothing` — apply fills the
    editor; save after archive fails `TeamArchived`; role count unchanged.
 59. `LocalizationCatalogTests.TeamCatalog_HasEnglishAndCzechForEveryTeamString` — every member in §10 in
@@ -1274,6 +1437,31 @@ never only "the handler ran".
 62. `TeamSettingsServiceTests.Archive_RefusesWhileABoostIsActiveAndSucceedsAfterTheBoostStops` —
     `TeamBoostActive`, no write; after stop the same call archives and the list re-read shows
     `ArchivedAt`.
+63. `TaskIntakeTeamTests.IntakeComposerHasNoRolePickerAndDisablesTeamsWithoutOrchestrator` — the
+    modal renders `new-task-team` and no `new-task-role`; a team without a staffed Orchestrator has
+    `data-orchestrator="false"` and is disabled; Send is disabled when no team is selectable; the
+    server returns `TeamGone`, `TeamArchived` and `NoOrchestratorTeam` with
+    `new-task-error[data-reason]` and creates no row.
+64. `RoleAssistantTests.Generate_PreparesInspectsAndRemovesScratchOnTheOwningWorker` — with a fake
+    worker bridge the server sends `files.prepareRoleAssistant`, `files.inspectRoleAssistant` and
+    `files.removeRoleAssistant` to `project.DefaultWorkerId`; it never calls a server filesystem or
+    git API for the worker-local path; cleanup runs on success, timeout and failure; `.atrium`
+    self-ignore is added when absent.
+65. `RoleAssistantTests.Generate_MapsBusyUnreachableCancelledAndDisabledToDistinctCodes` — the
+    per-instance slot produces `AssistantBusy` without a session; an offline worker produces
+    `AssistantUnreachable`; a cancel produces `AssistantCancelled`; `Enabled=false` produces
+    `AssistantDisabled`; each writes nothing and cleans up.
+66. `WorkerRuntimeLivenessTests.RoleAssistantCommand_GetsItsOwnLaneAndKeepsItsFlag` — the
+    create-session and every later command carry `roleAssistant: true` and are accepted by the
+    dedicated lane while the run, reviewer and chat lanes are occupied; an older worker that ignores
+    the flag still executes on the default lane (documented fallback).
+67. `RoleScopeTests.RoleName_KeepsTheExisting120CharacterCap` — 120 characters are accepted, 121
+    are refused with `RoleNameTooLong`, and the database column stays
+    `character varying(120)`; no existing 61–120-character name is shortened by the migration.
+68. `RoleAssistantTests.Generate_PromptNeutralisesTheConfiguredAgent` — the prompt contains the
+    dedicated agent's task header, never the resolved role's `SystemPrompt`, and the configured
+    `AgentName` is never a role agent; setting it to `reviewer` yields `AssistantRoleUnsafe` before
+    a session.
 
 ## 14. Implementation map (for the later tasks)
 
@@ -1288,8 +1476,8 @@ never only "the handler ran".
 | Capacity, metrics and boosts | Specified | `ProjectRoleCapacity`, `MetricsService`, `TemporaryBoostPlanner` and its stores |
 | Settings UI | Specified | `Components/Pages/ProjectSettings.razor`, new team dialog/components |
 | Board and office grouping | Specified | `Components/Dashboard/ProjectPanel.razor`, `Components/Office/PixelOfficeView.razor`, `wwwroot/js/office-pixel.js` payload |
-| Task assignment | Specified | `Components/Pages/Home.razor`, `Services/TaskService.cs`, `TaskIntakeService` |
-| AI role assistant | Specified | new `Web/Services/RoleAssistantService.cs`, a fake-server test harness, worker lane |
+| Task intake and orchestration | Specified | `Web/Services/TaskIntakeService.cs`, `Web/Components/Pages/Home.razor`, `Supervisor/RunExecutor.cs`, `Supervisor/RunLifecycle.cs`, `Core/Delegation/TaskDelegation.cs` |
+| AI role assistant | Specified | new `Web/Services/RoleAssistantService.cs`, `Web/Services/WorkerOpenCodeRouter.cs`, `Core/OpenCode/IOpenCodeRunApi.cs`, `Core/Workers/WorkerProtocol.cs`, `Worker.Core/WorkerGitExecutor.cs`, `Worker.Core/WorkerCommandExecutor.cs`, a fake-server test harness |
 | Localization | Specified | `Web/Localization/EnglishText.cs`, `CzechText.cs` |
 | Tests | Specified | `tests/AgentAtrium.Tests/**`, then `docs/TESTING.md` rows |
 
