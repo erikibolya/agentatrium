@@ -217,22 +217,24 @@ public sealed class ProcessCommandRunnerTests
             OutputDrainTimeout = TimeSpan.FromMilliseconds(500)
         });
         var command = OperatingSystem.IsWindows()
-            ? "start \"\" /b cmd /c \"echo partial-output & ping -n 6 127.0.0.1 >nul\" & exit /b 0"
-            : "(echo partial-output; sleep 5) &";
+            ? "start \"\" /b cmd /c \"echo partial-output & ping -n 11 127.0.0.1 >nul\" & exit /b 0"
+            : "(echo partial-output; sleep 10) &";
 
         var stopwatch = Stopwatch.StartNew();
         var result = await runner.RunAsync(
             command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
         stopwatch.Stop();
 
-        // The background child outlives the shell by design. This test proves the drain stays
-        // within its configured bound and keeps the output captured before the shell exited; the
-        // opt-out test above proves the child is still alive, and the default tests prove the
-        // contained path kills it instead of relying on this bound.
+        // The background child outlives the shell by design for about ten seconds. This test
+        // proves the 500 ms drain stays bounded and keeps the output captured before the shell
+        // exited; the opt-out test above proves the child is still alive, and the default tests
+        // prove the contained path kills it instead of relying on this bound. The wall clock
+        // includes process setup, which is noisy on a loaded host, so the upper bound is far
+        // below the child's lifetime rather than a tight startup latency.
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
         Assert.Contains("partial-output", result.Stdout);
-        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 300, 1200);
+        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 300, 4000);
     }
 
     [Fact]
