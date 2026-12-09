@@ -295,7 +295,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             task: task => task.ClaimedAgentId = Guid.NewGuid());
 
         using var client = CreateClient(server);
-        var executor = CreateExecutor(new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+        var claimProbe = CreateClaimProbe(seeded.Task.Id);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            events: claimProbe);
 
         using var timeout = new CancellationTokenSource(TestTimeout);
         var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
@@ -303,6 +306,136 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.True(outcome.Succeeded, outcome.Feedback);
         var stored = await LoadRunAsync(outcome.RunId!.Value);
         Assert.Equal(seeded.Agent.Id, stored.Run.AgentInstanceId);
+
+        // The fallback agent owns the live claim while the run executes: capacity and board reads
+        // must not keep seeing the stale reserved id (R9). The success transaction clears the
+        // claim when it moves the task to Review, so observe it at the run.started checkpoint.
+        Assert.Equal(stored.Run.AgentInstanceId, claimProbe.ClaimedAgentId);
+    }
+
+    [Fact]
+    public async Task Execute_WhenTheReservedAgentIsIneligibleAndTheFallbackHasAnActiveRun_ReturnsTypedOutcomeWithoutASecondRun()
+    {
+        using var repo = new ToyRepoFixture();
+
+        // The reserved agent is ineligible, and the only healthy same-role agent already has an
+        // active run on another task. Reusing it would give one agent two runs (S8).
+        var seeded = await SeedAsync(repo, task: task => task.ClaimedAgentId = Guid.NewGuid());
+        await AddRunningLoadAsync(seeded, seeded.Agent.Id, withRun: true);
+
+        var executor = CreateExecutor(new UnusedRunApi());
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Null(outcome.RunId);
+        Assert.Null(outcome.Status);
+        Assert.Equal(RunFailureReason.ActiveRunExists, outcome.FailureReason);
+        Assert.Contains("active run", outcome.Feedback, StringComparison.OrdinalIgnoreCase);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            Assert.Equal(0, await verify.Runs.CountAsync(row => row.TaskId == seeded.Task.Id));
+            Assert.Equal(1, await verify.Runs.CountAsync());
+        }
+
+        // The no-run outcome is a no-fault wait: the lifecycle requeues it and gives the agent
+        // attempt back instead of spending it on the busy fallback (S14 semantics).
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, timeout.Token);
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Equal(0, task.AgentAttempts);
+            Assert.Equal(1, task.InfrastructureAttempts);
+            Assert.Null(task.ClaimedAgentId);
+        }
+    }
+
+    [Fact]
+    public async Task Execute_WhenTheFallbackWorkerIsAtCapacity_ReturnsTypedOutcomeWithoutARun()
+    {
+        using var repo = new ToyRepoFixture();
+        var reservedWorkerId = await AddOnlineWorkerAsync(effectiveCapacity: 1);
+        var fallbackWorkerId = await AddOnlineWorkerAsync(effectiveCapacity: 1);
+
+        // The reserved agent lost its model after the claim; the healthy fallback sits on a
+        // different worker, and that worker's only session slot is already claimed by another
+        // agent's Running task.
+        var seeded = await SeedAsync(
+            repo,
+            configureAgent: agent =>
+            {
+                agent.WorkerId = reservedWorkerId;
+                agent.Model = "not-a-valid-model-reference";
+            });
+        var fallback = await AddAgentAsync(seeded, fallbackWorkerId, deskIndex: 1, displayName: "Fallback");
+        var busy = await AddAgentAsync(seeded, fallbackWorkerId, deskIndex: 2, displayName: "Busy");
+        await AddRunningLoadAsync(seeded, busy.Id, withRun: false);
+        await SetClaimedAgentAsync(seeded, seeded.Agent.Id);
+
+        var executor = CreateExecutor(new UnusedRunApi());
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Null(outcome.RunId);
+        Assert.Null(outcome.Status);
+        Assert.Equal(RunFailureReason.ActiveRunExists, outcome.FailureReason);
+        Assert.Contains("capacity", outcome.Feedback, StringComparison.OrdinalIgnoreCase);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(0, await verify.Runs.CountAsync(row => row.TaskId == seeded.Task.Id));
+        Assert.Equal(0, await verify.Runs.CountAsync());
+
+        // The fallback was not used, so the reserved id is left for the lifecycle/recovery to
+        // clear on the requeue; nothing may point at the full worker's fallback instead.
+        Assert.Equal(
+            seeded.Agent.Id,
+            (await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id)).ClaimedAgentId);
+    }
+
+    [Fact]
+    public async Task Execute_WhenTheReservedAgentIsIneligible_FallsBackToAnIdleAgentWithFreeWorkerCapacity()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var reservedWorkerId = await AddOnlineWorkerAsync(effectiveCapacity: 1);
+        var fallbackWorkerId = await AddOnlineWorkerAsync(effectiveCapacity: 2);
+
+        // One of the fallback worker's two slots is live; the idle fallback must take the free
+        // slot on that different worker, store the worker on the run and update the task's
+        // claimed agent (S8/R9).
+        var seeded = await SeedAsync(
+            repo,
+            configureAgent: agent =>
+            {
+                agent.WorkerId = reservedWorkerId;
+                agent.Model = "not-a-valid-model-reference";
+            });
+        var fallback = await AddAgentAsync(seeded, fallbackWorkerId, deskIndex: 1, displayName: "Fallback");
+        var busy = await AddAgentAsync(seeded, fallbackWorkerId, deskIndex: 2, displayName: "Busy");
+        await AddRunningLoadAsync(seeded, busy.Id, withRun: false);
+        await SetClaimedAgentAsync(seeded, seeded.Agent.Id);
+
+        var claimProbe = CreateClaimProbe(seeded.Task.Id);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            events: claimProbe);
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, $"{outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(fallback.Id, stored.Run.AgentInstanceId);
+        Assert.Equal(fallbackWorkerId, stored.Run.WorkerId);
+
+        // ClaimedAgentId moved to the fallback for the live claim, so capacity/board reads see
+        // the run's actual agent and worker (R9).
+        Assert.Equal(stored.Run.AgentInstanceId, claimProbe.ClaimedAgentId);
     }
 
     [Fact]
@@ -2126,6 +2259,100 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         return new SeededRun(project, role, agent, taskItem, claim);
     }
 
+    private ClaimedAgentProbe CreateClaimProbe(Guid taskId) =>
+        new(
+            new RunEventStore(Database.CreateFactory(), TimeProvider.System),
+            Database.CreateFactory(),
+            taskId);
+
+    private async Task<Guid> AddOnlineWorkerAsync(int? effectiveCapacity)
+    {
+        var workerId = Guid.NewGuid();
+        await using var db = Database.CreateDbContext();
+        db.Workers.Add(new WorkerNode
+        {
+            Id = workerId,
+            Name = "fallback-worker-" + Guid.NewGuid().ToString("N"),
+            TokenHash = WorkerTokens.Hash(WorkerTokens.Create()),
+            EffectiveSessionCapacity = effectiveCapacity,
+            RecommendedSessionCapacity = effectiveCapacity,
+            LastSeenAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+        return workerId;
+    }
+
+    private async Task<AgentInstance> AddAgentAsync(
+        SeededRun seeded,
+        Guid workerId,
+        int deskIndex,
+        string displayName)
+    {
+        await using var db = Database.CreateDbContext();
+        var agent = new AgentInstance
+        {
+            ProjectId = seeded.Project.Id,
+            RoleId = seeded.Role.Id,
+            WorkerId = workerId,
+            DisplayName = displayName,
+            Initials = displayName[..1].ToUpperInvariant(),
+            Color = "#ffffff",
+            DeskIndex = deskIndex
+        };
+        db.Agents.Add(agent);
+        await db.SaveChangesAsync();
+        return agent;
+    }
+
+    private async Task AddRunningLoadAsync(SeededRun seeded, Guid agentId, bool withRun)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var db = Database.CreateDbContext();
+        var task = new TaskItem
+        {
+            ProjectId = seeded.Project.Id,
+            RoleId = seeded.Role.Id,
+            Title = $"already-running-{Guid.NewGuid():N}",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Running,
+            Priority = 0,
+            CreatedAt = now.AddMinutes(-20),
+            AvailableAt = now.AddMinutes(-20),
+            StartedAt = now.AddMinutes(-1),
+            LeaseOwner = "seed",
+            LeaseUntil = now.AddMinutes(10),
+            ClaimedAgentId = agentId
+        };
+        db.TaskItems.Add(task);
+
+        if (withRun)
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = agentId,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                StartedAt = now.AddMinutes(-1)
+            });
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SetClaimedAgentAsync(SeededRun seeded, Guid agentId)
+    {
+        seeded.Task.ClaimedAgentId = agentId;
+
+        await using var db = Database.CreateDbContext();
+        await db.TaskItems
+            .Where(task => task.Id == seeded.Task.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(
+                task => task.ClaimedAgentId,
+                (Guid?)agentId));
+    }
+
     private RunExecutor CreateExecutor(
         IOpenCodeRunApi openCode,
         ITaskQueue? queue = null,
@@ -3028,6 +3255,43 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             string sessionId,
             CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Unexpected fake failure.");
+    }
+
+    /// <summary>
+    /// Reads the task's live claimed agent at the <c>run.started</c> checkpoint. The successful
+    /// run transaction later clears the claim when it moves the task to Review, so the durable
+    /// post-run row cannot show which agent owned the claim while the run executed.
+    /// </summary>
+    private sealed class ClaimedAgentProbe(
+        IRunEventSink inner,
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid taskId) : IRunEventSink
+    {
+        public Guid? ClaimedAgentId { get; private set; }
+
+        public async Task EmitAsync(
+            Guid runId,
+            string type,
+            object? payload,
+            CancellationToken cancellationToken = default)
+        {
+            await inner.EmitAsync(runId, type, payload, cancellationToken);
+
+            if (type != "run.started")
+            {
+                return;
+            }
+
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            ClaimedAgentId = await db.TaskItems
+                .AsNoTracking()
+                .Where(task => task.Id == taskId)
+                .Select(task => task.ClaimedAgentId)
+                .SingleOrDefaultAsync(cancellationToken);
+        }
+
+        public RunEvent CreateEvent(Guid runId, string type, object? payload) =>
+            inner.CreateEvent(runId, type, payload);
     }
 
     /// <summary>OpenCode API that must never be called by a test.</summary>

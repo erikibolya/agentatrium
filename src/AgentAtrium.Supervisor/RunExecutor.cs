@@ -45,11 +45,14 @@ namespace AgentAtrium.Supervisor;
 /// removed here: it is retained as the review artifact until M3 prunes it after review/merge.
 /// </para>
 /// <para>
-/// Agent selection prefers an agent of the task's project and role that has no active run, ordered
-/// by <see cref="AgentInstance.DeskIndex"/> (then id); a busy agent is reused only when every
-/// eligible agent is busy. The choice and the run insert share one transaction guarded by a
-/// project/role advisory lock, so two claims that start together cannot both pick the same idle
-/// agent. Explicit task-to-agent assignment is a follow-up.
+/// Agent selection honours the idle agent the queue reserved at claim time. When that reservation
+/// is no longer eligible (offline, revoked, model removed), the fallback is restricted to an agent
+/// with no active run and no other live claim whose worker still has a free effective session slot.
+/// The fallback worker is re-checked under the same advisory lock the queue claim uses, and a full
+/// lane or a busy agent returns a typed no-fault outcome instead of inserting an overcommitting
+/// run. A used fallback updates <see cref="TaskItem.ClaimedAgentId"/> under the claim lease so
+/// capacity and board reads see the run's real agent. The choice and the run insert share one
+/// transaction guarded by a project/role advisory lock.
 /// </para>
 /// <para>
 /// All database access uses <see cref="IDbContextFactory{TContext}"/> and short-lived contexts.
@@ -1122,12 +1125,26 @@ public sealed class RunExecutor(
     /// Chooses an agent for the claimed task and inserts the run row in a single transaction.
     /// </summary>
     /// <remarks>
-    /// The choice prefers an eligible agent with no active run, ordered by desk index, and reuses a
-    /// busy agent only when every eligible agent is busy (least busy first). A transaction-scoped
-    /// advisory lock on the project/role pair serialises the choice: two claims that start at the
-    /// same moment cannot both observe the same idle agent before either run is inserted. The run
-    /// insert keeps the existing claim guard (Running, owner, attempt, live lease) and the
-    /// one-active-run-per-task index untouched.
+    /// <para>
+    /// The queue's reserved agent is the fast path. When it is still eligible the run uses exactly
+    /// that agent. A legacy/hand-built claim without a reservation keeps the idle-first order and
+    /// may reuse a busy agent only when every eligible agent is busy (least busy first).
+    /// </para>
+    /// <para>
+    /// When the reservation is ineligible, the fallback must be idle (no active run, no other live
+    /// claim) and its worker must have a free effective session slot. The worker is re-checked
+    /// under the same transaction-scoped advisory lock the queue claim takes, so a competing claim
+    /// cannot fill the lane between the check and the insert. No idle/capacity candidate returns
+    /// <see cref="RunFailureReason.ActiveRunExists"/> without a run; the lifecycle applies that
+    /// no-fault outcome on the infrastructure budget, so the normal agent attempt is not spent.
+    /// A used fallback updates <see cref="TaskItem.ClaimedAgentId"/> under the claim lease.
+    /// </para>
+    /// <para>
+    /// A transaction-scoped advisory lock on the project/role pair serialises the choice: two
+    /// claims that start at the same moment cannot both observe the same idle agent before either
+    /// run is inserted. The run insert keeps the existing claim guard (Running, owner, attempt,
+    /// live lease) and the one-active-run-per-task index untouched.
+    /// </para>
     /// </remarks>
     private async Task<Resolution> AssignRunAsync(
         TaskClaim claim,
@@ -1163,7 +1180,11 @@ public sealed class RunExecutor(
                             run.AgentInstanceId == row.Id &&
                             (run.Status == RunStatus.Starting ||
                              run.Status == RunStatus.Running ||
-                             run.Status == RunStatus.WaitingForApproval))))
+                             run.Status == RunStatus.WaitingForApproval)),
+                        db.TaskItems.Count(task =>
+                            task.ClaimedAgentId == row.Id &&
+                            task.Status == WorkItemStatus.Running &&
+                            task.Id != claim.TaskId)))
                     .ToListAsync(token);
 
                 // A projection that contains an entity can silently drop Include(); load the
@@ -1266,6 +1287,7 @@ public sealed class RunExecutor(
                     eligible.Add(new EligibleAgent(
                         candidate.Agent,
                         candidate.ActiveRuns,
+                        candidate.ClaimedTasks,
                         candidateModel,
                         candidateWorkerId));
                 }
@@ -1289,16 +1311,36 @@ public sealed class RunExecutor(
                     {
                         // The reserved agent may have gone offline, been revoked, or lost its
                         // model since the claim. Never fail a valid claim while another healthy
-                        // same-role agent can run it: fall back to the normal idle-first choice.
+                        // same-role agent can run it. The fallback must itself be idle and have a
+                        // free worker lane: reusing a busy agent or a full worker here would
+                        // bypass the queue's one-run-per-agent and capacity invariants (S8/R9).
                         logger.LogWarning(
-                            "The agent '{ReservedAgentId}' reserved for task {TaskId} is no longer eligible; falling back to another eligible same-role agent.",
+                            "The agent '{ReservedAgentId}' reserved for task {TaskId} is no longer eligible; looking for an idle same-role agent with free worker capacity.",
                             reservedAgentId,
                             claim.TaskId);
-                        selected = eligible
-                            .OrderBy(candidate => candidate.ActiveRuns)
-                            .ThenBy(candidate => candidate.Agent.DeskIndex)
-                            .ThenBy(candidate => candidate.Agent.Id)
-                            .First();
+
+                        var fallback = await ChooseIdleFallbackAsync(
+                            db,
+                            eligible,
+                            workers,
+                            claim,
+                            token);
+                        if (fallback.Failure is not null)
+                        {
+                            logger.LogWarning(
+                                "No idle fallback with worker capacity is available for task {TaskId}: {Feedback}",
+                                claim.TaskId,
+                                fallback.Failure.Feedback);
+                            return Resolution.Failed(fallback.Failure);
+                        }
+
+                        selected = fallback.Agent!;
+                        logger.LogWarning(
+                            "Task {TaskId} is falling back from reserved agent '{ReservedAgentId}' to idle agent '{FallbackAgentId}' on worker '{WorkerId}'.",
+                            claim.TaskId,
+                            reservedAgentId,
+                            selected.Agent.Id,
+                            selected.WorkerId);
                     }
                 }
                 else
@@ -1310,6 +1352,42 @@ public sealed class RunExecutor(
                         .ThenBy(candidate => candidate.Agent.DeskIndex)
                         .ThenBy(candidate => candidate.Agent.Id)
                         .First();
+                }
+
+                // The task row is the capacity/board source while the claim is live. A fallback
+                // agent (or a legacy claim without a reservation) must move ClaimedAgentId under
+                // the same lease guard as the run insert; otherwise the queue counts the session
+                // against the stale reserved agent and the board shows the wrong owner (R9).
+                if (selected.Agent.Id != claim.Task.ClaimedAgentId)
+                {
+                    var claimedAt = time.GetUtcNow();
+                    var runningTask = WorkItemStatus.Running.ToString();
+                    var reassigned = await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"""
+                        UPDATE "TaskItems"
+                        SET "ClaimedAgentId" = {selected.Agent.Id}
+                        WHERE "Id" = {claim.TaskId}
+                          AND "Status" = {runningTask}
+                          AND "LeaseOwner" = {claim.LeaseOwner}
+                          AND "Attempts" = {claim.Attempt}
+                          AND "LeaseUntil" > {claimedAt}
+                        """,
+                        token);
+
+                    if (reassigned != 1)
+                    {
+                        await transaction.RollbackAsync(CancellationToken.None);
+                        logger.LogWarning(
+                            "Task {TaskId} attempt {Attempt} no longer matches its live claim; ClaimedAgentId was not updated to {AgentId} and no run was inserted.",
+                            claim.TaskId,
+                            claim.Attempt,
+                            selected.Agent.Id);
+
+                        return Resolution.Failed(
+                            RunOutcome.NotStarted(
+                                RunFailureReason.LeaseLost,
+                                "The task claim is no longer current; the task is not Running under this owner/attempt with a live lease."));
+                    }
                 }
 
                 Run? run;
@@ -1402,6 +1480,182 @@ public sealed class RunExecutor(
                     run);
             },
             cancellationToken);
+    }
+
+    /// <summary>
+    /// Chooses the fallback agent when the queue's reserved agent is no longer eligible.
+    /// </summary>
+    /// <remarks>
+    /// A fallback is only valid when the agent has no active run and no other live claim, and its
+    /// worker still has a free effective session slot. The worker advisory lock is the same lock the
+    /// queue's claim takes, so the load read and a competing claim/assignment cannot both pass. The
+    /// pre-lock scan only skips obviously full workers; after taking the lock the worker, agent and
+    /// load are re-read. A failed re-check returns a typed no-fault outcome for the lifecycle to
+    /// requeue on the infrastructure budget instead of inserting a run that would overcommit.
+    /// </remarks>
+    private async Task<FallbackSelection> ChooseIdleFallbackAsync(
+        AtriumDbContext db,
+        IReadOnlyList<EligibleAgent> eligible,
+        IReadOnlyDictionary<Guid, WorkerNode> workers,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var idle = eligible
+            .Where(candidate => candidate.ActiveRuns == 0 && candidate.ClaimedTasks == 0)
+            .OrderBy(candidate => candidate.Agent.DeskIndex)
+            .ThenBy(candidate => candidate.Agent.Id)
+            .ToList();
+        var now = time.GetUtcNow();
+
+        if (idle.Count == 0)
+        {
+            return FallbackSelection.Failed(
+                "The reserved agent is no longer eligible and every same-role agent already has an active run or live claim; the task was not started.");
+        }
+
+        foreach (var candidate in idle)
+        {
+            if (candidate.WorkerId is not { } workerId)
+            {
+                // Server-local OpenCode is bounded by the roster, not a worker session lane.
+                return FallbackSelection.Selected(candidate);
+            }
+
+            if (!workers.TryGetValue(workerId, out var worker))
+            {
+                continue;
+            }
+
+            var capacity = WorkerHardwareCapacity.EffectiveOrDefault(
+                worker.EffectiveSessionCapacity,
+                worker.RecommendedSessionCapacity);
+            var load = await CountWorkerLoadAsync(db, workerId, claim.TaskId, cancellationToken);
+            if (load >= capacity)
+            {
+                continue;
+            }
+
+            // The queue claim takes this same transaction-scoped lock before counting the worker.
+            // Take only this one worker's lock: a failed re-check returns to the queue instead of
+            // taking another worker's lock and creating a lock-order cycle.
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({workerId.ToString("D")}, 0))",
+                cancellationToken);
+
+            // The snapshot before the lock is only a hint. Re-read the worker's current cap, the
+            // candidate's live work and the worker load under the lock; another claim may have
+            // filled the lane while this transaction waited.
+            var lockedWorker = await db.Workers
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
+            if (lockedWorker is null ||
+                lockedWorker.RevokedAt is not null ||
+                lockedWorker.LastSeenAt is not { } seen ||
+                now - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+            {
+                return FallbackSelection.Failed(
+                    $"The fallback worker for agent '{candidate.Agent.DisplayName}' no longer exists, is revoked or is offline; the task was not started.");
+            }
+
+            capacity = WorkerHardwareCapacity.EffectiveOrDefault(
+                lockedWorker.EffectiveSessionCapacity,
+                lockedWorker.RecommendedSessionCapacity);
+            var candidateBusy = await db.Runs
+                    .AsNoTracking()
+                    .AnyAsync(
+                        run => run.AgentInstanceId == candidate.Agent.Id &&
+                               (run.Status == RunStatus.Starting ||
+                                run.Status == RunStatus.Running ||
+                                run.Status == RunStatus.WaitingForApproval),
+                        cancellationToken)
+                || await db.TaskItems
+                    .AsNoTracking()
+                    .AnyAsync(
+                        task => task.ClaimedAgentId == candidate.Agent.Id &&
+                                task.Status == WorkItemStatus.Running &&
+                                task.Id != claim.TaskId,
+                        cancellationToken);
+            if (candidateBusy)
+            {
+                return FallbackSelection.Failed(
+                    $"The fallback agent '{candidate.Agent.DisplayName}' is no longer idle; the task was not started.");
+            }
+
+            load = await CountWorkerLoadAsync(db, workerId, claim.TaskId, cancellationToken);
+            if (load >= capacity)
+            {
+                return FallbackSelection.Failed(
+                    $"The fallback worker '{lockedWorker.Name}' has no free effective session capacity ({load} of {capacity} in use); the task was not started.");
+            }
+
+            return FallbackSelection.Selected(candidate);
+        }
+
+        return FallbackSelection.Failed(
+            "The reserved agent is no longer eligible and no idle same-role agent has a worker with free effective session capacity; the task was not started.");
+    }
+
+    /// <summary>
+    /// Counts the live work a worker's effective session cap covers: distinct tasks with a live
+    /// claim resolving to the worker plus active runs that target it. A task claimed but not yet
+    /// inserted as a run counts once, so the claim-to-run window cannot oversubscribe the worker.
+    /// The current claim is excluded because it will occupy the slot this assignment is deciding.
+    /// </summary>
+    private static async Task<int> CountWorkerLoadAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        Guid excludeTaskId,
+        CancellationToken cancellationToken)
+    {
+        var defaultProjectIds = await db.Projects
+            .AsNoTracking()
+            .Where(project => project.DefaultWorkerId == workerId)
+            .Select(project => project.Id)
+            .ToListAsync(cancellationToken);
+
+        var agentIds = await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.WorkerId == workerId ||
+                            (agent.WorkerId == null && defaultProjectIds.Contains(agent.ProjectId)))
+            .Select(agent => agent.Id)
+            .ToListAsync(cancellationToken);
+
+        List<Guid> claimedTaskIds = agentIds.Count == 0
+            ? []
+            : await db.TaskItems
+                .AsNoTracking()
+                .Where(task => task.Status == WorkItemStatus.Running &&
+                               task.Id != excludeTaskId &&
+                               task.ClaimedAgentId != null &&
+                               agentIds.Contains(task.ClaimedAgentId.Value))
+                .Select(task => task.Id)
+                .ToListAsync(cancellationToken);
+
+        if (defaultProjectIds.Count > 0)
+        {
+            var unclaimedDefaultTaskIds = await db.TaskItems
+                .AsNoTracking()
+                .Where(task => task.Status == WorkItemStatus.Running &&
+                               task.Id != excludeTaskId &&
+                               task.ClaimedAgentId == null &&
+                               defaultProjectIds.Contains(task.ProjectId))
+                .Select(task => task.Id)
+                .ToListAsync(cancellationToken);
+            claimedTaskIds.AddRange(unclaimedDefaultTaskIds);
+        }
+
+        var runTaskIds = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.WorkerId == workerId &&
+                          run.TaskId != excludeTaskId &&
+                          (run.Status == RunStatus.Starting ||
+                           run.Status == RunStatus.Running ||
+                           run.Status == RunStatus.WaitingForApproval))
+            .Select(run => run.TaskId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        return claimedTaskIds.Union(runTaskIds).Count();
     }
 
     private async Task<Run?> InsertRunAsync(
@@ -2958,13 +3212,22 @@ public sealed class RunExecutor(
             new(null, null, null, null, failure);
     }
 
-    private sealed record AgentCandidate(AgentInstance Agent, int ActiveRuns);
+    private sealed record AgentCandidate(AgentInstance Agent, int ActiveRuns, int ClaimedTasks);
 
     private sealed record EligibleAgent(
         AgentInstance Agent,
         int ActiveRuns,
+        int ClaimedTasks,
         OpenCodeModelRef? Model,
         Guid? WorkerId);
+
+    private sealed record FallbackSelection(EligibleAgent? Agent, RunOutcome? Failure)
+    {
+        public static FallbackSelection Selected(EligibleAgent agent) => new(agent, null);
+
+        public static FallbackSelection Failed(string feedback) =>
+            new(null, RunOutcome.NotStarted(RunFailureReason.ActiveRunExists, feedback));
+    }
 
     private sealed record WorktreeResult(WorktreeHandle? Handle, RunOutcome? Outcome);
 
