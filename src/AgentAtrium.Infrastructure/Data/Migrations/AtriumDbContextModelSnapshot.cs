@@ -741,6 +741,51 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("ProjectLoops");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.ProjectMembership", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("CanReview")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedByAccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedByAccountId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId")
+                        .HasDatabaseName("ix_project_memberships_account");
+
+                    b.HasIndex("CreatedByAccountId");
+
+                    b.HasIndex("UpdatedByAccountId");
+
+                    b.HasIndex("ProjectId", "AccountId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_project_memberships_project_account");
+
+                    b.ToTable("ProjectMemberships");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.RemediationChat", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1423,6 +1468,39 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Project");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.ProjectMembership", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "Account")
+                        .WithMany("ProjectMemberships")
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "CreatedByAccount")
+                        .WithMany()
+                        .HasForeignKey("CreatedByAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
+                        .WithMany("Memberships")
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "UpdatedByAccount")
+                        .WithMany()
+                        .HasForeignKey("UpdatedByAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Account");
+
+                    b.Navigation("CreatedByAccount");
+
+                    b.Navigation("Project");
+
+                    b.Navigation("UpdatedByAccount");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.RemediationChat", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
@@ -1554,6 +1632,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Worker");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.Account", b =>
+                {
+                    b.Navigation("ProjectMemberships");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.AgentInstance", b =>
                 {
                     b.Navigation("Runs");
@@ -1587,6 +1670,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Agents");
 
                     b.Navigation("Loop");
+
+                    b.Navigation("Memberships");
 
                     b.Navigation("Tasks");
                 });

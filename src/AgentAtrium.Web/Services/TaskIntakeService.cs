@@ -35,7 +35,8 @@ public interface ITaskIntakeService
 public sealed class TaskIntakeService(
     IDbContextFactory<AtriumDbContext> factory,
     WorkerCommandService commands,
-    TimeProvider time) : ITaskIntakeService
+    TimeProvider time,
+    IProjectAccess? access = null) : ITaskIntakeService
 {
     public const int MaxMessageLength = 8000;
     public const int MaxAttachments = 5;
@@ -50,6 +51,11 @@ public sealed class TaskIntakeService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(attachments);
+
+        if (!await access.AllowsAsync(projectId, ProjectCapability.SubmitTask, cancellationToken))
+        {
+            return IntakeResult.Failed(UiText.Messages.ProjectGone);
+        }
 
         var text = message?.Trim() ?? string.Empty;
         if (text.Length is 0 or > MaxMessageLength)

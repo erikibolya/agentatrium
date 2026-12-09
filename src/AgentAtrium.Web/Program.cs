@@ -26,6 +26,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+builder.Services.AddHttpContextAccessor();
 
 // A Blazor circuit keeps its AuthenticationState for its whole lifetime, so the HTTP cookie
 // handler alone cannot revoke an already-open tab. Replace the default provider with one that
@@ -168,6 +169,9 @@ builder.Services.AddAtriumHttpsRedirection();
 builder.Services.AddAtriumInfrastructure(builder.Configuration);
 builder.Services.AddAtriumSupervisor(builder.Configuration);
 builder.Services.AddAtriumLocalization();
+builder.Services.AddScoped<ICurrentAccount, AtriumCurrentAccount>();
+builder.Services.AddScoped<IProjectAccess, ProjectAccessService>();
+builder.Services.AddScoped<ProjectMembershipService>();
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<IDashboardService>(services => services.GetRequiredService<DashboardService>());
 builder.Services.AddScoped<ProjectLifecycleService>();
@@ -194,7 +198,7 @@ builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
 builder.Services.AddScoped<TaskFailureExplanationService>();
 builder.Services.AddScoped<ITaskFailureExplanationService>(services =>
     services.GetRequiredService<TaskFailureExplanationService>());
-builder.Services.AddSingleton<IFailureViewerAccess, LocalAdminFailureViewerAccess>();
+builder.Services.AddScoped<IFailureViewerAccess, ClaimsFailureViewerAccess>();
 builder.Services.Configure<RemediationChatOptions>(
     builder.Configuration.GetSection(RemediationChatOptions.SectionName));
 builder.Services.AddSingleton<IRemediationChatAgent, OpenCodeRemediationChatAgent>();
@@ -322,6 +326,10 @@ app.MapMaintenanceApi();
 // Checkout preflight and explicit repair for the shared project checkout. The review gate refuses
 // a stale merge target; this surface lets a human or watchdog inspect and sync it.
 app.MapProjectSyncApi();
+
+// Administrator-only project sharing and revocation. The group re-checks the admin role on every
+// call; the project page only renders the same controls after the same check.
+app.MapProjectMembershipApi();
 
 app.MapReviewApi();
 app.MapReviewEvidenceApi();

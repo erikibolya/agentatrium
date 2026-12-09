@@ -44,7 +44,8 @@ public sealed class ProjectLifecycleService(
     SupervisorSignal signal,
     SupervisorEvents events,
     TimeProvider time,
-    ILogger<ProjectLifecycleService> logger) : IProjectLifecycleService
+    ILogger<ProjectLifecycleService> logger,
+    IProjectAccess? access = null) : IProjectLifecycleService
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -55,6 +56,9 @@ public sealed class ProjectLifecycleService(
 
     private const string HumanOnlyMessage =
         "Project archive and delete are human-only actions. No change was made.";
+
+    private const string AdminOnlyMessage =
+        "Project archive, restore and delete are administrator-only actions. No change was made.";
 
     private const int LoopStopAttempts = 3;
 
@@ -71,6 +75,11 @@ public sealed class ProjectLifecycleService(
         if (!IsHuman(actor))
         {
             return ProjectArchiveResult.Failure(ProjectLifecycleError.HumanOnly, HumanOnlyMessage);
+        }
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return ProjectArchiveResult.Failure(ProjectLifecycleError.AdminOnly, AdminOnlyMessage);
         }
 
         var now = time.GetUtcNow();
@@ -264,6 +273,11 @@ public sealed class ProjectLifecycleService(
             return ProjectRestoreResult.Failure(ProjectLifecycleError.HumanOnly, HumanOnlyMessage);
         }
 
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return ProjectRestoreResult.Failure(ProjectLifecycleError.AdminOnly, AdminOnlyMessage);
+        }
+
         var now = time.GetUtcNow();
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -334,6 +348,11 @@ public sealed class ProjectLifecycleService(
         if (!IsHuman(actor))
         {
             return ProjectDeleteResult.Failure(ProjectLifecycleError.HumanOnly, HumanOnlyMessage);
+        }
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return ProjectDeleteResult.Failure(ProjectLifecycleError.AdminOnly, AdminOnlyMessage);
         }
 
         var cleanup = cleanupOptions ?? ProjectCleanupOptions.Default;

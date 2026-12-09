@@ -45,6 +45,9 @@ public enum ReviewDecisionError
     PreflightFailed,
 
     Validation,
+
+    /// <summary>The caller is a member without review permission; the server refused the decision.</summary>
+    Forbidden,
     Unexpected
 }
 

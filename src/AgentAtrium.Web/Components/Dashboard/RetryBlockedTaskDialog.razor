@@ -148,10 +148,11 @@
         _chatError = null;
         try
         {
+            var viewer = await ViewerAccess.GetViewerAsync();
             var lookup = await RemediationChat.GetOrCreateAsync(
                 Task.Id,
                 ProjectId,
-                ViewerAccess.Viewer);
+                viewer);
             _chat = lookup.Status switch
             {
                 RemediationChatLookupStatus.Found => lookup.Chat,
@@ -193,10 +194,11 @@
 
         try
         {
+            var viewer = await ViewerAccess.GetViewerAsync();
             var result = await RemediationChat.SendAsync(
                 _chat.Id,
                 ProjectId,
-                ViewerAccess.Viewer,
+                viewer,
                 message);
             _chat = result.Chat ?? previous;
             _chatError = result.Succeeded ? null : result.Error;
@@ -223,10 +225,11 @@
         _chatError = null;
         try
         {
+            var viewer = await ViewerAccess.GetViewerAsync();
             var result = await RemediationChat.StopAsync(
                 _chat.Id,
                 ProjectId,
-                ViewerAccess.Viewer);
+                viewer);
             _chat = result.Chat ?? _chat;
             _chatError = result.Succeeded ? null : result.Error;
         }
@@ -252,10 +255,11 @@
         _chatHandoff = null;
         try
         {
+            var viewer = await ViewerAccess.GetViewerAsync();
             var result = await RemediationChat.StartNewAsync(
                 Task.Id,
                 ProjectId,
-                ViewerAccess.Viewer);
+                viewer);
             _chat = result.Chat ?? _chat;
             _chatError = result.Succeeded ? null : result.Error;
         }

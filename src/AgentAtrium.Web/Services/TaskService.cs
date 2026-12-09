@@ -96,12 +96,18 @@ public interface ITaskService
 /// <inheritdoc />
 public sealed class TaskService(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider time) : ITaskService
+    TimeProvider time,
+    IProjectAccess? access = null) : ITaskService
 {
     public async Task<TaskFormOptions> GetFormAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return new TaskFormOptions([]);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var rows = await db.Agents
@@ -134,6 +140,13 @@ public sealed class TaskService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.AllowsAsync(projectId, ProjectCapability.SubmitTask, cancellationToken))
+        {
+            // Do not reveal whether the forged project id exists. A member outside the project
+            // sees the same answer as an unknown project.
+            return TaskCreateResult.Failed(UiText.Messages.ProjectGone);
+        }
 
         var title = input.Title.Trim();
         var description = input.Description.Trim();
@@ -225,6 +238,11 @@ public sealed class TaskService(
         if (priority is < 1 or > 5)
         {
             return TaskPriorityResult.Invalid();
+        }
+
+        if (!await access.AllowsAsync(projectId, ProjectCapability.SubmitTask, cancellationToken))
+        {
+            return TaskPriorityResult.NotFound();
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);

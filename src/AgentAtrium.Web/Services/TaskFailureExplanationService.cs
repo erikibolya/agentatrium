@@ -24,23 +24,38 @@ public sealed record FailureViewer(bool IsAdmin, IReadOnlySet<Guid> ProjectIds)
 }
 
 /// <summary>
-/// The boundary that supplies the current viewer's project access. The single-tenant deployment
-/// registers <see cref="LocalAdminFailureViewerAccess"/>; a host with real accounts can replace it
-/// with a claims-backed implementation without changing the read model.
+/// The boundary that supplies the current viewer's project access. The application registers
+/// <see cref="ClaimsFailureViewerAccess"/>; the local-admin implementation remains the safe default
+/// for a host without accounts (rendering tests and internal system reads).
 /// </summary>
 public interface IFailureViewerAccess
 {
-    FailureViewer Viewer { get; }
+    Task<FailureViewer> GetViewerAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>
-/// Project access for the host that has not yet wired a claims-backed implementation. The cookie
-/// gate in <c>Program.cs</c> already rejects anonymous callers; this default keeps the read model
-/// working until project permissions (a later milestone) replace it.
+/// Project access for a host without accounts. The cookie gate in <c>Program.cs</c> already rejects
+/// anonymous callers; this default keeps the read model working in isolated tests.
 /// </summary>
 public sealed class LocalAdminFailureViewerAccess : IFailureViewerAccess
 {
-    public FailureViewer Viewer => FailureViewer.LocalAdmin;
+    public Task<FailureViewer> GetViewerAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(FailureViewer.LocalAdmin);
+}
+
+/// <summary>
+/// Resolves the real viewer from project membership. An administrator (or the read-only MCP machine
+/// principal) sees every project; a user sees only the project ids shared with them.
+/// </summary>
+public sealed class ClaimsFailureViewerAccess(IProjectAccess access) : IFailureViewerAccess
+{
+    public async Task<FailureViewer> GetViewerAsync(CancellationToken cancellationToken = default)
+    {
+        var visibleProjectIds = await access.GetVisibleProjectIdsAsync(cancellationToken);
+        return visibleProjectIds is null
+            ? FailureViewer.LocalAdmin
+            : new FailureViewer(false, visibleProjectIds.ToHashSet());
+    }
 }
 
 /// <summary>

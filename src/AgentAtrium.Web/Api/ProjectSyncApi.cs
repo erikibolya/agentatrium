@@ -1,6 +1,7 @@
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Api;
@@ -20,10 +21,19 @@ public static class ProjectSyncApi
 
         group.MapGet("/{projectId:guid}/checkout", async (
             Guid projectId,
+            HttpContext context,
             IDbContextFactory<AtriumDbContext> factory,
             GitWorktreeService worktrees,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var project = await LoadProjectAsync(factory, projectId, cancellationToken);
             if (project is null)
             {
@@ -39,10 +49,19 @@ public static class ProjectSyncApi
         group.MapPost("/{projectId:guid}/sync", async (
             Guid projectId,
             ProjectSyncRequest? request,
+            HttpContext context,
             IDbContextFactory<AtriumDbContext> factory,
             GitWorktreeService worktrees,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageProject,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var project = await LoadProjectAsync(factory, projectId, cancellationToken);
             if (project is null)
             {

@@ -72,7 +72,7 @@ else if (Session is { } session)
             </dl>
 
             <div class="flex shrink-0 items-center gap-2">
-                @if (IsActive)
+                @if (IsActive && CanManage)
                 {
                     <button type="button"
                             data-testid="@($"{TestId}-stop")"
@@ -106,6 +106,9 @@ else if (Session is { } session)
 
 @code {
     [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>Only an administrator can stop an autonomy session.</summary>
+    [Parameter] public bool CanManage { get; set; } = true;
 
     /// <summary>
     /// A value the parent changes on every board refresh. The renderer skips

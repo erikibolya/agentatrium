@@ -61,6 +61,7 @@ public sealed class Project
 
     public List<AgentInstance> Agents { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
+    public List<ProjectMembership> Memberships { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
 

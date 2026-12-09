@@ -40,7 +40,8 @@ public interface IProjectService
 /// <inheritdoc />
 public sealed class ProjectService(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider time) : IProjectService
+    TimeProvider time,
+    IProjectAccess? access = null) : IProjectService
 {
     private static readonly (string Role, string Name, string Initials, string Color)[] Roster =
     [
@@ -56,6 +57,11 @@ public sealed class ProjectService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return ProjectCreateResult.Failed(UiText.Messages.AdminOnly);
+        }
 
         var name = input.Name.Trim();
         var repoPath = input.RepoPath.Trim();
@@ -142,6 +148,23 @@ public sealed class ProjectService(
         }
 
         db.Projects.Add(project);
+
+        var creatorId = access is null ? null : await access.GetAccountIdAsync(cancellationToken);
+        if (creatorId is { } accountId)
+        {
+            project.OwnerAccountId = accountId;
+            db.ProjectMemberships.Add(new ProjectMembership
+            {
+                ProjectId = project.Id,
+                AccountId = accountId,
+                CanReview = true,
+                CreatedAt = time.GetUtcNow(),
+                UpdatedAt = time.GetUtcNow(),
+                CreatedByAccountId = accountId,
+                UpdatedByAccountId = accountId
+            });
+        }
+
         await db.SaveChangesAsync(cancellationToken);
 
         return ProjectCreateResult.Created(project.Id);

@@ -12,6 +12,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
 {
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<Project> Projects => Set<Project>();
+    public DbSet<ProjectMembership> ProjectMemberships => Set<ProjectMembership>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<AgentInstance> Agents => Set<AgentInstance>();
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
@@ -48,6 +49,42 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.IsBootstrapAdmin).HasDefaultValue(false);
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.HasIndex(x => x.NormalizedEmail).IsUnique();
+        });
+
+        modelBuilder.Entity<ProjectMembership>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.CanReview).HasDefaultValue(false);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // One membership per account/project. The unique key is the authority against a
+            // duplicate share request or a racing admin action.
+            entity.HasIndex(x => new { x.ProjectId, x.AccountId })
+                .IsUnique()
+                .HasDatabaseName("ux_project_memberships_project_account");
+            entity.HasIndex(x => x.AccountId)
+                .HasDatabaseName("ix_project_memberships_account");
+
+            entity.HasOne(x => x.Project)
+                .WithMany(x => x.Memberships)
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Account)
+                .WithMany(x => x.ProjectMemberships)
+                .HasForeignKey(x => x.AccountId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.CreatedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.CreatedByAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(x => x.UpdatedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.UpdatedByAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<Project>(entity =>

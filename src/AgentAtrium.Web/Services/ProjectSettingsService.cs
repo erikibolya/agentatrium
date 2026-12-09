@@ -20,7 +20,8 @@ public sealed class ProjectSettingsService(
     SupervisorSignal signal,
     SupervisorEvents events,
     IOptions<SupervisorOptions> supervisorOptions,
-    TimeProvider time)
+    TimeProvider time,
+    IProjectAccess? access = null)
 {
     private const int MaxNameLength = 160;
     private const int MaxRepoPathLength = 1024;
@@ -38,8 +39,15 @@ public sealed class ProjectSettingsService(
         Guid? projectId = null,
         CancellationToken cancellationToken = default)
     {
+        if (projectId is { } requested &&
+            !await access.AllowsAsync(requested, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var project = await LoadProjectAsync(db, projectId, cancellationToken);
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        var project = await LoadProjectAsync(db, projectId, visibleProjectIds, cancellationToken);
         return project is null
             ? null
             : await BuildViewAsync(db, project, supervisorOptions.Value.ReviewerRoleName, cancellationToken);
@@ -52,6 +60,11 @@ public sealed class ProjectSettingsService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(update);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
 
         var name = Clean(update.Name);
         var repoPath = Clean(update.RepoPath);
@@ -162,6 +175,11 @@ public sealed class ProjectSettingsService(
     {
         ArgumentNullException.ThrowIfNull(input);
 
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var project = await db.Projects.SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
         if (project is null)
@@ -207,6 +225,11 @@ public sealed class ProjectSettingsService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var project = await db.Projects.SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
@@ -284,6 +307,11 @@ public sealed class ProjectSettingsService(
     {
         ArgumentNullException.ThrowIfNull(input);
 
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var agent = await db.Agents.SingleOrDefaultAsync(
             row => row.Id == agentId && row.ProjectId == projectId,
@@ -317,6 +345,11 @@ public sealed class ProjectSettingsService(
         Guid agentId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var agent = await db.Agents.SingleOrDefaultAsync(
             row => row.Id == agentId && row.ProjectId == projectId,
@@ -348,6 +381,11 @@ public sealed class ProjectSettingsService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
 
         var agentName = Clean(input.AgentName);
         var model = Clean(input.Model);
@@ -530,12 +568,16 @@ public sealed class ProjectSettingsService(
     private static async Task<Project?> LoadProjectAsync(
         AtriumDbContext db,
         Guid? projectId,
+        IReadOnlySet<Guid>? visibleProjectIds,
         CancellationToken cancellationToken) =>
         projectId is { } id
-            ? await db.Projects.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, cancellationToken)
+            ? visibleProjectIds is not null && !visibleProjectIds.Contains(id)
+                ? null
+                : await db.Projects.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, cancellationToken)
             : await db.Projects
                 .AsNoTracking()
                 .Where(row => row.ArchivedAt == null)
+                .Where(row => visibleProjectIds == null || visibleProjectIds.Contains(row.Id))
                 .OrderBy(row => row.CreatedAt)
                 .ThenBy(row => row.Id)
                 .FirstOrDefaultAsync(cancellationToken);

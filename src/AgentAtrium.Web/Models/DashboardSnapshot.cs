@@ -20,7 +20,9 @@ public sealed record DashboardSnapshot(
     Guid? OpenCodeWorkerId = null,
     string? OpenCodeWorkerName = null,
     DateTimeOffset? OpenCodeWorkerFetchedAt = null,
-    bool OpenCodeWorkerStale = false);
+    bool OpenCodeWorkerStale = false,
+    bool CanManage = true,
+    bool CanReview = true);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);

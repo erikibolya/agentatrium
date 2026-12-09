@@ -76,7 +76,8 @@ public sealed class TaskRetryService(
     SupervisorEvents supervisorEvents,
     ProjectLoopStore loops,
     TimeProvider time,
-    ILogger<TaskRetryService> logger) : ITaskRetryService
+    ILogger<TaskRetryService> logger,
+    IProjectAccess? access = null) : ITaskRetryService
 {
     /// <summary>Run event emitted when a human retries a blocked task.</summary>
     public const string RetriedEventType = "task.retried";
@@ -136,6 +137,11 @@ public sealed class TaskRetryService(
                 .SingleOrDefaultAsync(cancellationToken);
 
             if (task is null)
+            {
+                return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGone);
+            }
+
+            if (!await access.AllowsAsync(task.ProjectId, ProjectCapability.SubmitTask, cancellationToken))
             {
                 return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGone);
             }

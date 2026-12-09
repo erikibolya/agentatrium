@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Services;
 
 namespace AgentAtrium.Web.Api;
 
@@ -20,9 +21,18 @@ public static class AutonomyApi
         group.MapPost("/{projectId:guid}/start", async (
             Guid projectId,
             AutonomyStartRequest? request,
+            HttpContext context,
             AutonomySessionRunner sessions,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageLoop,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var result = await sessions.StartAsync(
                 projectId,
                 (request ?? new AutonomyStartRequest(null, null, null, null)).ToRequest(),
@@ -36,9 +46,18 @@ public static class AutonomyApi
 
         group.MapPost("/{projectId:guid}/stop", async (
             Guid projectId,
+            HttpContext context,
             AutonomySessionRunner sessions,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageLoop,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var result = await sessions.StopAsync(
                 projectId,
                 ProjectLoopActors.Human,
@@ -52,9 +71,18 @@ public static class AutonomyApi
         group.MapPost("/{projectId:guid}/schedule", async (
             Guid projectId,
             AutonomyScheduleRequest? request,
+            HttpContext context,
             AutonomySessionRunner sessions,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageLoop,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (request is null)
             {
                 return Results.BadRequest(new AutonomyErrorResponse(
@@ -85,9 +113,18 @@ public static class AutonomyApi
 
     private static async Task<IResult> ReadStatusAsync(
         Guid projectId,
+        HttpContext context,
         AutonomySessionRunner sessions,
         CancellationToken cancellationToken)
     {
+        if (await context.AuthorizeProjectAsync(
+                projectId,
+                ProjectCapability.Read,
+                cancellationToken) is { } denied)
+        {
+            return denied;
+        }
+
         var result = await sessions.GetStatusAsync(projectId, cancellationToken);
         return result.Succeeded
             ? Results.Ok(AutonomyStatusResponse.From(result.Status!))
