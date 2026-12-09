@@ -20,9 +20,10 @@ public sealed class PlatformMaintenanceOptions
 
 /// <summary>
 /// The in-process replacement for a local watchdog script. It runs the platform maintenance
-/// coordinator on a bounded timer: loop recovery, stale worker-command cleanup and the worker
-/// health read used by the board. Every duty is idempotent, so a missed or repeated tick cannot
-/// duplicate a transition or an audit row.
+/// coordinator on a bounded timer: loop recovery and stale worker-command cleanup for every active
+/// worker project. The coordinator also owns the worker health read, which the board and API use
+/// directly; this hosted service does not perform that read itself. Every duty is idempotent, so a
+/// missed or repeated tick cannot duplicate a transition or an audit row.
 /// </summary>
 public sealed class PlatformMaintenanceService(
     PlatformMaintenanceCoordinator coordinator,

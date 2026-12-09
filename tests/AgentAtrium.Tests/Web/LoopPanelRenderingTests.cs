@@ -52,6 +52,22 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task ProjectWithoutALoopRow_RendersExplicitNoRowStateInsteadOfAFakeTimestamp()
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        await db.SaveChangesAsync();
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains(">Stopped<", host.Html);
+        Assert.Contains("data-testid=\"loop-no-row\"", host.Html);
+        Assert.Contains("No loop row recorded yet", host.Html);
+        // The read must not fabricate the actor or the timestamp of a write that never happened.
+        Assert.DoesNotContain("by supervisor", host.Html);
+    }
+
+    [Fact]
     public async Task ReviewMode_DefaultsToHumanAndTogglesFullAutonomyThroughThePanel()
     {
         var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty, "No work.");

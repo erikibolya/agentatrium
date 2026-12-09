@@ -60,14 +60,10 @@ public sealed class LoopControlService(
             return ProjectNotFound(projectId);
         }
 
-        var loop = await loops.GetAsync(projectId, cancellationToken)
-            ?? new ProjectLoop
-            {
-                ProjectId = projectId,
-                Status = LoopStatus.Stopped,
-                UpdatedAt = time.GetUtcNow(),
-                UpdatedBy = ProjectLoopActors.Supervisor
-            };
+        // A project without a row reads as Stopped with no update evidence. The row's timestamp and
+        // actor stay null so the board can say "no loop row yet" instead of inventing a write that
+        // never happened; the supervisor or a human action owns that insert.
+        var loop = await loops.GetAsync(projectId, cancellationToken);
         var readyCount = await queue.CountReadyAsync(projectId, cancellationToken);
         var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);
         var roleCapacities = await LoadRoleCapacitiesAsync(projectId, cancellationToken);
@@ -83,14 +79,14 @@ public sealed class LoopControlService(
             project.Value.Id,
             project.Value.Name,
             project.Value.ReviewMode,
-            loop.Status,
-            loop.StopReason,
-            loop.StopDetail,
-            loop.StartedAt,
-            loop.DeadlineAt,
-            loop.UpdatedAt,
-            loop.UpdatedBy,
-            loop.LastHeartbeatAt,
+            loop?.Status ?? LoopStatus.Stopped,
+            loop?.StopReason,
+            loop?.StopDetail,
+            loop?.StartedAt,
+            loop?.DeadlineAt,
+            loop?.UpdatedAt,
+            loop?.UpdatedBy,
+            loop?.LastHeartbeatAt,
             readyCount,
             activeTasks.Count,
             activeTasks.FirstOrDefault(),

@@ -275,6 +275,33 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         Assert.Null(health.EffectiveAttentionReason);
     }
 
+    [Theory]
+    [InlineData(LoopStopReason.PausedByHuman)]
+    [InlineData(LoopStopReason.PausedForDeploy)]
+    public async Task PausedLoopWithClaimableWork_StaysPausedAndWritesNoAuditOnEveryTick(LoopStopReason reason)
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Paused,
+            reason,
+            WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator();
+
+        var first = await coordinator.RunTickAsync();
+
+        Assert.Equal(1, first.ProjectsChecked);
+        Assert.Equal(0, first.LoopsRecovered);
+        Assert.Equal(0, first.LoopsNeedingAttention);
+        Assert.Equal(LoopStatus.Paused, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+
+        var second = await coordinator.RunTickAsync();
+
+        Assert.Equal(0, second.LoopsRecovered);
+        Assert.Equal(LoopStatus.Paused, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+    }
+
     [Fact]
     public async Task GetProjectHealth_ForAProjectWithoutALoopRow_DoesNotCreateOne()
     {

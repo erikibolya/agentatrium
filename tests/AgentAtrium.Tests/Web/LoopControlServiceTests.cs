@@ -187,7 +187,10 @@ public sealed class LoopControlServiceTests(PostgresFixture fixture) : DatabaseT
 
         Assert.True(result.Succeeded);
         Assert.Equal(LoopStatus.Stopped, result.Status!.Status);
-        Assert.Equal(Now, result.Status.UpdatedAt);
+        // No row means there is no update evidence to show. The read must not invent a timestamp
+        // or an actor that never wrote the row.
+        Assert.Null(result.Status.UpdatedAt);
+        Assert.Null(result.Status.UpdatedBy);
 
         await using var db = Database.CreateDbContext();
         Assert.False(await db.ProjectLoops.AnyAsync(loop => loop.ProjectId == graph.Project.Id));

@@ -452,6 +452,7 @@ public class LoopText
     public virtual string BusyCount => "{0}/{1} busy";
     public virtual string ProjectLabel => "Project";
     public virtual string UpdatedBy => "updated {0} by {1}";
+    public virtual string NoLoopRow => "No loop row recorded yet; the supervisor or a human action creates it.";
     public virtual string WaitingForWork => "Waiting for work · the loop restarts automatically when a task is ready.";
     public virtual string ChangedWhileApplying => "The loop changed while {0} was being applied; it is now {1}. Reload and try again.";
     public virtual string CannotApplyWhile => "Cannot {0} the loop while it is {1}.";

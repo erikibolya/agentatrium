@@ -561,6 +561,7 @@ public sealed class CzechLoopText : LoopText
     public override string BusyCount => "{0}/{1} zaneprázdněno";
     public override string ProjectLabel => "Projekt";
     public override string UpdatedBy => "aktualizováno {0}, autor {1}";
+    public override string NoLoopRow => "Záznam smyčky zatím není uložen; vytvoří ho supervizor nebo lidská akce.";
     public override string WaitingForWork => "Čekám na práci · smyčka se automaticky znovu spustí, jakmile bude úkol připraven.";
     public override string ChangedWhileApplying => "Smyčka se změnila během akce {0}; nyní je {1}. Načtěte znovu a zkuste to.";
     public override string CannotApplyWhile => "Akci {0} nelze provést, dokud je smyčka {1}.";
