@@ -76,13 +76,33 @@ public sealed class TemporaryBoostService(
         return await BuildPreviewAsync(db, projectId, request, time.GetUtcNow(), cancellationToken);
     }
 
-    /// <summary>Starts a duration or task-set boost after applying the visible capacity plan.</summary>
+    /// <summary>
+    /// Compatibility overload for callers that do not resolve an account. The legacy constant is
+    /// honest about an unattributed human action; the HTTP and board paths always pass the
+    /// authenticated account through the overload below.
+    /// </summary>
+    public Task<TemporaryBoostStartResult> StartAsync(
+        Guid projectId,
+        TemporaryBoostStartRequest request,
+        CancellationToken cancellationToken = default) =>
+        StartAsync(projectId, request, TemporaryBoostActors.Human, cancellationToken);
+
+    /// <summary>
+    /// Starts a duration, task-set or auto boost after applying the visible capacity plan.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="actor"/> comes from the trusted calling code, never from the request payload:
+    /// the HTTP surface resolves the authenticated account id and internal callers pass their own
+    /// system label. A request body therefore cannot attribute a boost to another account.
+    /// </remarks>
     public async Task<TemporaryBoostStartResult> StartAsync(
         Guid projectId,
         TemporaryBoostStartRequest request,
+        string actor,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        actor = NormalizeActor(actor);
 
         if (!await access.AllowsAsync(projectId, ProjectCapability.HireAgent, cancellationToken))
         {
@@ -94,7 +114,7 @@ public sealed class TemporaryBoostService(
 
         // A previous duration boost may have passed its boundary while the page was open. Settle it
         // first so the new plan counts only live temporary agents.
-        await EvaluateProjectAsync(projectId, TemporaryBoostActors.Human, cancellationToken);
+        await EvaluateProjectAsync(projectId, actor, cancellationToken);
 
         // The remaining worker lanes are a shared resource across projects. Serialize the whole
         // preview-and-create decision on the same transaction-scoped advisory lock the auto
@@ -140,7 +160,7 @@ public sealed class TemporaryBoostService(
                     ? preview.TaskIds.ToList()
                     : [],
                 Warning = preview.Warning,
-                CreatedBy = string.IsNullOrWhiteSpace(request.Actor) ? TemporaryBoostActors.Human : request.Actor,
+                CreatedBy = actor,
                 CreatedAt = now,
                 StatusChangedAt = now,
                 ExpiresAt = request.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto
@@ -1544,6 +1564,14 @@ public sealed class TemporaryBoostService(
             : new TemporaryBoostWorkerCapacity(known.OpenCodeLaneCapacity, $"worker {known.Name} (offline)");
     }
 
+    /// <summary>
+    /// The caller-supplied actor is an account id or a trusted internal label. A blank value falls
+    /// back to the legacy constant for old service callers; the HTTP and board paths always pass an
+    /// account id.
+    /// </summary>
+    private static string NormalizeActor(string? actor) =>
+        string.IsNullOrWhiteSpace(actor) ? TemporaryBoostActors.Human : actor.Trim();
+
     private static void AddEvent(
         AtriumDbContext db,
         TemporaryBoost boost,
@@ -1647,45 +1675,41 @@ public sealed class TemporaryBoostService(
 /// <summary>One role request inside a boost.</summary>
 public sealed record TemporaryBoostRoleRequest(Guid RoleId, int Count);
 
-/// <summary>The complete request for a temporary boost preview or start.</summary>
+/// <summary>
+/// The complete request for a temporary boost preview or start. It deliberately carries no actor:
+/// the durable audit actor is supplied by the trusted caller (the authenticated account for a human
+/// action), never by a request payload.
+/// </summary>
 public sealed record TemporaryBoostStartRequest(
     TemporaryBoostMode Mode,
     IReadOnlyList<TemporaryBoostRoleRequest> Roles,
     int DurationMinutes = 30,
     IReadOnlyList<Guid>? TaskIds = null,
     bool SnapshotClaimableTasks = true,
-    string Actor = TemporaryBoostActors.Human,
     int? Ceiling = null)
 {
-    public static TemporaryBoostStartRequest Auto(
-        int minutes,
-        int ceiling,
-        string actor = TemporaryBoostActors.Human) =>
+    public static TemporaryBoostStartRequest Auto(int minutes, int ceiling) =>
         new(
             TemporaryBoostMode.Auto,
             [],
             minutes,
-            Actor: actor,
             Ceiling: ceiling);
 
     public static TemporaryBoostStartRequest Duration(
         Guid roleId,
         int count,
-        int minutes,
-        string actor = TemporaryBoostActors.Human) =>
-        new(TemporaryBoostMode.Duration, [new TemporaryBoostRoleRequest(roleId, count)], minutes, Actor: actor);
+        int minutes) =>
+        new(TemporaryBoostMode.Duration, [new TemporaryBoostRoleRequest(roleId, count)], minutes);
 
     public static TemporaryBoostStartRequest TaskSet(
         Guid roleId,
         int count,
-        IReadOnlyList<Guid>? taskIds = null,
-        string actor = TemporaryBoostActors.Human) =>
+        IReadOnlyList<Guid>? taskIds = null) =>
         new(
             TemporaryBoostMode.TaskSet,
             [new TemporaryBoostRoleRequest(roleId, count)],
             TaskIds: taskIds,
-            SnapshotClaimableTasks: taskIds is null or { Count: 0 },
-            Actor: actor);
+            SnapshotClaimableTasks: taskIds is null or { Count: 0 });
 }
 
 /// <summary>The transparent result of a preview or estimate.</summary>

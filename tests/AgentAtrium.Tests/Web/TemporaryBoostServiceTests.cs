@@ -104,6 +104,48 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task StartAndStop_RecordTheSuppliedActorOnTheBoostAndEveryLifecycleEvent()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now);
+        var service = NewService(clock);
+        var actor = Guid.NewGuid().ToString("N");
+
+        var started = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 1, 30),
+            actor);
+        Assert.True(started.Succeeded, started.Error);
+        Assert.Equal(actor, started.Boost!.CreatedBy);
+
+        var stopped = await service.StopAsync(graph.Project.Id, started.Boost.Id, actor);
+        Assert.True(stopped.Succeeded);
+        Assert.Equal(actor, stopped.Boosts.Single().CreatedBy);
+
+        await using var db = Database.CreateDbContext();
+        var boost = await db.TemporaryBoosts.AsNoTracking()
+            .SingleAsync(row => row.Id == started.Boost.Id);
+        Assert.Equal(actor, boost.CreatedBy);
+
+        // The lifecycle is unchanged; only the actor now comes from the trusted caller.
+        var events = await db.TemporaryBoostEvents.AsNoTracking()
+            .Where(row => row.BoostId == boost.Id)
+            .ToListAsync();
+        Assert.Equal(4, events.Count);
+        Assert.All(events, row => Assert.Equal(actor, row.Actor));
+        Assert.Equal(
+            new[]
+            {
+                TemporaryBoostEventTypes.Cleaned,
+                TemporaryBoostEventTypes.Created,
+                TemporaryBoostEventTypes.Started,
+                TemporaryBoostEventTypes.Stopped
+            },
+            events.Select(row => row.Type).OrderBy(type => type, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
     public async Task RoleCapacity_CountsTemporaryExternalistsButKeepsThePermanentRoleCountSeparate()
     {
         var now = DateTimeOffset.UtcNow;

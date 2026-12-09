@@ -1757,7 +1757,8 @@ else
         {
             var service = Services.GetService<TemporaryBoostService>()
                 ?? throw new InvalidOperationException("Temporary boost is not registered.");
-            var result = await service.StartAsync(projectId, input.ToRequest());
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.StartAsync(projectId, input.ToRequest(), actor);
             if (!result.Succeeded || result.Boost is null)
             {
                 _boostError = result.Error ?? result.Preview.Error;
@@ -1808,10 +1809,8 @@ else
         {
             var service = Services.GetService<TemporaryBoostService>()
                 ?? throw new InvalidOperationException("Temporary boost is not registered.");
-            var result = await service.StopAsync(
-                projectId,
-                null,
-                AgentAtrium.Core.Domain.TemporaryBoostActors.Human);
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.StopAsync(projectId, null, actor);
             if (!result.Succeeded)
             {
                 _boostError = result.Error;
