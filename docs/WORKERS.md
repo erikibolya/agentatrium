@@ -45,6 +45,11 @@ The worker-owned slice adds:
 - `WorkerGitWorktreeService` implements `IWorktreeService` on the server. Every worktree call for a project with `DefaultWorkerId` (or a passed `Run.WorkerId`) is a typed command to that worker; projects without a worker keep the local service.
 - `WorktreeHandle.WorkerId` records which machine owns the checkout. All later calls (`IsDirty`, commit, diff, head, remove, merge, branch delete) route by that id, so a run stays on the machine that created it even if the project assignment changes.
 - `WorkerCommandRunner` runs the verify/setup command on the worker that owns the run worktree.
+- The platform checkout sync uses the same bridge: `git.inspectCheckout` reads the worker-local
+  integration checkout, `git.syncCheckout` merges its remote default and repairs auto-sync branches,
+  and `forge.publishAutoSync`/`forge.supersedeAutoSync` push/close branches and open/close pull
+  requests with the worker's own git credentials and authenticated `gh`. The server never opens the
+  worker's repository path and never needs a local watchdog script.
 - Typed git failures cross the worker boundary as a structured `WorkerCommandError`; the server rebuilds the `WorktreeException`, so `NothingToCommit` adoption, merge conflicts and stale/dirty-checkout safety keep their typed meaning instead of collapsing into `CommandFailed`.
 - The worker executes `git.*` and `command.run` in `WorkerGitExecutor` using the same `GitWorktreeService` and `ProcessCommandRunner` as the server, after mapping the project paths.
 - `Run.WorktreePath` stores the worker-local path. The server never opens it as a filesystem path; prompts are rendered with that path, and the worker maps it (or uses it as-is when there is no mapping).
@@ -121,6 +126,7 @@ single source of truth used by both the server waiters and the worker:
 | `opencode.prompt` | 5 minutes |
 | `opencode.wait` | payload deadline + 6 minutes, with a 1-minute floor |
 | `command.run` | payload timeout + 5 minutes, or 6 hours when the payload timeout is infinite |
+| `forge.*` | 5 minutes |
 | `files.write` | 2 minutes |
 
 When a deadline expires the worker cancels the executor's linked token, waits a short grace period

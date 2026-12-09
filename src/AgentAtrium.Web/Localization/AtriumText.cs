@@ -480,6 +480,8 @@ public class ProjectPanelText
     public virtual string SelectionDescription => "Lime desk + character ring and marker";
     public virtual string Supervisor => "Supervisor";
     public virtual string OpenCode => "OpenCode";
+    public virtual string RepositorySync => "Repository sync";
+    public virtual string PullRequest => "Open pull request";
     public virtual string NeedsApproval => "Needs approval";
     public virtual string Reasoning => "Reasoning";
     public virtual string StreamLive => "stream live";

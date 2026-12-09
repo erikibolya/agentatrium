@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Supervisor;
 
 namespace AgentAtrium.Web.Models;
@@ -22,7 +23,8 @@ public sealed record DashboardSnapshot(
     DateTimeOffset? OpenCodeWorkerFetchedAt = null,
     bool OpenCodeWorkerStale = false,
     bool CanManage = true,
-    bool CanReview = true);
+    bool CanReview = true,
+    ProjectSyncReport? ProjectSync = null);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);

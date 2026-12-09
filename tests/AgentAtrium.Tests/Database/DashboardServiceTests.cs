@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Services;
@@ -259,6 +260,35 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task GetSnapshot_ProjectsTheLastPlatformSyncResultOntoTheBoard()
+    {
+        var project = TestData.NewProject($"dashboard-sync-{Guid.NewGuid():N}");
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+        }
+
+        var at = new DateTimeOffset(2026, 12, 9, 0, 30, 0, TimeSpan.Zero);
+        var report = new ProjectSyncReport(
+            project.Id,
+            null,
+            ProjectSyncState.Published,
+            "Pushed 'chore/auto-sync-202612090030' and opened its auto-sync pull request.",
+            at,
+            Branch: "chore/auto-sync-202612090030",
+            CommitSha: "1111111111111111111111111111111111111111",
+            PullRequestUrl: "https://example.test/pr/30");
+        var store = new ProjectSyncStateStore();
+        store.Record(report);
+
+        var snapshot = await CreateService(syncState: store).GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.Same(report, snapshot.ProjectSync);
+    }
+
+    [Fact]
     public async Task GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard()
     {
         var snapshot = await CreateService().GetSnapshotAsync();
@@ -497,12 +527,15 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         IDbContextFactory<AtriumDbContext>? factory = null,
         IOpenCodeClient? client = null,
         IOpenCodeLiveState? liveState = null,
-        IWorkerOpenCodeLiveService? workerLive = null) => new(
+        IWorkerOpenCodeLiveService? workerLive = null,
+        ProjectSyncStateStore? syncState = null) => new(
         factory ?? Database.CreateFactory(),
         client ?? new OfflineOpenCodeClient(),
         new SupervisorState(TimeProvider.System),
         liveState,
-        workerLive);
+        workerLive,
+        access: null,
+        syncState: syncState);
 
     [Fact]
     public async Task GetSnapshot_DerivesSessionCountFromTheLiveProjectionWithTheApiCountAsFallback()

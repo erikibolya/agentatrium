@@ -120,7 +120,19 @@ public sealed record ProjectSyncResult(
     IReadOnlyList<string> CreatedBranches,
     IReadOnlyList<string> BackupBranches,
     IReadOnlyList<string> OpenPullRequestBranches,
-    IReadOnlyList<string> Conflicts)
+    IReadOnlyList<string> Conflicts,
+    IReadOnlyList<string>? ActiveBranches = null,
+    IReadOnlyList<string>? ActiveRemoteBranches = null)
 {
     public bool Succeeded => Blocker == ProjectSyncBlocker.None;
+
+    /// <summary>
+    /// Local <c>chore/auto-sync-*</c> branches whose tip is the current default head. The platform
+    /// sync reuses one of these instead of creating a second branch (and a second pull request) on
+    /// every tick. Empty when the local default is not ahead of its remote.
+    /// </summary>
+    public IReadOnlyList<string> ActiveLocalBranches => ActiveBranches ?? [];
+
+    /// <summary>Remote-tracking auto-sync branches already at the current default head.</summary>
+    public IReadOnlyList<string> ActiveRemoteBranchesList => ActiveRemoteBranches ?? [];
 }

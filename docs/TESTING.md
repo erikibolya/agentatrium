@@ -1072,17 +1072,44 @@ refused. A slow `pre-merge-commit` hook with a 1-second command timeout proves a
 aborted/reset and leaves no `MERGE_HEAD`, no staged tree and the original HEAD.
 
 `ProjectCheckoutSyncTests` adds the review preflight and sync contract against a real toy
-repository with a local `origin/dev` remote-tracking ref: a behind checkout is `BehindRemote`
-(0 ahead, 1 behind), a diverged checkout is `DivergedFromRemote` (1 ahead, 1 behind), both refuse
+repository with a real bare `origin`: a behind checkout is `BehindRemote` (0 ahead, 1 behind), a
+diverged checkout is `DivergedFromRemote` (1 ahead, 1 behind), both refuse
 `MergeIntoDefaultBranchAsync` without writing the reviewed file, a dirty/wrong-branch checkout is
-refused, `SyncCheckoutAsync` merges the remote into a diverged local default, backs up a stale
+refused, `SyncCheckoutAsync` fetches the remote before deciding (a remote advanced while the local
+remote-tracking ref stayed stale is still discovered and merged), fast-forwards a strictly-behind
+checkout without creating a merge commit, merges a diverged local default, backs up a stale
 `chore/auto-sync-*` branch as `atrium-backup/*`, deletes it, creates one fresh branch at the
 current local head, and leaves the repaired checkout a valid merge target; a dirty checkout
 blocks sync and touches no branch. A stale local auto-sync branch with a remote counterpart is
 backed up and deleted, but the result is a typed `AutoSyncPullRequestOpen` naming
 `origin/chore/auto-sync-*`; no second branch is created until that remote branch is gone. A slow
 `pre-merge-commit` hook with a 1-second command timeout proves a timed-out sync merge is aborted
-and leaves the checkout clean with its original `HEAD`.
+and leaves the checkout clean with its original `HEAD`. `PushBranchAsync` refuses a branch whose
+tip moved after inspection, and `DeleteRemoteBranchAsync` refuses to delete until the backup exists
+both locally and on `origin`.
+
+`ProjectSyncServiceTests` covers the hosted platform sync without a local script: a project with no
+worker is never inspected; the behind path runs the real `SyncCheckoutAsync` against a toy
+repository whose remote advanced while its tracking ref was stale, reports `Synchronized` with
+`Ahead=0`/`Behind=0`, and the next tick is `UpToDate`; a diverged or ahead checkout publishes one
+fresh auto-sync branch; no remote reports `NoRemote` and publishes nothing; a stale auto-sync PR is
+backed up and superseded before the replacement branch is published (supersede is called before
+publish, and the backup/closed-PR evidence is on the report); a push/PR failure is a typed
+`Failed` report that can be retried on the next tick; a second tick for the same published head
+reuses the branch and PR without a second push; and a project with an active run is `Busy` with no
+checkout inspection or mutation (`ProjectSyncServiceTests`).
+
+`WorkerGitWorktreeServiceTests.CheckoutInspectionAndSync_RunOnTheWorker` drives the new
+`git.inspectCheckout`/`git.syncCheckout` commands through the real worker command pump, so the
+server never opens the worker's repository path.
+
+`WorkerForgeAutoSyncTests` drives the real worker forge path via `forge.publishAutoSync` and
+`forge.supersedeAutoSync` against a real bare remote, replacing only the `gh` process with an
+injected command runner. It asserts the branch is pushed and the PR is created, an existing open
+PR is reused without a second create, supersede pushes the `atrium-backup/*` ref before closing and
+deleting the stale branch, and a failed `gh pr close` keeps both the backup and the stale branch.
+`ProjectPanelOpenCodeRenderingTests` renders the board panel's typed `Repository sync` card
+(published/superseded and failed) with its message and PR link.
 
 `ReviewDecisionServiceTests` uses a real toy repository, a real linked worktree with a committed
 change, a Succeeded run and a persisted reviewer verdict:
@@ -1360,11 +1387,21 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Review checkout preflight (autonomous, behind) | Autonomous approve when the checkout is behind `origin/dev` | Task `Blocked` with `TaskStopReason.ReviewCheckoutNotReady` and the reason in `StopDetail`; decision payload `ErrorCode="BehindRemote"`, `Merged=false`; `review.preflight_failed` payload has `reason`; the reviewed file is not written |
 | Review preflight retry and recovery | Reopen the same reviewed run after a behind-checkout preflight failure, then repair with `SyncCheckoutAsync` and retry | The unrepaired repeat is refused again with `PreflightFailed`/`BehindRemote` (two `review.preflight_failed` events, task `Blocked`, no repeated-merge block); after the sync moves the default head the retry merges, the task is `Done` and the file is present |
 | Review preflight recovery (dirty/wrong branch) | Autonomous approve from a dirty checkout and from a wrong branch, clean or check out the default branch, then reopen the same reviewed run | Preflight failures are not part of the repeated-merge guard because the repair does not move the default head; the retry on the same reviewed commit merges, the task is `Done` and the file is present |
-| Checkout sync | Inspect and synchronize a stale project checkout through `InspectCheckoutAsync`/`SyncCheckoutAsync` (the `/api/projects/{id}/checkout` and `/sync` surface) | The inspection reports `Ready`/`WrongBranch`/`DirtyCheckout`/`BehindRemote`/`DivergedFromRemote` with ahead/behind; sync merges the remote, backs up and replaces a stale auto-sync branch, creates a fresh branch when ahead, returns a typed blocker on dirty/conflict, and never deletes a branch without an `atrium-backup/*` copy (`ProjectCheckoutSyncTests`) |
+| Checkout sync | Inspect and synchronize a stale project checkout through `InspectCheckoutAsync`/`SyncCheckoutAsync` (the `/api/projects/{id}/checkout` and `/sync` surface) | The inspection reports `Ready`/`WrongBranch`/`DirtyCheckout`/`BehindRemote`/`DivergedFromRemote` with ahead/behind; sync fetches the remote, fast-forwards a behind checkout without a merge commit, merges a diverged one, backs up and replaces a stale auto-sync branch, creates a fresh branch when ahead, returns a typed blocker on dirty/conflict/fetch failure, and never deletes a branch without an `atrium-backup/*` copy (`ProjectCheckoutSyncTests`) |
+| Checkout sync fetches the remote | The real remote advanced after the local `origin/dev` tracking ref was last refreshed | A read-only inspection still reports `Ready` from the stale ref, but `SyncCheckoutAsync` fetches first, reports `Before = BehindRemote` (1 behind), fast-forwards the local default to the real remote commit and creates no auto-sync PR (`ProjectCheckoutSyncTests.Sync_FetchesTheRemoteBeforeMerging_WhenTheTrackingRefIsStale`) |
 | Checkout sync HTTP surface | `GET /api/projects/{id}/checkout` and `POST /api/projects/{id}/sync` on a loopback Kestrel host | The GET returns the typed `DivergedFromRemote` state with ahead/behind; the POST returns `409` with `AutoSyncPullRequestOpen` naming `origin/chore/auto-sync-*` while the local default becomes `Ready`; the follow-up GET shows the repaired checkout and no second auto-sync branch (`ProjectSyncApiTests`) |
-| Stale auto-sync branch with an open PR | A stale local `chore/auto-sync-*` branch also exists as `origin/chore/auto-sync-*` | Sync still merges the remote and backs up/deletes the local branch, but returns `AutoSyncPullRequestOpen` naming `origin/chore/auto-sync-*`; no second branch/PR is created; after the remote branch is removed, the next sync creates one fresh branch (`ProjectCheckoutSyncTests`) |
+| Stale auto-sync branch with an open PR | A stale local `chore/auto-sync-*` branch also exists as `origin/chore/auto-sync-*` | Sync still fetches/merges the remote and backs up/deletes the local branch, but returns `AutoSyncPullRequestOpen` naming `origin/chore/auto-sync-*`; no second branch/PR is created; after the remote branch is removed, the next sync creates one fresh branch (`ProjectCheckoutSyncTests`) |
 | Stale remote-only auto-sync branch | Only `origin/chore/auto-sync-*` remains; the local stale branch was already removed by an earlier sync | Sync still repairs local dev, returns `AutoSyncPullRequestOpen` naming the remote branch, creates no fresh branch and no backup for the missing local branch; after the remote ref is removed the next sync creates exactly one fresh branch (`ProjectCheckoutSyncTests`) |
-| Checkout sync merge timeout | A slow `pre-merge-commit` hook with a 1-second command timeout during `SyncCheckoutAsync` | Typed `MergeTimeout`; `git merge --abort`/reset leaves no `MERGE_HEAD`, no staged tree and the original `HEAD` (`ProjectCheckoutSyncTests`) |
+| Checkout sync merge timeout | A slow `pre-merge-commit` hook with a 1-second command timeout during a diverged `SyncCheckoutAsync` | Typed `MergeTimeout`; `git merge --abort`/reset leaves no `MERGE_HEAD`, no staged tree and the original local `HEAD` (`ProjectCheckoutSyncTests`) |
+| Ahead checkout | A clean local default with one local commit and `origin/dev` at the old head | Sync creates one `chore/auto-sync-*` branch at the local head and reports it as the active branch; a second sync reuses it and creates no duplicate (`ProjectCheckoutSyncTests`) |
+| Behind checkout | A clean local default with no unique commits and `origin/dev` one commit ahead | Sync fast-forwards to the remote commit, `After.Ahead=0`/`After.Behind=0`, and creates no auto-sync branch (`ProjectCheckoutSyncTests.Sync_WhenTheCheckoutIsOnlyBehind_FastForwardsWithoutAnAutoSyncBranch`) |
+| No remote checkout | A project checkout with no remote-tracking default | Sync returns `NoRemote`, creates no auto-sync branch and touches no branch (`ProjectCheckoutSyncTests`) |
+| Auto-sync branch safety | `PushBranchAsync` with a branch tip that moved; `DeleteRemoteBranchAsync` with a missing/unpushed backup | The push is refused as `StaleCommit`; the delete is refused until the backup exists both locally and on `origin`, then removes only the stale branch (`ProjectCheckoutSyncTests`) |
+| Platform project sync | Hosted `ProjectSyncService.RunTickAsync` over workerless, behind, diverged, ahead, no-remote, stale-PR, failed-publish, repeated-tick and busy-project projects | The typed report is `Synchronized`/`UpToDate`/`Published`/`Superseded`/`NoRemote`/`Failed`/`Busy`; a project without a worker or with an active run is never inspected; the behind case runs the real sync against a stale tracking ref and reports `Ahead=0`; a stale PR is superseded before the fresh branch is published; a second tick for the same head does not push or open a duplicate PR (`ProjectSyncServiceTests`) |
+| Platform sync worker routing | Inspect and sync a real toy repository through the worker command pump | `WorkerProjectCheckoutService` returns the typed checkout/sync result across `git.inspectCheckout`/`git.syncCheckout`; the ahead checkout creates one branch at the worker-local head (`WorkerGitWorktreeServiceTests.CheckoutInspectionAndSync_RunOnTheWorker`) |
+| Platform sync forge | `forge.publishAutoSync` and `forge.supersedeAutoSync` through the real `WorkerGitExecutor` with a real bare remote and a recorded `gh` runner | Publish pushes the branch and creates/reuses exactly one PR; supersede pushes `atrium-backup/*` before closing and deleting the stale branch; a failed close keeps both the backup and the branch (`WorkerForgeAutoSyncTests`) |
+| Platform sync state API | `GET /api/projects/{id}/sync-state` on a loopback Kestrel host | The typed `Published` state, checkout snapshot, branch, commit and PR URL are returned from the last platform report; an unrun project reports `Idle` and a project without a worker reports `NoWorker` (`ProjectSyncApiTests`) |
+| Platform sync board | The shared board/office `ProjectPanel` and `DashboardService` read the last `ProjectSyncStateStore` report | The panel renders the typed `Repository sync` state, message, branch and PR link, and a failed report keeps its message without inventing a PR link; the dashboard snapshot carries the same report (`ProjectPanelOpenCodeRenderingTests`, `DashboardServiceTests.GetSnapshot_ProjectsTheLastPlatformSyncResultOntoTheBoard`) |
 | No-progress guard | A running loop with Ready work, five hours since Start and no `Done` inside the 60-minute window | `ExecuteOnceAsync` stops with `NoProgress`, the persisted detail names the waiting counts and last-Done/StartedAt, the work source is not called and the loop is not auto-restarted; a recent `Done` or a disabled window claims normally; `MaxConsecutiveFailures = 0` disables only the repeated-failure gate, not the no-progress stop (`SupervisorLoopTests`) |
 | No-progress rendering | Render the loop panel with a persisted `NoProgress` stop | The panel shows the `No progress` label and the persisted detail instead of the raw enum (`LoopPanelRenderingTests`) |
 | Review merge retry guard | A reviewer-approved run whose integration verify (build) always fails, then the same run is reopened without repairing the default branch | First automatic approve blocks with `ReviewMergeFailed`/`AutoMergeFailed` after one integration attempt `verifyExitCode=1`; the reopened retry is refused with `RepeatedMergeFailure` and runs no second integration; the branch and worktree are kept (`ReviewCheckoutPreflightTests`) |
