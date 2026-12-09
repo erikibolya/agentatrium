@@ -156,13 +156,12 @@ The HTTP surface mirrors the service: `GET /api/loop/{projectId}` and `POST /api
 
 ### 3.6b Temporary capacity boosts
 
-A boost is project-scoped and never edits the permanent roster. `TemporaryBoost` has three modes:
+A boost is project-scoped and targets one team (`docs/TEAMS.md` §7.4); it never edits the permanent
+roster. `TemporaryBoost` has two modes:
 `Duration` ends at `ExpiresAt`; `TaskSet` stores an immutable task-id snapshot and ends when every
-snapshot task is `Done`, `Blocked` or `Cancelled`; `Auto` takes only a bounded duration and a
-`Ceiling` — no role or count — and keeps adding externalists only for roles that have claimable work
-without an available agent. A duration, task-set and auto boost all end when a human stops them.
-Temporary externalists
-are ordinary `AgentInstances` with `TemporaryBoostId`, `TemporaryUntil` and a role/avatar/desk;
+snapshot task is `Done`, `Blocked` or `Cancelled`, or when a human stops it. Temporary externalists
+are ordinary `AgentInstances` with `TemporaryBoostId`, `TemporaryUntil`, a team and a
+role/avatar/desk;
 every permanent-roster read (hiring projection, metrics, project directory, desk allocation)
 excludes them, while the queue still counts active ones as real capacity.
 
@@ -305,7 +304,7 @@ task titles so the orchestrator can detect work that is already Done or already 
 
 ### 3.12 Project settings and agent roster
 
-`ProjectSettingsService` (Web) is the read/write boundary for project configuration. It stores project name, repository, default branch, commands, budgets, `ReviewMode`, `ReviewerRoleName` and the agent roster in PostgreSQL. `AgentInstance.Model` is an optional per-project override; `RunExecutor` uses `agent.Model ?? role.Model`, so a project can point one agent at a different provider/model without changing the shared role. The same service adds, edits and removes agents (desk uniqueness, role existence, valid model references, no deletion of an agent with run history) and edits the global role library (agent name, fallback model, prompt, permissions JSON). The review gate resolves the project's reviewer role first, then falls back to `Supervisor:ReviewerRoleName`. The Blazor page `/settings` binds these forms directly; the service re-reads every write and never returns an optimistic value. `Settings` links are present in the board, runs, office and settings headers.
+`ProjectSettingsService` (Web) is the read/write boundary for project configuration. It stores project name, repository, default branch, commands, budgets, `ReviewMode`, `ReviewerRoleName` and the agent roster in PostgreSQL. Project teams, the `TeamId` placement of agents/tasks/boosts and team-scoped roles extend this boundary and are specified in [`TEAMS.md`](TEAMS.md); this section remains authoritative for every field it already mentions. `AgentInstance.Model` is an optional per-project override; `RunExecutor` uses `agent.Model ?? role.Model`, so a project can point one agent at a different provider/model without changing the shared role. The same service adds, edits and removes agents (desk uniqueness, role existence, team membership and team-role compatibility, valid model references, no deletion of an agent with run history) and edits the role library (agent name, fallback model, prompt, permissions JSON); after the teams slice it also edits shared and team-scoped roles. The review gate resolves the project's reviewer role for the task's team first, then the shared role, then falls back to `Supervisor:ReviewerRoleName` in the same order (`docs/TEAMS.md` §6.5). The Blazor page `/settings` binds these forms directly; the service re-reads every write and never returns an optimistic value. `Settings` links are present in the board, runs, office and settings headers.
 
 ### 3.13 Worker registry (M4.0)
 

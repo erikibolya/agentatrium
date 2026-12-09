@@ -113,7 +113,8 @@ AgentAtrium's own loop mirrors this process:
 - The review and loop HTTP endpoints follow the first-party cookie boundary: anonymous API calls
   return `401` and pages redirect to `/login`. See `docs/AUTH.md`.
 - `/settings` is the in-app project configuration surface: project fields, review mode, reviewer
-  role, the agent roster, per-agent model overrides and the shared role library. No agent name,
+  role, the agent roster, per-agent model overrides and the role library (shared plus team-scoped,
+  see `docs/TEAMS.md`). No agent name,
   model or reviewer choice should be hardcoded in the UI or deployment; edit it there.
 
 ## 5. Task card
