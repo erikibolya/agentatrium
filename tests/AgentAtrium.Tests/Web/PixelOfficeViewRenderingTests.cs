@@ -606,9 +606,14 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.Contains("data-office-action=\"boost\"", html);
         Assert.Contains("Temporary externalist", html);
         Assert.Contains("data-temporary=\"true\"", html);
-        // Responsive contract: the office card floats inside the viewport and the toolbar scrolls
-        // horizontally instead of pushing the canvas or wrapping into a second row.
-        Assert.Contains("w-[min(360px,calc(100%-2rem))]", html);
+        // Responsive contract: the office card floats inside the viewport at a fixed 360 px and
+        // shrinks on a phone; the toolbar scrolls horizontally instead of pushing the canvas or
+        // wrapping into a second row. The arbitrary max-width uses the underscore-to-space rule,
+        // so it compiles to a valid `calc()` rule instead of disappearing.
+        Assert.Contains("data-testid=\"office-active-boost-overlay\"", html);
+        Assert.Contains("w-[360px]", html);
+        Assert.Contains("max-w-[calc(100%_-_2rem)]", html);
+        Assert.DoesNotContain("calc(100%-2rem)", html);
         Assert.Contains("overflow-x-auto", html);
 
         await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(

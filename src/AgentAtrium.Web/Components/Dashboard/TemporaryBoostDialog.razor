@@ -1,6 +1,9 @@
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Models
 @using AgentAtrium.Web.Services
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
 
 <div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
      data-testid="temporary-boost-dialog"
@@ -335,6 +338,8 @@
     private bool _useSnapshot = true;
     private bool _confirmStop;
     private readonly HashSet<Guid> _selectedTaskIds = [];
+    private IJSObjectReference? _focusModule;
+    private bool _focusTrapArmed;
 
     public ElementReference DialogElement { get; set; }
 
@@ -452,9 +457,14 @@
             return;
         }
 
+        // The modal declares aria-modal, so Tab must stay inside it and closing must return focus
+        // to the Boost button that opened it. The JS bridge owns both; the C# focus call is only a
+        // fallback for a browser where the module could not load.
+        var trapped = await ArmFocusTrapAsync();
+
         try
         {
-            if (RendererInfo.IsInteractive)
+            if (!trapped && RendererInfo.IsInteractive)
             {
                 await DialogElement.FocusAsync();
             }
@@ -464,6 +474,81 @@
             // Static prerendering and a closed circuit have no focus target; Escape and the close
             // button still work once the dialog is interactive.
         }
+    }
+
+    private async Task<bool> ArmFocusTrapAsync()
+    {
+        if (_focusTrapArmed)
+        {
+            return true;
+        }
+
+        try
+        {
+            _focusModule ??= await JS.InvokeAsync<IJSObjectReference>(
+                "import",
+                "./js/boost-dialog.js");
+            await _focusModule.InvokeVoidAsync("open", DialogElement);
+            _focusTrapArmed = true;
+            return true;
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException
+            or ObjectDisposedException
+            or JSException
+            or InvalidOperationException)
+        {
+            // A prerender has no JS runtime and a closed circuit has no document. The dialog still
+            // closes through Escape or the close button; only the trap is unavailable.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Releases the trap and returns focus to the opening button before the parent removes the
+    /// dialog from the render tree.
+    /// </summary>
+    private async Task ReleaseFocusTrapAsync()
+    {
+        if (!_focusTrapArmed || _focusModule is null)
+        {
+            _focusTrapArmed = false;
+            return;
+        }
+
+        _focusTrapArmed = false;
+        try
+        {
+            await _focusModule.InvokeVoidAsync("close");
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException
+            or ObjectDisposedException
+            or JSException
+            or InvalidOperationException)
+        {
+            // The circuit or the document is already gone; there is no focus left to restore.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await ReleaseFocusTrapAsync();
+
+        if (_focusModule is not null)
+        {
+            try
+            {
+                await _focusModule.DisposeAsync();
+            }
+            catch (Exception exception) when (exception is JSDisconnectedException
+                or ObjectDisposedException
+                or JSException
+                or InvalidOperationException)
+            {
+                // The module was already released with the circuit.
+            }
+        }
+
+        _focusModule = null;
     }
 
     private static string DurationLabel(int minutes) => minutes switch
@@ -482,7 +567,11 @@
         _useSnapshot ? null : _selectedTaskIds.ToArray(),
         Math.Clamp(_ceiling, 1, TemporaryBoostService.MaxAgents));
 
-    private Task CloseAsync() => OnClose.InvokeAsync();
+    private async Task CloseAsync()
+    {
+        await ReleaseFocusTrapAsync();
+        await OnClose.InvokeAsync();
+    }
 
     private Task BackdropCloseAsync() => Busy ? Task.CompletedTask : CloseAsync();
 

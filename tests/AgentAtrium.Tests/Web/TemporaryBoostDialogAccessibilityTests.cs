@@ -4,6 +4,7 @@ using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.JSInterop;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -16,7 +17,7 @@ public sealed class TemporaryBoostDialogAccessibilityTests
     [Fact]
     public async Task Dialog_RendersBothModesThePreviewAndAccessibleNames()
     {
-        await using var provider = new ServiceCollection().BuildServiceProvider();
+        await using var provider = CreateProvider();
         await using var renderer = new ComponentTestRenderer(provider);
         var view = await renderer.RenderAsync<TemporaryBoostDialog>(ParameterView.FromDictionary(
             new Dictionary<string, object?>
@@ -53,7 +54,7 @@ public sealed class TemporaryBoostDialogAccessibilityTests
     [Fact]
     public async Task Dialog_EscapeClosesAndBackdropClickCloses()
     {
-        await using var provider = new ServiceCollection().BuildServiceProvider();
+        await using var provider = CreateProvider();
         await using var renderer = new ComponentTestRenderer(provider);
         var closed = 0;
         var view = await renderer.RenderAsync<TemporaryBoostDialog>(ParameterView.FromDictionary(
@@ -86,7 +87,7 @@ public sealed class TemporaryBoostDialogAccessibilityTests
     [Fact]
     public async Task Dialog_StopNeedsConfirmationAndEscapeCancelsTheConfirmationFirst()
     {
-        await using var provider = new ServiceCollection().BuildServiceProvider();
+        await using var provider = CreateProvider();
         await using var renderer = new ComponentTestRenderer(provider);
         var stopped = 0;
         var closed = 0;
@@ -161,6 +162,55 @@ public sealed class TemporaryBoostDialogAccessibilityTests
             new MouseEventArgs()));
 
         Assert.Equal(1, stopped);
+    }
+
+    [Fact]
+    public async Task Dialog_TrapsTabAndRestoresFocusToTheOpenerWhenItCloses()
+    {
+        var js = new FakeJSRuntime();
+        var services = new ServiceCollection();
+        services.AddSingleton<IJSRuntime>(js);
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var closed = 0;
+        var view = await renderer.RenderAsync<TemporaryBoostDialog>(ParameterView.FromDictionary(
+            new Dictionary<string, object?>
+            {
+                ["ProjectName"] = "AgentAtrium",
+                ["Roles"] = new[] { Role() },
+                ["OnClose"] = EventCallback.Factory.Create(this, () => closed++)
+            }));
+
+        // The modal arms its focus trap with the rendered dialog element, so Tab is handled in the
+        // browser rather than leaking into the page behind the overlay.
+        await BoundedWait.UntilAsync(
+            () => js.Module.CallsFor("open").Count == 1,
+            "the dialog to arm its focus trap");
+        var open = js.Module.CallsFor("open")[0];
+        Assert.NotNull(open.Args);
+        Assert.Single(open.Args!);
+        Assert.NotNull(open.Args![0]);
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            view.ComponentId,
+            "data-testid",
+            "temporary-boost-dialog",
+            "onkeydown",
+            new KeyboardEventArgs { Key = "Escape" }));
+
+        // Closing must release the trap and hand focus back to the Boost control that opened it
+        // before the parent removes the dialog from the render tree.
+        await BoundedWait.UntilAsync(
+            () => js.Module.CallsFor("close").Count == 1,
+            "the dialog to release its focus trap");
+        Assert.Equal(1, closed);
+    }
+
+    private static ServiceProvider CreateProvider()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+        return services.BuildServiceProvider();
     }
 
     private static RoleSettingsView Role() =>

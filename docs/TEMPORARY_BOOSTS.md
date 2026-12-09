@@ -158,16 +158,20 @@ task-set progress bar (`done / total`, remaining) and the human-readable cap war
 Stop action asks for confirmation and, like the dialog, stops every active boost in the project
 (`StopAsync(projectId, null, ...)`), because the card sums the agents of all active boosts; stopping
 only the first would hide the control while the other kept claiming work. With more than one active
-boost the card says so and the button reads "Stop all". The office overlay is absolutely positioned
-so starting, expiring or stopping a boost never resizes the floor. A reader without `HireAgent`
-sees neither the card nor the Boost action.
+boost the card says so and the button reads "Stop all". An expired duration boost reads `Expired`
+rather than a negative countdown, and an empty active list renders no card at all, so the empty state
+is the absence of capacity rather than a card claiming zero. The office overlay is absolutely
+positioned at a fixed 360 px and capped by the canvas width, so starting, expiring or stopping a
+boost never resizes the floor and the card can never stretch across it or hide the floor label. A
+reader without `HireAgent` sees neither the card nor the Boost action.
 
 The dialog's active block shows the live counts by role and the worker capacity actually in use:
 physical lanes, the reviewer/live reserve, the used work lanes and the free remainder. Auto mode
 therefore reads the same numbers the planner uses instead of a second estimate. Escape and a
-backdrop click close the dialog, Escape first cancels the destructive stop confirmation, the dialog
-takes focus when it opens, and every control carries an accessible name. The office marks every
-externalist with `data-temporary`, a visible `TEMP` plaque on the canvas and a TEMP chip in the
+backdrop click close the dialog, Escape first cancels the destructive stop confirmation, and every
+control carries an accessible name. `wwwroot/js/boost-dialog.js` traps Tab inside the modal and
+returns focus to the Boost or Manage control that opened it when the dialog closes. The office marks
+every externalist with `data-temporary`, a visible `TEMP` plaque on the canvas and a TEMP chip in the
 shared team panel; an expired or stopped externalist disappears from both because the dashboard and
 office read only agents whose boost is active and whose `TemporaryUntil` has not passed. The
 permanent Hire action keeps its lime control and the temporary Boost action keeps its amber one, so
@@ -206,7 +210,7 @@ an unauthenticated caller through the API.
 Verified on 2026-12-09 after adding the active badge, stop confirmation and office overlay:
 
 - `dotnet build AgentAtrium.slnx` — exit 0, 0 errors.
-- `dotnet test AgentAtrium.slnx` — 2143 passed, 0 failed, 0 skipped (6 m 5 s). This includes
+- `dotnet test AgentAtrium.slnx` — 2148 passed, 0 failed, 0 skipped (8 m 59 s). This includes
   the duration, task-set, worker-cap, fair-share, reviewer-lane, restart-recovery, stop-now,
   cleanup, multi-boost accounting and audit tests listed in `docs/TESTING.md`, plus the board
   badge, task-set progress, stop confirmation, dialog accessibility, office overlay and

@@ -4,8 +4,12 @@
 
 @* The compact, read-only view of every active temporary boost. The board renders it above the
    task tabs and the office renders it over the canvas; both read the same DashboardSnapshot rows,
-   so neither can invent capacity the board does not have. The stop action is deliberate: the first
-   click asks for confirmation, the second ends every active boost. *@
+   so neither can invent capacity the board does not have. With no active boost the badge renders
+   no markup at all: the empty state is the absence of the card, never a card claiming zero capacity.
+   The stop action is deliberate: the first click asks for confirmation, the second ends every
+   active boost. *@
+@if (Boosts.Count > 0)
+{
 <div data-testid="@($"{Prefix}active-boost-badge")"
      data-active-boost-count="@Boosts.Count"
      data-active-boost-agents="@TotalAgents"
@@ -105,6 +109,7 @@
         </div>
     }
 </div>
+}
 
 @code {
     [Parameter] public IReadOnlyList<TemporaryBoostSummary> Boosts { get; set; } = [];

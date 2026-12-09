@@ -98,6 +98,46 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
+    public void TemporaryBoostOverlay_HasACompiledFixedWidthAndShrinkCap()
+    {
+        // The office badge floats over the canvas at a fixed 360 px and shrinks below that on a
+        // phone. This is geometry, not decoration: the previous arbitrary value was missing the
+        // spaces `calc()` requires, so it compiled to nothing and the card stretched across the
+        // floor. Assert both the source classes and the rules in the ship artifact.
+        var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/PixelOfficeView.razor");
+        var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+
+        Assert.Contains("w-[360px]", razor);
+        Assert.Contains("max-w-[calc(100%_-_2rem)]", razor);
+        Assert.DoesNotContain("w-[min(360px,calc(100%-2rem))]", razor);
+
+        Assert.Contains(".w-\\[360px\\]{width:360px}", css);
+        Assert.Contains(
+            ".max-w-\\[calc\\(100\\%_-_2rem\\)\\]{max-width:calc(100% - 2rem)}",
+            css);
+    }
+
+    [Fact]
+    public void GeneratedCss_ContainsTheTemporaryBoostBadgeUtilities()
+    {
+        // These utilities appear only in the boost badge, its dialog and the office overlay. A
+        // stale bundle once dropped them, so the deployed card lost its padding, stacking and
+        // hover states. Keep the ship artifact in sync with the markup.
+        var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+
+        foreach (var utility in new[]
+                 {
+                     ".top-4{", ".z-10{", ".pointer-events-auto{", ".mr-auto{",
+                     ".duration-300{", ".transition-\\[width\\]{",
+                     ".border-red-300\\/35{", ".hover\\:border-red-300\\/70:hover{",
+                     ".max-h-\\[92vh\\]{"
+                 })
+        {
+            Assert.Contains(utility, css, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void GeneratedCss_ContainsThePriorityPickerUtilities()
     {
         // The picker is an absolutely positioned popover with a five-column grid. These classes

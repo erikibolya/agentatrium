@@ -215,6 +215,44 @@ public sealed class TemporaryBoostBadgeRenderingTests
         Assert.Contains("Hire agent", html);
     }
 
+    [Fact]
+    public async Task Badge_ExpiredDurationShowsExpiredInsteadOfANegativeCountdown()
+    {
+        var summary = new TemporaryBoostSummary(
+            Guid.NewGuid(),
+            TemporaryBoostMode.Duration,
+            GrantedAgents: 1,
+            ExpiresAt: Now.AddMinutes(-5),
+            RemainingTaskSetTasks: null,
+            Warning: null);
+
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var view = await renderer.RenderAsync<ActiveBoostBadge>(Parameters(summary, canManage: true));
+
+        var html = renderer.GetHtml(view.ComponentId);
+        Assert.Contains("data-remaining-minutes=\"0\"", html);
+        Assert.Contains("Expired", html);
+        Assert.DoesNotContain("Ends in -", html);
+    }
+
+    [Fact]
+    public async Task Badge_EmptyBoostListRendersNoCapacityCard()
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var view = await renderer.RenderAsync<ActiveBoostBadge>(ParameterView.FromDictionary(
+            new Dictionary<string, object?>
+            {
+                ["Boosts"] = Array.Empty<TemporaryBoostSummary>(),
+                ["CanManage"] = true
+            }));
+
+        var html = renderer.GetHtml(view.ComponentId);
+        Assert.DoesNotContain("active-boost-badge", html);
+        Assert.DoesNotContain("externalist(s) active", html);
+    }
+
     private static ParameterView Parameters(
         TemporaryBoostSummary summary,
         bool canManage,

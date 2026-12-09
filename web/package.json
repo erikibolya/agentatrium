@@ -15,7 +15,7 @@
     "dev": "concurrently \"npm:watch:css\" \"npm:watch:js\"",
     "build:geometry-test": "esbuild src/office-geometry.ts --bundle --format=esm --outfile=test-dist/office-geometry.mjs",
     "build:test": "esbuild src/office-geometry.ts --bundle --format=esm --outfile=test-dist/office-geometry.mjs && esbuild src/office-idle.ts --bundle --format=esm --outfile=test-dist/office-idle.mjs && esbuild src/office-assets.ts --bundle --format=esm --outfile=test-dist/office-assets.mjs && esbuild src/office-animation.ts --bundle --format=esm --outfile=test-dist/office-animation.mjs",
-    "test": "npm run build:test && node --test test/office-geometry.test.mjs test/office-state.test.mjs test/office-animation.test.mjs test/office-assets.test.mjs test/intake-paste.test.mjs"
+    "test": "npm run build:test && node --test test/office-geometry.test.mjs test/office-state.test.mjs test/office-animation.test.mjs test/office-assets.test.mjs test/intake-paste.test.mjs test/boost-dialog.test.mjs"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.1.0",

@@ -59,7 +59,7 @@ else
                             aria-label="Temporary boost"
                             title="Add temporary externalists that expire and never change the permanent roster"
                             class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
-                            @onclick="OpenBoostAsync">Temporary boost</button>
+                            @onclick="OpenBoostAsync"><span class="hidden sm:inline">Temporary boost</span><span class="sm:hidden">Boost</span></button>
                     <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
                 }
             </Actions>
