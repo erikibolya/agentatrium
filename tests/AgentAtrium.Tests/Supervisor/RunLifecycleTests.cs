@@ -1123,6 +1123,61 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_StaleAutoCompleteForAnEarlierAttempt_DoesNotCompleteTheNewerReview()
+    {
+        var graph = await SeedGraphAsync();
+        var firstClaim = await ClaimAsync(graph);
+        var firstRun = await PersistSucceededRunAsync(graph, firstClaim, cost: 0.25m);
+
+        // The first review was sent back, so attempt 2 is the latest run and now waits in Review.
+        await RequeueReviewTaskAsync(graph.Task.Id, firstClaim.Attempt);
+        var secondClaim = await ClaimAsync(graph);
+        Assert.Equal(firstClaim.Attempt + 1, secondClaim.Attempt);
+        var secondRun = await PersistSucceededRunAsync(graph, secondClaim, cost: 0.5m);
+
+        var lifecycle = CreateLifecycle();
+
+        // A delayed application for attempt 1 must not complete attempt 2's review or add its cost.
+        var stale = await lifecycle.ApplyAsync(RunOutcome.FromRun(firstRun), firstClaim);
+
+        Assert.Equal(RunLifecycleAction.NoOp, stale.Action);
+        Assert.False(stale.AgentUpdated);
+        Assert.Equal(0m, stale.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Equal(secondClaim.Attempt, task.Attempts);
+        Assert.Null(task.CompletedAt);
+        Assert.Empty(await ReadEventsAsync(firstRun.Id));
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(SeedCost, agent.CostToday);
+
+        // The current attempt still completes under the unchanged AutoCompleteReview policy.
+        var current = await lifecycle.ApplyAsync(RunOutcome.FromRun(secondRun), secondClaim);
+
+        Assert.Equal(RunLifecycleAction.Completed, current.Action);
+        Assert.True(current.AgentUpdated);
+        Assert.Equal(0.5m, current.CostAddedUsd);
+
+        task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.Equal(Clock, task.CompletedAt);
+
+        agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Equal(SeedCost + 0.5m, agent.CostToday);
+
+        var transition = Assert.Single(
+            await ReadEventsAsync(secondRun.Id),
+            row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal(secondClaim.Attempt, payload.RootElement.GetProperty("attempt").GetInt32());
+        Assert.Equal(secondRun.Id, payload.RootElement.GetProperty("runId").GetGuid());
+    }
+
+    [Fact]
     public async Task Apply_SameReviewPendingSuccessTwice_DoesNotDuplicateTheCost()
     {
         var graph = await SeedGraphAsync();
@@ -1377,6 +1432,30 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         Assert.Equal(1, rows);
         return run;
+    }
+
+    /// <summary>
+    /// Reproduces a review that was sent back: the task returns to Ready at the same claim attempt,
+    /// so the next claim increments the attempt while the earlier succeeded run stays in history.
+    /// </summary>
+    private async Task RequeueReviewTaskAsync(Guid taskId, int expectedAttempt)
+    {
+        await using var db = Database.CreateDbContext();
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "TaskItems"
+            SET "Status" = 'Ready',
+                "LeaseOwner" = NULL,
+                "LeaseUntil" = NULL,
+                "ClaimedAgentId" = NULL,
+                "StartedAt" = NULL,
+                "AvailableAt" = {Clock}
+            WHERE "Id" = {taskId}
+              AND "Status" = 'Review'
+              AND "Attempts" = {expectedAttempt}
+            """);
+
+        Assert.Equal(1, rows);
     }
 
     /// <summary>Reproduces the orchestrator success state: run Succeeded, goal still Running and leased.</summary>

@@ -151,9 +151,12 @@ public sealed class RunLifecycle(
     /// <summary>
     /// Legacy/emergency policy: a verified run is the review. The conditional Review -> Done
     /// update and the agent cost update commit in one transaction, so a second application sees a
-    /// non-Review task and writes nothing. The transaction runs through the provider execution
-    /// strategy because production enables Npgsql retries; a plain user transaction would throw.
-    /// The default M3 path is <see cref="LeaveReviewPendingAsync"/> plus the reviewer gate.
+    /// non-Review task and writes nothing. The update is also guarded by the claim attempt and by
+    /// the absence of a newer run: a delayed application for attempt N cannot complete a task that
+    /// a newer attempt N+1 left in Review, and its run's cost and evidence are not applied. The
+    /// transaction runs through the provider execution strategy because production enables Npgsql
+    /// retries; a plain user transaction would throw. The default M3 path is
+    /// <see cref="LeaveReviewPendingAsync"/> plus the reviewer gate.
     /// </summary>
     private async Task<RunLifecycleResult> CompleteReviewAsync(
         RunOutcome outcome,
@@ -180,6 +183,13 @@ public sealed class RunLifecycle(
                         "StopDetail" = NULL
                     WHERE "Id" = {claim.TaskId}
                       AND "Status" = {fromName}
+                      AND "Attempts" = {claim.Attempt}
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM "Runs"
+                          WHERE "Runs"."TaskId" = "TaskItems"."Id"
+                            AND "Runs"."Attempt" > {claim.Attempt}
+                      )
                     """,
                     ct);
 
@@ -218,13 +228,14 @@ public sealed class RunLifecycle(
             var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
 
             logger.LogInformation(
-                "Task {TaskId} was {Status} instead of Review when run {RunId} succeeded; the success was already applied or reviewed. This application did not add agent cost.",
+                "Task {TaskId} was {Status} instead of Review at claim attempt {Attempt} when run {RunId} succeeded; the success was already applied, reviewed, or belongs to a stale attempt. This application did not add agent cost.",
                 claim.TaskId,
                 current?.ToString() ?? "missing",
+                claim.Attempt,
                 outcome.RunId);
 
             return NoOp(
-                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Review; the success was already applied or reviewed (this application added no cost).",
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"} and does not match Review at claim attempt {claim.Attempt}; the success was already applied, reviewed, or belongs to a stale attempt (this application added no cost).",
                 outcome.RunId);
         }
 
