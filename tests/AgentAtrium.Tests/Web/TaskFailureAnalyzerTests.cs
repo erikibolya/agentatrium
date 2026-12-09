@@ -161,6 +161,31 @@ public sealed class TaskFailureAnalyzerTests
     }
 
     [Fact]
+    public void ReviewerConfigurationFailure_IsAConfigurationAttentionState()
+    {
+        var analysis = TaskFailureAnalyzer.Analyze(Facts(
+            Stop(
+                TaskStopReason.ReviewerConfigFailed,
+                "The reviewer could not run because its configuration is invalid. ReviewerRoleMissing: No role named 'Reviewer' exists."),
+            Run(
+                RunStatus.Succeeded,
+                review: new FailureReviewEvidence(
+                    ReviewVerdict.Error,
+                    "The reviewer could not produce a verdict.",
+                    string.Empty,
+                    [],
+                    "Reviewer",
+                    ReviewErrorCodes.ReviewerRoleMissing,
+                    "No role named 'Reviewer' exists."))));
+
+        Assert.Equal(FailureClassification.Configuration, analysis.Classification);
+        Assert.Equal("configuration", analysis.Cause);
+
+        var explanation = Explain(analysis);
+        Assert.True(explanation.IsInfrastructureFailure);
+    }
+
+    [Fact]
     public void MissingRun_IsReportedAsMissingEvidenceNotAsACause()
     {
         var analysis = TaskFailureAnalyzer.Analyze(Facts(

@@ -1,10 +1,15 @@
 using System.Net;
+using System.Security.Claims;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Security;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Api;
+using AgentAtrium.Web.Infrastructure;
+using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Endpoints;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -28,7 +33,12 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _factory = new AtriumWebFactory(_fixture.ConnectionString);
+        _factory = new AtriumWebFactory(
+            _fixture.ConnectionString,
+            new Dictionary<string, string?>
+            {
+                ["Maintenance:ApiKey"] = "atrium-test-maintenance-key"
+            });
         _client = _factory.CreateNoRedirectClient();
         await _fixture.ResetAsync();
     }
@@ -106,6 +116,55 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         var authorized = await client.SendAsync(request);
         Assert.NotEqual(HttpStatusCode.Unauthorized, authorized.StatusCode);
+    }
+
+    [Fact]
+    public async Task McpMachinePrincipal_ResolvesAsMachine_AndItsProjectReadCarriesNoAdminOrReviewGrant()
+    {
+        // The MCP guard installs this exact principal (name id, name, role "Mcp"). The real
+        // ICurrentAccount must map it to a machine identity with no account, and the public
+        // project decision must stay read-only: Allowed, IsAdmin=false, CanReview=false.
+        var http = new HttpContextAccessor
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim(ClaimTypes.NameIdentifier, "atrium-mcp"),
+                    new Claim(ClaimTypes.Name, "AgentAtrium MCP"),
+                    new Claim(ClaimTypes.Role, "Mcp")
+                ], authenticationType: "AtriumMcp"))
+            }
+        };
+        var currentAccount = new AtriumCurrentAccount(
+            http,
+            new ServiceCollection().BuildServiceProvider());
+        var identity = await currentAccount.GetAsync();
+
+        Assert.NotNull(identity);
+        Assert.True(identity!.IsMachine);
+        Assert.Null(identity.AccountId);
+
+        var project = new Project
+        {
+            Name = $"machine-read-{Guid.NewGuid():N}",
+            RepoPath = Path.Combine(Path.GetTempPath(), "atrium-auth", Guid.NewGuid().ToString("N")),
+            DefaultBranch = "dev",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        await using (var db = _fixture.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+        }
+
+        var access = new ProjectAccessService(_fixture.CreateFactory(), currentAccount);
+        var decision = await access.CheckAsync(project.Id, ProjectCapability.Read);
+
+        Assert.True(decision.Allowed);
+        Assert.False(decision.IsAdmin);
+        Assert.False(decision.CanReview);
+        Assert.False(await access.IsAdminAsync());
     }
 
     [Fact]
@@ -288,6 +347,87 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
                 $"{route} has no authorization requirement.");
             Assert.Null(endpoint.Metadata.GetMetadata<IAllowAnonymous>());
         }
+    }
+
+    [Fact]
+    public async Task CookieApiPost_RequiresSameOriginProvenance_AndAllowsNonBrowserCallers()
+    {
+        var admin = await CreateAdminAsync("csrf-admin@example.com");
+        await LoginAsync(_client, admin.Email, Password);
+        var projectId = await SeedStoppedLoopAsync();
+
+        // A non-browser first-party caller (test client, CLI, Blazor circuit service call) sends
+        // neither provenance header. It is still admitted by the cookie gate and endpoint auth.
+        var headerless = await _client.PostAsync($"/api/loop/{projectId}/start", content: null);
+        Assert.Equal(HttpStatusCode.OK, headerless.StatusCode);
+        await AssertLoopStatusAsync(projectId, LoopStatus.Running);
+
+        // A same-site but different-origin page is the residual SameSite=Lax does not cover. The
+        // guard refuses it before the handler and the loop row keeps its state.
+        var crossSite = new HttpRequestMessage(HttpMethod.Post, $"/api/loop/{projectId}/stop");
+        crossSite.Headers.Add("Origin", "https://evil.example");
+        var rejected = await _client.SendAsync(crossSite);
+
+        Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
+        var payload = await rejected.Content.ReadAsStringAsync();
+        Assert.Contains($"\"error\":\"{AtriumApiCsrfGuard.ErrorCode}\"", payload, StringComparison.Ordinal);
+        Assert.DoesNotContain("evil.example", payload, StringComparison.Ordinal);
+        await AssertLoopStatusAsync(projectId, LoopStatus.Running);
+
+        var crossSiteFetch = new HttpRequestMessage(HttpMethod.Post, $"/api/loop/{projectId}/stop");
+        crossSiteFetch.Headers.Add("Sec-Fetch-Site", "cross-site");
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(crossSiteFetch)).StatusCode);
+        await AssertLoopStatusAsync(projectId, LoopStatus.Running);
+
+        // The browser's normal same-origin write carries both headers and is accepted.
+        var sameOrigin = new HttpRequestMessage(HttpMethod.Post, $"/api/loop/{projectId}/stop");
+        sameOrigin.Headers.Add("Origin", SameOrigin);
+        sameOrigin.Headers.Add("Sec-Fetch-Site", "same-origin");
+        var accepted = await _client.SendAsync(sameOrigin);
+
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        await AssertLoopStatusAsync(projectId, LoopStatus.Stopped);
+    }
+
+    [Fact]
+    public async Task CookieApiGet_IgnoresCrossSiteProvenance_AndAnonymousPostsStay401()
+    {
+        var admin = await CreateAdminAsync("csrf-read@example.com");
+        await LoginAsync(_client, admin.Email, Password);
+        var projectId = await SeedStoppedLoopAsync();
+
+        // Safe methods have no side effect to forge, so a cross-site GET is not blocked.
+        var read = new HttpRequestMessage(HttpMethod.Get, $"/api/loop/{projectId}");
+        read.Headers.Add("Origin", "https://evil.example");
+        read.Headers.Add("Sec-Fetch-Site", "cross-site");
+        var response = await _client.SendAsync(read);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        // The origin guard is not an authentication replacement: an anonymous /api write still
+        // gets the cookie gate's 401 even when its provenance is also cross-site.
+        using var anonymous = _factory.CreateNoRedirectClient();
+        var post = new HttpRequestMessage(HttpMethod.Post, $"/api/loop/{projectId}/start");
+        post.Headers.Add("Origin", "https://evil.example");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.SendAsync(post)).StatusCode);
+    }
+
+    [Fact]
+    public async Task MaintenanceMachinePost_WithACookieAndCrossSiteOrigin_StillUsesItsKey()
+    {
+        // The deploy surface is a machine surface. It must keep working with its key even when a
+        // browser cookie is present and the provenance header is cross-site; it must never be
+        // asked for a browser CSRF token.
+        var admin = await CreateAdminAsync("csrf-maintenance@example.com");
+        await LoginAsync(_client, admin.Email, Password);
+
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/maintenance/resume");
+        request.Headers.Add(MaintenanceApi.KeyHeader, "atrium-test-maintenance-key");
+        request.Headers.Add("Origin", "https://evil.example");
+        request.Headers.Add("Sec-Fetch-Site", "cross-site");
+        var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Fact]
@@ -602,12 +742,60 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.Equal("/", newLogin.Headers.Location!.ToString());
     }
 
+    private string SameOrigin => _client.BaseAddress!.GetLeftPart(UriPartial.Authority);
+
     private async Task<Account> CreateAccountAsync(string email)
     {
         var accounts = _factory.Services.GetRequiredService<AccountManager>();
         var result = await accounts.RegisterAsync("Test User", email, Password, Password);
         Assert.Equal(RegistrationStatus.Success, result.Status);
         return result.Account!;
+    }
+
+    /// <summary>
+    /// Registers a normal account and promotes the persisted row. The cookie is minted after the
+    /// promotion, so the request's role claim and the database agree.
+    /// </summary>
+    private async Task<Account> CreateAdminAsync(string email)
+    {
+        var account = await CreateAccountAsync(email);
+        await using var db = _fixture.CreateDbContext();
+        var row = await db.Accounts.SingleAsync(candidate => candidate.Id == account.Id);
+        row.Role = AccountRole.Admin;
+        await db.SaveChangesAsync();
+        return row;
+    }
+
+    private async Task<Guid> SeedStoppedLoopAsync()
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = new Project
+        {
+            Name = $"csrf-{suffix}",
+            RepoPath = Path.Combine(Path.GetTempPath(), "atrium-csrf", suffix),
+            DefaultBranch = "dev",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+
+        await using var db = _fixture.CreateDbContext();
+        db.Projects.Add(project);
+        db.ProjectLoops.Add(new ProjectLoop
+        {
+            ProjectId = project.Id,
+            Status = LoopStatus.Stopped,
+            UpdatedAt = DateTimeOffset.UtcNow,
+            UpdatedBy = ProjectLoopActors.Human
+        });
+        await db.SaveChangesAsync();
+        return project.Id;
+    }
+
+    private async Task AssertLoopStatusAsync(Guid projectId, LoopStatus expected)
+    {
+        await using var db = _fixture.CreateDbContext();
+        var row = await db.ProjectLoops.AsNoTracking()
+            .SingleAsync(loop => loop.ProjectId == projectId);
+        Assert.Equal(expected, row.Status);
     }
 
     private async Task LoginAsync(HttpClient client, string email, string password)

@@ -79,13 +79,16 @@
                     <article data-testid="worker-card"
                              data-worker-id="@worker.Id"
                              data-online="@worker.Online.ToString().ToLowerInvariant()"
+                             data-health="@worker.Health"
+                             data-stale="@worker.Stale.ToString().ToLowerInvariant()"
+                             data-build-commit="@worker.BuildCommit"
                              class="rounded-2xl border border-white/10 bg-[#0b0f17]/70 p-4">
                         <div class="flex flex-wrap items-start justify-between gap-3">
                             <div>
                                 <div class="flex items-center gap-2">
-                                    <span class="h-2 w-2 rounded-full @(worker.Online ? "bg-lime-300" : "bg-slate-500")"></span>
+                                    <span class="h-2 w-2 rounded-full @HealthDot(worker)"></span>
                                     <h2 class="text-base font-semibold text-white">@worker.Name</h2>
-                                    <span class="rounded-full border px-2 py-0.5 font-mono text-[8px] uppercase tracking-[0.12em] @(worker.Online ? "border-lime-300/30 bg-lime-300/10 text-lime-200" : "border-white/10 bg-white/[0.04] text-slate-400")">@worker.Status</span>
+                                    <span data-testid="worker-health-badge" class="rounded-full border px-2 py-0.5 font-mono text-[8px] uppercase tracking-[0.12em] @HealthTone(worker)">@HealthLabel(worker)</span>
                                 </div>
                                 <p class="mt-1 font-mono text-[10px] text-slate-500">
                                     @(worker.MachineName ?? UiText.Workers.UnknownMachine) · @(worker.OperatingSystem ?? UiText.Workers.UnknownOs)
@@ -93,11 +96,14 @@
                                     {
                                         <span> · v@(worker.AppVersion)</span>
                                     }
+                                    <span> · build @(string.IsNullOrWhiteSpace(worker.BuildCommit) ? "—" : worker.BuildCommit)</span>
                                 </p>
                             </div>
                             <div class="text-right">
                                 <p class="font-mono text-[9px] uppercase tracking-[0.12em] text-slate-500">@UiText.Workers.LastSeen</p>
-                                <p class="font-mono text-[10px] text-slate-300">@(worker.LastSeenAt is { } seen ? seen.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : UiText.Workers.Never)</p>
+                                <p data-testid="worker-heartbeat" data-heartbeat-age="@((int?)worker.HeartbeatAge?.TotalSeconds)" class="font-mono text-[10px] @(worker.Stale || worker.Offline ? "text-amber-200" : "text-slate-300")">
+                                    @(worker.LastSeenAt is { } seen ? $"{seen.ToLocalTime():yyyy-MM-dd HH:mm:ss} · {AgeLabel(worker)}" : UiText.Workers.Never)
+                                </p>
                             </div>
                         </div>
 
@@ -184,6 +190,26 @@
     private const string ButtonClass = "rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-lime-100 transition hover:border-lime-300/50";
     private const string SmallButtonClass = "rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/20";
     private const string DangerButtonClass = "rounded-xl border border-red-300/30 bg-red-300/10 px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-red-100 transition hover:border-red-300/50";
+
+    private static string HealthLabel(WorkerView worker) => UiText.Workers.Health(worker.Health);
+
+    private static string HealthTone(WorkerView worker) => worker.Health switch
+    {
+        nameof(WorkerHealthState.Online) => "border-lime-300/30 bg-lime-300/10 text-lime-200",
+        nameof(WorkerHealthState.Stale) => "border-amber-300/30 bg-amber-300/10 text-amber-200",
+        nameof(WorkerHealthState.Offline) or nameof(WorkerHealthState.NeverSeen) => "border-red-300/25 bg-red-300/[0.06] text-red-200",
+        _ => "border-white/10 bg-white/[0.04] text-slate-400"
+    };
+
+    private static string HealthDot(WorkerView worker) => worker.Health switch
+    {
+        nameof(WorkerHealthState.Online) => "bg-lime-300",
+        nameof(WorkerHealthState.Stale) => "bg-amber-300",
+        nameof(WorkerHealthState.Offline) or nameof(WorkerHealthState.NeverSeen) => "bg-red-300",
+        _ => "bg-slate-500"
+    };
+
+    private static string AgeLabel(WorkerView worker) => UiText.Common.Age(worker.HeartbeatAge);
 
     /// <summary>Test/automation seam for the create form; the page binds the same field.</summary>
     public string NewWorkerName

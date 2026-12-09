@@ -20,6 +20,13 @@ public enum AutonomyReviewError
     Validation,
     NotEligible,
     Conflict,
+
+    /// <summary>
+    /// Request changes was refused because the autonomy session is terminal. Requeueing would put
+    /// the feature back into a session that no longer runs, so the task stays in Review for a
+    /// human approve or reject instead.
+    /// </summary>
+    SessionEnded,
     MergeFailed,
 
     /// <summary>The member has no review permission for the project.</summary>
@@ -137,6 +144,7 @@ public sealed class AutonomySessionReviewService(
         var latestRuns = await LoadLatestRunsAsync(db, tasks, cancellationToken);
         var runIds = latestRuns.Values.Select(run => run.Id).ToList();
         var approvals = await LoadApprovalsAsync(db, runIds, cancellationToken);
+        var canRequestChanges = AutonomySessionStateMachine.AcceptsNewWork(session.Status);
 
         var features = new List<AutonomyFeatureView>(tasks.Count);
         foreach (var task in tasks)
@@ -178,7 +186,8 @@ public sealed class AutonomySessionReviewService(
                 recommendation.Decision,
                 recommendation.Reason,
                 screenshots,
-                canReview));
+                canReview,
+                canRequestChanges));
         }
 
         return new AutonomySessionReviewView(
@@ -345,6 +354,23 @@ public sealed class AutonomySessionReviewService(
         if (eligibility is not null)
         {
             return await ConflictAsync(sessionId, eligibility, cancellationToken);
+        }
+
+        // Request changes is the only decision that requeues the feature. A terminal session is a
+        // closed envelope: the task must stay in Review for an approve or reject, never return to
+        // the queue where the supervisor would claim it outside the session.
+        if (decision == AutonomyDecisionKind.RequestChanges &&
+            !AutonomySessionStateMachine.AcceptsNewWork(context.Session.Status))
+        {
+            logger.LogInformation(
+                "Request changes for task {TaskId} in autonomy session {SessionId} was refused because the session is {Status}; the task stays in Review.",
+                context.Task!.Id,
+                context.Session.Id,
+                context.Session.Status);
+            return await SessionEndedAsync(
+                sessionId,
+                context.Session.Status,
+                cancellationToken);
         }
 
         return decision switch
@@ -666,6 +692,19 @@ public sealed class AutonomySessionReviewService(
         return new AutonomyReviewOutcome(AutonomyReviewError.Conflict, message, view);
     }
 
+    private async Task<AutonomyReviewOutcome> SessionEndedAsync(
+        Guid sessionId,
+        AutonomySessionStatus status,
+        CancellationToken cancellationToken)
+    {
+        var label = AutonomyReviewDisplay.SessionStatusLabel(status);
+        var view = await GetAsync(sessionId, cancellationToken);
+        return new AutonomyReviewOutcome(
+            AutonomyReviewError.SessionEnded,
+            $"The autonomy session is {label}; requesting changes would requeue this feature into a session that no longer runs. Nothing was changed. Approve or reject the feature, or start a new autonomy session for more work.",
+            view);
+    }
+
     private static AutonomyReviewOutcome MapCoordinatorFailure(
         ReviewDecisionOutcome outcome) =>
         outcome.Failure switch
@@ -678,6 +717,8 @@ public sealed class AutonomySessionReviewService(
                 AutonomyReviewOutcome.Failed(AutonomyReviewError.MergeFailed, outcome.Message ?? "The merge failed."),
             ReviewDecisionFailure.Conflict =>
                 AutonomyReviewOutcome.Failed(AutonomyReviewError.Conflict, outcome.Message ?? "Another decision already won."),
+            ReviewDecisionFailure.SessionEnded =>
+                AutonomyReviewOutcome.Failed(AutonomyReviewError.SessionEnded, outcome.Message ?? "The autonomy session has ended."),
             ReviewDecisionFailure.ReviewPending =>
                 AutonomyReviewOutcome.Failed(AutonomyReviewError.NotEligible, outcome.Message ?? "The reviewer verdict is not recorded yet."),
             ReviewDecisionFailure.InvalidState =>

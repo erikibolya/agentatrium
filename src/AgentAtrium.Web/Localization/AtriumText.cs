@@ -136,6 +136,17 @@ public class CommonText
     public virtual string Unknown => "Unknown";
     public virtual string Exit => "exit";
     public virtual string Run => "Run";
+
+    /// <summary>A relative age for a heartbeat, build or other freshness label.</summary>
+    public virtual string Age(TimeSpan? age) => age switch
+    {
+        null => "never",
+        { TotalSeconds: < 1 } => "just now",
+        { TotalSeconds: < 60 } value => $"{value.TotalSeconds:0}s ago",
+        { TotalMinutes: < 60 } value => $"{value.TotalMinutes:0}m ago",
+        { TotalHours: < 24 } value => $"{value.TotalHours:0}h ago",
+        { } value => $"{value.TotalDays:0}d ago"
+    };
 }
 
 public class NavText
@@ -303,6 +314,7 @@ public class TaskText
     public virtual string BlockedMaxAttempts => "Max attempts";
     public virtual string BudgetExhaustedStop => "Budget exhausted";
     public virtual string MaxAttemptsStop => "Max attempts";
+    public virtual string AutonomySessionEnded => "Autonomy session ended";
     public virtual string Assigned => "Assigned {0}";
     public virtual string NotStarted => "Not started";
     public virtual string NotStartedHint => "Not started — no run yet";
@@ -445,6 +457,7 @@ public class LoopText
     public virtual string ActiveRuns => "{0} / {1} active";
     public virtual string ReviewModeNotChanged => "The review mode was not changed.";
     public virtual string ReviewModeFailed => "The review mode switch failed. Reload and try again.";
+    public virtual string ReviewModeChangedWhileApplying => "The review mode changed while the switch was being applied; it is now {0}. Reload and try again.";
     public virtual string ActionNotApplied => "The {0} action was not applied.";
     public virtual string ActionFailed => "The {0} action failed. Reload and try again.";
     public virtual string CouldNotRead => "Could not read the supervisor loop.";
@@ -467,9 +480,67 @@ public class LoopText
     public virtual string BusyCount => "{0}/{1} busy";
     public virtual string ProjectLabel => "Project";
     public virtual string UpdatedBy => "updated {0} by {1}";
+    public virtual string NoLoopRow => "No loop row recorded yet; the supervisor or a human action creates it.";
     public virtual string WaitingForWork => "Waiting for work · the loop restarts automatically when a task is ready.";
     public virtual string ChangedWhileApplying => "The loop changed while {0} was being applied; it is now {1}. Reload and try again.";
     public virtual string CannotApplyWhile => "Cannot {0} the loop while it is {1}.";
+    public virtual string PlatformHealth => "Platform health";
+    public virtual string ClaimsBlocked => "Claims blocked · deployment drain";
+    public virtual string NeedsAttention => "Needs attention";
+    public virtual string NoAssignedWorker => "No worker is assigned to this project.";
+    public virtual string WorkerBuildTitle => "Build commit reported by the worker";
+    public virtual string WorkerBuildLabel => "build";
+    public virtual string OpenCodeUnavailable => "OpenCode unavailable";
+    public virtual string UnexpectedError => "Unexpected error";
+    public virtual string AttemptBudgetExhausted => "Attempt budget exhausted";
+    public virtual string ReviewMergeFailed => "Review merge failed";
+    public virtual string ReviewCheckoutNotReady => "Review checkout not ready";
+    public virtual string ReviewerConfigFailed => "Reviewer configuration blocked";
+
+    /// <summary>The user-facing label of a project platform-health state.</summary>
+    public virtual string PlatformState(string state) => state switch
+    {
+        "Running" => "Running",
+        "Paused" => "Paused",
+        "AwaitingWork" => "Awaiting work",
+        "NeedsAttention" => NeedsAttention,
+        "StoppedByHuman" => StoppedByHuman,
+        "RestartQueueEmpty" or "RestartInfrastructure" => "Ready to recover",
+        "HeldByDrain" => "Held by deployment drain",
+        _ => state
+    };
+
+    /// <summary>The user-facing label of a worker health state.</summary>
+    public virtual string WorkerHealth(string health) => health switch
+    {
+        "Online" => "Online",
+        "Stale" => "Stale",
+        "Offline" => "Offline",
+        "NeverSeen" => "Never seen",
+        "Revoked" => "Revoked",
+        _ => health
+    };
+
+    /// <summary>The user-facing label of a platform attention reason.</summary>
+    public virtual string PlatformReason(string? reason) => reason switch
+    {
+        null or "" => string.Empty,
+        "QueueEmpty" => QueueEmpty,
+        "BudgetExhausted" => BudgetExhausted,
+        "Deadline" => DeadlineReached,
+        "RepeatedFailure" => RepeatedFailures,
+        "PausedByHuman" => PausedByHuman,
+        "StoppedByHuman" => StoppedByHuman,
+        "PausedForDeploy" => PausedForDeploy,
+        "NoProgress" => NoProgress,
+        "OpenCodeUnavailable" => OpenCodeUnavailable,
+        "UnexpectedError" => UnexpectedError,
+        "MaxAttempts" => AttemptBudgetExhausted,
+        "ReviewMergeFailed" => ReviewMergeFailed,
+        "ReviewCheckoutNotReady" => ReviewCheckoutNotReady,
+        "ReviewerConfigFailed" => ReviewerConfigFailed,
+        _ => reason
+    };
 
     /// <summary>The user-facing name of a loop action; the action code itself stays unchanged.</summary>
     public virtual string ActionName(string action) => action switch
@@ -622,6 +693,7 @@ public class OfficeText
     public virtual string SelectApprovalDesk => "Select approval desk";
     public virtual string OpenBoardReview => "Open board review";
     public virtual string HireAgent => "+ Hire agent";
+    public virtual string TemporaryBoost => "+ Temporary boost";
     public virtual string Fit => "Fit";
     public virtual string AgentLookAria => "{0} look";
     public virtual string ZoomOut => "Zoom out";
@@ -1173,6 +1245,17 @@ public class WorkersText
     public virtual string CapacityOverrideInvalid => "The operator cap must be between {0} and {1} sessions, or empty.";
     public virtual string CapacityNotReported => "no hardware profile yet";
     public virtual string CapacityFormula => "Recommendation formula";
+
+    /// <summary>The user-facing label of a worker health state.</summary>
+    public virtual string Health(string health) => health switch
+    {
+        "Online" => "Online",
+        "Stale" => "Stale · online",
+        "Offline" => "Offline",
+        "NeverSeen" => "Never seen",
+        "Revoked" => "Revoked",
+        _ => health
+    };
 }
 
 public class ErrorsText
@@ -1236,6 +1319,8 @@ public class StatusText
     public virtual string StopSessionDirectory => "Session directory";
     public virtual string StopReviewMergeFailed => "Merge failed";
     public virtual string StopReviewCheckoutNotReady => "Checkout not ready";
+    public virtual string StopReviewerConfigFailed => "Reviewer configuration blocked";
+    public virtual string StopAutonomySessionEnded => "Autonomy session ended";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";
@@ -1383,6 +1468,9 @@ public class MessagesText
     public virtual string WorkerOffline => "The project worker is offline: {0}";
     public virtual string WorkerStoreFailed => "The worker could not store the attachment: {0}";
     public virtual string WorkerTimedOut => "The worker timed out while storing the attachment: {0}";
+    public virtual string OrchestratorWorkerOffline => "The orchestrator's worker is offline: {0}";
+    public virtual string OrchestratorWorkerStoreFailed => "The orchestrator's worker could not store the attachment: {0}";
+    public virtual string OrchestratorWorkerTimedOut => "The orchestrator's worker timed out while storing the attachment: {0}";
     public virtual string AttachmentStoreFailed => "The attachment could not be stored: {0}";
     public virtual string ProjectNameInvalid => "Project name is required and must be at most {0} characters.";
     public virtual string RepositoryPathInvalid => "Repository path is required and must be at most {0} characters.";
@@ -1609,6 +1697,8 @@ public class RemediationChatText
     public virtual string AgentFailed => "The remediation chat could not complete the exchange. Your messages are saved.";
     public virtual string ReadOnlyViolation =>
         "The worktree changed during a read-only exchange, so this chat stopped and the agent's answer was discarded. The task was not changed; start a new conversation.";
+    public virtual string GuardUnavailable =>
+        "The read-only guard could not inspect the worker checkout, so the exchange was not trusted and this chat stopped. No answer was accepted; start a new conversation when the worker is reachable.";
     public virtual string Stopped => "Conversation stopped by the human. The task was not changed.";
     public virtual string UnassignedRole => "Unassigned";
 }

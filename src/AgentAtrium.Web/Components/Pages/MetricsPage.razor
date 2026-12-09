@@ -160,7 +160,7 @@
                     <StatCard Key="avg-run" Label="Avg run duration" Value="@MetricsDisplay.Duration(dashboard.Summary.AverageRunDuration)" Hint="Runs started in range" />
                     <StatCard Key="rejection" Label="Review rejection" Value="@MetricsDisplay.Percent(dashboard.Summary.ReviewRejectionRatePercent)" Hint="Reject + error ÷ verdicts" />
                     <StatCard Key="retry" Label="Retry rate" Value="@MetricsDisplay.Percent(dashboard.Summary.RetryRatePercent)" Hint="Runs with Attempt > 1 ÷ runs" />
-                    <StatCard Key="cost" Label="Cost in period" Value="@MetricsDisplay.Cost(dashboard.Summary.TotalCost)" Hint="Persisted Run.CostUsd" />
+                    <StatCard Key="cost" Label="Cost in period" Value="@MetricsDisplay.Cost(dashboard.Summary.TotalCost)" Hint="Persisted Run.CostUsd + Run.ReviewCostUsd" />
                     <StatCard Key="cost-task" Label="Cost / completed task" Value="@MetricsDisplay.Cost(dashboard.Summary.CostPerCompletedTask)" Hint="Period cost ÷ completed" />
                     <StatCard Key="runs" Label="Runs" Value="@dashboard.Summary.Runs.ToString("N0")" Hint="Started in range" />
                 </div>
@@ -234,7 +234,7 @@
                 <BarChart Title="@($"Completed per {dashboard.BucketLabel}")" Description="@dashboard.Range.PresetLabel" Points="@dashboard.CompletedTrend" Accent="#34d399" TestId="chart-completed" EmptyText="No completed tasks in this range." />
                 <BarChart Title="Queue depth over time" Description="Ready tasks reconstructed at bucket end" Points="@dashboard.QueueDepthTrend" Accent="#38bdf8" TestId="chart-queue-depth" EmptyText="No queued work in this range." />
                 <LineChart Title="Queue wait over time" Description="Average Ready-to-run-start wait per bucket" Points="@dashboard.QueueWaitTrend" Accent="#fbbf24" TestId="chart-queue-wait" EmptyText="No runs started in this range." />
-                <LineChart Title="Cost trend" Description="Persisted Run.CostUsd started per bucket" Points="@dashboard.CostTrend" Accent="#f472b6" TestId="chart-cost" EmptyText="No run cost in this range." />
+                <LineChart Title="Cost trend" Description="Persisted Run.CostUsd + Run.ReviewCostUsd started per bucket" Points="@dashboard.CostTrend" Accent="#f472b6" TestId="chart-cost" EmptyText="No run cost in this range." />
                 <BarChart Title="Utilization by role" Description="Busy agent time ÷ capacity in range" Points="@dashboard.UtilizationByRole" Accent="#a3e635" TestId="chart-utilization" EmptyText="No roles with capacity in this selection." />
             </section>
 

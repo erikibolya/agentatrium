@@ -12,11 +12,13 @@ namespace AgentAtrium.Supervisor;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The worker runs this once before its first claim and then on its own
-/// <see cref="SupervisorOptions.RecoveryIntervalSeconds"/> timer. The timer is independent of the
-/// project loop status, so a crash or restart cannot leave a task Running forever even when a human
-/// stopped the loop. A failure is recorded in <see cref="SupervisorState"/>, logged and rethrown;
-/// the worker keeps running and the next interval retries.
+/// The worker runs this once before its first claim. The periodic pass on
+/// <see cref="SupervisorOptions.RecoveryIntervalSeconds"/> belongs to
+/// <see cref="SupervisorRecoveryTimer"/>, a separate hosted timer, so a long pool pass cannot delay
+/// it. The timer is independent of the project loop status, so a crash or restart cannot leave a
+/// task Running forever even when a human stopped the loop. A failure is recorded in
+/// <see cref="SupervisorState"/>, logged and rethrown; the caller keeps running and the next
+/// interval retries.
 /// </para>
 /// <para>
 /// The project is resolved through <see cref="SupervisorProjectSelector"/>, the same selection the

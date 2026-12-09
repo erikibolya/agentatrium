@@ -6,6 +6,7 @@ using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Security;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
+using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Infrastructure.Security;
@@ -203,6 +204,9 @@ builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
+builder.Services.AddScoped<TaskRecoveryCoordinator>();
+builder.Services.AddScoped<ITaskRecoveryService>(services =>
+    services.GetRequiredService<TaskRecoveryCoordinator>());
 builder.Services.AddScoped<TaskFailureExplanationService>();
 builder.Services.AddScoped<ITaskFailureExplanationService>(services =>
     services.GetRequiredService<TaskFailureExplanationService>());
@@ -221,6 +225,23 @@ builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveServ
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
+builder.Services.AddSingleton<AgentAtrium.Core.Queue.IRecoveredRunSessionInterrupter>(
+    services => services.GetRequiredService<WorkerOpenCodeRouter>());
+
+// In-process platform maintenance replaces the single-developer watchdog for loop recovery,
+// stale worker-command cleanup and worker health. The coordinator is a normal singleton so the
+// board can read the same health view; the hosted service only supplies the bounded timer.
+builder.Services.AddOptions<PlatformMaintenanceOptions>()
+    .Bind(builder.Configuration.GetSection(PlatformMaintenanceOptions.SectionName))
+    .Validate(
+        options => options.IntervalSeconds > 0,
+        "PlatformMaintenance:IntervalSeconds must be positive.")
+    .Validate(
+        options => options.InitialDelaySeconds >= 0,
+        "PlatformMaintenance:InitialDelaySeconds must not be negative.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<PlatformMaintenanceCoordinator>();
+builder.Services.AddHostedService<PlatformMaintenanceService>();
 
 // Read-only MCP surface for external AI clients. It reuses the dashboard, run, task, queue and
 // metrics read services and is guarded by the bearer-token/loopback middleware below.
@@ -330,6 +351,14 @@ app.Use(async (context, next) =>
     context.Response.Redirect(target);
 });
 
+// SameSite=Lax already blocks the ordinary cross-site top-level POST. This second fence refuses
+// an unsafe /api request whose Origin/Sec-Fetch-Site provenance names another origin, so a
+// same-site page cannot submit a cookie-authenticated write. It runs after the cookie gate (an
+// anonymous /api request keeps its 401) and skips the two machine surfaces, which validate their
+// own deployment key or worker token. Requests with neither header are non-browser first-party
+// callers and still reach endpoint authorization without a browser CSRF token.
+app.UseAtriumApiCsrfGuard();
+
 // Explicit UseAuthorization suppresses the framework's automatic global one and keeps the
 // endpoint metadata (RequireAuthorization / AllowAnonymous) consistent with the gate above.
 app.UseAuthorization();
@@ -378,6 +407,7 @@ app.MapAutonomySessionReviewApi();
 
 // Worker registration and heartbeat. Tokens are per worker, so the machine surface keeps its own
 // bearer check; the registry UI is a human page behind the cookie gate.
+app.UseWorkerCompletionBodyLimit();
 app.MapWorkerApi();
 app.MapAutonomyApi();
 

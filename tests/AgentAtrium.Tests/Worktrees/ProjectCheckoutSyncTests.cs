@@ -430,7 +430,7 @@ public sealed class ProjectCheckoutSyncTests
         var project = CreateProject(repo);
         var service = CreateService();
 
-        var lease = await ProjectCheckoutMutationGate.AcquireAsync();
+        var lease = await ProjectCheckoutMutationGate.Shared.AcquireAsync();
         try
         {
             var sync = service.SyncCheckoutAsync(project);

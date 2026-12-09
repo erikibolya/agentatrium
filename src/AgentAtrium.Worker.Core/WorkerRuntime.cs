@@ -1,5 +1,7 @@
-using System.Reflection;
+using System.Collections.Concurrent;
+using System.Net;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading.Channels;
 using AgentAtrium.Core.Workers;
 
@@ -34,28 +36,105 @@ public sealed record WorkerRuntimeStatus(
 /// <summary>
 /// The worker's heartbeat and command client. The poll loop claims commands continuously and hands
 /// them to bounded per-family lanes; it never waits for a command to finish before claiming the
-/// next one. Each execution has a deadline, so a hung command is cancelled and reported as failed
-/// instead of wedging the worker or the server's waiter.
+/// next one, and it only asks for commands in lanes whose queue has room, so one full lane cannot
+/// starve the others. Each execution has a deadline, so a hung command is cancelled and reported as
+/// failed instead of wedging the worker or the server's waiter.
 /// </summary>
 public sealed class WorkerRuntime : IAsyncDisposable
 {
     /// <summary>
-    /// One command family and its consumers. The OpenCode lane can grow when the server reports a
-    /// larger roster; the other lanes keep their fixed width.
+    /// One command family and its consumers. The OpenCode lane follows the server's roster/cap
+    /// report, so it can both grow and shrink; the other lanes keep their fixed width. A shrink only
+    /// retires idle consumers: a consumer checks the target between commands, so an active command is
+    /// never cancelled. The queue is bounded, and a claim is made only while the lane can accept the
+    /// command, so a full lane never holds up the others.
     /// </summary>
     private sealed class LaneRuntime(
         WorkerCommandLane lane,
         Channel<WorkerCommandView> queue,
-        int minimumConcurrency)
+        int minimumConcurrency,
+        int queueCapacity)
     {
+        private readonly Channel<byte> _wake = Channel.CreateUnbounded<byte>(
+            new UnboundedChannelOptions
+            {
+                SingleReader = false,
+                SingleWriter = false,
+                AllowSynchronousContinuations = false
+            });
+        private int _deferredWrites;
+        private int _consumers;
+        private int _targetConsumers = minimumConcurrency;
+
         public WorkerCommandLane Lane { get; } = lane;
 
         public Channel<WorkerCommandView> Queue { get; } = queue;
 
         public int MinimumConcurrency { get; } = minimumConcurrency;
 
-        /// <summary>Consumers started so far. Never decreases, so a hire only ever adds slots.</summary>
-        public int Consumers { get; set; }
+        public int QueueCapacity { get; } = queueCapacity;
+
+        /// <summary>
+        /// Consumers running now. It decreases only when a consumer is idle between commands, so the
+        /// lane never drops below the commands actually executing.
+        /// </summary>
+        public int Consumers => Volatile.Read(ref _consumers);
+
+        /// <summary>The width the latest server roster/cap report asks this lane to run.</summary>
+        public int TargetConsumers
+        {
+            get => Volatile.Read(ref _targetConsumers);
+            set => Volatile.Write(ref _targetConsumers, value);
+        }
+
+        /// <summary>
+        /// True while the bounded queue has a free slot. A claimed command waiting in a deferred
+        /// write counts against the same capacity, so an older server that ignores the lane hint
+        /// cannot make the worker claim past the bound either.
+        /// </summary>
+        public bool HasQueueCapacity =>
+            Queue.Reader.Count + Volatile.Read(ref _deferredWrites) < QueueCapacity;
+
+        public void ReserveDeferredWrite() => Interlocked.Increment(ref _deferredWrites);
+
+        public void ReleaseDeferredWrite() => Interlocked.Decrement(ref _deferredWrites);
+
+        public void AddConsumer() => Interlocked.Increment(ref _consumers);
+
+        public void RemoveConsumer()
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref _consumers);
+                if (current == 0 ||
+                    Interlocked.CompareExchange(ref _consumers, current - 1, current) == current)
+                {
+                    return;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Wakes every consumer currently waiting on the lane. A pulse only makes them re-check the
+        /// target; it never cancels an execution in progress.
+        /// </summary>
+        public void Pulse()
+        {
+            if (_wake.Reader.Count == 0)
+            {
+                _wake.Writer.TryWrite(0);
+            }
+        }
+
+        public Task<bool> WaitForWakeAsync(CancellationToken cancellationToken) =>
+            _wake.Reader.WaitToReadAsync(cancellationToken).AsTask();
+
+        public void DrainWake()
+        {
+            while (_wake.Reader.TryRead(out _))
+            {
+            }
+        }
     }
 
     /// <summary>The upper bound on OpenCode consumers a roster can add to one worker.</summary>
@@ -86,6 +165,13 @@ public sealed class WorkerRuntime : IAsyncDisposable
     private bool _acceptStatus;
     private bool _cleanupDeferred;
 
+    // The ownership epoch the server compares against the commands it has marked Running. It is
+    // regenerated on every StartAsync, so a restarted process cannot renew the previous process's
+    // commands. The set holds commands claimed and not yet finished, including ones still waiting
+    // in a lane queue, because those are owned by this instance and will execute.
+    private Guid _workerInstanceId;
+    private readonly ConcurrentDictionary<Guid, byte> _activeCommandIds = new();
+
     public WorkerRuntime(
         Func<WorkerConfig, IWorkerApiClient>? clientFactory = null,
         Func<WorkerConfig, IWorkerCommandExecutor>? executorFactory = null,
@@ -112,6 +198,10 @@ public sealed class WorkerRuntime : IAsyncDisposable
         // A host can hand over per-start options (for example the saved lane width); the
         // constructor options remain the fallback for tests and embedded runtimes.
         _options = runtimeOptions ?? _defaultOptions;
+        // Every runtime start is a new ownership epoch. A new instance id makes the server fail the
+        // commands a previous process left Running instead of renewing them forever.
+        _workerInstanceId = Guid.CreateVersion7();
+        _activeCommandIds.Clear();
         _acceptStatus = true;
         _config = config.Clone();
 
@@ -323,10 +413,20 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             while (!cancellationToken.IsCancellationRequested)
             {
+                // A lane that has no free queue slot is not offered to the server. The server then
+                // claims the next Pending command in an available lane instead of blocking this
+                // single loop on one full queue, and the skipped commands stay Pending.
+                var availableLanes = AvailableLanes(lanes);
+                if (availableLanes.Count == 0)
+                {
+                    await DelayAsync(_options.PollInterval, cancellationToken);
+                    continue;
+                }
+
                 WorkerCommandView? command;
                 try
                 {
-                    command = await client.NextCommandAsync(cancellationToken);
+                    command = await client.NextCommandAsync(availableLanes, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -351,29 +451,41 @@ public sealed class WorkerRuntime : IAsyncDisposable
                     continue;
                 }
 
-                var family = WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson);
-                var lane = lanes.First(candidate => candidate.Lane == family);
+                // Ownership starts at the claim, before the lane handoff: a heartbeat that races
+                // the queue must renew the command, not fail it as abandoned. The lane consumer
+                // removes the id once the result is posted (or the command is cancelled).
+                TrackCommand(command.Id);
+                LaneRuntime lane;
                 try
                 {
-                    // A bounded queue is backpressure, not execution: the loop keeps claiming as
-                    // long as this lane has room, independent of how long its commands run.
-                    await lane.Queue.Writer.WriteAsync(command, cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    break;
+                    var family = WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson);
+                    lane = lanes.First(candidate => candidate.Lane == family);
                 }
                 catch (Exception ex)
                 {
+                    EndCommandTracking(command.Id);
                     SetStatus(Status with
                     {
                         State = WorkerRuntimeState.Error,
-                        Message = "A command lane rejected work; retrying.",
+                        Message = "A command lane could not be resolved; retrying.",
                         ActiveCommand = null,
                         LastError = ex.Message
                     });
                     await DelayAsync(_options.PollFailureDelay, cancellationToken);
+                    continue;
                 }
+
+                if (lane.Queue.Writer.TryWrite(command))
+                {
+                    continue;
+                }
+
+                // The command was claimed but its lane filled up in the meantime (an older server
+                // that ignores the lane hint, or a writer race). It must not block the claim loop
+                // and it must not be failed: hand it to a deferred writer and let other lanes keep
+                // claiming. The deferred slot counts against this lane's capacity.
+                lane.ReserveDeferredWrite();
+                _ = WriteDeferredAsync(lane, command, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -392,16 +504,109 @@ public sealed class WorkerRuntime : IAsyncDisposable
         }
     }
 
+    private static List<WorkerCommandLane> AvailableLanes(IReadOnlyList<LaneRuntime> lanes)
+    {
+        var available = new List<WorkerCommandLane>(lanes.Count);
+        foreach (var lane in lanes)
+        {
+            if (lane.HasQueueCapacity)
+            {
+                available.Add(lane.Lane);
+            }
+        }
+
+        return available;
+    }
+
+    /// <summary>
+    /// Queues a claimed command once its lane has room. The command stays in the heartbeat's active
+    /// set while it waits, so its lease is renewed; shutdown simply abandons it to the server's
+    /// lease handling instead of wedging the claim loop.
+    /// </summary>
+    private async Task WriteDeferredAsync(
+        LaneRuntime lane,
+        WorkerCommandView command,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await lane.Queue.Writer.WriteAsync(command, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Normal shutdown; the server's lease expiry settles the claimed command.
+        }
+        catch (Exception ex)
+        {
+            SetStatus(Status with
+            {
+                State = WorkerRuntimeState.Online,
+                Message = "A deferred command could not enter its lane; heartbeat continues.",
+                ActiveCommand = null,
+                LastError = ex.Message
+            });
+        }
+        finally
+        {
+            lane.ReleaseDeferredWrite();
+        }
+    }
+
     private async Task RunLaneAsync(
         LaneRuntime lane,
         IWorkerApiClient client,
         IWorkerCommandExecutor executor,
         CancellationToken cancellationToken)
     {
+        var retired = false;
         try
         {
-            await foreach (var command in lane.Queue.Reader.ReadAllAsync(cancellationToken))
+            while (!cancellationToken.IsCancellationRequested)
             {
+                // The target may have shrunk. Retiring here, between commands, means an execution
+                // already in progress is always allowed to finish and post its result.
+                if (TryRetireConsumer(lane))
+                {
+                    retired = true;
+                    return;
+                }
+
+                WorkerCommandView? command;
+                if (!lane.Queue.Reader.TryRead(out command))
+                {
+                    // Wait for either a command or a lane pulse. A pulse only makes us re-check the
+                    // target; the queue read is not consumed when the pulse wins, so no command is
+                    // lost when both complete together.
+                    var read = lane.Queue.Reader
+                        .WaitToReadAsync(cancellationToken)
+                        .AsTask();
+                    var wake = lane.WaitForWakeAsync(cancellationToken);
+                    var first = await Task.WhenAny(read, wake).ConfigureAwait(false);
+                    if (first != read)
+                    {
+                        Observe(read);
+                        lane.DrainWake();
+                        continue;
+                    }
+
+                    Observe(wake);
+                    if (!await read.ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    if (!lane.Queue.Reader.TryRead(out command))
+                    {
+                        // Another consumer took the item, or the channel has no item for this one.
+                        continue;
+                    }
+                }
+
+                if (command is null)
+                {
+                    continue;
+                }
+
                 try
                 {
                     await ProcessCommandAsync(command, client, executor, cancellationToken);
@@ -420,6 +625,12 @@ public sealed class WorkerRuntime : IAsyncDisposable
                         LastError = ex.Message
                     });
                 }
+                finally
+                {
+                    // The result was posted (or the attempt failed, timed out or was cancelled).
+                    // From here the server must not renew this command on our behalf.
+                    EndCommandTracking(command.Id);
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -436,6 +647,37 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 LastError = ex.Message
             });
         }
+        finally
+        {
+            // A consumer can also end on channel completion or an unexpected lane error. Keep the
+            // reported width honest; the next heartbeat restarts it if the target is still higher.
+            if (!retired)
+            {
+                lock (_laneGate)
+                {
+                    lane.RemoveConsumer();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Retires one consumer when the lane is above its target. The check and the decrement are
+    /// serialized with <see cref="ApplyRosterCapacity"/>, so concurrent retiring consumers can never
+    /// take the lane below the target or below the commands still executing.
+    /// </summary>
+    private bool TryRetireConsumer(LaneRuntime lane)
+    {
+        lock (_laneGate)
+        {
+            if (lane.Consumers <= lane.TargetConsumers)
+            {
+                return false;
+            }
+
+            lane.RemoveConsumer();
+            return true;
+        }
     }
 
     private async Task ProcessCommandAsync(
@@ -445,6 +687,16 @@ public sealed class WorkerRuntime : IAsyncDisposable
         CancellationToken runtimeToken)
     {
         var deadline = ResolveDeadline(command);
+
+        // A claim is not a licence to mutate the checkout after the server's waiter gave up. The
+        // command may have spent its whole budget in the poll or lane queue, so it is settled with a
+        // terminal failure instead of being started late.
+        if (deadline <= TimeSpan.Zero)
+        {
+            await CompleteExpiredAsync(client, command);
+            return;
+        }
+
         var commandCts = CancellationTokenSource.CreateLinkedTokenSource(runtimeToken);
         Task<string>? execution = null;
         var abandoned = false;
@@ -547,75 +799,228 @@ public sealed class WorkerRuntime : IAsyncDisposable
         }
     }
 
-    private async Task CompleteSuccessAsync(
+    private Task CompleteSuccessAsync(
         IWorkerApiClient client,
         WorkerCommandView command,
-        string result)
-    {
-        try
-        {
-            await client.CompleteCommandAsync(
-                command.Id,
-                new WorkerCommandResultRequest(true, result, null),
-                CancellationToken.None);
-            EndCommand(command.Kind, "Command completed.", null);
-        }
-        catch (Exception ex)
-        {
-            // Never let a result-post failure stop the worker or hide the completed command.
-            EndCommand(
-                command.Kind,
-                "Command completed but the result could not be posted.",
-                ex.Message);
-        }
-    }
+        string result) =>
+        CompleteAndReportAsync(
+            client,
+            command,
+            new WorkerCommandResultRequest(true, result, null),
+            "completed",
+            "Command completed.",
+            null);
 
-    private async Task CompleteFailureAsync(
+    private Task CompleteFailureAsync(
         IWorkerApiClient client,
         WorkerCommandView command,
-        string error)
-    {
-        try
-        {
-            await client.CompleteCommandAsync(
-                command.Id,
-                new WorkerCommandResultRequest(false, null, error),
-                CancellationToken.None);
-            EndCommand(command.Kind, "Command failed; heartbeat continues.", error);
-        }
-        catch (Exception ex)
-        {
-            EndCommand(
-                command.Kind,
-                "Command failed and the result could not be posted.",
-                ex.Message);
-        }
-    }
+        string error) =>
+        CompleteAndReportAsync(
+            client,
+            command,
+            new WorkerCommandResultRequest(false, null, error),
+            "failed",
+            "Command failed; heartbeat continues.",
+            error);
 
-    private async Task CompleteTimeoutAsync(
+    private Task CompleteTimeoutAsync(
         IWorkerApiClient client,
         WorkerCommandView command,
         TimeSpan deadline)
     {
         var message =
             $"The worker command '{command.Kind}' timed out after {FormatDeadline(deadline)}.";
+        return CompleteAndReportAsync(
+            client,
+            command,
+            new WorkerCommandResultRequest(false, null, message),
+            "timed out",
+            "Command timed out; heartbeat continues.",
+            message);
+    }
+
+    /// <summary>
+    /// Settles a command whose remaining budget was already non-positive when its lane picked it
+    /// up. It is never executed; the terminal failure releases the server waiter without touching
+    /// the checkout.
+    /// </summary>
+    private Task CompleteExpiredAsync(IWorkerApiClient client, WorkerCommandView command)
+    {
+        var message = command.ExpiresAt is { } expires
+            ? $"The worker command '{command.Kind}' expired at {expires:O} before the worker could start it."
+            : $"The worker command '{command.Kind}' had no remaining budget when the worker claimed it.";
+        return CompleteAndReportAsync(
+            client,
+            command,
+            new WorkerCommandResultRequest(false, null, message),
+            "expired",
+            "Command expired before execution; heartbeat continues.",
+            message);
+    }
+
+    /// <summary>
+    /// Posts one result with a bounded, exponential retry for transport failures and 5xx/429. A
+    /// terminal answer (applied, idempotent ack, retained failure or a different completed result)
+    /// ends the attempt without a retry. The command stays in the heartbeat's active set while the
+    /// retries run, so its lease cannot expire mid-post.
+    /// </summary>
+    private async Task CompleteAndReportAsync(
+        IWorkerApiClient client,
+        WorkerCommandView command,
+        WorkerCommandResultRequest request,
+        string localOutcome,
+        string acceptedMessage,
+        string? acceptedError)
+    {
         try
         {
-            // The runtime token is deliberately not used: the server must see the timeout even
-            // while the worker is shutting down or the executor ignored cancellation.
-            await client.CompleteCommandAsync(
-                command.Id,
-                new WorkerCommandResultRequest(false, null, message),
-                CancellationToken.None);
-            EndCommand(command.Kind, "Command timed out; heartbeat continues.", message);
-        }
-        catch (Exception ex)
-        {
+            var completion = await PostCompletionAsync(client, command, request);
+            if (IsAcceptedCompletion(completion, request.Success))
+            {
+                EndCommand(command.Kind, acceptedMessage, acceptedError);
+                return;
+            }
+
+            // The server already settled this command differently. Retrying cannot change a
+            // terminal row, and showing the local success as posted would hide the discrepancy.
             EndCommand(
                 command.Kind,
-                "Command timed out and the result could not be posted.",
-                ex.Message);
+                completion.Outcome == WorkerCommandCompletionOutcome.NotFound
+                    ? $"Command {localOutcome} locally, but the server no longer has a live command row."
+                    : completion.Outcome == WorkerCommandCompletionOutcome.TooLarge
+                        ? $"Command {localOutcome} locally, but the result was too large for the server and was not stored."
+                        : $"Command {localOutcome} locally, but the server did not accept the result.",
+                completion.Error ?? $"The server returned {completion.Outcome}.");
         }
+        catch (CompletionPostException ex)
+        {
+            // This is the final, operator-visible log for a result that could not be delivered.
+            // If it never arrives, the server settles the row from its own waiter/lease; the
+            // command is not silently reported as successful.
+            EndCommand(
+                command.Kind,
+                $"Command {localOutcome}, but the result could not be posted after {ex.Attempts} attempt(s).",
+                ex.InnerException?.Message ?? ex.Message);
+        }
+    }
+
+    private async Task<WorkerCommandCompletionResult> PostCompletionAsync(
+        IWorkerApiClient client,
+        WorkerCommandView command,
+        WorkerCommandResultRequest request)
+    {
+        var attempts = Math.Max(1, _options.CompletionAttempts);
+        var delay = NormalizeDelay(_options.CompletionRetryBaseDelay);
+        var maxDelay = NormalizeDelay(_options.CompletionRetryMaxDelay);
+        if (maxDelay < delay)
+        {
+            maxDelay = delay;
+        }
+
+        for (var attempt = 1; ; attempt++)
+        {
+            if (attempt > 1 && HasExpired(command))
+            {
+                // The absolute deadline passed while backing off. Posting again cannot help: the
+                // server waiter has already settled or is about to settle the row.
+                throw new CompletionPostException(
+                    attempt - 1,
+                    new TimeoutException(
+                        $"The '{command.Kind}' result was not retried because the command expired at {command.ExpiresAt:O}."));
+            }
+
+            try
+            {
+                // CancellationToken.None is deliberate: a worker shutdown or a cancelled executor
+                // must not swallow the result the server is waiting for.
+                return await client.CompleteCommandAsync(command.Id, request, CancellationToken.None);
+            }
+            catch (Exception ex) when (attempt < attempts && IsTransientCompletionFailure(ex))
+            {
+                if (WouldRetryAfterExpiry(command, delay))
+                {
+                    throw new CompletionPostException(
+                        attempt,
+                        new TimeoutException(
+                            $"The '{command.Kind}' result was not retried because the command expires at {command.ExpiresAt:O}.",
+                            ex));
+                }
+
+                SetStatus(Status with
+                {
+                    LastError =
+                        $"Posting the '{command.Kind}' result failed on attempt {attempt}/{attempts}; retrying in {delay.TotalMilliseconds:0} ms: {ex.Message}"
+                });
+                if (delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(delay, CancellationToken.None);
+                }
+
+                delay = NextDelay(delay, maxDelay);
+            }
+            catch (Exception ex)
+            {
+                throw new CompletionPostException(attempt, ex);
+            }
+        }
+    }
+
+    private static bool HasExpired(WorkerCommandView command) =>
+        command.ExpiresAt is { } expiresAt && DateTimeOffset.UtcNow >= expiresAt;
+
+    /// <summary>
+    /// True when sleeping for the retry backoff would reach or pass the command's absolute
+    /// deadline. Retrying past it only races the server's own terminal write.
+    /// </summary>
+    private static bool WouldRetryAfterExpiry(WorkerCommandView command, TimeSpan delay)
+    {
+        if (command.ExpiresAt is not { } expiresAt)
+        {
+            return false;
+        }
+
+        return DateTimeOffset.UtcNow + NormalizeDelay(delay) >= expiresAt;
+    }
+
+    private static bool IsAcceptedCompletion(
+        WorkerCommandCompletionResult completion,
+        bool success) =>
+        completion.Outcome == WorkerCommandCompletionOutcome.Applied ||
+        (completion.Outcome == WorkerCommandCompletionOutcome.AlreadyCompleted && success) ||
+        (completion.Outcome == WorkerCommandCompletionOutcome.AlreadyFailed && !success);
+
+    private static bool IsTransientCompletionFailure(Exception exception) =>
+        exception switch
+        {
+            WorkerApiException api =>
+                api.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+                (int)api.StatusCode >= 500,
+            OperationCanceledException => true,
+            HttpRequestException => true,
+            IOException => true,
+            JsonException => true,
+            _ => false
+        };
+
+    private static TimeSpan NormalizeDelay(TimeSpan delay) =>
+        delay < TimeSpan.Zero ? TimeSpan.Zero : delay;
+
+    private static TimeSpan NextDelay(TimeSpan delay, TimeSpan maxDelay)
+    {
+        if (delay <= TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var next = delay * 2;
+        return next > maxDelay ? maxDelay : next;
+    }
+
+    /// <summary>A bounded result-post failure; <see cref="Attempts"/> is the final visible count.</summary>
+    private sealed class CompletionPostException(int attempts, Exception inner)
+        : Exception($"The result could not be posted after {attempts} attempt(s): {inner.Message}", inner)
+    {
+        public int Attempts { get; } = attempts;
     }
 
     private static async Task<bool> WaitForCancellationAsync(Task execution, TimeSpan grace)
@@ -661,6 +1066,15 @@ public sealed class WorkerRuntime : IAsyncDisposable
             deadline = WorkerCommandTimeouts.Default;
         }
 
+        // The server persists one absolute deadline for the command. Capping the kind deadline by
+        // it makes the worker cancel inside the server's waiter even when the claim was queued for
+        // a long time; a zero result means there is no budget left to execute.
+        deadline = WorkerCommandTimeouts.ClampToExpiry(
+            deadline,
+            command.ExpiresAt,
+            DateTimeOffset.UtcNow,
+            _options.ExpirySafetyMargin);
+
         return deadline > MaximumCommandDeadline ? MaximumCommandDeadline : deadline;
     }
 
@@ -668,6 +1082,12 @@ public sealed class WorkerRuntime : IAsyncDisposable
         deadline.TotalMinutes >= 1
             ? $"{deadline.TotalMinutes:0.##} minutes"
             : $"{deadline.TotalSeconds:0.##} seconds";
+
+    private void TrackCommand(Guid commandId) => _activeCommandIds[commandId] = 0;
+
+    private void EndCommandTracking(Guid commandId) => _activeCommandIds.TryRemove(commandId, out _);
+
+    private Guid[] SnapshotActiveCommandIds() => _activeCommandIds.Keys.ToArray();
 
     private void BeginCommand(string kind)
     {
@@ -712,6 +1132,10 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             _activeCommands = 0;
         }
+
+        // A stopped runtime no longer owns them; the next start is a new instance and the server
+        // fails whatever the old process left Running.
+        _activeCommandIds.Clear();
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -757,14 +1181,22 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             var repositories = RepoScanner.Scan(config.RepoRoot);
             var hardware = _hardware;
+            // The server's agent capacity may be narrower than the machine's physical width. The
+            // reported lane capacity is the worker's capability (used by boost planning), not the
+            // currently throttled width, so a small roster cannot make the machine look tiny.
+            var physicalRunLanes = Math.Max(_options.OpenCodeConcurrency, OpenCodeLaneWidth);
             var request = new WorkerHeartbeatRequest(
                 Environment.MachineName,
                 RuntimeInformation.OSDescription,
-                Assembly.GetExecutingAssembly().GetName().Version?.ToString(3),
+                WorkerBuildInfo.AppVersion,
                 repositories,
                 config.PathMappings,
                 hardware,
-                OpenCodeLaneWidth + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth);
+                WorkerBuildInfo.BuildCommit,
+                Math.Clamp(config.HeartbeatSeconds, 1, 3600),
+                physicalRunLanes + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth,
+                _workerInstanceId,
+                SnapshotActiveCommandIds());
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
             ApplyRosterCapacity(response.AgentCapacity);
@@ -843,17 +1275,23 @@ public sealed class WorkerRuntime : IAsyncDisposable
                     FullMode = BoundedChannelFullMode.Wait,
                     // The OpenCode lane can grow after a heartbeat reports a larger roster, so a
                     // lane is never a single-reader channel even when it starts with one consumer.
+                    // Writes normally come from the claim loop, but a deferred handoff (an older
+                    // server that ignores the lane hint) can add another writer, so the channel
+                    // must use its multi-writer synchronization.
                     SingleReader = false,
-                    SingleWriter = true,
+                    SingleWriter = false,
                     AllowSynchronousContinuations = false
                 });
-            lanes.Add(new LaneRuntime(lane, queue, concurrency));
+            lanes.Add(new LaneRuntime(lane, queue, concurrency, options.LaneQueueCapacity));
         }
 
         return lanes;
     }
 
-    /// <summary>The number of consumers currently running on the OpenCode run lane.</summary>
+    /// <summary>
+    /// The number of OpenCode run consumers running now. It follows the server's roster/cap report
+    /// and can shrink after a cap reduction; a consumer only leaves between commands.
+    /// </summary>
     public int OpenCodeLaneWidth
     {
         get
@@ -893,18 +1331,22 @@ public sealed class WorkerRuntime : IAsyncDisposable
     {
         lock (_laneGate)
         {
+            // Retired consumers leave completed tasks behind; drop them so a long-lived worker that
+            // widens and narrows repeatedly does not accumulate task handles.
+            _laneTasks.RemoveAll(task => task.IsCompleted);
             while (lane.Consumers < target && !cancellationToken.IsCancellationRequested)
             {
-                lane.Consumers++;
+                lane.AddConsumer();
                 _laneTasks.Add(RunLaneAsync(lane, client, executor, cancellationToken));
             }
         }
     }
 
     /// <summary>
-    /// Widens the OpenCode lane to the server's roster total. The configured width is a floor: a
-    /// worker may run more sessions than a small roster, but never fewer than the number of agents
-    /// that may be in flight. Widening happens on heartbeat, so a hire does not need a restart.
+    /// Applies the server's roster/cap report to the OpenCode lane. The report is authoritative in
+    /// both directions: a larger roster/cap widens the lane, and a smaller one narrows it by retiring
+    /// idle consumers. A consumer only retires between commands, so a shrink never kills an active
+    /// command; new claims therefore respect the lower width as the excess consumers drain.
     /// </summary>
     private void ApplyRosterCapacity(int agentCapacity)
     {
@@ -923,20 +1365,36 @@ public sealed class WorkerRuntime : IAsyncDisposable
             return;
         }
 
-        var target = Math.Clamp(
-            Math.Max(lane.MinimumConcurrency, agentCapacity),
-            1,
-            MaxOpenCodeLaneWidth);
-        if (target <= lane.Consumers)
+        var target = Math.Clamp(agentCapacity, 1, MaxOpenCodeLaneWidth);
+        int consumers;
+        int previousTarget;
+        lock (_laneGate)
+        {
+            previousTarget = lane.TargetConsumers;
+            lane.TargetConsumers = target;
+            if (target > lane.Consumers)
+            {
+                StartLaneConsumers(lane, target, client, executor, cts.Token);
+            }
+            else if (target < lane.Consumers)
+            {
+                lane.Pulse();
+            }
+
+            consumers = lane.Consumers;
+        }
+
+        if (target == previousTarget)
         {
             return;
         }
 
-        StartLaneConsumers(lane, target, client, executor, cts.Token);
         SetStatus(Status with
         {
-            Message = $"Widened the OpenCode lane to {lane.Consumers} for the {agentCapacity}-agent roster.",
-            OpenCodeConcurrency = lane.Consumers
+            Message = target > previousTarget
+                ? $"Widened the OpenCode lane to {target} for the {agentCapacity}-agent roster."
+                : $"Narrowed the OpenCode lane target to {target} for the {agentCapacity}-agent roster; active commands finish first.",
+            OpenCodeConcurrency = consumers
         });
     }
 

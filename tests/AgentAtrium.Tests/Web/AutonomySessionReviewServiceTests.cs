@@ -414,6 +414,171 @@ public sealed class AutonomySessionReviewServiceTests(PostgresFixture fixture) :
         Assert.Equal(2, claim.Attempt);
     }
 
+    [Theory]
+    [InlineData(AutonomySessionStatus.Completed, AutonomyStopReason.EndTimeReached)]
+    [InlineData(AutonomySessionStatus.Cancelled, AutonomyStopReason.StoppedByHuman)]
+    [InlineData(AutonomySessionStatus.Failed, AutonomyStopReason.RepeatedFailure)]
+    public async Task RequestChanges_WhenTheSessionEnded_IsATypedConflictAndTheTaskCannotBeClaimed(
+        AutonomySessionStatus sessionStatus,
+        AutonomyStopReason stopReason)
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await AutonomyReviewScenarioFactory.SeedAsync(Database, repo, features: 1);
+        var feature = scenario.Features[0];
+        var endedAt = new DateTimeOffset(2026, 12, 1, 9, 25, 0, TimeSpan.Zero);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var session = await db.AutonomySessions.SingleAsync(row => row.Id == scenario.Session.Id);
+            session.Status = sessionStatus;
+            session.StopReason = stopReason;
+            session.EndedAt = endedAt;
+            session.Error = "the persisted end reason";
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = AutonomyReviewScenarioFactory.CreateService(Database, clock, scenario);
+
+        var outcome = await service.DecideAsync(
+            scenario.Session.Id,
+            feature.Task.Id,
+            feature.Run.Id,
+            AutonomyDecisionKind.RequestChanges,
+            "Send this back after the session ended.");
+
+        Assert.False(outcome.Succeeded);
+        Assert.Equal(AutonomyReviewError.SessionEnded, outcome.Error);
+        Assert.Contains("session", outcome.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Nothing was changed", outcome.Message, StringComparison.Ordinal);
+        Assert.NotNull(outcome.Review);
+        var unchanged = Assert.Single(outcome.Review!.Features);
+        Assert.Equal(WorkItemStatus.Review, unchanged.TaskStatus);
+        Assert.True(unchanged.CanDecide);
+        Assert.False(unchanged.CanRequestChanges);
+        Assert.Null(unchanged.Decision);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            // The feature never returned to Ready and no decision or review marker was written.
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == feature.Task.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+            Assert.Equal(1, task.Attempts);
+            Assert.Equal(1, task.AgentAttempts);
+            Assert.Null(task.StopReason);
+            Assert.Null(task.StopDetail);
+            Assert.False(await db.Approvals.AnyAsync(row =>
+                row.RunId == feature.Run.Id &&
+                (row.Kind == ReviewSchema.DecisionKind ||
+                 row.Kind == AutonomyReviewSchema.DecisionKind)));
+
+            // The terminal session row is the audit record and was not rewritten by the refusal.
+            var session = await db.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == scenario.Session.Id);
+            Assert.Equal(sessionStatus, session.Status);
+            Assert.Equal(stopReason, session.StopReason);
+            Assert.Equal(endedAt, session.EndedAt);
+            Assert.Equal("the persisted end reason", session.Error);
+            Assert.Equal(scenario.Session.Summary, session.Summary);
+        }
+
+        // A Review task is never claimable; the refusal did not create a Ready row either.
+        var queue = new DapperTaskQueue(Database.CreateFactory(), clock);
+        Assert.Null(await queue.TryClaimAsync(
+            scenario.Project.Id,
+            "ended-session-worker",
+            TimeSpan.FromMinutes(1)));
+    }
+
+    [Fact]
+    public async Task RequestChanges_WhenTheSessionIsRunning_StillRequeuesTheSameTask()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await AutonomyReviewScenarioFactory.SeedAsync(Database, repo, features: 1);
+        var feature = scenario.Features[0];
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var session = await db.AutonomySessions.SingleAsync(row => row.Id == scenario.Session.Id);
+            session.Status = AutonomySessionStatus.Running;
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = AutonomyReviewScenarioFactory.CreateService(Database, clock, scenario);
+
+        var outcome = await service.DecideAsync(
+            scenario.Session.Id,
+            feature.Task.Id,
+            feature.Run.Id,
+            AutonomyDecisionKind.RequestChanges,
+            "Keep the session envelope and try again.");
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+        var decided = Assert.Single(outcome.Review!.Features);
+        Assert.Equal(WorkItemStatus.Ready, decided.TaskStatus);
+        Assert.True(decided.Decision!.Requeued);
+        Assert.Equal(AutonomyDecisionKind.RequestChanges, decided.Decision.Decision);
+        Assert.True(decided.CanRequestChanges);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == feature.Task.Id);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Equal(1, await db.Approvals.CountAsync(row =>
+                row.RunId == feature.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+            Assert.Equal(1, await db.Approvals.CountAsync(row =>
+                row.RunId == feature.Run.Id && row.Kind == AutonomyReviewSchema.DecisionKind));
+            Assert.Equal(
+                AutonomySessionStatus.Running,
+                (await db.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == scenario.Session.Id)).Status);
+        }
+    }
+
+    [Fact]
+    public async Task CoordinatorReject_WhenTheSessionEnded_IsTypedAndNeverRequeuesTheFeature()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await AutonomyReviewScenarioFactory.SeedAsync(Database, repo, features: 1);
+        var feature = scenario.Features[0];
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var session = await db.AutonomySessions.SingleAsync(row => row.Id == scenario.Session.Id);
+            session.Status = AutonomySessionStatus.Cancelled;
+            session.StopReason = AutonomyStopReason.StoppedByHuman;
+            session.EndedAt = ClockNow.AddMinutes(-5);
+            await db.SaveChangesAsync();
+        }
+
+        // This is the reviewer-reject/request-changes path the review policy uses. It must refuse
+        // before the decision claim or any Review -> Ready write.
+        var clock = new ManualTimeProvider(ClockNow);
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock);
+        var outcome = await coordinator.DecideAsync(
+            feature.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewActors.Human,
+            "Return this after the session was stopped.");
+
+        Assert.False(outcome.Succeeded);
+        Assert.Equal(ReviewDecisionFailure.SessionEnded, outcome.Failure);
+        Assert.False(outcome.Applied);
+        Assert.Contains("Autonomy session", outcome.Message, StringComparison.Ordinal);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == feature.Task.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+            Assert.Null(task.DecisionClaimToken);
+            Assert.Null(task.DecisionClaimUntil);
+            Assert.False(await db.Approvals.AnyAsync(row =>
+                row.RunId == feature.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+            Assert.Equal(
+                AutonomySessionStatus.Cancelled,
+                (await db.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == scenario.Session.Id)).Status);
+        }
+    }
+
     [Fact]
     public async Task Decide_WhenANewerRunExists_IsAConflictAndNeverMergesTheStaleRun()
     {

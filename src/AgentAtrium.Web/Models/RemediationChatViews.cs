@@ -39,15 +39,20 @@ public sealed record RemediationChatView(
 
     public bool IsClosed =>
         Status == RemediationChatStatus.Closed ||
-        string.Equals(LastErrorCode, RemediationChatErrorCodes.ReadOnlyViolation, StringComparison.Ordinal);
+        IsTerminalError(LastErrorCode);
 
     /// <summary>
-    /// A read-only violation is terminal even on a legacy row that still reports Unavailable: the
-    /// compromised session must never be reused, so only a new conversation can continue.
+    /// A read-only violation or an uninspectable worker checkout is terminal even on a legacy row
+    /// that still reports Unavailable: the compromised or unverifiable session must never be
+    /// reused, so only a new conversation can continue.
     /// </summary>
     public bool CanSend =>
         (Status is RemediationChatStatus.Active or RemediationChatStatus.Unavailable) &&
-        !string.Equals(LastErrorCode, RemediationChatErrorCodes.ReadOnlyViolation, StringComparison.Ordinal);
+        !IsTerminalError(LastErrorCode);
+
+    private static bool IsTerminalError(string? code) =>
+        string.Equals(code, RemediationChatErrorCodes.ReadOnlyViolation, StringComparison.Ordinal) ||
+        string.Equals(code, RemediationChatErrorCodes.GuardUnavailable, StringComparison.Ordinal);
 
     public RemediationChatMessageView? LastAgentMessage =>
         Messages.LastOrDefault(message =>

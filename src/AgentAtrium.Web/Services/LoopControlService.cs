@@ -22,7 +22,8 @@ public sealed class LoopControlService(
     SupervisorEvents events,
     TimeProvider time,
     ILogger<LoopControlService> logger,
-    IProjectAccess? access = null)
+    IProjectAccess? access = null,
+    IEnumerable<PlatformMaintenanceCoordinator>? maintenance = null)
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -41,8 +42,9 @@ public sealed class LoopControlService(
 
     /// <summary>
     /// Reads the loop row, the number of claimable tasks, the active run/task and the in-memory
-    /// worker state. The loop row is created as Stopped when the project has none, matching the
-    /// supervisor's own lazy creation.
+    /// worker state. A project without a row reads as Stopped and nothing is written, so rendering
+    /// the board never creates loop state; the supervisor, the maintenance tick or a human action
+    /// owns that write.
     /// </summary>
     public async Task<LoopControlResult> GetStatusAsync(
         Guid projectId,
@@ -59,26 +61,33 @@ public sealed class LoopControlService(
             return ProjectNotFound(projectId);
         }
 
-        var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
+        // A project without a row reads as Stopped with no update evidence. The row's timestamp and
+        // actor stay null so the board can say "no loop row yet" instead of inventing a write that
+        // never happened; the supervisor, the maintenance tick or a human action owns that insert.
+        var loop = await loops.GetAsync(projectId, cancellationToken);
         var readyCount = await queue.CountReadyAsync(projectId, cancellationToken);
         var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);
         var roleCapacities = await LoadRoleCapacitiesAsync(projectId, cancellationToken);
         var spend = await LoadSpendAsync(projectId, project.Value.DailyBudgetUsd, cancellationToken);
         var snapshot = supervisor.Snapshot();
         var shares = await LoadProjectSharesAsync(snapshot.Loads, projectId, cancellationToken);
+        var maintenanceCoordinator = maintenance?.LastOrDefault();
+        var platformHealth = maintenanceCoordinator is null
+            ? null
+            : await maintenanceCoordinator.GetProjectHealthAsync(projectId, cancellationToken);
 
         return LoopControlResult.Success(new LoopStatusView(
             project.Value.Id,
             project.Value.Name,
             project.Value.ReviewMode,
-            loop.Status,
-            loop.StopReason,
-            loop.StopDetail,
-            loop.StartedAt,
-            loop.DeadlineAt,
-            loop.UpdatedAt,
-            loop.UpdatedBy,
-            loop.LastHeartbeatAt,
+            loop?.Status ?? LoopStatus.Stopped,
+            loop?.StopReason,
+            loop?.StopDetail,
+            loop?.StartedAt,
+            loop?.DeadlineAt,
+            loop?.UpdatedAt,
+            loop?.UpdatedBy,
+            loop?.LastHeartbeatAt,
             readyCount,
             activeTasks.Count,
             activeTasks.FirstOrDefault(),
@@ -91,7 +100,8 @@ public sealed class LoopControlService(
             project.Value.DailyBudgetUsd,
             spend.TotalSpentUsd,
             spend.SpentTodayUsd,
-            shares));
+            shares,
+            platformHealth));
     }
 
     /// <summary>
@@ -133,9 +143,24 @@ public sealed class LoopControlService(
     /// Switches the project between human approval and full autonomy. Reviewer rejects and errors
     /// always retry; this only changes what happens to reviewer-approved work.
     /// </summary>
+    public Task<LoopControlResult> SetReviewModeAsync(
+        Guid projectId,
+        ReviewMode mode,
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        SetReviewModeAsync(projectId, mode, expectedCurrentMode: null, actor, cancellationToken);
+
+    /// <summary>
+    /// Switches the review mode only when the persisted mode still matches
+    /// <paramref name="expectedCurrentMode"/>. The caller sends the mode its button label promised
+    /// and the mode it rendered from; a concurrent admin change returns a typed conflict and the
+    /// caller re-reads instead of writing the stale opposite. A null expectation keeps the
+    /// unconditional API semantics.
+    /// </summary>
     public async Task<LoopControlResult> SetReviewModeAsync(
         Guid projectId,
         ReviewMode mode,
+        ReviewMode? expectedCurrentMode,
         string actor,
         CancellationToken cancellationToken = default)
     {
@@ -154,18 +179,61 @@ public sealed class LoopControlService(
 
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
-            var project = await db.Projects.SingleOrDefaultAsync(
-                candidate => candidate.Id == projectId,
-                cancellationToken);
-            if (project is null)
+            var current = await db.Projects
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == projectId)
+                .Select(candidate => (ReviewMode?)candidate.ReviewMode)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (current is null)
             {
                 return ProjectNotFound(projectId);
             }
 
-            if (project.ReviewMode != mode)
+            if (expectedCurrentMode is { } expected && current.Value != expected)
             {
-                project.ReviewMode = mode;
-                await db.SaveChangesAsync(cancellationToken);
+                logger.LogInformation(
+                    "Project {ProjectId} review mode switch by {Actor} was not applied: expected {Expected}, persisted {Current}.",
+                    projectId,
+                    actor,
+                    expected,
+                    current.Value);
+                return ReviewModeConflict(current.Value);
+            }
+
+            if (current.Value != mode)
+            {
+                // The UPDATE re-checks the rendered mode, so a change between the read above and
+                // this write cannot be overwritten by the stale intent.
+                var update = db.Projects.Where(candidate => candidate.Id == projectId);
+                if (expectedCurrentMode is { } stillExpected)
+                {
+                    update = update.Where(candidate => candidate.ReviewMode == stillExpected);
+                }
+
+                var applied = await update.ExecuteUpdateAsync(
+                    setters => setters.SetProperty(candidate => candidate.ReviewMode, mode),
+                    cancellationToken);
+
+                if (applied == 0)
+                {
+                    var latest = await db.Projects
+                        .AsNoTracking()
+                        .Where(candidate => candidate.Id == projectId)
+                        .Select(candidate => (ReviewMode?)candidate.ReviewMode)
+                        .SingleOrDefaultAsync(cancellationToken);
+                    if (latest is null)
+                    {
+                        return ProjectNotFound(projectId);
+                    }
+
+                    logger.LogInformation(
+                        "Project {ProjectId} review mode switch by {Actor} was not applied: the persisted mode changed to {Current}.",
+                        projectId,
+                        actor,
+                        latest.Value);
+                    return ReviewModeConflict(latest.Value);
+                }
+
                 logger.LogInformation(
                     "Project {ProjectId} review mode changed to {Mode} by {Actor}.",
                     projectId,
@@ -340,7 +408,9 @@ public sealed class LoopControlService(
             .Where(run => run.Task.ProjectId == projectId
                 && TerminalRunStatuses.Contains(run.Status));
 
-        var total = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+        var total = await terminalRuns.SumAsync(
+            run => run.CostUsd + run.ReviewCostUsd,
+            cancellationToken);
         if (dailyBudgetUsd is null)
         {
             return (total, 0m);
@@ -351,7 +421,7 @@ public sealed class LoopControlService(
         var dayEnd = dayStart.AddDays(1);
         var today = await terminalRuns
             .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
-            .SumAsync(run => run.CostUsd, cancellationToken);
+            .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
 
         return (total, today);
     }
@@ -392,4 +462,18 @@ public sealed class LoopControlService(
         LoopControlResult.Failure(
             LoopControlError.ProjectNotFound,
             string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ProjectGoneWithId, projectId));
+
+    /// <summary>
+    /// A stale review-mode switch is a typed conflict, not a silent overwrite: the message names
+    /// the mode another admin persisted so the caller can re-read and retry.
+    /// </summary>
+    private static LoopControlResult ReviewModeConflict(ReviewMode currentMode) =>
+        LoopControlResult.Failure(
+            LoopControlError.Conflict,
+            string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.Loop.ReviewModeChangedWhileApplying,
+                currentMode == ReviewMode.Autonomous
+                    ? UiText.Loop.FullAutonomy
+                    : UiText.Loop.HumansOnly));
 }

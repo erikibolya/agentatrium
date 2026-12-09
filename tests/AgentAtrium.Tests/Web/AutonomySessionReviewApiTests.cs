@@ -53,6 +53,7 @@ public sealed class AutonomySessionReviewApiTests(PostgresFixture fixture) : Dat
 
         var feature = Assert.Single(body.Features);
         Assert.True(feature.CanDecide);
+        Assert.True(feature.CanRequestChanges);
         Assert.Equal("Review", feature.TaskStatus);
         Assert.Equal("Succeeded", feature.RunStatus);
         Assert.Equal("Low", feature.Risk);
@@ -139,6 +140,49 @@ public sealed class AutonomySessionReviewApiTests(PostgresFixture fixture) : Dat
         Assert.Equal(WorkItemStatus.Ready, task.Status);
         Assert.Contains("Add the regression test.", task.StopDetail);
         Assert.True(Directory.Exists(scenario.Features[0].Handle.Path));
+    }
+
+    [Fact]
+    public async Task RequestChanges_WhenTheSessionEnded_ReturnsTypedConflictAndKeepsTheTaskInReview()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await AutonomyReviewScenarioFactory.SeedAsync(Database, repo, features: 1);
+        await using (var db = Database.CreateDbContext())
+        {
+            var session = await db.AutonomySessions.SingleAsync(row => row.Id == scenario.Session.Id);
+            session.Status = AutonomySessionStatus.Completed;
+            session.StopReason = AutonomyStopReason.EndTimeReached;
+            session.EndedAt = new DateTimeOffset(2026, 12, 1, 9, 25, 0, TimeSpan.Zero);
+            await db.SaveChangesAsync();
+        }
+
+        await using var host = await AutonomyReviewApiHost.StartAsync(Database, scenario.EvidenceRoot);
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/autonomy/sessions/{scenario.Session.Id}/features/{scenario.Features[0].Task.Id}/decision",
+            new AutonomyReviewDecisionRequest(
+                "request-changes",
+                "Return this after the session completed.",
+                scenario.Features[0].Run.Id));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<AutonomyReviewErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("session_ended", error!.Error);
+        Assert.Contains("session", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking()
+            .SingleAsync(row => row.Id == scenario.Features[0].Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Null(task.StopReason);
+        Assert.False(await verify.Approvals.AnyAsync(row =>
+            row.RunId == scenario.Features[0].Run.Id &&
+            (row.Kind == ReviewSchema.DecisionKind ||
+             row.Kind == AutonomyReviewSchema.DecisionKind)));
+        Assert.Equal(
+            AutonomySessionStatus.Completed,
+            (await verify.AutonomySessions.AsNoTracking()
+                .SingleAsync(row => row.Id == scenario.Session.Id)).Status);
     }
 
     [Fact]

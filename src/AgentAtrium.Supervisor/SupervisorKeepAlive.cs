@@ -1,5 +1,7 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -15,19 +17,25 @@ public sealed class SupervisorKeepAlive(
     IDbContextFactory<AtriumDbContext> factory,
     ProjectLoopStore loops,
     TimeProvider time,
-    ILogger<SupervisorKeepAlive> logger)
+    ILogger<SupervisorKeepAlive> logger,
+    ITaskQueue? queue = null)
 {
+    private readonly ITaskQueue _queue = queue ?? new DapperTaskQueue(factory, time);
+
     /// <summary>Restarts eligible empty loops and returns how many transitioned to Running.</summary>
     public async Task<int> RestartAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var now = time.GetUtcNow();
 
         var projectIds = await db.Projects
             .AsNoTracking()
-            .Where(project => db.TaskItems.Any(task =>
-                task.ProjectId == project.Id &&
-                ((task.Status == WorkItemStatus.Ready && task.AgentAttempts < task.MaxAttempts) ||
-                 task.Status == WorkItemStatus.Review)))
+            .Where(project =>
+                project.ArchivedAt == null &&
+                db.TaskItems.Any(task =>
+                    task.ProjectId == project.Id &&
+                    ((task.Status == WorkItemStatus.Ready && task.AgentAttempts < task.MaxAttempts) ||
+                     task.Status == WorkItemStatus.Review)))
             .OrderBy(project => project.CreatedAt)
             .ThenBy(project => project.Id)
             .Select(project => project.Id)
@@ -49,16 +57,31 @@ public sealed class SupervisorKeepAlive(
                 continue;
             }
 
+            // A restart resets StartedAt/DeadlineAt, so it is allowed only when the very next tick
+            // has a branch that can progress: claimable Ready work under the exact claim predicate,
+            // or a Review task the policy can advance. A dependency, scope, backoff, hire or full
+            // worker lane is a wait, not a reason to reset the loop's safety clocks; an archived
+            // project is never started.
+            if (!await ProjectWorkAvailability.HasProgressableWorkAsync(
+                    factory,
+                    _queue,
+                    projectId,
+                    now,
+                    cancellationToken))
+            {
+                continue;
+            }
+
             var result = await loops.StartAsync(
                 projectId,
                 ProjectLoopActors.Supervisor,
-                time.GetUtcNow(),
+                now,
                 cancellationToken);
             if (result.Outcome == ProjectLoopTransitionOutcome.Changed)
             {
                 restarted++;
                 logger.LogInformation(
-                    "Restarted project {ProjectId} loop because claimable work appeared while it was stopped with {StopReason}.",
+                    "Restarted project {ProjectId} loop because progressable work appeared while it was stopped with {StopReason}.",
                     projectId,
                     loop.StopReason?.ToString() ?? "no stop reason");
             }

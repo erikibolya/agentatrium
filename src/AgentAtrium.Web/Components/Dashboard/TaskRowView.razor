@@ -164,6 +164,7 @@
         TaskStopReason.MaxAttempts => UiText.Task.MaxAttemptsStop,
         TaskStopReason.VerifyFailed => UiText.Task.BlockedVerify,
         TaskStopReason.InfrastructureFailed => UiText.Task.Infrastructure,
+        TaskStopReason.AutonomySessionEnded => UiText.Task.AutonomySessionEnded,
         null or TaskStopReason.None => string.Empty,
         var reason => reason.ToString() ?? string.Empty
     };
