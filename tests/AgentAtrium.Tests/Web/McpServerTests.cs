@@ -6,6 +6,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Metrics;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Mcp;
@@ -797,6 +798,59 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         });
         Assert.Equal(0, future.GetProperty("total").GetInt32());
         Assert.Empty(future.GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Loop_ReportsTheProjectRosterCapacitySeparatelyFromTheProcessWidePool()
+    {
+        await using var db = Database.CreateDbContext();
+        var first = await TestData.SeedTaskGraphAsync(db);
+        var second = await TestData.SeedTaskGraphAsync(db);
+
+        await using var host = await AtriumMcpHost.StartAsync(Database, Token, Now);
+        // The pool spans both projects; each project still owns only one agent.
+        host.Services.GetRequiredService<SupervisorState>().SetCapacity(2);
+
+        var firstLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = first.Project.Id });
+        Assert.Equal(1, firstLoop.GetProperty("projectCapacity").GetInt32());
+        Assert.Equal(2, firstLoop.GetProperty("poolCapacity").GetInt32());
+        // The legacy field keeps its old process-wide value so existing clients are not broken.
+        Assert.Equal(2, firstLoop.GetProperty("maxConcurrentRuns").GetInt32());
+
+        var secondLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = second.Project.Id });
+        Assert.Equal(1, secondLoop.GetProperty("projectCapacity").GetInt32());
+        Assert.Equal(2, secondLoop.GetProperty("poolCapacity").GetInt32());
+
+        // A second agent on the first project raises only that project's capacity.
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = first.Project.Id,
+            RoleId = first.Role.Id,
+            DisplayName = "Second builder",
+            Initials = "SB",
+            Color = "#000000",
+            DeskIndex = 1
+        });
+        await db.SaveChangesAsync();
+
+        var widenedLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = first.Project.Id });
+        Assert.Equal(2, widenedLoop.GetProperty("projectCapacity").GetInt32());
+        Assert.Equal(2, widenedLoop.GetProperty("poolCapacity").GetInt32());
+
+        var unchangedLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = second.Project.Id });
+        Assert.Equal(1, unchangedLoop.GetProperty("projectCapacity").GetInt32());
     }
 
     [Fact]
