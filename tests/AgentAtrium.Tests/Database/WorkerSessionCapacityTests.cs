@@ -114,6 +114,43 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task Capacity_StoppedAndExpiredBoostsOpenNoSlotTheQueueRefuses()
+    {
+        var seed = await SeedProjectAsync(agentCount: 1, workerCapacity: 2, namePrefix: "phantom");
+        var now = DateTimeOffset.UtcNow;
+
+        // Both temporary agents stay "live" by their own TemporaryUntil, but the queue refuses
+        // them: one boost is stopped and the other is active past its deadline.
+        await AddTemporaryAgentAsync(
+            seed,
+            now.AddHours(1),
+            TemporaryBoostStatus.Stopped,
+            expiresAt: now.AddMinutes(-1),
+            deskIndex: 100);
+        await AddTemporaryAgentAsync(
+            seed,
+            now.AddHours(1),
+            TemporaryBoostStatus.Active,
+            expiresAt: now.AddMinutes(-1),
+            deskIndex: 101);
+        await SeedTasksAsync(seed, 3);
+
+        var hardware = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+        var hardwareCapacities = await hardware.GetProjectCapacitiesAsync([seed.Project.Id]);
+        Assert.Equal(1, hardwareCapacities[seed.Project.Id]);
+        Assert.Equal(hardwareCapacities.Values.Sum(), await hardware.GetCapacityAsync());
+
+        var roster = new RosterSupervisorCapacity(Database.CreateFactory());
+        var rosterCapacities = await roster.GetProjectCapacitiesAsync(null);
+        Assert.Equal(1, rosterCapacities[seed.Project.Id]);
+        Assert.Equal(rosterCapacities.Values.Sum(), await roster.GetCapacityAsync());
+
+        // One permanent agent means exactly one claim: the phantom slots never appear.
+        Assert.NotNull(await Queue.TryClaimAsync(seed.Project.Id, "phantom-1", TimeSpan.FromMinutes(10)));
+        Assert.Null(await Queue.TryClaimAsync(seed.Project.Id, "phantom-2", TimeSpan.FromMinutes(10)));
+    }
+
+    [Fact]
     public async Task TryClaim_AnAgentOnAFreeWorkerCanStillRunWhenAnotherWorkerIsFull()
     {
         // One project, but one agent is pinned to a genuinely full worker and one to a free worker.
@@ -426,6 +463,41 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
         db.TaskItems.AddRange(tasks);
         await db.SaveChangesAsync();
         return tasks;
+    }
+
+    private async Task AddTemporaryAgentAsync(
+        Seed seed,
+        DateTimeOffset temporaryUntil,
+        TemporaryBoostStatus status,
+        DateTimeOffset? expiresAt,
+        int deskIndex)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var db = Database.CreateDbContext();
+        var boost = new TemporaryBoost
+        {
+            ProjectId = seed.Project.Id,
+            Mode = TemporaryBoostMode.Duration,
+            Status = status,
+            RequestedAgents = 1,
+            GrantedAgents = 1,
+            ExpiresAt = expiresAt,
+            CreatedAt = now.AddMinutes(-5),
+            StatusChangedAt = now.AddMinutes(-1)
+        };
+        db.TemporaryBoosts.Add(boost);
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = seed.Project.Id,
+            RoleId = seed.RoleId,
+            DisplayName = $"Temporary {deskIndex}",
+            Initials = "TP",
+            Color = "#ffffff",
+            DeskIndex = deskIndex,
+            TemporaryUntil = temporaryUntil,
+            TemporaryBoost = boost
+        });
+        await db.SaveChangesAsync();
     }
 
     private async Task<WorkerNode> AddWorkerAsync(string name, int? capacity)
