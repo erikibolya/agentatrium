@@ -1,7 +1,9 @@
-﻿@using AgentAtrium.Web.Models
+﻿@using AgentAtrium.Core.Guidance
+@using AgentAtrium.Web.Models
 
 @* Blocked work must not look like an idle queue. This compact panel lists every blocked task with
-   its persisted stop reason and gives a human one retry action per task. *@
+   its persisted stop reason, the last human guidance note and one retry action per task. A note is
+   optional: leaving the field blank keeps the retry exactly as before. *@
 <section data-testid="needs-attention"
          class="rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -57,24 +59,78 @@
                            class="mt-1 line-clamp-2 break-words text-[12px] leading-5 text-[#e2e8f0]">@UiText.Task.BlockedForReason</p>
                     }
                     <FailureExplanationPanel Explanation="ExplanationFor(task.Id)" Task="task" />
+
+                    @if (!string.IsNullOrWhiteSpace(task.RetryGuidance))
+                    {
+                        @* The last human note stays visible after a retry so the board explains what
+                           the next agent was told. The pending flag is the state between retry and
+                           the claim that renders the note into the run prompt. *@
+                        <div data-testid="needs-attention-guidance"
+                             data-guidance-pending="@(task.RetryGuidancePending ? "true" : "false")"
+                             class="mt-2 rounded-lg border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-2.5 py-2">
+                            <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#7dd3fc]">
+                                <span data-testid="needs-attention-guidance-state">@(task.RetryGuidancePending ? UiText.Task.RetryGuidancePending : UiText.Task.RetryGuidanceApplied)</span>
+                                @if (!string.IsNullOrWhiteSpace(task.RetryGuidanceActor))
+                                {
+                                    <span>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.RetryGuidanceBy, task.RetryGuidanceActor)</span>
+                                }
+                            </p>
+                            <p data-testid="needs-attention-guidance-text"
+                               class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[#e2e8f0]">@task.RetryGuidance</p>
+                        </div>
+                    }
+
+                    <label class="mt-2 grid gap-1 text-[11px] text-[#fca5a5]">
+                        <span>@UiText.Task.RetryGuidanceLabel</span>
+                        <textarea data-testid="needs-attention-guidance-input"
+                                  maxlength="@HumanGuidance.MaxLength"
+                                  rows="2"
+                                  placeholder="@UiText.Task.RetryGuidancePlaceholder"
+                                  value="@GetGuidance(task.Id)"
+                                  @oninput="args => SetGuidance(task.Id, args.Value?.ToString())"
+                                  class="w-full rounded-lg border border-[#f87171]/25 bg-[#020617]/60 px-2.5 py-1.5 text-[12px] text-[#e2e8f0] outline-none transition placeholder:text-[#64748b] focus:border-[#38bdf8]/50"></textarea>
+                    </label>
                 </div>
-                <button type="button"
-                        data-testid="needs-attention-retry"
-                        disabled="@Busy"
-                        class="shrink-0 rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 hover:bg-[#f87171]/15 disabled:opacity-40"
-                        @onclick="() => OnRetry.InvokeAsync(task)">
-                    @UiText.Task.Retry
-                </button>
+                <div class="flex shrink-0 flex-col gap-1.5">
+                    <button type="button"
+                            data-testid="needs-attention-retry"
+                            disabled="@Busy"
+                            class="rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 hover:bg-[#f87171]/15 disabled:opacity-40"
+                            @onclick="() => RetryAsync(task, null)">
+                        @UiText.Task.Retry
+                    </button>
+                    <button type="button"
+                            data-testid="needs-attention-retry-with-guidance"
+                            disabled="@(Busy || string.IsNullOrWhiteSpace(GetGuidance(task.Id)))"
+                            class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#bae6fd] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15 disabled:opacity-40"
+                            @onclick="() => RetryAsync(task, GetGuidance(task.Id))">
+                        @UiText.Task.RetryWithGuidance
+                    </button>
+                    <button type="button"
+                            data-testid="needs-attention-remediation"
+                            disabled="@Busy"
+                            class="rounded-xl border border-[#334155] px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-300 transition hover:border-slate-400 disabled:opacity-40"
+                            @onclick="() => OnOpenRemediation.InvokeAsync(task)">
+                        @UiText.RemediationChat.Open
+                    </button>
+                </div>
             </li>
         }
     </ul>
 </section>
 
 @code {
+    private readonly Dictionary<Guid, string> _guidance = [];
+
     [Parameter, EditorRequired] public IReadOnlyList<TaskCard> Tasks { get; set; } = [];
 
     /// <summary>True while a retry request is in flight; avoids a second click racing the first.</summary>
     [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public EventCallback<RetryTaskRequest> OnRetry { get; set; }
+
+    /// <summary>Opens the audit/remediation dialog with the typed failure explanation.</summary>
+    [Parameter] public EventCallback<TaskCard> OnOpenRemediation { get; set; }
 
     /// <summary>
     /// The typed failure explanations keyed by task id. A missing entry renders the honest
@@ -85,7 +141,15 @@
     /// <summary>The real read error when explanations could not be loaded; never a made-up cause.</summary>
     [Parameter] public string? ExplanationError { get; set; }
 
-    [Parameter] public EventCallback<TaskCard> OnRetry { get; set; }
+    private string GetGuidance(Guid taskId) =>
+        _guidance.TryGetValue(taskId, out var value) ? value : string.Empty;
+
+    private void SetGuidance(Guid taskId, string? value) => _guidance[taskId] = value ?? string.Empty;
+
+    private Task RetryAsync(TaskCard task, string? guidance) =>
+        OnRetry.InvokeAsync(new RetryTaskRequest(
+            task,
+            string.IsNullOrWhiteSpace(guidance) ? null : guidance.Trim()));
 
     private TaskFailureExplanation? ExplanationFor(Guid taskId) =>
         Explanations is not null && Explanations.TryGetValue(taskId, out var explanation)

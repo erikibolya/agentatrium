@@ -1,4 +1,5 @@
 ﻿using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Guidance;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
@@ -35,13 +36,13 @@ public interface ITaskRetryService
     /// infrastructure budget. The blocked task keeps its prior stop reason in the emitted
     /// <c>task.retried</c> event; the row itself no longer shows a stop reason. A retry by a human
     /// also restarts a loop that the repeated-failure gate stopped. An optional guidance note is
-    /// appended to the task description before the next attempt so the builder sees the human's
-    /// expected fix.
+    /// persisted on the task and rendered into the next run prompt as advice; it never replaces the
+    /// task or its acceptance criteria.
     /// </summary>
     Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
-        string actor = TaskRetryActors.Human,
         string? guidance = null,
+        string actor = TaskRetryActors.Human,
         CancellationToken cancellationToken = default);
 }
 
@@ -68,6 +69,14 @@ public static class TaskRetryActors
 /// the human; a budget, deadline or deliberate human stop is never overridden. The supervisor
 /// signal wakes the worker, and its keep-alive restarts a loop that stopped only because the queue
 /// was empty.
+/// <para>
+/// An optional guidance note is persisted with the task and an allowed actor (the human board
+/// action or the deterministic recovery coordinator). A retry with a note replaces the previous
+/// note and marks it pending until the next claim renders it into the run prompt; a retry without a
+/// note keeps the previous note untouched. Both values are recorded in the <c>task.retried</c>
+/// event and in a durable <see cref="RetryGuidanceAudit"/> row that also exists for a task with no
+/// run.
+/// </para>
 /// </remarks>
 public sealed class TaskRetryService(
     IDbContextFactory<AtriumDbContext> factory,
@@ -82,22 +91,43 @@ public sealed class TaskRetryService(
     /// <summary>Run event emitted when a human retries a blocked task.</summary>
     public const string RetriedEventType = "task.retried";
 
-    /// <summary>The maximum guidance note appended to a task description by a retry.</summary>
-    public const int MaxGuidanceChars = 1000;
-
     public async Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
-        string actor = TaskRetryActors.Human,
         string? guidance = null,
+        string actor = TaskRetryActors.Human,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actor);
 
-        var guidanceText = NormalizeGuidance(guidance);
-        var descriptionSuffix = guidanceText is null
-            ? string.Empty
-            : "\n\nHuman guidance for the next attempt:\n" + guidanceText;
+        if (HumanGuidance.IsTooLong(guidance))
+        {
+            return TaskRetryResult.Failed(
+                taskId,
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Messages.TaskRetryGuidanceTooLong,
+                    HumanGuidance.MaxLength));
+        }
+
+        var nextGuidance = HumanGuidance.Normalize(guidance);
+
+        // Non-blank input that normalizes to nothing (for example a note made only of control
+        // characters) is a mistake the human must see, not a silent no-note retry.
+        if (nextGuidance is null && HumanGuidance.IsUnusable(guidance))
+        {
+            return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGuidanceUnusable);
+        }
+
+        // Guidance steers the next attempt, so it may only come from a human or the deterministic
+        // recovery coordinator (which retries as its own audited system actor). An agent cannot
+        // attach advice to its own retry.
+        if (nextGuidance is not null && !IsGuidanceActorAllowed(actor))
+        {
+            return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGuidanceRequiresHuman);
+        }
+
         var now = time.GetUtcNow();
+        var auditId = Guid.CreateVersion7();
         var blocked = WorkItemStatus.Blocked.ToString();
         var ready = WorkItemStatus.Ready.ToString();
         var infrastructureFailed = TaskStopReason.InfrastructureFailed.ToString();
@@ -107,6 +137,16 @@ public sealed class TaskRetryService(
         TaskStopReason? previousStopReason = null;
         string? previousStopDetail = null;
         string? title = null;
+        string? previousGuidance = null;
+        string? previousGuidanceActor = null;
+        DateTimeOffset? previousGuidanceUpdatedAt = null;
+        bool previousGuidancePending = false;
+        DateTimeOffset? previousGuidanceAppliedAt = null;
+        string? nextGuidanceActor = null;
+        DateTimeOffset? nextGuidanceUpdatedAt = null;
+        DateTimeOffset? nextGuidanceAppliedAt = null;
+        bool nextGuidancePending = false;
+        bool guidanceReplaced = false;
         int? previousAttempts = null;
         int? previousAgentAttempts = null;
         int? previousMaxAttempts = null;
@@ -125,6 +165,11 @@ public sealed class TaskRetryService(
                     candidate.Title,
                     candidate.StopReason,
                     candidate.StopDetail,
+                    candidate.RetryGuidance,
+                    candidate.RetryGuidanceActor,
+                    candidate.RetryGuidanceUpdatedAt,
+                    candidate.RetryGuidancePending,
+                    candidate.RetryGuidanceAppliedAt,
                     candidate.Attempts,
                     candidate.AgentAttempts,
                     candidate.MaxAttempts,
@@ -172,26 +217,63 @@ public sealed class TaskRetryService(
             // (0 >= 0). Repair it here so a direct retry always produces a claimable row.
             newMaxAttempts = TaskAttemptBudget.NormalizeMaxAttempts(task.MaxAttempts);
 
+            // A new note replaces the previous one. A retry without a note keeps the existing
+            // guidance untouched, including a note that is still waiting to be applied.
+            previousGuidance = task.RetryGuidance;
+            previousGuidanceActor = task.RetryGuidanceActor;
+            previousGuidanceUpdatedAt = task.RetryGuidanceUpdatedAt;
+            previousGuidancePending = task.RetryGuidancePending;
+            previousGuidanceAppliedAt = task.RetryGuidanceAppliedAt;
+            guidanceReplaced = nextGuidance is not null && !string.IsNullOrWhiteSpace(previousGuidance);
+            nextGuidanceActor = nextGuidance is null ? task.RetryGuidanceActor : actor;
+            nextGuidanceUpdatedAt = nextGuidance is null ? task.RetryGuidanceUpdatedAt : now;
+            nextGuidancePending = nextGuidance is null ? task.RetryGuidancePending : true;
+            nextGuidanceAppliedAt = nextGuidance is null ? task.RetryGuidanceAppliedAt : null;
+            var storedGuidance = nextGuidance ?? task.RetryGuidance;
+
+            // The conditional update and its durable audit row are one statement: either the task
+            // moved and the old/new guidance was recorded, or neither changed. The audit table is
+            // independent of the run timeline, so a blocked task with no run still keeps the note
+            // that a later retry replaced instead of only logging it.
             var rows = await db.Database.ExecuteSqlInterpolatedAsync(
                 $"""
-                UPDATE "TaskItems"
-                SET "Status" = {ready},
-                    "AgentAttempts" = 0,
-                    "MaxAttempts" = {newMaxAttempts},
-                    "InfrastructureAttempts" = CASE
-                        WHEN "StopReason" = {infrastructureFailed} THEN 0
-                        ELSE "InfrastructureAttempts"
-                    END,
-                    "Description" = "Description" || {descriptionSuffix},
-                    "AvailableAt" = {now},
-                    "StartedAt" = NULL,
-                    "CompletedAt" = NULL,
-                    "LeaseOwner" = NULL,
-                    "LeaseUntil" = NULL,
-                    "StopReason" = NULL,
-                    "StopDetail" = NULL
-                WHERE "Id" = {taskId}
-                  AND "Status" = {blocked}
+                WITH updated AS (
+                    UPDATE "TaskItems"
+                    SET "Status" = {ready},
+                        "AgentAttempts" = 0,
+                        "MaxAttempts" = {newMaxAttempts},
+                        "InfrastructureAttempts" = CASE
+                            WHEN "StopReason" = {infrastructureFailed} THEN 0
+                            ELSE "InfrastructureAttempts"
+                        END,
+                        "AvailableAt" = {now},
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL,
+                        "RetryGuidance" = {storedGuidance},
+                        "RetryGuidanceActor" = {nextGuidanceActor},
+                        "RetryGuidanceUpdatedAt" = {nextGuidanceUpdatedAt},
+                        "RetryGuidancePending" = {nextGuidancePending},
+                        "RetryGuidanceAppliedAt" = {nextGuidanceAppliedAt}
+                    WHERE "Id" = {taskId}
+                      AND "Status" = {blocked}
+                    RETURNING "Id"
+                )
+                INSERT INTO "RetryGuidanceAudits"
+                    ("Id", "TaskId", "RunId", "Actor",
+                     "PreviousGuidance", "PreviousGuidanceActor", "PreviousGuidanceUpdatedAt",
+                     "PreviousGuidancePending", "PreviousGuidanceAppliedAt",
+                     "Guidance", "GuidanceActor", "GuidanceUpdatedAt",
+                     "GuidancePending", "GuidanceAppliedAt", "GuidanceReplaced", "CreatedAt")
+                SELECT {auditId}, "Id", {latestRunId}, {actor},
+                       {previousGuidance}, {previousGuidanceActor}, {previousGuidanceUpdatedAt},
+                       {previousGuidancePending}, {previousGuidanceAppliedAt},
+                       {storedGuidance}, {nextGuidanceActor}, {nextGuidanceUpdatedAt},
+                       {nextGuidancePending}, {nextGuidanceAppliedAt}, {guidanceReplaced}, {now}
+                FROM updated
                 """,
                 cancellationToken);
 
@@ -225,6 +307,17 @@ public sealed class TaskRetryService(
                         actor,
                         previousStopReason = previousStopReason?.ToString(),
                         previousStopDetail,
+                        previousGuidance,
+                        previousGuidanceActor,
+                        previousGuidanceUpdatedAt,
+                        previousGuidancePending,
+                        previousGuidanceAppliedAt,
+                        guidance = nextGuidance ?? previousGuidance,
+                        guidanceActor = nextGuidanceActor,
+                        guidanceUpdatedAt = nextGuidanceUpdatedAt,
+                        guidancePending = nextGuidancePending,
+                        guidanceAppliedAt = nextGuidanceAppliedAt,
+                        guidanceReplaced,
                         previousAttempts,
                         previousAgentAttempts,
                         previousMaxAttempts,
@@ -233,7 +326,6 @@ public sealed class TaskRetryService(
                         newAttempts = previousAttempts,
                         newAgentAttempts = 0,
                         newMaxAttempts,
-                        guidance = guidanceText,
                         loopRestarted,
                         retriedAt = now
                     },
@@ -250,6 +342,21 @@ public sealed class TaskRetryService(
                     taskId);
             }
         }
+        else
+        {
+            // A blocked task without any run has no run timeline to attach the retry event to. The
+            // durable RetryGuidanceAudit row written with the status update above already keeps the
+            // old note, the new note and both actors, so nothing is lost. This log only adds the
+            // replacement flag for operational triage; the note text is never logged.
+            logger.LogInformation(
+                "Task {TaskId} ({Title}) retried by {Actor} without a run timeline. Guidance replaced: {GuidanceReplaced}; previous actor: {PreviousActor}; new actor: {NewActor}.",
+                taskId,
+                title,
+                actor,
+                guidanceReplaced,
+                previousGuidanceActor ?? "(none)",
+                nextGuidanceActor ?? "(none)");
+        }
 
         signal.Signal();
         supervisorEvents.NotifyChanged();
@@ -265,21 +372,12 @@ public sealed class TaskRetryService(
     }
 
     /// <summary>
-    /// Trims a human guidance note and bounds it. Blank guidance is not stored and does not change
-    /// the task description.
+    /// Whether an actor may attach guidance to a retry. Only the board's human actor and the
+    /// deterministic recovery coordinator may do so; arbitrary agents cannot steer their own retry.
     /// </summary>
-    private static string? NormalizeGuidance(string? guidance)
-    {
-        if (string.IsNullOrWhiteSpace(guidance))
-        {
-            return null;
-        }
-
-        var trimmed = guidance.Trim();
-        return trimmed.Length <= MaxGuidanceChars
-            ? trimmed
-            : trimmed[..MaxGuidanceChars];
-    }
+    private static bool IsGuidanceActorAllowed(string actor) =>
+        string.Equals(actor, TaskRetryActors.Human, StringComparison.Ordinal) ||
+        string.Equals(actor, TaskRecoveryActors.Orchestrator, StringComparison.Ordinal);
 
     /// <summary>
     /// A human retry grants a fresh attempt budget, so a loop the repeated-failure gate stopped may

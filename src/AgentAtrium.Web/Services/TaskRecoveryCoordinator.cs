@@ -460,8 +460,8 @@ public sealed class TaskRecoveryCoordinator(
         var guidance = BuildRemediationRetryGuidance(remediationTasks.Select(task => (task.Id, task.Title)));
         var retryResult = await retry.RetryBlockedAsync(
             recovery.TaskId,
-            TaskRecoveryActors.Orchestrator,
             guidance,
+            TaskRecoveryActors.Orchestrator,
             cancellationToken);
         if (!retryResult.Succeeded)
         {
@@ -583,8 +583,8 @@ public sealed class TaskRecoveryCoordinator(
     {
         var retryResult = await retry.RetryBlockedAsync(
             recovery.TaskId,
-            TaskRecoveryActors.Orchestrator,
             plan.Guidance,
+            TaskRecoveryActors.Orchestrator,
             cancellationToken);
         if (retryResult.Succeeded)
         {

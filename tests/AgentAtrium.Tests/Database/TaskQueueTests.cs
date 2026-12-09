@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Prompts;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -46,6 +47,50 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(1, claims[0].Attempt);
         Assert.Equal("worker-0", claims[0].LeaseOwner);
         Assert.Equal(1, claims[0].Task.Attempts);
+    }
+
+    [Fact]
+    public async Task TryClaim_MapsThePersistedRetryGuidanceOntoTheClaimedTaskAndPrompt()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-guidance-{Guid.NewGuid():N}");
+        var task = TestData.NewTask(project, "retried-with-guidance", createdAt: now.AddMinutes(-5));
+        task.RetryGuidance = "Add the missing empty-state test before touching the selector.";
+        task.RetryGuidanceActor = "human";
+        task.RetryGuidanceUpdatedAt = now.AddMinutes(-1);
+        task.RetryGuidancePending = true;
+        await SaveAsync(project, task);
+
+        var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+
+        Assert.NotNull(claim);
+        Assert.Equal(task.Id, claim.TaskId);
+        // The claim SQL projects the whole RETURNING row, so the guidance survives
+        // ClaimRow.ToTaskItem without a second read.
+        Assert.Equal(task.RetryGuidance, claim.Task.RetryGuidance);
+        Assert.Equal("human", claim.Task.RetryGuidanceActor);
+        Assert.True(claim.Task.RetryGuidancePending);
+        Assert.Null(claim.Task.RetryGuidanceAppliedAt);
+        Assert.NotNull(claim.Task.RetryGuidanceUpdatedAt);
+
+        var prompt = TaskPromptRenderer.Render(new TaskPromptInput
+        {
+            ProjectName = project.Name,
+            RepositoryPath = project.RepoPath,
+            BaseBranch = project.DefaultBranch,
+            WorktreePath = "/tmp/atrium-queue-worktree",
+            EvidencePath = "/tmp/atrium-queue-evidence",
+            TaskTitle = claim.Task.Title,
+            TaskDescription = claim.Task.Description,
+            AcceptanceCriteria = claim.Task.AcceptanceCriteria,
+            RetryGuidance = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidance : null,
+            RetryGuidanceActor = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidanceActor : null,
+            Attempt = claim.Attempt
+        });
+
+        Assert.Contains("## Human guidance for this retry", prompt, StringComparison.Ordinal);
+        Assert.Contains("Add the missing empty-state test before touching the selector.", prompt, StringComparison.Ordinal);
+        Assert.Contains("## Acceptance criteria", prompt, StringComparison.Ordinal);
     }
 
     [Fact]

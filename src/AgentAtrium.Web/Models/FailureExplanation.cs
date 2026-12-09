@@ -155,9 +155,6 @@ public sealed record TaskFailureExplanation(
     public string CauseCode => Cause;
 }
 
-/// <summary>One retry request from the dialog, including the optional human guidance.</summary>
-public sealed record RetryTaskRequest(TaskCard Task, string? Guidance);
-
 /// <summary>The result of an authorized explanation lookup.</summary>
 public enum FailureExplanationStatus
 {
