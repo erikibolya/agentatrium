@@ -1680,6 +1680,72 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("RemediationChatMessages");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.RetryGuidanceAudit", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Guidance")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("GuidanceActor")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset?>("GuidanceAppliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("GuidancePending")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("GuidanceReplaced")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("GuidanceUpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PreviousGuidance")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("PreviousGuidanceActor")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset?>("PreviousGuidanceAppliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("PreviousGuidancePending")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("PreviousGuidanceUpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("TaskId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RunId");
+
+                    b.HasIndex("TaskId", "CreatedAt");
+
+                    b.ToTable("RetryGuidanceAudits");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.ReviewAttempt", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2095,6 +2161,23 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.Property<Guid>("ProjectId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("RetryGuidance")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("RetryGuidanceActor")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset?>("RetryGuidanceAppliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("RetryGuidancePending")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("RetryGuidanceUpdatedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("RoleId")
                         .HasColumnType("uuid");
@@ -2954,6 +3037,24 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Chat");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.RetryGuidanceAudit", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Run", "Run")
+                        .WithMany()
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AgentAtrium.Core.Domain.TaskItem", "Task")
+                        .WithMany()
+                        .HasForeignKey("TaskId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Run");
+
+                    b.Navigation("Task");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.ReviewAttempt", b =>

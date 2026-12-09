@@ -306,6 +306,14 @@ public class TaskText
     public virtual string NeedsAttentionHint => "A blocked task needs a decision. Open Resolve to see what happened and choose the next step.";
     public virtual string Resolve => "Resolve";
     public virtual string Retry => "Retry";
+    public virtual string RetryWithGuidance => "Retry with guidance";
+    public virtual string RetryGuidanceLabel => "Optional note for the next run";
+    public virtual string RetryGuidancePlaceholder => "What should the agent do differently? Advice only; acceptance, review, verify and budgets still apply.";
+    public virtual string RetryGuidancePending => "Guidance pending · applies on the next claim";
+    public virtual string RetryGuidanceApplied => "Guidance applied to an earlier run";
+    public virtual string RetryGuidanceBy => "by {0}";
+    public virtual string RetryGuidancePendingTitle => "Guidance pending for the next run";
+    public virtual string RetryGuidancePendingHint => "A human note will be added to the next run prompt as advice. Acceptance, review, verify and budgets still apply.";
     public virtual string AgentAttemptsUsed => "agent attempts {0} / {1}";
     public virtual string GoalBadge => "Goal {0}/{1}";
     public virtual string GoalDone => "Goal · {0}/{1} done";
@@ -1597,6 +1605,9 @@ public class MessagesText
     public virtual string TaskRetryGone => "The task no longer exists.";
     public virtual string TaskRetryOnlyBlocked => "Only a blocked task can be retried; this task is {0}.";
     public virtual string TaskRetryChanged => "The task changed while the retry was being applied; reload and try again.";
+    public virtual string TaskRetryGuidanceTooLong => "The retry note must be at most {0} characters.";
+    public virtual string TaskRetryGuidanceUnusable => "The retry note has no readable text. Type a note or retry without one.";
+    public virtual string TaskRetryGuidanceRequiresHuman => "Only a human can attach a note to a retry.";
     public virtual string ProjectGoneWithId => "No project exists with id {0}.";
     public virtual string AutonomyAlreadyActive => "A session is already active for this project. Stop it from the banner before starting another one.";
     public virtual string AdminOnly => "Only an administrator can perform this action.";
@@ -1777,7 +1788,7 @@ public class FailureText
     public virtual string ResolveTechnicalHint => "Raw stop details, verify output, branches and paths. Collapsed by default and redacted.";
     public virtual string ResolveDiscussTitle => "Discuss this task";
     public virtual string ResolveDiscussHint => "Talk the failure through with a read-only agent before choosing. The chat cannot change the task.";
-    public virtual string ResolveGuidanceHint => "This is your own solution. It is sent with the retry you choose above.";
+    public virtual string ResolveGuidanceHint => "This is your own solution. Choose Retry with my instructions to send it.";
     public virtual string ResolveFallbackSummary => "This task stopped before it passed. Open Resolve to see what happened and choose the next step.";
     public virtual string ConfirmCancelTask => "Cancel task";
     public virtual string GuidanceLabel => "Write your own instructions (optional)";

@@ -24,6 +24,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<BudgetReservation> BudgetReservations => Set<BudgetReservation>();
     public DbSet<OpenCodeSessionOwner> OpenCodeSessionOwners => Set<OpenCodeSessionOwner>();
     public DbSet<RunEvent> RunEvents => Set<RunEvent>();
+    public DbSet<RetryGuidanceAudit> RetryGuidanceAudits => Set<RetryGuidanceAudit>();
     public DbSet<Approval> Approvals => Set<Approval>();
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
     public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
@@ -225,6 +226,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.LeaseOwner).HasMaxLength(200);
             entity.Property(x => x.ClaimedAgentId);
             entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.RetryGuidance).HasMaxLength(2000);
+            entity.Property(x => x.RetryGuidanceActor).HasMaxLength(200);
             entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.WorkScope).HasMaxLength(120);
             entity.HasIndex(x => x.ClaimedAgentId);
@@ -588,6 +591,29 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Events)
                 .HasForeignKey(x => x.RunId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RetryGuidanceAudit>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Actor).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.PreviousGuidance).HasMaxLength(2000);
+            entity.Property(x => x.PreviousGuidanceActor).HasMaxLength(200);
+            entity.Property(x => x.Guidance).HasMaxLength(2000);
+            entity.Property(x => x.GuidanceActor).HasMaxLength(200);
+            entity.HasIndex(x => new { x.TaskId, x.CreatedAt });
+            entity.HasIndex(x => x.RunId);
+
+            entity.HasOne(x => x.Task)
+                .WithMany()
+                .HasForeignKey(x => x.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            // Deleting one run must not erase the retry audit; the task-level history remains.
+            entity.HasOne(x => x.Run)
+                .WithMany()
+                .HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<Approval>(entity =>

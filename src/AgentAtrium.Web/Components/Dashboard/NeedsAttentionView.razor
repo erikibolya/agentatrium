@@ -52,6 +52,26 @@
                        class="mt-0.5 break-words text-[11px] leading-5 text-[#fca5a5]/85">
                         @TaskResolutionPlan.CardHistory(ExplanationFor(task.Id))
                     </p>
+
+                    @if (!string.IsNullOrWhiteSpace(task.RetryGuidance))
+                    {
+                        @* The last human note stays visible after a retry so the board explains what
+                           the next agent was told. The pending flag is the state between retry and
+                           the claim that renders the note into the run prompt. *@
+                        <div data-testid="needs-attention-guidance"
+                             data-guidance-pending="@(task.RetryGuidancePending ? "true" : "false")"
+                             class="mt-2 rounded-lg border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-2.5 py-2">
+                            <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#7dd3fc]">
+                                <span data-testid="needs-attention-guidance-state">@(task.RetryGuidancePending ? UiText.Task.RetryGuidancePending : UiText.Task.RetryGuidanceApplied)</span>
+                                @if (!string.IsNullOrWhiteSpace(task.RetryGuidanceActor))
+                                {
+                                    <span>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.RetryGuidanceBy, task.RetryGuidanceActor)</span>
+                                }
+                            </p>
+                            <p data-testid="needs-attention-guidance-text"
+                               class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[#e2e8f0]">@task.RetryGuidance</p>
+                        </div>
+                    }
                 </div>
                 @if (CanResolve)
                 {

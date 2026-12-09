@@ -333,8 +333,8 @@ internal sealed class StubTaskRetryService : AgentAtrium.Web.Services.ITaskRetry
 {
     public Task<AgentAtrium.Web.Services.TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
-        string actor = AgentAtrium.Web.Services.TaskRetryActors.Human,
         string? guidance = null,
+        string actor = AgentAtrium.Web.Services.TaskRetryActors.Human,
         CancellationToken cancellationToken = default) =>
         Task.FromResult(AgentAtrium.Web.Services.TaskRetryResult.Failed(
             taskId,

@@ -188,6 +188,47 @@ else
                         </div>
                     }
 
+                    @* A retry with a note moves the task out of Blocked, so the needs-attention
+                       panel disappears. This banner is the pending state's real home: it follows
+                       the task while it is Ready (or running) and clears only when the next claim
+                       has rendered the note into the prompt. *@
+                    @if (PendingGuidanceTasks.Count > 0)
+                    {
+                        <section data-testid="retry-guidance-pending"
+                                 class="mt-4 rounded-2xl border border-[#38bdf8]/30 bg-[#38bdf8]/[0.06] p-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <span class="h-2 w-2 rounded-full bg-[#38bdf8]"></span>
+                                    <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#7dd3fc]">@UiText.Task.RetryGuidancePendingTitle</p>
+                                    <span data-testid="retry-guidance-pending-count"
+                                          class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#bae6fd]">@PendingGuidanceTasks.Count</span>
+                                </div>
+                                <p class="text-[11px] text-[#7dd3fc]/80">@UiText.Task.RetryGuidancePendingHint</p>
+                            </div>
+
+                            <ul class="mt-3 space-y-2">
+                                @foreach (var task in PendingGuidanceTasks)
+                                {
+                                    <li data-testid="retry-guidance-pending-item"
+                                        data-task-id="@task.Id"
+                                        data-guidance-pending="true"
+                                        class="rounded-xl border border-[#38bdf8]/20 bg-[#0b1120]/50 px-3 py-2.5">
+                                        <p class="truncate text-[13px] font-semibold text-white" title="@task.Title">@task.Title</p>
+                                        <p class="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[10px] uppercase tracking-[0.08em] text-[#7dd3fc]">
+                                            <span data-testid="retry-guidance-pending-state">@UiText.Task.RetryGuidancePending</span>
+                                            @if (!string.IsNullOrWhiteSpace(task.RetryGuidanceActor))
+                                            {
+                                                <span>@string.Format(CultureInfo.CurrentCulture, UiText.Task.RetryGuidanceBy, task.RetryGuidanceActor)</span>
+                                            }
+                                        </p>
+                                        <p data-testid="retry-guidance-pending-text"
+                                           class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[#e2e8f0]">@task.RetryGuidance</p>
+                                    </li>
+                                }
+                            </ul>
+                        </section>
+                    }
+
                     <section class="mt-4 space-y-2" data-testid="board">
                         <div class="flex flex-wrap items-end justify-between gap-3 px-1">
                             <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" data-testid="board-tabs" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
@@ -1473,6 +1514,19 @@ else
                 .ThenBy(task => task.Id)
                 .ToArray();
 
+    /// <summary>
+    /// Every task whose human retry note has not been rendered into a run prompt yet. The task may
+    /// already be Ready, Running or Review; the note follows it until the next claim applies it.
+    /// </summary>
+    private IReadOnlyList<TaskCard> PendingGuidanceTasks =>
+        _snapshot is null
+            ? []
+            : _snapshot.Tasks
+                .Where(task => task.RetryGuidancePending && !string.IsNullOrWhiteSpace(task.RetryGuidance))
+                .OrderBy(task => task.Priority)
+                .ThenBy(task => task.CreatedAt)
+                .ToArray();
+
     private string BoardEmptyText => _boardTab switch
     {
         "queued" => UiText.Board.EmptyQueued,
@@ -2484,6 +2538,7 @@ else
     public Task ConfirmResolveAsync(TaskResolutionRequest request) => request.Kind switch
     {
         TaskResolutionKind.Cancel => CancelBlockedTaskAsync(request.Task),
+        TaskResolutionKind.Retry => ResolveBlockedTaskAsync(request.Task, guidance: null),
         _ => ResolveBlockedTaskAsync(request.Task, request.Guidance)
     };
 
@@ -2493,7 +2548,8 @@ else
     /// <summary>
     /// Retries one blocked task through the durable retry service, then re-reads the board. The
     /// message is only shown after the persisted update; a failure leaves the task untouched and
-    /// reports the real reason.
+    /// reports the real reason. An optional human guidance note is persisted with the task and
+    /// injected into the next run prompt as advice; it never replaces the task or lifts a gate.
     /// </summary>
     public Task RetryBlockedTaskAsync(TaskCard task, string? guidance) =>
         ResolveBlockedTaskAsync(task, guidance);
@@ -2573,6 +2629,13 @@ else
             StateHasChanged();
         }
     }
+
+    /// <summary>
+    /// Re-reads the board from PostgreSQL. The live refresh loop and the retry action both use
+    /// this path; it is also the seam a test uses to render a state another writer (the supervisor
+    /// claim) changed out of band.
+    /// </summary>
+    public Task ReloadBoardAsync() => RefreshAsync();
 
     /// <summary>Switches to the board and keeps the address bar addressable.</summary>
     public Task ShowBoardAsync() => SetViewAsync("board");

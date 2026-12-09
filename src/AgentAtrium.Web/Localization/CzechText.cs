@@ -192,7 +192,7 @@ public sealed class CzechFailureText : FailureText
     public override string ResolveTechnicalHint => "Surový detail zastavení, výstup ověření, větve a cesty. Ve výchozím stavu sbalené a redigované.";
     public override string ResolveDiscussTitle => "Prokonzultovat úkol";
     public override string ResolveDiscussHint => "Před volbou si o selhání promluvte s agentem jen pro čtení. Konverzace úkol nemění.";
-    public override string ResolveGuidanceHint => "Toto je vaše vlastní řešení. Pošle se s opakováním, které vyberete výše.";
+    public override string ResolveGuidanceHint => "Toto je vaše vlastní řešení. Vyberte „Zkusit znovu s mými pokyny“, aby se odeslalo.";
     public override string ResolveFallbackSummary => "Úkol se zastavil, než prošel. Otevřete Vyřešit, uvidíte, co se stalo, a vyberete další krok.";
     public override string ConfirmCancelTask => "Zrušit úkol";
     public override string GuidanceLabel => "Napište vlastní pokyny (nepovinné)";
@@ -471,6 +471,14 @@ public sealed class CzechTaskText : TaskText
     public override string NeedsAttentionHint => "Blokovaný úkol potřebuje rozhodnutí. Otevřete Vyřešit, uvidíte, co se stalo, a vyberete další krok.";
     public override string Resolve => "Vyřešit";
     public override string Retry => "Zkusit znovu";
+    public override string RetryWithGuidance => "Zkusit znovu s poznámkou";
+    public override string RetryGuidanceLabel => "Volitelná poznámka pro další běh";
+    public override string RetryGuidancePlaceholder => "Co má agent udělat jinak? Je to jen rada; kritéria, revize, ověření a rozpočty platí dál.";
+    public override string RetryGuidancePending => "Poznámka čeká · použije se při dalším převzetí";
+    public override string RetryGuidanceApplied => "Poznámka použitá v dřívějším běhu";
+    public override string RetryGuidanceBy => "od {0}";
+    public override string RetryGuidancePendingTitle => "Poznámka čeká na další běh";
+    public override string RetryGuidancePendingHint => "Lidská poznámka se přidá do promptu dalšího běhu jako rada. Kritéria, revize, ověření a rozpočty platí dál.";
     public override string AgentAttemptsUsed => "pokusy agenta {0} / {1}";
     public override string GoalBadge => "Cíl {0}/{1}";
     public override string GoalDone => "Cíl · hotovo {0}/{1}";
@@ -1737,6 +1745,9 @@ public sealed class CzechMessagesText : MessagesText
     public override string TaskRetryGone => "Úkol už neexistuje.";
     public override string TaskRetryOnlyBlocked => "Znovu zkusit lze jen blokovaný úkol; tento úkol je {0}.";
     public override string TaskRetryChanged => "Úkol se změnil během opakování; načtěte znovu a zkuste to.";
+    public override string TaskRetryGuidanceTooLong => "Poznámka k opakování může mít nejvýše {0} znaků.";
+    public override string TaskRetryGuidanceUnusable => "Poznámka k opakování neobsahuje čitelný text. Napište poznámku, nebo opakujte bez ní.";
+    public override string TaskRetryGuidanceRequiresHuman => "Poznámku k opakování může přidat jen člověk.";
     public override string ProjectGoneWithId => "Neexistuje žádný projekt s id {0}.";
     public override string AutonomyAlreadyActive => "Pro tento projekt už běží relace. Než spustíte další, zastavte ji v banneru.";
     public override string AdminOnly => "Tuto akci může provést pouze administrátor.";
