@@ -87,6 +87,131 @@ public sealed class WorkerPathMapperTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal("/not/mapped", await mapper.MapAsync(workerId, "/not/mapped"));
     }
 
+    [Fact]
+    public async Task UnmapAsync_ReversesTheLongestLocalPrefixWithoutChangingTheMappingDirection()
+    {
+        var (mapper, workerId) = await CreateMapperAsync(
+            new WorkerPathMapping("/mnt/user", @"Z:\"),
+            new WorkerPathMapping("/mnt/user/Development", @"Y:\dev"));
+
+        Assert.Equal(
+            "/mnt/user/Development/repos/app",
+            await mapper.UnmapAsync(workerId, @"Y:\dev\repos\app"));
+        Assert.Equal("/mnt/user/other", await mapper.UnmapAsync(workerId, @"Z:\other"));
+        Assert.Equal("/not/mapped", await mapper.UnmapAsync(workerId, "/not/mapped"));
+    }
+
+    [Fact]
+    public async Task UnmapAsync_MatchesWindowsLocalRootsCaseInsensitivelyAndKeepsUnixRootsCaseSensitive()
+    {
+        var (windows, windowsWorkerId) = await CreateMapperAsync(
+            new WorkerPathMapping("/mnt/user", @"Z:\"));
+
+        // The local prefix matches case-insensitively; the remainder keeps the case it reported.
+        Assert.Equal(
+            "/mnt/user/REPOS/app",
+            await windows.UnmapAsync(windowsWorkerId, @"z:\REPOS\app"));
+
+        var (unix, unixWorkerId) = await CreateMapperAsync(
+            new WorkerPathMapping("/mnt/user", "/srv/atrium"));
+
+        Assert.Equal(
+            "/mnt/user/repos/app",
+            await unix.UnmapAsync(unixWorkerId, "/srv/atrium/repos/app"));
+        Assert.Equal(
+            "/SRV/atrium/repos/app",
+            await unix.UnmapAsync(unixWorkerId, "/SRV/atrium/repos/app"));
+    }
+
+    [Fact]
+    public async Task UnmapAsync_PreservesAWindowsServerPrefixAndSeparator()
+    {
+        var (mapper, workerId) = await CreateMapperAsync(
+            new WorkerPathMapping(@"D:\dev", @"Z:\"));
+
+        Assert.Equal(@"Z:\repos\app", await mapper.MapAsync(workerId, @"D:\dev\repos\app"));
+        Assert.Equal(@"D:\dev", await mapper.UnmapAsync(workerId, @"Z:\"));
+        Assert.Equal(@"D:\dev\repos\app", await mapper.UnmapAsync(workerId, @"Z:\repos\app"));
+        Assert.True(await mapper.IsSameWorkerDirectoryAsync(
+            workerId,
+            @"D:\dev\repos\app",
+            @"z:\repos\app"));
+    }
+
+    [Fact]
+    public async Task UnmapAsync_HandlesRootsAndTrailingSeparators()
+    {
+        var (drive, driveWorkerId) = await CreateMapperAsync(
+            new WorkerPathMapping("/mnt/user", @"Z:\"));
+
+        Assert.Equal("/mnt/user", await drive.UnmapAsync(driveWorkerId, @"Z:\"));
+        Assert.Equal("/mnt/user", await drive.UnmapAsync(driveWorkerId, "Z:"));
+        Assert.Equal("/mnt/user/repos", await drive.UnmapAsync(driveWorkerId, @"Z:\repos/"));
+
+        var (unc, uncWorkerId) = await CreateMapperAsync(
+            new WorkerPathMapping("/mnt/user", @"\\server\share\"));
+
+        Assert.Equal("/mnt/user", await unc.UnmapAsync(uncWorkerId, @"\\server\share"));
+        Assert.Equal(
+            "/mnt/user/repos/app",
+            await unc.UnmapAsync(uncWorkerId, @"\\server\share\repos\app"));
+    }
+
+    [Fact]
+    public async Task IsSameWorkerDirectoryAsync_UsesTheWorkersLocalCaseRuleNotTheServerHostRule()
+    {
+        var (windows, windowsWorkerId) = await CreateMapperAsync(
+            new WorkerPathMapping("/mnt/user", @"Z:\"));
+
+        Assert.True(await windows.IsSameWorkerDirectoryAsync(
+            windowsWorkerId,
+            "/mnt/user/repos/app",
+            @"Z:\repos\app"));
+        Assert.True(await windows.IsSameWorkerDirectoryAsync(
+            windowsWorkerId,
+            "/MNT/USER/Repos/App",
+            @"z:\repos\app"));
+        Assert.False(await windows.IsSameWorkerDirectoryAsync(
+            windowsWorkerId,
+            "/mnt/user/repos/app",
+            @"Z:\other"));
+        Assert.True(await windows.IsSameWorkerDirectoryAsync(
+            windowsWorkerId,
+            "/mnt/user/",
+            @"Z:\"));
+
+        var (unix, unixWorkerId) = await CreateMapperAsync(
+            new WorkerPathMapping("/mnt/user", "/srv/atrium"));
+
+        Assert.True(await unix.IsSameWorkerDirectoryAsync(
+            unixWorkerId,
+            "/mnt/user/repos/app",
+            "/srv/atrium/repos/app"));
+        Assert.False(await unix.IsSameWorkerDirectoryAsync(
+            unixWorkerId,
+            "/mnt/user/repos/app",
+            "/SRV/atrium/repos/app"));
+    }
+
+    [Fact]
+    public async Task IsSameWorkerDirectoryAsync_WithoutAMappingComparesTheSameFilesystemPath()
+    {
+        var (mapper, workerId) = await CreateMapperAsync();
+
+        Assert.True(await mapper.IsSameWorkerDirectoryAsync(
+            workerId,
+            "/server/worktree",
+            "/server/worktree/"));
+        Assert.False(await mapper.IsSameWorkerDirectoryAsync(
+            workerId,
+            "/server/worktree",
+            "/server/other-worktree"));
+        Assert.False(await mapper.IsSameWorkerDirectoryAsync(
+            workerId,
+            "/server/worktree",
+            string.Empty));
+    }
+
     private async Task<(WorkerPathMapper Mapper, Guid WorkerId)> CreateMapperAsync(
         params WorkerPathMapping[] mappings)
     {

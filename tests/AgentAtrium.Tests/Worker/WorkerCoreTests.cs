@@ -200,6 +200,10 @@ public sealed class WorkerCoreTests
         var fake = Assert.Single(server.Sessions);
         Assert.Contains(@"Z:\mapped", fake.RequestedDirectory);
 
+        // The worker session contract carries the directory OpenCode actually used, in worker-local
+        // terms. The server router owns the reverse mapping and the run/review directory guard.
+        Assert.Equal(@"Z:\mapped", session.Directory);
+
         await executor.ExecuteAsync(
             WorkerCommandKinds.OpenCodeSetAgent,
             JsonSerializer.Serialize(
@@ -219,6 +223,36 @@ public sealed class WorkerCoreTests
         var after = Assert.Single(server.Sessions);
         Assert.Equal("build", after.Agent);
         Assert.Equal("Do the task", after.Prompt);
+    }
+
+    [Fact]
+    public async Task WorkerOpenCodeExecutor_ReportsTheActualSessionDirectoryToTheServer()
+    {
+        await using var server = await AgentAtrium.Tests.Fixtures.FakeOpenCodeServer.StartAsync(
+            AgentAtrium.Tests.Fixtures.FakeOpenCodeMode.WrongDirectory);
+        using var executor = new WorkerOpenCodeExecutor(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = Path.GetTempPath(),
+            OpenCodeUrl = server.BaseAddress.ToString().TrimEnd('/'),
+            PathMappings =
+            [
+                new WorkerPathMapping("/server/worktree", @"Z:\mapped")
+            ]
+        });
+
+        var createdJson = await executor.ExecuteAsync(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/server/worktree","title":"Milo · wrong directory"}""");
+        var session = JsonSerializer.Deserialize<AgentAtrium.Core.OpenCode.OpenCodeCreatedSession>(
+            createdJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        // The worker must not restore the requested path: the router needs the real directory to
+        // detect that OpenCode ignored the mapped checkout.
+        Assert.NotNull(session);
+        Assert.Equal(@"Z:\mapped-wrong-directory", session.Directory);
     }
 
     [Fact]

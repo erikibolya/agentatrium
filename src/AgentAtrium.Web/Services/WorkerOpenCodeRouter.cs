@@ -23,6 +23,7 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
     private readonly IDbContextFactory<AtriumDbContext> _factory;
     private readonly WorkerCommandService _commands;
     private readonly IOpenCodeRunApi _local;
+    private readonly IWorkerPathMapper _workerPaths;
     private readonly TimeSpan _commandTimeout;
     private readonly TimeSpan _serverTimeout;
     private readonly ConcurrentDictionary<string, SessionRoute> _sessions =
@@ -33,10 +34,12 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         WorkerCommandService commands,
         IHttpClientFactory httpClientFactory,
         ILogger<OpenCodeRunApi> localLogger,
-        IOptions<SupervisorOptions>? options = null)
+        IOptions<SupervisorOptions>? options = null,
+        IWorkerPathMapper? workerPaths = null)
     {
         _factory = factory;
         _commands = commands;
+        _workerPaths = workerPaths ?? new WorkerPathMapper(factory);
         var configuredSeconds = options?.Value.OpenCodeCommandTimeoutSeconds
             ?? new SupervisorOptions().OpenCodeCommandTimeoutSeconds;
         _commandTimeout = TimeSpan.FromSeconds(Math.Max(1, configuredSeconds));
@@ -84,9 +87,50 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         _sessions[result.Id] = new SessionRoute(workerId.Value, sessionKind);
         await RecordOwnerAsync(result.Id, workerId, sessionKind, cancellationToken);
 
-        // The caller asserts that the returned directory is its server worktree. The worker
-        // created the session in its mapped local directory; the server path remains the record.
-        return new OpenCodeCreatedSession(result.Id, directory, result.Title);
+        return await ResolveWorkerSessionAsync(
+            workerId.Value,
+            directory,
+            result,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Turns the worker's reported session directory into the directory the server records. The
+    /// worker reports its own local path, so the router compares it with the mapped requested
+    /// checkout and reverse-maps it before returning it. A session created in a different directory
+    /// therefore reaches the run/review guard as a different server path and is rejected instead of
+    /// comparing the request with itself.
+    /// </summary>
+    private async Task<OpenCodeCreatedSession> ResolveWorkerSessionAsync(
+        Guid workerId,
+        string requestedDirectory,
+        OpenCodeCreatedSession result,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(result.Directory))
+        {
+            // Legacy worker contract: an older worker does not report the actual session directory.
+            // There is no evidence to compare, so the requested server path remains the record. The
+            // run/review guard is unchanged and still applies to it.
+            return new OpenCodeCreatedSession(result.Id, requestedDirectory, result.Title);
+        }
+
+        if (await _workerPaths.IsSameWorkerDirectoryAsync(
+                workerId,
+                requestedDirectory,
+                result.Directory,
+                cancellationToken))
+        {
+            return new OpenCodeCreatedSession(result.Id, requestedDirectory, result.Title);
+        }
+
+        // The worker created the session outside the mapped requested checkout. Return its actual
+        // directory in server terms so the guard fails closed and the event log names the real path.
+        var actualDirectory = await _workerPaths.UnmapAsync(
+            workerId,
+            result.Directory,
+            cancellationToken);
+        return new OpenCodeCreatedSession(result.Id, actualDirectory, result.Title);
     }
 
     public Task SetAgentAsync(
