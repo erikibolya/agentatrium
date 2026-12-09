@@ -1768,3 +1768,25 @@ studio page are deliberately not part of D1.
 | The board read model exposes the design kind, the study id/title/status and the design badge flags on the same snapshot card | `DashboardServiceTests.GetSnapshot_ExposesTheDesignKindAndStudyLinkOnTheBoardCard` | ✅ |
 | The `AddDesignStudio` migration applies on a fresh database with no pending model changes and creates the four design tables, their unique fences and the `TaskItems` kind/link/base columns | `DesignSchemaTests.FreshDatabase_AppliesDesignMigrationWithoutPendingMigrations` | ✅ |
 | The `AddDesignStudio` migration rolls back to the previous schema and reapplies cleanly | `DesignSchemaTests.DesignMigration_RollsBackToThePreviousSchemaAndReapplies` | ✅ |
+
+## 12. Design Studio renderer, artifact store and static preview (D2)
+
+D2 adds the design adapter boundary (`IProjectDesignAdapter`), the separate renderer process
+(`src/AgentAtrium.DesignRenderer`), the durable artifact store and the static preview API. The
+renderer is tested with a real throwaway Razor project, so every render exercises the real
+`dotnet build` and `HtmlRenderer` path. The suite is `DesignRendererTests`,
+`DesignArtifactStoreTests`, `DesignRunServiceTests`, `DesignRunExecutorTests`,
+`DesignReviewGateTests` and `DesignPreviewApiTests`.
+
+| Feature | Test | Status |
+|---|---|---|
+| DS-05 (renderer part) — a successful design run calls the design adapter instead of the project verify command, leaves the task in Review, starts no code reviewer and never merges the design branch | `DesignRunExecutorTests.DS05_DesignRunUsesTheAdapterNotVerifyAndNeverMergesOrReviews` / `DesignReviewGateTests.DS05_CodeReviewerIsSkippedForADesignTask` | ✅ |
+| DS-05 — adapter variants are stored with SHA-256 hashes and variant rows, the study moves to Review, and a failed render emits `design.render_failed` with actionable feedback and leaves the study retryable | `DesignRunServiceTests.DS05_AdapterVariantsAreStoredWithHashesAndTheStudyMovesToReview` / `DesignRunServiceTests.DS05_InvalidVariantFailsTheRunWithActionableFeedbackAndTheStudyIsRetryable` | ✅ |
+| DS-07 — a real two-variant Razor fixture renders valid HTML and CSS through the renderer; each document carries the variant marker, the real stylesheet and a hash manifest | `DesignRendererTests.DS07_TwoVariantFixtureRendersValidHtmlAndCssThroughTheRealRenderer` | ✅ |
+| DS-08 — a component outside the study's Design Lab folder, and a changed production path, fail validation with an actionable message | `DesignRendererTests.DS08_AComponentOutsideTheStudyFolderFailsValidationWithAnActionableMessage` | ✅ |
+| DS-09 — a script, iframe, form, `on*` handler, `javascript:` URL, external resource, CSS import or oversized document is rejected; the store also rejects a traversal asset name | `DesignRendererTests.DS09_ScriptExternalResourceFormAndOversizedOutputAreRejected` / `DesignArtifactStoreTests.DS12_SaveRejectsUnsafeHtmlAndAnOversizedVariant` | ✅ |
+| DS-10 — the renderer references no infrastructure, database or Web assembly; the adapter passes only renderer-safe environment variables; a real renderer process that ignores its wall clock is killed by the timeout | `DesignRendererTests.DS10_RendererHasNoProductionReferencesAndItsTimeoutKillsTheProcess` | ✅ |
+| DS-11 — the preview requires project membership (anonymous 401, non-member 404), returns the strict CSP/sandbox and no-sniff headers, serves the stored stylesheet and rejects traversal | `DesignPreviewApiTests.DS11_PreviewRequiresMembershipAndReturnsCspHeadersAndStoredAssets` | ✅ |
+| DS-12 — artifact paths reject traversal, rooted paths and file/directory symlinks, and an unknown extension is never served | `DesignArtifactStoreTests.DS12_PathTraversalRootedPathsAndSymlinksAreRejected` | ✅ |
+| A design task prompt names the one writable Design Lab folder, the manifest contract and the renderer, and forbids running the verify command | `TaskPromptRendererTests.Render_DesignTaskNamesTheDesignLabAndReplacesTheVerifyInstruction` / `DesignRunExecutorTests.DS05_DesignRunUsesTheAdapterNotVerifyAndNeverMergesOrReviews` | ✅ |
+| A normal implementation prompt is unchanged (the design block is rendered only when `TaskPromptInput.DesignLab` is set) | `TaskPromptRendererTests` (byte-identical normal prompt cases) | ✅ |

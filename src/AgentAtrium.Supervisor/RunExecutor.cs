@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Delegation;
+using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Localization;
@@ -76,7 +77,8 @@ public sealed class RunExecutor(
     ILogger<RunExecutor> logger,
     ILanguageSettingSource? language = null,
     IKnowledgeService? knowledge = null,
-    BudgetReservationStore? budgets = null) : IRunExecutor
+    BudgetReservationStore? budgets = null,
+    IDesignRunService? designRuns = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
@@ -569,7 +571,9 @@ public sealed class RunExecutor(
                 $"The lease heartbeat failed before verify: {heartbeat.Failure.Message}");
         }
 
-        var verify = await RunVerifyAsync(execution, project, handle, heartbeat);
+        var verify = claim.Task.Kind == TaskKind.DesignStudy
+            ? await RunDesignAsync(execution, claim, project, handle, run, commitSha, heartbeat)
+            : await RunVerifyAsync(execution, project, handle, heartbeat);
         if (verify is not null)
         {
             return verify;
@@ -598,12 +602,16 @@ public sealed class RunExecutor(
 
         if (dirty)
         {
+            var writer = claim.Task.Kind == TaskKind.DesignStudy
+                ? "design renderer"
+                : "verify command";
+            var outcome = claim.Task.Kind == TaskKind.DesignStudy ? "rendered" : "verified";
             await EmitSafeAsync(
                 run.Id,
                 "verify.dirty",
                 new
                 {
-                    command = project.VerifyCommand?.Trim(),
+                    command = claim.Task.Kind == TaskKind.DesignStudy ? null : project.VerifyCommand?.Trim(),
                     commitSha,
                     worktreePath = handle.Path,
                     branch = handle.Branch
@@ -612,7 +620,7 @@ public sealed class RunExecutor(
 
             return await FailAsync(execution,
                 RunFailureReason.VerifyDirtyTree,
-                $"The verify command left uncommitted changes in worktree '{handle.Path}', so the commit the reviewer would see ('{commitSha}') is not the tree that was verified. The run was not accepted; the commit and the verify output are kept for inspection.");
+                $"The {writer} left uncommitted changes in worktree '{handle.Path}', so the recorded commit ('{commitSha}') is not the tree that was {outcome}. The run was not accepted; the commit and the render output are kept for inspection.");
         }
 
         if (heartbeat.LeaseLost)
@@ -1228,7 +1236,9 @@ public sealed class RunExecutor(
                     "Role.AgentName is empty; OpenCode cannot select an agent."));
         }
 
-        if (!IsOrchestrator(role) && string.IsNullOrWhiteSpace(project.VerifyCommand))
+        if (!IsOrchestrator(role)
+            && claim.Task.Kind != TaskKind.DesignStudy
+            && string.IsNullOrWhiteSpace(project.VerifyCommand))
         {
             return Resolution.Failed(
                 RunOutcome.NotStarted(
@@ -2135,6 +2145,25 @@ public sealed class RunExecutor(
         var outputLanguage = await ResolveOutputLanguageAsync("builder", cancellationToken);
         var knowledge = await BuildKnowledgeAsync(project.Id, task.RoleId, cancellationToken);
 
+        DesignLabPrompt? designLab = null;
+        if (task.Kind == TaskKind.DesignStudy)
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            var study = await db.DesignStudies
+                .AsNoTracking()
+                .Where(row => row.TaskId == task.Id)
+                .Select(row => new { row.Id, row.AdapterKey, row.VariantCount })
+                .SingleOrDefaultAsync(cancellationToken);
+            if (study is not null)
+            {
+                designLab = new DesignLabPrompt(
+                    study.Id.ToString("N"),
+                    DesignStudioLayout.StudyFolder(study.Id),
+                    study.AdapterKey,
+                    study.VariantCount);
+            }
+        }
+
         try
         {
             var text = TaskPromptRenderer.Render(new TaskPromptInput
@@ -2157,7 +2186,8 @@ public sealed class RunExecutor(
                     ? null
                     : AutonomyPrompt.Rules,
                 KnowledgeContext = knowledge?.Text,
-                OutputLanguage = outputLanguage
+                OutputLanguage = outputLanguage,
+                DesignLab = designLab
             });
 
             return new PromptResult(text, null, knowledge);
@@ -2618,6 +2648,61 @@ public sealed class RunExecutor(
             project.DailyBudgetUsd,
             taskSpent + liveCostUsd,
             taskBudget);
+    }
+
+    private async Task<RunOutcome?> RunDesignAsync(
+        ExecutionState execution,
+        TaskClaim claim,
+        Project project,
+        WorktreeHandle handle,
+        Run run,
+        string commitSha,
+        LeaseHeartbeat heartbeat)
+    {
+        if (designRuns is null)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.VerifyFailed,
+                "The design renderer is not configured, so a design task cannot be verified with the project verify command. Register the Design Studio renderer service.");
+        }
+
+        DesignRunOutcome result;
+        try
+        {
+            result = await designRuns.RunAsync(
+                new DesignRunContext(project, claim.Task, handle, run, commitSha),
+                heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost while the design variants were rendering.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(
+                ex,
+                "The design render pipeline threw for task {TaskId} run {RunId}.",
+                claim.TaskId,
+                run.Id);
+            return await FailAsync(
+                execution,
+                RunFailureReason.VerifyFailed,
+                "The design render pipeline failed unexpectedly: " + ex.GetType().Name + ": " + ex.Message);
+        }
+
+        if (!result.Succeeded)
+        {
+            return await FailAsync(
+                execution,
+                result.Infrastructure ? RunFailureReason.Infrastructure : RunFailureReason.VerifyFailed,
+                result.Feedback ?? "The design variant could not be rendered.");
+        }
+
+        return null;
     }
 
     private async Task<RunOutcome?> RunVerifyAsync(

@@ -1,0 +1,339 @@
+using System.Reflection;
+using System.Text.RegularExpressions;
+using AgentAtrium.Core.Design;
+using AgentAtrium.Core.Processes;
+using AgentAtrium.Infrastructure.Design;
+using AgentAtrium.Infrastructure.Processes;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Design;
+
+/// <summary>
+/// The renderer slice of the Design Studio: a real two-variant Razor fixture is built and rendered
+/// by the separate renderer process, the allowed-path and security rules reject a malicious
+/// variant, and the renderer process is proven to have no production dependencies.
+/// </summary>
+public sealed class DesignRendererTests
+{
+    private static readonly Regex HexHash = new("^[0-9a-f]{64}$", RegexOptions.CultureInvariant);
+
+    [Fact]
+    public async Task DS07_TwoVariantFixtureRendersValidHtmlAndCssThroughTheRealRenderer()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        var options = DesignRenderFixture.Options();
+        var adapter = CreateAdapter(options);
+        var context = fixture.Context();
+
+        var validation = await adapter.ValidateAsync(context);
+        Assert.True(validation.Succeeded, validation.Describe());
+
+        var outputRoot = Path.Combine(fixture.Root, ".render-output");
+        var render = await adapter.RenderAsync(new DesignRenderContext(context, outputRoot));
+
+        Assert.True(render.Succeeded, render.Describe());
+        Assert.Equal(2, render.Variants.Count);
+        Assert.Contains(render.Variants, variant => variant.Id == "a");
+        Assert.Contains(render.Variants, variant => variant.Id == "b");
+
+        var store = new DesignArtifactStore(Options.Create(options), NullLogger<DesignArtifactStore>.Instance);
+        var hashes = new List<string>();
+
+        foreach (var variant in render.Variants)
+        {
+            var variantId = Guid.NewGuid();
+            var stored = await store.SaveAsync(
+                context.ProjectId,
+                context.StudyId,
+                context.Round,
+                variantId,
+                variant);
+
+            Assert.Matches(HexHash, stored.ContentHash);
+            Assert.Equal(
+                DesignStudioLayout.VariantRenderPath(context.ProjectId, context.StudyId, context.Round, variantId),
+                stored.RenderPath);
+            Assert.Equal(
+                DesignStudioLayout.VariantCssPath(context.ProjectId, context.StudyId, context.Round, variantId),
+                stored.CssPath);
+
+            var htmlFile = await store.OpenAsync(
+                context.ProjectId,
+                context.StudyId,
+                context.Round,
+                variantId,
+                "index.html");
+            Assert.NotNull(htmlFile);
+            Assert.Equal("text/html; charset=utf-8", htmlFile!.ContentType);
+            var html = await File.ReadAllTextAsync(htmlFile.Path);
+            Assert.Contains($"data-design-variant=\"{variant.Id}\"", html);
+            Assert.Contains(
+                variant.Id == "a" ? "Compact rail" : "Wide studio",
+                html,
+                StringComparison.Ordinal);
+            Assert.Contains("href=\"assets/app.css\"", html);
+            Assert.DoesNotContain("<script", html, StringComparison.OrdinalIgnoreCase);
+
+            var cssFile = await store.OpenAsync(
+                context.ProjectId,
+                context.StudyId,
+                context.Round,
+                variantId,
+                "app.css");
+            Assert.NotNull(cssFile);
+            Assert.Equal("text/css; charset=utf-8", cssFile!.ContentType);
+            var css = await File.ReadAllTextAsync(cssFile.Path);
+            Assert.Contains("color-scheme: light", css);
+            Assert.True(css.Length > 20, "The real project stylesheet must be copied next to the variant.");
+
+            var componentFile = Path.Combine(
+                stored.VariantDirectory,
+                "component",
+                Path.GetFileName(variant.ComponentPath!));
+            Assert.True(File.Exists(componentFile), "The component source snapshot must be stored.");
+            Assert.Contains("variant-", await File.ReadAllTextAsync(componentFile));
+
+            var manifestFile = Path.Combine(stored.VariantDirectory, "manifest.json");
+            Assert.True(File.Exists(manifestFile), "Every stored variant carries a hash manifest.");
+            var manifest = await File.ReadAllTextAsync(manifestFile);
+            Assert.Contains(stored.ContentHash, manifest);
+
+            hashes.Add(stored.ContentHash);
+        }
+
+        Assert.Equal(2, hashes.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public async Task DS08_AComponentOutsideTheStudyFolderFailsValidationWithAnActionableMessage()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        var options = DesignRenderFixture.Options();
+        var adapter = CreateAdapter(options);
+        var context = fixture.Context();
+
+        var manifest = $$"""
+            {
+              "study": "{{fixture.StudyId:N}}",
+              "kind": "blazor-static",
+              "variants": [
+                {
+                  "id": "a",
+                  "name": "Production page",
+                  "rationale": "Not a variant.",
+                  "component": "Components/Dashboard/Dashboard.razor"
+                }
+              ]
+            }
+            """;
+        await File.WriteAllTextAsync(fixture.ManifestPath, manifest);
+
+        var validation = await adapter.ValidateAsync(context);
+
+        Assert.False(validation.Succeeded);
+        Assert.Contains(validation.Issues, issue => issue.Code == "path_not_allowed");
+        Assert.Contains(
+            "outside the allowed folder",
+            validation.Describe(),
+            StringComparison.OrdinalIgnoreCase);
+
+        // A changed production file is rejected even when the manifest itself is well formed.
+        var changed = fixture.Context(
+            [DesignStudioLayout.ManifestPath(fixture.StudyId), "src/AgentAtrium.Web/Program.cs"]);
+        var changedValidation = await adapter.ValidateAsync(changed);
+        Assert.False(changedValidation.Succeeded);
+        Assert.Contains(changedValidation.Issues, issue => issue.Code == "path_not_allowed");
+        Assert.Contains("src/AgentAtrium.Web/Program.cs", changedValidation.Describe());
+    }
+
+    [Fact]
+    public async Task DS09_ScriptExternalResourceFormAndOversizedOutputAreRejected()
+    {
+        var html = """
+            <div>
+              <script>alert('x')</script>
+              <iframe src="https://evil.example"></iframe>
+              <form action="https://evil.example"><button>Send</button></form>
+              <img src="https://evil.example/pixel.png">
+              <button onclick="alert(1)">Click</button>
+              <a href="javascript:alert(1)">Go</a>
+              <object data="x"></object>
+              <embed src="x">
+              <meta http-equiv="refresh" content="0;url=https://evil.example">
+            </div>
+            """;
+
+        var issues = DesignSecurityValidator.ValidateHtml(html, 1024 * 1024);
+        Assert.Contains(issues, issue => issue.Code == "script");
+        Assert.Contains(issues, issue => issue.Code == "iframe");
+        Assert.Contains(issues, issue => issue.Code == "form");
+        Assert.Contains(issues, issue => issue.Code == "external_resource");
+        Assert.Contains(issues, issue => issue.Code == "event_handler");
+        Assert.Contains(issues, issue => issue.Code == "javascript_url");
+        Assert.Contains(issues, issue => issue.Code == "object");
+        Assert.Contains(issues, issue => issue.Code == "embed");
+        Assert.Contains(issues, issue => issue.Code == "meta_refresh");
+
+        var cssIssues = DesignSecurityValidator.ValidateCss(
+            "@import url(https://evil.example/app.css); .x { background: url('//evil.example/x.png'); }",
+            1024 * 1024);
+        Assert.Contains(cssIssues, issue => issue.Code == "external_import");
+        Assert.Contains(cssIssues, issue => issue.Code == "external_resource");
+
+        var sizeIssues = DesignSecurityValidator.ValidateHtml("<p>ok</p>", 4);
+        Assert.Contains(sizeIssues, issue => issue.Code == "size_cap");
+
+        // The static fallback adapter surfaces the same validation before anything is stored.
+        using var fixture = DesignRenderFixture.Create();
+        var studyFolder = fixture.StudyFolder;
+        await File.WriteAllTextAsync(
+            Path.Combine(fixture.Root, studyFolder.Replace('/', Path.DirectorySeparatorChar), "Bad.html"),
+            "<div><script>alert(1)</script></div>");
+        await File.WriteAllTextAsync(
+            Path.Combine(fixture.Root, studyFolder.Replace('/', Path.DirectorySeparatorChar), "bad.css"),
+            ".bad { color: red; }");
+        await File.WriteAllTextAsync(fixture.ManifestPath, $$"""
+            {
+              "study": "{{fixture.StudyId:N}}",
+              "kind": "static-html",
+              "variants": [
+                {
+                  "id": "bad",
+                  "name": "Bad variant",
+                  "rationale": "Malicious.",
+                  "html": "{{studyFolder}}/Bad.html",
+                  "css": "{{studyFolder}}/bad.css"
+                }
+              ]
+            }
+            """);
+
+        var options = DesignRenderFixture.Options();
+        var staticAdapter = new StaticHtmlDesignAdapter(Options.Create(options));
+        var validation = await staticAdapter.ValidateAsync(fixture.Context());
+        Assert.False(validation.Succeeded);
+        Assert.Contains(validation.Issues, issue => issue.Code == "script");
+        Assert.Contains("remove it", validation.Describe(), StringComparison.OrdinalIgnoreCase);
+
+        // The store refuses a traversal asset name even for otherwise safe content.
+        var store = new DesignArtifactStore(Options.Create(options), NullLogger<DesignArtifactStore>.Instance);
+        var exception = await Assert.ThrowsAsync<DesignArtifactStoreException>(() =>
+            store.SaveAsync(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                1,
+                Guid.NewGuid(),
+                new DesignRenderedVariant(
+                    "a",
+                    "Valid",
+                    "Valid",
+                    null,
+                    "<div>ok</div>",
+                    ".x { color: red; }",
+                    "<div>ok</div>",
+                    [new DesignArtifactAsset("../evil.png", [1, 2, 3], "image/png")])));
+        Assert.Contains("relative path", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DS10_RendererHasNoProductionReferencesAndItsTimeoutKillsTheProcess()
+    {
+        var rendererDll = RepositoryRoot.Combine(
+            "src",
+            "AgentAtrium.DesignRenderer",
+            "bin",
+            "Debug",
+            "net10.0",
+            "AgentAtrium.DesignRenderer.dll");
+        Assert.True(File.Exists(rendererDll), $"The renderer must be built at {rendererDll}.");
+
+        var assembly = Assembly.LoadFrom(rendererDll);
+        var references = assembly.GetReferencedAssemblies()
+            .Select(reference => reference.Name ?? string.Empty)
+            .ToArray();
+        Assert.Contains("AgentAtrium.Core", references);
+        Assert.DoesNotContain("AgentAtrium.Infrastructure", references);
+        Assert.DoesNotContain("AgentAtrium.Web", references);
+        Assert.DoesNotContain("Npgsql", references);
+        Assert.DoesNotContain("Microsoft.EntityFrameworkCore", references);
+
+        // The adapter passes only renderer-safe variables; the host connection string and OpenCode
+        // secrets are not part of the child environment.
+        using var fixture = DesignRenderFixture.Create();
+        var capturing = new CapturingCommandRunner();
+        var adapter = new BlazorStaticDesignAdapter(
+            capturing,
+            Options.Create(DesignRenderFixture.Options()),
+            NullLogger<BlazorStaticDesignAdapter>.Instance);
+
+        var result = await adapter.RenderAsync(
+            new DesignRenderContext(fixture.Context(), Path.Combine(fixture.Root, ".render")));
+
+        Assert.False(result.Succeeded);
+        Assert.NotNull(capturing.Environment);
+        Assert.Contains("--request", capturing.CommandLine);
+        Assert.DoesNotContain(
+            capturing.Environment!.Keys,
+            key => key.Contains("ConnectionStrings", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(
+            capturing.Environment.Keys,
+            key => key.Contains("OPENCODE", StringComparison.OrdinalIgnoreCase)
+                || key.Contains("TOKEN", StringComparison.OrdinalIgnoreCase)
+                || key.Contains("SECRET", StringComparison.OrdinalIgnoreCase)
+                || key.Contains("PASSWORD", StringComparison.OrdinalIgnoreCase));
+        Assert.All(
+            capturing.Environment.Keys,
+            key => Assert.True(
+                key.StartsWith("DOTNET_", StringComparison.Ordinal)
+                || key is "TEMP" or "TMP" or "TMPDIR",
+                $"Unexpected renderer environment variable '{key}'."));
+
+        // A real renderer process that ignores the wall clock is killed together with its tree.
+        var runner = new ProcessCommandRunner();
+        var timeout = await runner.RunAsync(
+            $"dotnet \"{rendererDll}\" --containment-selftest 30",
+            RepositoryRoot.Path,
+            TimeSpan.FromSeconds(1),
+            environment: null,
+            CancellationToken.None);
+
+        Assert.True(timeout.TimedOut, "The renderer containment timeout must kill the process.");
+        Assert.False(timeout.Succeeded);
+        Assert.True(
+            timeout.Duration < TimeSpan.FromSeconds(20),
+            $"The renderer was not killed promptly: {timeout.Duration}.");
+    }
+
+    private static BlazorStaticDesignAdapter CreateAdapter(DesignStudioOptions options) =>
+        new(
+            new ProcessCommandRunner(),
+            Options.Create(options),
+            NullLogger<BlazorStaticDesignAdapter>.Instance);
+
+    private sealed class CapturingCommandRunner : ICommandRunner
+    {
+        public string? CommandLine { get; private set; }
+
+        public IReadOnlyDictionary<string, string>? Environment { get; private set; }
+
+        public Task<CommandResult> RunAsync(
+            string commandLine,
+            string workingDirectory,
+            TimeSpan timeout,
+            IReadOnlyDictionary<string, string>? environment,
+            CancellationToken cancellationToken)
+        {
+            CommandLine = commandLine;
+            Environment = environment;
+            return Task.FromResult(new CommandResult(
+                -1,
+                string.Empty,
+                "The renderer was not started by the test.",
+                TimeSpan.Zero,
+                TimedOut: false,
+                Truncated: false,
+                InfrastructureFailure: true));
+        }
+    }
+}

@@ -67,10 +67,19 @@ public static class TaskPromptRenderer
 
         AddAutonomyGuardrails(lines, input.AutonomyRules);
         AddVisualEvidence(lines, evidence);
+        AddDesignLab(lines, input.DesignLab);
         Add(lines);
-        AddVerifyCommand(lines, input.VerifyCommand);
+        if (input.DesignLab is null)
+        {
+            AddVerifyCommand(lines, input.VerifyCommand);
+        }
+        else
+        {
+            AddDesignRenderNote(lines);
+        }
+
         Add(lines);
-        AddConstraints(lines, worktree);
+        AddConstraints(lines, worktree, input.DesignLab is not null);
 
         return string.Join("\n", lines);
     }
@@ -167,6 +176,38 @@ public static class TaskPromptRenderer
         Add(lines, "Use PNG, JPEG or WebP, at most 20 images and 5 MB per image. The folder is ignored by git; do not commit it. The reviewer and the human see the images with these captions. If the task has no visible change, skip this section.");
     }
 
+    private static void AddDesignLab(List<string> lines, DesignLabPrompt? designLab)
+    {
+        if (designLab is null)
+        {
+            return;
+        }
+
+        Add(lines, "## Design Lab");
+        Add(lines);
+        Add(lines, "This is a design task. You produce visual variants for a human decision; the platform renders them and never merges this branch.");
+        Add(lines);
+        Add(lines, $"- Adapter: `{designLab.AdapterKey}`; the project builds your real Razor components and copies the real stylesheet next to every rendered variant.");
+        Add(lines, $"- Variants this round: at most {designLab.VariantCount}.");
+        Add(lines, $"- The only folder you may add or change is `{designLab.StudyFolder}/`.");
+        Add(lines, $"- Add `{designLab.StudyFolder}/manifest.json` with `study` = `{designLab.StudyId}`, `kind` = `{designLab.AdapterKey}`, and one entry per variant:");
+        Add(lines);
+        Add(lines, "```json");
+        Add(lines, $$"""{"study":"{{designLab.StudyId}}","kind":"{{designLab.AdapterKey}}","variants":[{"id":"a","name":"Compact rail","rationale":"Why this direction works.","component":"Components/DesignLab/{{Path.GetFileName(designLab.StudyFolder)}}/VariantA.razor","viewports":["desktop"]}]}""");
+        Add(lines, "```");
+        Add(lines);
+        Add(lines, "A variant component must be self-contained: mock data only, no production services, no database, no JavaScript, no external images or fonts, and no scripts, forms or frames. The rendered HTML is validated; any script, external URL or production path fails the run with the exact reason.");
+        Add(lines, "- Do not change production pages, services, migrations, configuration or the project verify command. The platform renders your variants instead of running verify.");
+        Add(lines);
+    }
+
+    private static void AddDesignRenderNote(List<string> lines)
+    {
+        Add(lines, "## Rendering");
+        Add(lines);
+        Add(lines, "The platform compiles the project and renders every variant after this run; do not run the verify command yourself. A failed render returns the exact validation reason as the next attempt's feedback.");
+    }
+
     private static void AddVerifyCommand(List<string> lines, string? verifyCommand)
     {
         var command = Clean(verifyCommand);
@@ -187,7 +228,7 @@ public static class TaskPromptRenderer
         Add(lines, "```");
     }
 
-    private static void AddConstraints(List<string> lines, string worktree)
+    private static void AddConstraints(List<string> lines, string worktree, bool designTask)
     {
         Add(lines, "## Hard constraints");
         Add(lines);
@@ -195,7 +236,9 @@ public static class TaskPromptRenderer
         Add(lines, "- Never push, merge, rebase shared branches, tag or change repository settings.");
         Add(lines, "- Never commit secrets, .env files, tokens or credentials.");
         Add(lines, "- Do not run destructive commands.");
-        Add(lines, "- If a verify command is configured, run it and make it pass.");
+        Add(lines, designTask
+            ? "- Do not run the project verify command; the platform builds and renders the design variants instead."
+            : "- If a verify command is configured, run it and make it pass.");
         Add(lines, "- Commit your work with a conventional commit message.");
         Add(lines, "- End with a short summary: what changed, files touched, tests run, and anything left open.");
     }

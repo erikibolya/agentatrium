@@ -443,12 +443,34 @@ public sealed class TaskPromptRendererTests
         Assert.DoesNotContain("## Output language", prompt);
     }
 
+    [Fact]
+    public void Render_DesignTaskNamesTheDesignLabAndReplacesTheVerifyInstruction()
+    {
+        var prompt = TaskPromptRenderer.Render(CreateInput(
+            designLab: new DesignLabPrompt(
+                "5e52d6d5ee7f40968cd403be40a16eb8",
+                "src/AgentAtrium.Web/Components/DesignLab/Study5e52d6d5",
+                "blazor-static",
+                3)));
+
+        Assert.Contains("## Design Lab", prompt);
+        Assert.Contains("src/AgentAtrium.Web/Components/DesignLab/Study5e52d6d5/", prompt);
+        Assert.Contains("5e52d6d5ee7f40968cd403be40a16eb8", prompt);
+        Assert.Contains("at most 3", prompt);
+        Assert.Contains("Do not change production pages", prompt);
+        Assert.Contains("## Rendering", prompt);
+        Assert.Contains("do not run the verify command", prompt);
+        Assert.DoesNotContain("Run this command in the worktree before you report done", prompt);
+        Assert.DoesNotContain("If a verify command is configured, run it and make it pass.", prompt);
+    }
+
     private static TaskPromptInput CreateInput(
         int attempt = 1,
         string? previousFailureReason = null,
         string? previousFeedback = null,
         string? verifyCommand = VerifyCommand,
-        string? outputLanguage = null) =>
+        string? outputLanguage = null,
+        DesignLabPrompt? designLab = null) =>
         new()
         {
             ProjectName = "AgentAtrium",
@@ -465,7 +487,8 @@ public sealed class TaskPromptRendererTests
             Attempt = attempt,
             PreviousFailureReason = previousFailureReason,
             PreviousFeedback = previousFeedback,
-            OutputLanguage = outputLanguage
+            OutputLanguage = outputLanguage,
+            DesignLab = designLab
         };
 
     private static string Normalize(string text) => text.Replace("\r\n", "\n");
