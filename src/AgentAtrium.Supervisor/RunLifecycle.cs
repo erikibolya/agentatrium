@@ -108,7 +108,7 @@ public sealed class RunLifecycle(
 
         return outcome.FailureReason switch
         {
-            RunFailureReason.ActiveRunExists => await ApplyActiveRunExistsAsync(claim, cancellationToken),
+            RunFailureReason.ActiveRunExists => await ApplyActiveRunExistsAsync(outcome, claim, cancellationToken),
             RunFailureReason.AgentMissing or
                 RunFailureReason.ProjectMissing or
                 RunFailureReason.PromptFailed => await ApplyFailureAsync(outcome, claim, cancellationToken),
@@ -1446,60 +1446,19 @@ public sealed class RunLifecycle(
     }
 
     /// <summary>
-    /// <see cref="RunFailureReason.ActiveRunExists"/> is not a task failure: another run owns the
-    /// task. Return it to the queue with a backoff and never touch an agent (there is no run and
-    /// no cost). An exhausted attempt budget is left for lease recovery, which applies the
-    /// infrastructure budget; this method never blocks.
+    /// <see cref="RunFailureReason.ActiveRunExists"/> is not a normal task failure: another
+    /// non-terminal run owns the task, so this attempt never started and no run row or agent cost
+    /// exists. It is a no-fault infrastructure condition, so it is applied on the separate
+    /// infrastructure budget: the attempt spent by the claim is given back,
+    /// <see cref="TaskItem.InfrastructureAttempts"/> advances and the task is requeued with the retry
+    /// backoff. Repeated collisions block as <see cref="TaskStopReason.InfrastructureFailed"/>
+    /// instead of silently spending the agent's normal attempts; the agent itself is never touched.
     /// </summary>
-    private async Task<RunLifecycleResult> ApplyActiveRunExistsAsync(
+    private Task<RunLifecycleResult> ApplyActiveRunExistsAsync(
+        RunOutcome outcome,
         TaskClaim claim,
-        CancellationToken cancellationToken)
-    {
-        var now = time.GetUtcNow();
-
-        if (TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task))
-        {
-            logger.LogWarning(
-                "Task {TaskId} attempt {Attempt} hit an active run and has no attempts left; leaving it to lease recovery instead of blocking it here.",
-                claim.TaskId,
-                claim.Attempt);
-
-            return NoOp(
-                "ActiveRunExists with an exhausted attempt budget; the task is left for lease recovery, which applies the infrastructure budget.",
-                null);
-        }
-
-        var availableAt = now + TimeSpan.FromSeconds(options.Value.RetryBackoffSeconds);
-        var requeued = await queue.RequeueAsync(claim, availableAt, cancellationToken);
-
-        if (!requeued)
-        {
-            logger.LogWarning(
-                "Task {TaskId} attempt {Attempt} hit an active run, but the queue no longer owns the claim; nothing was changed.",
-                claim.TaskId,
-                claim.Attempt);
-
-            return NoOp(
-                "ActiveRunExists, but the queue no longer owns the claim; nothing was changed.",
-                null);
-        }
-
-        logger.LogWarning(
-            "Task {TaskId} attempt {Attempt} hit an active run; requeued until {AvailableAt} without touching an agent.",
-            claim.TaskId,
-            claim.Attempt,
-            availableAt);
-
-        return new RunLifecycleResult
-        {
-            Action = RunLifecycleAction.Retried,
-            FromStatus = WorkItemStatus.Running,
-            ToStatus = WorkItemStatus.Ready,
-            Detail = $"ActiveRunExists on attempt {claim.Attempt}; requeued until {availableAt:O}.",
-            AgentUpdated = false,
-            CostAddedUsd = 0m
-        };
-    }
+        CancellationToken cancellationToken) =>
+        ApplyInfrastructureFailureAsync(outcome, claim, cancellationToken);
 
     private async Task<RunLifecycleResult> GuardRejected(
         RunOutcome outcome,

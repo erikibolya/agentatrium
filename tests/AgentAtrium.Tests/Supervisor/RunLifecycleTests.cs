@@ -887,10 +887,18 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
-    public async Task Apply_ActiveRunExists_RequeuesWithoutTouchingTheAgent()
+    public async Task Apply_ActiveRunExists_RequeuesWithoutSpendingTheAgentAttempt()
     {
-        var graph = await SeedGraphAsync();
+        var graph = await SeedGraphAsync(attempts: 1);
         var claim = await ClaimAsync(graph);
+        Assert.Equal(2, claim.Task.Attempts);
+        Assert.Equal(2, claim.Task.AgentAttempts);
+
+        // The executor returns ActiveRunExists when ux_runs_active_task rejects the insert for this
+        // claim. Model that durable state: an earlier non-terminal run still owns the task and the
+        // fresh claim has already spent one agent attempt.
+        var activeRun = await PersistActiveRunAsync(graph, attempt: 1);
+
         var outcome = RunOutcome.NotStarted(
             RunFailureReason.ActiveRunExists,
             "Another run is already active for this task.");
@@ -899,15 +907,26 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         var result = await lifecycle.ApplyAsync(outcome, claim);
 
         Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Ready, result.ToStatus);
         Assert.False(result.AgentUpdated);
         Assert.Equal(0m, result.CostAddedUsd);
 
         var task = await ReadTaskAsync(graph.Task.Id);
         Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(2, task.Attempts); // the monotonic claim sequence still advances
+        Assert.Equal(1, task.AgentAttempts); // the claim's agent attempt was given back
+        Assert.Equal(1, task.InfrastructureAttempts); // charged to the separate budget
         Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
         Assert.Null(task.LeaseOwner);
         Assert.Null(task.LeaseUntil);
+        Assert.Null(task.StartedAt);
+        Assert.Null(task.ClaimedAgentId);
         Assert.Null(task.StopReason);
+        Assert.Null(task.StopDetail);
+
+        // The run that still owns the task is not the lifecycle's to change.
+        Assert.Equal(RunStatus.Running, (await ReadRunAsync(activeRun.Id)).Status);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
         Assert.Equal(AgentState.Working, agent.State);
@@ -915,6 +934,49 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(Clock.AddMinutes(-10), agent.StateChangedAt);
         Assert.Equal(SeedCost, agent.CostToday);
 
+        Assert.Empty(await ReadAllEventsAsync());
+    }
+
+    [Fact]
+    public async Task Apply_RepeatedActiveRunExists_BlocksOnTheInfrastructureBudget()
+    {
+        var graph = await SeedGraphAsync(attempts: 1);
+        graph.Task.InfrastructureAttempts = 4;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TaskItems.Update(graph.Task);
+            await db.SaveChangesAsync();
+        }
+
+        var claim = await ClaimAsync(graph);
+        await PersistActiveRunAsync(graph, attempt: 1);
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(
+            RunOutcome.NotStarted(
+                RunFailureReason.ActiveRunExists,
+                "Another run is already active for this task."),
+            claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.InfrastructureFailed, result.StopReason);
+        Assert.Contains("ActiveRunExists", result.Detail, StringComparison.Ordinal);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.InfrastructureFailed, task.StopReason);
+        Assert.Contains("5 of 5", task.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("ActiveRunExists", task.StopDetail, StringComparison.Ordinal);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Null(task.ClaimedAgentId);
+
+        // The agent still owns the active run, so a run-less collision decision must not touch it.
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(graph.Task.Title, agent.CurrentTask);
+        Assert.Equal(SeedCost, agent.CostToday);
         Assert.Empty(await ReadAllEventsAsync());
     }
 
@@ -1417,6 +1479,28 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         return task.Id;
     }
+
+    /// <summary>
+    /// Reproduces the durable state behind <see cref="RunFailureReason.ActiveRunExists"/>: a
+    /// non-terminal run row already owns the claimed task, so the executor cannot insert another.
+    /// </summary>
+    private async Task<Run> PersistActiveRunAsync(TaskGraph graph, int attempt)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = attempt,
+            StartedAt = Clock.AddMinutes(-1)
+        };
+
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+        return run;
+    }
+
     private async Task SimulateRecoveryAsync(Guid taskId)
     {
         await using var db = Database.CreateDbContext();
@@ -1440,6 +1524,12 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     {
         await using var db = Database.CreateDbContext();
         return await db.Agents.AsNoTracking().SingleAsync(agent => agent.Id == agentId);
+    }
+
+    private async Task<Run> ReadRunAsync(Guid runId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.Runs.AsNoTracking().SingleAsync(run => run.Id == runId);
     }
 
     private async Task<List<RunEvent>> ReadEventsAsync(Guid runId)
