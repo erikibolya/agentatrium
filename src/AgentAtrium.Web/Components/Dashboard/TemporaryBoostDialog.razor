@@ -32,6 +32,15 @@
                             <p data-testid="temporary-boost-active-until" class="mt-0.5 text-[11px] text-amber-100/80">
                                 @ActiveSummary
                             </p>
+                            <p data-testid="temporary-boost-active-roles" class="mt-0.5 text-[11px] text-amber-100/80">
+                                @ActiveRolesLabel
+                            </p>
+                            @if (ActiveBoost.WorkerLaneCapacity > 0)
+                            {
+                                <p data-testid="temporary-boost-active-capacity" class="mt-0.5 text-[11px] text-amber-100/80">
+                                    @ActiveCapacityLabel
+                                </p>
+                            }
                             @if ((ActiveBoost.Boosts?.Count ?? 1) > 1)
                             {
                                 <p data-testid="temporary-boost-stop-scope" class="mt-0.5 text-[11px] text-amber-100/80">
@@ -52,16 +61,10 @@
                 </div>
             }
 
-            @if (Roles.Count == 0)
-            {
-                <p class="mt-4 text-[13px] text-amber-100">No roles are available. Hire a role first.</p>
-            }
-            else
-            {
-                <div class="mt-5 grid gap-4">
+            <div class="mt-5 grid gap-4">
                     <fieldset data-testid="temporary-boost-mode" class="grid gap-2">
                         <legend class="text-[11px] font-medium text-slate-300">Mode</legend>
-                        <div class="grid grid-cols-2 gap-2">
+                        <div class="grid grid-cols-3 gap-2">
                             <label class="cursor-pointer rounded-xl border px-3 py-2 text-[12px] @(Mode == TemporaryBoostMode.Duration ? "border-amber-300/60 bg-amber-300/10 text-amber-100" : "border-[#334155] text-slate-300")">
                                 <input type="radio"
                                        name="boost-mode"
@@ -80,34 +83,73 @@
                                        @onchange="() => ChangeModeAsync(TemporaryBoostMode.TaskSet)" />
                                 Task set
                             </label>
+                            <label class="cursor-pointer rounded-xl border px-3 py-2 text-[12px] @(Mode == TemporaryBoostMode.Auto ? "border-amber-300/60 bg-amber-300/10 text-amber-100" : "border-[#334155] text-slate-300")">
+                                <input type="radio"
+                                       name="boost-mode"
+                                       data-testid="temporary-boost-mode-auto"
+                                       class="mr-2 accent-amber-300"
+                                       checked="@(Mode == TemporaryBoostMode.Auto)"
+                                       @onchange="() => ChangeModeAsync(TemporaryBoostMode.Auto)" />
+                                Auto
+                            </label>
                         </div>
+                        @if (Mode == TemporaryBoostMode.Auto)
+                        {
+                            <p class="text-[11px] leading-4 text-slate-400">
+                                Uses every free work lane: the scheduler adds an externalist only for a role whose waiting tasks have no available agent. The reviewer/live lane and other ready projects keep their share.
+                            </p>
+                        }
                     </fieldset>
 
-                    <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
-                        Role
-                        <select data-testid="temporary-boost-role"
-                                class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
-                                value="@_roleId"
-                                @onchange="OnRoleChangedAsync">
-                            @foreach (var role in Roles)
-                            {
-                                <option value="@role.Id">@role.Name · @role.AgentsInProject permanent agent(s)</option>
-                            }
-                        </select>
-                    </label>
+                    @if (Mode != TemporaryBoostMode.Auto)
+                    {
+                        @if (Roles.Count == 0)
+                        {
+                            <p class="text-[12px] text-amber-100">No roles are available. Hire a role first, or switch to Auto.</p>
+                        }
+                        else
+                        {
+                            <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                                Role
+                                <select data-testid="temporary-boost-role"
+                                        class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                                        value="@_roleId"
+                                        @onchange="OnRoleChangedAsync">
+                                    @foreach (var role in Roles)
+                                    {
+                                        <option value="@role.Id">@role.Name · @role.AgentsInProject permanent agent(s)</option>
+                                    }
+                                </select>
+                            </label>
 
-                    <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
-                        Externalists
-                        <input data-testid="temporary-boost-count"
-                               type="number"
-                               min="1"
-                               max="@TemporaryBoostService.MaxAgents"
-                               class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
-                               value="@_count"
-                               @onchange="OnCountChangedAsync" />
-                    </label>
+                            <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                                Externalists
+                                <input data-testid="temporary-boost-count"
+                                       type="number"
+                                       min="1"
+                                       max="@TemporaryBoostService.MaxAgents"
+                                       class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                                       value="@_count"
+                                       @onchange="OnCountChangedAsync" />
+                            </label>
+                        }
+                    }
+                    else
+                    {
+                        <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                            Ceiling
+                            <input data-testid="temporary-boost-ceiling"
+                                   type="number"
+                                   min="1"
+                                   max="@TemporaryBoostService.MaxAgents"
+                                   class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                                   value="@_ceiling"
+                                   @onchange="OnCeilingChangedAsync" />
+                            <span class="text-[10px] font-normal leading-4 text-slate-500">The most externalists this auto boost may hold. It may use fewer.</span>
+                        </label>
+                    }
 
-                    @if (Mode == TemporaryBoostMode.Duration)
+                    @if (Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto)
                     {
                         <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
                             Duration
@@ -236,7 +278,6 @@
                         @(Busy ? "Starting…" : "Start boost")
                     </button>
                 </div>
-            }
         </div>
     </div>
 
@@ -256,6 +297,7 @@
 
     private Guid _roleId;
     private int _count = 2;
+    private int _ceiling = 4;
     private int _minutes = 30;
     private bool _useSnapshot = true;
     private readonly HashSet<Guid> _selectedTaskIds = [];
@@ -273,6 +315,17 @@
 
             var boosts = ActiveBoost.Boosts is { Count: > 0 } list ? list : null;
             var count = boosts?.Count ?? 1;
+            var hasAuto = ActiveBoost.Mode == TemporaryBoostMode.Auto
+                || (boosts?.Any(boost => boost.Mode == TemporaryBoostMode.Auto) ?? false);
+            if (hasAuto)
+            {
+                var until = ActiveBoost.Mode == TemporaryBoostMode.Auto
+                    && ActiveBoost.Until > DateTimeOffset.UtcNow
+                        ? $" until {ActiveBoost.Until.ToLocalTime():HH:mm}"
+                        : string.Empty;
+                return $"Auto boost · {ActiveBoost.Agents} externalist(s){until} · stops at its deadline or when no work remains.";
+            }
+
             if (count > 1)
             {
                 var durationEnd = boosts!
@@ -288,6 +341,25 @@
             return ActiveBoost.Mode == TemporaryBoostMode.Duration && ActiveBoost.Until > DateTimeOffset.UtcNow
                 ? $"Duration boost until {ActiveBoost.Until.ToLocalTime():HH:mm}."
                 : $"{ActiveBoost.Agents} externalist(s) working the task-set snapshot.";
+        }
+    }
+
+    private string ActiveRolesLabel => ActiveBoost is null || ActiveBoost.Roles.Count == 0
+        ? "No externalists staffed yet."
+        : "By role: " + string.Join(" · ", ActiveBoost.Roles.Select(role => $"{role.Role} × {role.Agents}"));
+
+    private string ActiveCapacityLabel
+    {
+        get
+        {
+            if (ActiveBoost is null)
+            {
+                return string.Empty;
+            }
+
+            var reserved = Preview?.ReviewerReservedLanes ?? 1;
+            var workLanes = Math.Max(0, ActiveBoost.WorkerLaneCapacity - reserved);
+            return $"{ActiveBoost.CapacityUsed} of {workLanes} work lane(s) used · {ActiveBoost.CapacityRemaining} free · reviewer/live lane reserved.";
         }
     }
 
@@ -309,9 +381,15 @@
         ? "—"
         : $"≈ {Preview.EstimatedMinutes} min · ${Preview.EstimatedCostUsd:0.00}";
 
-    private string TaskSetLabel => Preview is null || Preview.Mode == TemporaryBoostMode.Duration
-        ? "Duration mode"
-        : $"{Preview.TaskSetSize} task(s) in snapshot";
+    private string TaskSetLabel => Preview is null
+        ? "—"
+        : Preview.Mode switch
+        {
+            TemporaryBoostMode.TaskSet => $"{Preview.TaskSetSize} task(s) in snapshot",
+            TemporaryBoostMode.Auto =>
+                $"{Preview.WaitingTasks} agent(s) needed · ceiling {Preview.Ceiling}",
+            _ => "Duration mode"
+        };
 
     protected override void OnParametersSet()
     {
@@ -339,7 +417,8 @@
         _minutes,
         Mode,
         _useSnapshot,
-        _useSnapshot ? null : _selectedTaskIds.ToArray());
+        _useSnapshot ? null : _selectedTaskIds.ToArray(),
+        Math.Clamp(_ceiling, 1, TemporaryBoostService.MaxAgents));
 
     private Task CloseAsync() => OnClose.InvokeAsync();
 
@@ -363,6 +442,15 @@
         if (int.TryParse(args.Value?.ToString(), out var count))
         {
             _count = Math.Clamp(count, 1, TemporaryBoostService.MaxAgents);
+            await RequestPreviewAsync();
+        }
+    }
+
+    private async Task OnCeilingChangedAsync(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out var ceiling))
+        {
+            _ceiling = Math.Clamp(ceiling, 1, TemporaryBoostService.MaxAgents);
             await RequestPreviewAsync();
         }
     }
@@ -402,10 +490,13 @@
     }
 
     private Task RequestPreviewAsync() =>
-        _roleId == Guid.Empty ? Task.CompletedTask : OnPreview.InvokeAsync(BuildInput());
+        Mode != TemporaryBoostMode.Auto && _roleId == Guid.Empty
+            ? Task.CompletedTask
+            : OnPreview.InvokeAsync(BuildInput());
 
     private Task StartAsync() =>
-        _roleId == Guid.Empty || (!_useSnapshot && _selectedTaskIds.Count == 0)
+        (Mode != TemporaryBoostMode.Auto && _roleId == Guid.Empty)
+            || (Mode == TemporaryBoostMode.TaskSet && !_useSnapshot && _selectedTaskIds.Count == 0)
             ? Task.CompletedTask
             : OnStart.InvokeAsync(BuildInput());
 

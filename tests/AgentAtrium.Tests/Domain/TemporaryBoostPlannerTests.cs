@@ -140,6 +140,28 @@ public sealed class TemporaryBoostPlannerTests
         Assert.Equal([2, 1], distributed.Select(role => role.Agents));
     }
 
+    [Fact]
+    public void DistributeDemand_RoundRobinsAcrossTheWaitingRoles()
+    {
+        var demand = new[]
+        {
+            new TemporaryBoostRoleAllocation(Guid.NewGuid(), "Build", 3),
+            new TemporaryBoostRoleAllocation(Guid.NewGuid(), "Design", 2)
+        };
+
+        var balanced = TemporaryBoostPlanner.DistributeDemand(demand, 3);
+        Assert.Equal(3, balanced.Sum(role => role.Agents));
+        Assert.Equal(["Build", "Design"], balanced.Select(role => role.RoleName));
+        Assert.Equal([2, 1], balanced.Select(role => role.Agents));
+
+        // The whole demand is staffed when the grant covers it; no role is inflated past its deficit.
+        var full = TemporaryBoostPlanner.DistributeDemand(demand, 8);
+        Assert.Equal(5, full.Sum(role => role.Agents));
+        Assert.Equal([3, 2], full.Select(role => role.Agents));
+
+        Assert.Empty(TemporaryBoostPlanner.DistributeDemand(demand, 0));
+    }
+
     private static TemporaryBoostPlanningInput Input(
         int requested,
         int activeInProject = 0,

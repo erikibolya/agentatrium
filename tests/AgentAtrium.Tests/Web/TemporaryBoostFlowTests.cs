@@ -183,6 +183,43 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
             agent.ProjectId == project.Id && agent.TemporaryBoostId != null));
     }
 
+    [Fact]
+    public async Task AutoMode_StartsWithOnlyADurationAndCeiling_AndStaffsTheWaitingRole()
+    {
+        var time = TimeProvider.System;
+        var (project, role) = await SeedProjectAsync(time, readyTasks: 2);
+        await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
+
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
+
+        await host.ChangeAsync("temporary-boost-mode-auto", new ChangeEventArgs { Value = true });
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-ceiling\"", StringComparison.Ordinal));
+
+        // Auto mode asks for a bounded duration and a ceiling only: no fixed role or count.
+        Assert.Contains("data-testid=\"temporary-boost-duration\"", host.Html);
+        Assert.Contains("data-testid=\"temporary-boost-ceiling\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"temporary-boost-role\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"temporary-boost-count\"", host.Html);
+
+        await host.ClickAsync("temporary-boost-start");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-success\"", StringComparison.Ordinal));
+
+        await using var verify = Database.CreateDbContext();
+        var boost = await verify.TemporaryBoosts.AsNoTracking().SingleAsync(row => row.ProjectId == project.Id);
+        Assert.Equal(TemporaryBoostMode.Auto, boost.Mode);
+        Assert.Equal(TemporaryBoostStatus.Active, boost.Status);
+        Assert.Equal(4, boost.Ceiling);
+        Assert.Equal(2, boost.GrantedAgents);
+        Assert.Equal(
+            2,
+            await verify.Agents.CountAsync(agent =>
+                agent.ProjectId == project.Id
+                && agent.TemporaryBoostId == boost.Id
+                && agent.RoleId == role.Id));
+    }
+
     private async Task<(Project Project, Role Role)> SeedProjectAsync(
         TimeProvider time,
         int readyTasks = 0)
@@ -343,7 +380,9 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
                 factory,
                 new SupervisorSignal(time),
                 new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
-                time));
+                time,
+                access: null,
+                queue: new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time)));
             services.AddRazorComponents();
 
             var provider = services.BuildServiceProvider();

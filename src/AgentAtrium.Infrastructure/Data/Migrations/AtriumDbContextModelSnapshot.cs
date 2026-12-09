@@ -1201,6 +1201,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("Ceiling")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1749,7 +1752,7 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
             modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
-                        .WithMany()
+                        .WithMany("TemporaryBoosts")
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
@@ -1821,6 +1824,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Memberships");
 
                     b.Navigation("Tasks");
+
+                    b.Navigation("TemporaryBoosts");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.RemediationChat", b =>

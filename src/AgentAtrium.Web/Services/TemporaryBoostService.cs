@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
@@ -23,7 +24,8 @@ public sealed class TemporaryBoostService(
     SupervisorSignal signal,
     SupervisorEvents events,
     TimeProvider time,
-    IProjectAccess? access = null)
+    IProjectAccess? access = null,
+    ITaskQueue? queue = null)
 {
     /// <summary>Hard ceiling for one boost request.</summary>
     public const int MaxAgents = 8;
@@ -45,6 +47,14 @@ public sealed class TemporaryBoostService(
 
     /// <summary>One lane is always reserved so a boost can never starve the reviewer/QA session.</summary>
     public const int ReviewerReservedLanes = 1;
+
+    /// <summary>
+    /// Transaction-scoped advisory lock shared by the auto scheduler, a human stop and the reaper.
+    /// It serialises "read capacity then create/remove externalists" so two wakes cannot both spend
+    /// the same free lane and a stop cannot race a creation.
+    /// </summary>
+    private const string AutoLockSql =
+        "SELECT pg_advisory_xact_lock(hashtextextended('temporary-boost-auto', 0))";
 
     private static readonly JsonSerializerOptions EventJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -117,10 +127,15 @@ public sealed class TemporaryBoostService(
                 Mode = request.Mode,
                 Status = TemporaryBoostStatus.Active,
                 RequestedAgents = preview.RequestedAgents,
-                GrantedAgents = preview.GrantedAgents,
-                Roles = preview.RoleMix
-                    .Select(role => new TemporaryBoostRoleAllocation(role.RoleId, role.Role, role.Agents))
-                    .ToList(),
+                // Auto mode stores no role/count. It starts empty and the reconcile after commit
+                // (and every supervisor wake) fills only the roles that actually have waiting work.
+                GrantedAgents = request.Mode == TemporaryBoostMode.Auto ? 0 : preview.GrantedAgents,
+                Ceiling = request.Mode == TemporaryBoostMode.Auto ? preview.Ceiling : null,
+                Roles = request.Mode == TemporaryBoostMode.Auto
+                    ? []
+                    : preview.RoleMix
+                        .Select(role => new TemporaryBoostRoleAllocation(role.RoleId, role.Role, role.Agents))
+                        .ToList(),
                 TaskSetTaskIds = request.Mode == TemporaryBoostMode.TaskSet
                     ? preview.TaskIds.ToList()
                     : [],
@@ -128,7 +143,7 @@ public sealed class TemporaryBoostService(
                 CreatedBy = string.IsNullOrWhiteSpace(request.Actor) ? TemporaryBoostActors.Human : request.Actor,
                 CreatedAt = now,
                 StatusChangedAt = now,
-                ExpiresAt = request.Mode == TemporaryBoostMode.Duration
+                ExpiresAt = request.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto
                     ? now.AddMinutes(request.DurationMinutes)
                     : null
             };
@@ -141,42 +156,26 @@ public sealed class TemporaryBoostService(
                 AddEvent(db, boost, TemporaryBoostEventTypes.Capped, boost.CreatedBy, now, preview.Warning);
             }
 
-            var nextDesk = (await db.Agents
-                .Where(agent => agent.ProjectId == projectId
-                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
-                    && (agent.TemporaryBoostId == null
-                        || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
-                .Select(agent => (int?)agent.DeskIndex)
-                .MaxAsync(cancellationToken) ?? -1) + 1;
-
-            var avatars = AgentAvatars.All;
-            foreach (var rolePlan in preview.RoleMix)
+            if (request.Mode != TemporaryBoostMode.Auto)
             {
-                for (var index = 0; index < rolePlan.Agents; index++)
-                {
-                    var desk = nextDesk++;
-                    db.Agents.Add(new AgentInstance
-                    {
-                        ProjectId = projectId,
-                        RoleId = rolePlan.RoleId,
-                        DisplayName = $"Externist {desk + 1}",
-                        Initials = $"EX{desk + 1}",
-                        Color = "#fbbf24",
-                        Avatar = avatars[(desk + index) % avatars.Count].Id,
-                        DeskIndex = desk,
-                        State = AgentState.Idle,
-                        StateChangedAt = now,
-                        CostToday = 0m,
-                        WorkerId = project.DefaultWorkerId,
-                        TemporaryUntil = boost.ExpiresAt,
-                        TemporaryBoostId = boost.Id
-                    });
-                }
+                var nextDesk = await NextDeskAsync(db, projectId, now, cancellationToken);
+                AddTemporaryAgents(
+                    db,
+                    projectId,
+                    boost,
+                    preview.RoleMix
+                        .Select(role => new TemporaryBoostRoleAllocation(role.RoleId, role.Role, role.Agents))
+                        .ToArray(),
+                    project.DefaultWorkerId,
+                    ref nextDesk,
+                    now);
             }
 
             AddEvent(db, boost, TemporaryBoostEventTypes.Started, boost.CreatedBy, now,
-                $"{preview.GrantedAgents} temporary externalist(s) started" +
-                (boost.ExpiresAt is { } expires ? $" until {expires:O}." : " for the task-set snapshot."));
+                request.Mode == TemporaryBoostMode.Auto
+                    ? $"Auto boost started with a ceiling of {boost.Ceiling} externalist(s); the scheduler staffs only roles with waiting work."
+                    : $"{preview.GrantedAgents} temporary externalist(s) started" +
+                      (boost.ExpiresAt is { } expires ? $" until {expires:O}." : " for the task-set snapshot."));
 
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -192,6 +191,32 @@ public sealed class TemporaryBoostService(
         events.NotifyChanged();
 
         var view = ToView(outcome.Boost, outcome.Now, outcome.Preview.RemainingTaskSetTasks);
+        if (outcome.Boost.Mode == TemporaryBoostMode.Auto)
+        {
+            // An auto boost stores no role/count: the scheduler fills it from the current claimable
+            // demand. Run the same reconcile the supervisor wake runs, so the first response already
+            // shows exactly the externalists the visible plan promised.
+            try
+            {
+                await ReconcileAutoAsync(projectId, TemporaryBoostActors.Supervisor, cancellationToken);
+                var refreshed = await GetBoostsAsync(projectId, cancellationToken);
+                view = refreshed.FirstOrDefault(boost => boost.Id == outcome.Boost.Id) ?? view;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // The boost row is committed and durable. A reconcile failure must not turn a
+                // successful start into an error; the reaper/supervisor retry the same durable row.
+                view = view with
+                {
+                    Warning = "The auto boost started, but the first capacity pass failed; it retries on the next supervisor wake."
+                };
+            }
+        }
+
         return new TemporaryBoostStartResult(view, outcome.Preview, null);
     }
 
@@ -225,33 +250,47 @@ public sealed class TemporaryBoostService(
             return new TemporaryBoostActionResults([], UiText.Messages.AdminOnly);
         }
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var now = time.GetUtcNow();
-        var query = db.TemporaryBoosts
-            .Where(boost => boost.ProjectId == projectId
-                && boost.Status == TemporaryBoostStatus.Active);
-        if (boostId is { } id)
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
         {
-            query = query.Where(boost => boost.Id == id);
-        }
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var boosts = await query.ToListAsync(cancellationToken);
-        var views = new List<TemporaryBoostView>(boosts.Count);
-        var desks = new HighDeskCursor();
-        foreach (var boost in boosts)
-        {
-            await EndBoostAsync(db, boost, TemporaryBoostStatus.Stopped, now, actor, cancellationToken, desks);
-            views.Add(ToView(boost, now, remainingTaskSet: 0));
-        }
+            // The same lock the auto scheduler and the reaper take: a stop cannot overlap a pass
+            // that just read "Active" and is about to create another externalist for this boost.
+            await db.Database.ExecuteSqlRawAsync(AutoLockSql, cancellationToken);
 
-        if (boosts.Count > 0)
-        {
+            var now = time.GetUtcNow();
+            var query = db.TemporaryBoosts
+                .Where(boost => boost.ProjectId == projectId
+                    && boost.Status == TemporaryBoostStatus.Active);
+            if (boostId is { } id)
+            {
+                query = query.Where(boost => boost.Id == id);
+            }
+
+            var boosts = await query.ToListAsync(cancellationToken);
+            var views = new List<TemporaryBoostView>(boosts.Count);
+            var desks = new HighDeskCursor();
+            foreach (var boost in boosts)
+            {
+                await EndBoostAsync(db, boost, TemporaryBoostStatus.Stopped, now, actor, cancellationToken, desks);
+                views.Add(ToView(boost, now, remainingTaskSet: 0));
+            }
+
+            if (boosts.Count == 0)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return new TemporaryBoostActionResults(views, null);
+            }
+
             await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             signal.Signal();
             events.NotifyChanged();
-        }
-
-        return new TemporaryBoostActionResults(views, null);
+            return new TemporaryBoostActionResults(views, null);
+        });
     }
 
     /// <summary>Compatibility overload used by older callers; stops every active boost in a project.</summary>
@@ -296,6 +335,31 @@ public sealed class TemporaryBoostService(
             .Select(group => new TemporaryBoostRole(group.Key, group.Sum(role => role.Agents)))
             .ToArray();
 
+        // The active card shows the same physical constraint the planner uses: work lanes after the
+        // reviewer reserve, minus this project's permanent roster and its active externalists.
+        // Reading it here keeps the dialog honest without inventing a second capacity system.
+        var now = time.GetUtcNow();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var project = await db.Projects
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
+        var capacity = new TemporaryBoostCapacityView(0, 0, 0);
+        if (project is not null)
+        {
+            var worker = await ReadWorkerCapacityAsync(db, project, now, cancellationToken);
+            var used = await db.Agents.CountAsync(
+                agent => agent.ProjectId == projectId
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                    && (agent.TemporaryBoostId == null
+                        || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active),
+                cancellationToken);
+            var workLanes = Math.Max(0, worker.LaneCapacity - ReviewerReservedLanes);
+            capacity = new TemporaryBoostCapacityView(
+                worker.LaneCapacity,
+                used,
+                Math.Max(0, workLanes - used));
+        }
+
         return new TemporaryBoostActiveStatus(
             active.Sum(boost => boost.GrantedAgents),
             until,
@@ -303,7 +367,10 @@ public sealed class TemporaryBoostService(
             active[0].Id,
             active[0].Mode,
             active[0].Warning,
-            active);
+            active,
+            capacity.WorkerLaneCapacity,
+            capacity.Used,
+            capacity.Remaining);
     }
 
     /// <summary>Reads every boost for a project, newest first, for the dialog and API.</summary>
@@ -348,98 +415,180 @@ public sealed class TemporaryBoostService(
     /// Reaps every active boost in one project: a duration past its boundary expires, a task-set
     /// whose whole snapshot is terminal completes. Cleanup stops new claims and frees desks.
     /// </summary>
-    public async Task<IReadOnlyList<TemporaryBoostView>> EvaluateProjectAsync(
+    public Task<IReadOnlyList<TemporaryBoostView>> EvaluateProjectAsync(
         Guid projectId,
         string actor,
-        CancellationToken cancellationToken = default)
-    {
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        return await EvaluateAsync(db, projectId, actor, cancellationToken);
-    }
+        CancellationToken cancellationToken = default) =>
+        EvaluateAsync(projectId, actor, cancellationToken);
 
     /// <summary>
     /// Reaps every active boost in every project. Startup and the periodic reaper call this, so a
     /// boost survives a restart and is completed by its persisted boundary/snapshot, not memory.
     /// </summary>
-    public async Task<IReadOnlyList<TemporaryBoostView>> EvaluateAllAsync(
+    public Task<IReadOnlyList<TemporaryBoostView>> EvaluateAllAsync(
         string actor,
-        CancellationToken cancellationToken = default)
-    {
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        return await EvaluateAsync(db, projectId: null, actor, cancellationToken);
-    }
+        CancellationToken cancellationToken = default) =>
+        EvaluateAsync(projectId: null, actor, cancellationToken);
 
     private async Task<IReadOnlyList<TemporaryBoostView>> EvaluateAsync(
-        AtriumDbContext db,
         Guid? projectId,
         string actor,
         CancellationToken cancellationToken)
     {
-        var now = time.GetUtcNow();
-        var query = db.TemporaryBoosts
-            .Where(boost => boost.Status == TemporaryBoostStatus.Active);
-        if (projectId is { } id)
+        // The reaper and the auto scheduler both decide whether a boost still exists. Take the same
+        // lock so an expiry/completion cannot delete an externalist while a reconcile is adding one
+        // to a boost it read as Active a moment earlier.
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
         {
-            query = query.Where(boost => boost.ProjectId == id);
-        }
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            await db.Database.ExecuteSqlRawAsync(AutoLockSql, cancellationToken);
 
-        var boosts = await query.ToListAsync(cancellationToken);
-        if (boosts.Count == 0)
-        {
-            return [];
-        }
-
-        var taskIds = boosts.SelectMany(boost => boost.TaskSetTaskIds).Distinct().ToArray();
-        var terminal = taskIds.Length == 0
-            ? new HashSet<Guid>()
-            : (await db.TaskItems
-                .AsNoTracking()
-                .Where(task => taskIds.Contains(task.Id)
-                    && (task.Status == WorkItemStatus.Done
-                        || task.Status == WorkItemStatus.Blocked
-                        || task.Status == WorkItemStatus.Cancelled))
-                .Select(task => task.Id)
-                .ToListAsync(cancellationToken))
-                .ToHashSet();
-
-        var views = new List<TemporaryBoostView>(boosts.Count);
-        var changed = false;
-        var desks = new HighDeskCursor();
-        foreach (var boost in boosts)
-        {
-            boost.LastEvaluatedAt = now;
-            var reason = boost.Mode switch
+            var now = time.GetUtcNow();
+            var query = db.TemporaryBoosts
+                .Where(boost => boost.Status == TemporaryBoostStatus.Active);
+            if (projectId is { } id)
             {
-                TemporaryBoostMode.Duration when boost.ExpiresAt is { } expires && expires <= now =>
-                    TemporaryBoostStatus.Expired,
-                TemporaryBoostMode.TaskSet when boost.TaskSetTaskIds.Count == 0 =>
-                    TemporaryBoostStatus.Completed,
-                TemporaryBoostMode.TaskSet when boost.TaskSetTaskIds.All(terminal.Contains) =>
-                    TemporaryBoostStatus.Completed,
-                _ => (TemporaryBoostStatus?)null
-            };
-
-            int? remaining = boost.Mode == TemporaryBoostMode.TaskSet
-                ? Math.Max(0, boost.TaskSetTaskIds.Count - boost.TaskSetTaskIds.Count(terminal.Contains))
-                : null;
-
-            if (reason is { } endStatus)
-            {
-                await EndBoostAsync(db, boost, endStatus, now, actor, cancellationToken, desks);
-                changed = true;
+                query = query.Where(boost => boost.ProjectId == id);
             }
 
-            views.Add(ToView(boost, now, remaining));
-        }
+            var boosts = await query.ToListAsync(cancellationToken);
+            if (boosts.Count == 0)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return [];
+            }
 
-        if (changed)
-        {
-            await db.SaveChangesAsync(cancellationToken);
-            signal.Signal();
-            events.NotifyChanged();
-        }
+            var taskIds = boosts.SelectMany(boost => boost.TaskSetTaskIds).Distinct().ToArray();
+            var terminal = taskIds.Length == 0
+                ? new HashSet<Guid>()
+                : (await db.TaskItems
+                    .AsNoTracking()
+                    .Where(task => taskIds.Contains(task.Id)
+                        && (task.Status == WorkItemStatus.Done
+                            || task.Status == WorkItemStatus.Blocked
+                            || task.Status == WorkItemStatus.Cancelled))
+                    .Select(task => task.Id)
+                    .ToListAsync(cancellationToken))
+                    .ToHashSet();
 
-        return views;
+            // Auto boosts complete when no claimable work is left for the project and none of their
+            // externalists still has a run in flight. The demand read is the claim predicate, so a
+            // dependency-blocked Ready row does not keep an idle auto boost alive, and an unstaffed
+            // role still counts as work the scheduler could staff on the next pass.
+            var autoBoosts = boosts
+                .Where(boost => boost.Mode == TemporaryBoostMode.Auto && boost.IsActive(now))
+                .ToArray();
+            var autoDemand = new Dictionary<Guid, int>();
+            if (queue is not null)
+            {
+                foreach (var autoProjectId in autoBoosts.Select(boost => boost.ProjectId).Distinct())
+                {
+                    var demand = await queue.GetClaimableReadyByRoleAsync(autoProjectId, cancellationToken);
+                    autoDemand[autoProjectId] = demand.Sum(role => role.ReadyCount);
+                }
+            }
+
+            var autoBoostIds = autoBoosts.Select(boost => boost.Id).ToArray();
+            var autoAgentIds = autoBoostIds.Length == 0
+                ? []
+                : await db.Agents
+                    .AsNoTracking()
+                    .Where(agent => agent.TemporaryBoostId != null
+                        && autoBoostIds.Contains(agent.TemporaryBoostId.Value))
+                    .Select(agent => agent.Id)
+                    .ToListAsync(cancellationToken);
+            var autoBusyAgentIds = autoAgentIds.Count == 0
+                ? new HashSet<Guid>()
+                : (await db.Runs
+                    .AsNoTracking()
+                    .Where(run => autoAgentIds.Contains(run.AgentInstanceId)
+                        && (run.Status == RunStatus.Starting
+                            || run.Status == RunStatus.Running
+                            || run.Status == RunStatus.WaitingForApproval))
+                    .Select(run => run.AgentInstanceId)
+                    .Distinct()
+                    .ToListAsync(cancellationToken))
+                    .ToHashSet();
+            if (autoAgentIds.Count > 0)
+            {
+                // A claim can exist a moment before its run row. That externalist is already working
+                // for the boost, so "no work remains" must not complete the boost out from under it.
+                var claimedAgentIds = await db.TaskItems
+                    .AsNoTracking()
+                    .Where(task => task.ClaimedAgentId != null
+                        && autoAgentIds.Contains(task.ClaimedAgentId!.Value)
+                        && task.Status == WorkItemStatus.Running)
+                    .Select(task => task.ClaimedAgentId!.Value)
+                    .ToListAsync(cancellationToken);
+                autoBusyAgentIds.UnionWith(claimedAgentIds);
+            }
+
+            var autoAgentCountByBoost = autoAgentIds.Count == 0
+                ? new Dictionary<Guid, int>()
+                : (await db.Agents
+                    .AsNoTracking()
+                    .Where(agent => agent.TemporaryBoostId != null
+                        && autoBoostIds.Contains(agent.TemporaryBoostId.Value))
+                    .Select(agent => new { agent.TemporaryBoostId, agent.Id })
+                    .ToListAsync(cancellationToken))
+                    .GroupBy(row => row.TemporaryBoostId!.Value)
+                    .ToDictionary(
+                        group => group.Key,
+                        group => group.Count(row => autoBusyAgentIds.Contains(row.Id)));
+
+            var views = new List<TemporaryBoostView>(boosts.Count);
+            var changed = false;
+            var desks = new HighDeskCursor();
+            foreach (var boost in boosts)
+            {
+                boost.LastEvaluatedAt = now;
+                var reason = boost.Mode switch
+                {
+                    TemporaryBoostMode.Duration when boost.ExpiresAt is { } expires && expires <= now =>
+                        TemporaryBoostStatus.Expired,
+                    TemporaryBoostMode.Auto when boost.ExpiresAt is { } autoExpires && autoExpires <= now =>
+                        TemporaryBoostStatus.Expired,
+                    TemporaryBoostMode.TaskSet when boost.TaskSetTaskIds.Count == 0 =>
+                        TemporaryBoostStatus.Completed,
+                    TemporaryBoostMode.TaskSet when boost.TaskSetTaskIds.All(terminal.Contains) =>
+                        TemporaryBoostStatus.Completed,
+                    TemporaryBoostMode.Auto when queue is not null
+                        && autoDemand.GetValueOrDefault(boost.ProjectId) == 0
+                        && autoAgentCountByBoost.GetValueOrDefault(boost.Id) == 0 =>
+                        TemporaryBoostStatus.Completed,
+                    _ => (TemporaryBoostStatus?)null
+                };
+
+                int? remaining = boost.Mode == TemporaryBoostMode.TaskSet
+                    ? Math.Max(0, boost.TaskSetTaskIds.Count - boost.TaskSetTaskIds.Count(terminal.Contains))
+                    : null;
+
+                if (reason is { } endStatus)
+                {
+                    await EndBoostAsync(db, boost, endStatus, now, actor, cancellationToken, desks);
+                    changed = true;
+                }
+
+                views.Add(ToView(boost, now, remaining));
+            }
+
+            if (changed)
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                signal.Signal();
+                events.NotifyChanged();
+            }
+            else
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            return views;
+        });
     }
 
     private async Task EndBoostAsync(
@@ -460,12 +609,14 @@ public sealed class TemporaryBoostService(
             case TemporaryBoostStatus.Expired:
                 boost.CompletedAt = now;
                 AddEvent(db, boost, TemporaryBoostEventTypes.Expired, actor, now,
-                    $"Duration boundary {boost.ExpiresAt:O} passed; new claims stop.");
+                    $"Boost boundary {boost.ExpiresAt:O} passed; new claims and auto capacity stop.");
                 break;
             case TemporaryBoostStatus.Completed:
                 boost.CompletedAt = now;
                 AddEvent(db, boost, TemporaryBoostEventTypes.Completed, actor, now,
-                    "The task-set snapshot is terminal.");
+                    boost.Mode == TemporaryBoostMode.Auto
+                        ? "No claimable work remains for the project; the auto boost stopped creating externalists."
+                        : "The task-set snapshot is terminal.");
                 break;
             case TemporaryBoostStatus.Stopped:
                 boost.StoppedAt = now;
@@ -534,6 +685,280 @@ public sealed class TemporaryBoostService(
             $"{deleted} temporary agent row(s) removed, {deactivated} retained for run history and moved off the active desks.");
     }
 
+    /// <summary>
+    /// Runs one durable auto-capacity pass over every project, or over one project. It is called on
+    /// every supervisor/worker wake and on the reaper's bounded interval. The pass reads the
+    /// claimable demand per role, the current agents and their in-flight claims, the effective
+    /// worker lanes and the fair share; it then adds an externalist only where a role has waiting
+    /// work without an available agent. Existing externalists count as available and are never
+    /// duplicated. The transaction-scoped advisory lock makes concurrent supervisor/reaper passes
+    /// (and a human stop) serial and idempotent.
+    /// </summary>
+    public Task<IReadOnlyList<TemporaryBoostView>> ReconcileAutoAsync(
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        ReconcileAutoAsync(projectId: null, actor, cancellationToken);
+
+    /// <inheritdoc cref="ReconcileAutoAsync(string, CancellationToken)"/>
+    public async Task<IReadOnlyList<TemporaryBoostView>> ReconcileAutoAsync(
+        Guid? projectId,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        if (queue is null)
+        {
+            return [];
+        }
+
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            await db.Database.ExecuteSqlRawAsync(AutoLockSql, cancellationToken);
+
+            var now = time.GetUtcNow();
+            var query = db.TemporaryBoosts
+                .Where(boost => boost.Status == TemporaryBoostStatus.Active
+                    && boost.Mode == TemporaryBoostMode.Auto);
+            if (projectId is { } selectedProjectId)
+            {
+                query = query.Where(boost => boost.ProjectId == selectedProjectId);
+            }
+
+            var boosts = await query
+                .OrderBy(boost => boost.CreatedAt)
+                .ThenBy(boost => boost.Id)
+                .ToListAsync(cancellationToken);
+            var views = new List<TemporaryBoostView>(boosts.Count);
+            var desks = new Dictionary<Guid, int>();
+            var changed = false;
+
+            foreach (var boost in boosts)
+            {
+                if (!boost.IsActive(now))
+                {
+                    // The reaper owns the end state; the scheduler must never add capacity to a
+                    // boost whose boundary has passed even before the status row is written.
+                    continue;
+                }
+
+                var project = await db.Projects
+                    .AsNoTracking()
+                    .SingleOrDefaultAsync(row => row.Id == boost.ProjectId && row.ArchivedAt == null,
+                        cancellationToken);
+                if (project is null)
+                {
+                    continue;
+                }
+
+                var demand = await ReadAutoDemandAsync(db, boost.ProjectId, now, cancellationToken);
+                if (demand.Count == 0)
+                {
+                    continue;
+                }
+
+                var existing = await db.Agents
+                    .AsNoTracking()
+                    .Where(agent => agent.TemporaryBoostId == boost.Id
+                        && (agent.TemporaryUntil == null || agent.TemporaryUntil > now))
+                    .Select(agent => new { agent.RoleId, Role = agent.Role.Name })
+                    .ToListAsync(cancellationToken);
+                var remainingCeiling = Math.Min(MaxAgents, boost.Ceiling ?? MaxAgents) - existing.Count;
+                if (remainingCeiling <= 0)
+                {
+                    continue;
+                }
+
+                var permanent = await db.Agents.CountAsync(
+                    agent => agent.ProjectId == boost.ProjectId
+                        && agent.TemporaryBoostId == null
+                        && agent.TemporaryUntil == null,
+                    cancellationToken);
+                var activeTemporaryInProject = await db.Agents.CountAsync(
+                    agent => agent.ProjectId == boost.ProjectId
+                        && agent.TemporaryBoostId != null
+                        && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                        && agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active,
+                    cancellationToken);
+                var totalPermanent = await db.Agents.CountAsync(
+                    agent => agent.Project.ArchivedAt == null
+                        && agent.TemporaryBoostId == null
+                        && agent.TemporaryUntil == null,
+                    cancellationToken);
+                var activeTemporaryGlobal = await db.Agents.CountAsync(
+                    agent => agent.Project.ArchivedAt == null
+                        && agent.TemporaryBoostId != null
+                        && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                        && agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active,
+                    cancellationToken);
+                var otherReadyProjects = await db.TaskItems
+                    .AsNoTracking()
+                    .Where(task => task.ProjectId != boost.ProjectId
+                        && task.Project.ArchivedAt == null
+                        && task.Status == WorkItemStatus.Ready
+                        && task.AvailableAt <= now)
+                    .Select(task => task.ProjectId)
+                    .Distinct()
+                    .CountAsync(cancellationToken);
+
+                var worker = await ReadWorkerCapacityAsync(db, project, now, cancellationToken);
+                var requested = demand.Sum(role => role.Agents);
+                var plan = TemporaryBoostPlanner.Plan(new TemporaryBoostPlanningInput(
+                    requested,
+                    remainingCeiling,
+                    MaxActiveAgentsPerProject,
+                    activeTemporaryInProject,
+                    permanent,
+                    totalPermanent,
+                    activeTemporaryGlobal,
+                    worker.LaneCapacity,
+                    ReviewerReservedLanes,
+                    otherReadyProjects));
+                if (plan.GrantedAgents == 0)
+                {
+                    if (boost.Warning != plan.Warning)
+                    {
+                        boost.Warning = plan.Warning;
+                        changed = true;
+                    }
+
+                    continue;
+                }
+
+                var allocations = TemporaryBoostPlanner.DistributeDemand(demand, plan.GrantedAgents);
+                if (!desks.TryGetValue(boost.ProjectId, out var nextDesk))
+                {
+                    nextDesk = await NextDeskAsync(db, boost.ProjectId, now, cancellationToken);
+                    desks[boost.ProjectId] = nextDesk;
+                }
+
+                var created = AddTemporaryAgents(
+                    db,
+                    boost.ProjectId,
+                    boost,
+                    allocations,
+                    project.DefaultWorkerId,
+                    ref nextDesk,
+                    now);
+                desks[boost.ProjectId] = nextDesk;
+
+                // The role mix is the actual live composition: what the boost already had plus what
+                // this pass added. A later pass recomputes it from persisted rows, so it can never
+                // drift from the agents the office renders.
+                var roleCounts = existing
+                    .GroupBy(row => row.RoleId)
+                    .ToDictionary(
+                        group => group.Key,
+                        group => new TemporaryBoostRoleAllocation(
+                            group.Key,
+                            group.First().Role,
+                            group.Count()));
+                foreach (var allocation in allocations)
+                {
+                    roleCounts[allocation.RoleId] = roleCounts.TryGetValue(allocation.RoleId, out var current)
+                        ? current with { Agents = current.Agents + allocation.Agents }
+                        : allocation;
+                }
+
+                boost.Roles = roleCounts.Values
+                    .OrderBy(role => role.RoleName, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(role => role.RoleId)
+                    .ToList();
+                boost.GrantedAgents = boost.Roles.Sum(role => role.Agents);
+                var warning = plan.Warning;
+                var warningChanged = boost.Warning != warning;
+                boost.Warning = warning;
+
+                AddEvent(db, boost, TemporaryBoostEventTypes.Expanded, actor, now,
+                    $"Added {created} externalist(s) for the waiting roles: " +
+                    string.Join(", ", allocations.Select(role => $"{role.RoleName} × {role.Agents}")) + ".");
+                if (warningChanged && warning is not null)
+                {
+                    AddEvent(db, boost, TemporaryBoostEventTypes.Capped, actor, now, warning);
+                }
+
+                views.Add(ToView(boost, now, remainingTaskSet: null));
+                changed = true;
+            }
+
+            if (changed)
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                signal.Signal();
+                events.NotifyChanged();
+            }
+            else
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            return views;
+        });
+    }
+
+    /// <summary>
+    /// The next free desk above the permanent roster and every active externalist. Desk order is a
+    /// stable display choice, not a capacity input.
+    /// </summary>
+    private static async Task<int> NextDeskAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken) =>
+        (await db.Agents
+            .Where(agent => agent.ProjectId == projectId
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                && (agent.TemporaryBoostId == null
+                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
+            .Select(agent => (int?)agent.DeskIndex)
+            .MaxAsync(cancellationToken) ?? -1) + 1;
+
+    /// <summary>
+    /// Creates ordinary temporary <see cref="AgentInstance"/> rows for a boost. The caller owns the
+    /// transaction and the capacity decision; this helper only names and seats the externalists.
+    /// </summary>
+    private static int AddTemporaryAgents(
+        AtriumDbContext db,
+        Guid projectId,
+        TemporaryBoost boost,
+        IReadOnlyList<TemporaryBoostRoleAllocation> allocations,
+        Guid? workerId,
+        ref int nextDesk,
+        DateTimeOffset now)
+    {
+        var avatars = AgentAvatars.All;
+        var created = 0;
+        foreach (var rolePlan in allocations)
+        {
+            for (var index = 0; index < rolePlan.Agents; index++)
+            {
+                var desk = nextDesk++;
+                db.Agents.Add(new AgentInstance
+                {
+                    ProjectId = projectId,
+                    RoleId = rolePlan.RoleId,
+                    DisplayName = $"Externist {desk + 1}",
+                    Initials = $"EX{desk + 1}",
+                    Color = "#fbbf24",
+                    Avatar = avatars[(desk + index) % avatars.Count].Id,
+                    DeskIndex = desk,
+                    State = AgentState.Idle,
+                    StateChangedAt = now,
+                    CostToday = 0m,
+                    WorkerId = workerId,
+                    TemporaryUntil = boost.ExpiresAt,
+                    TemporaryBoostId = boost.Id
+                });
+                created++;
+            }
+        }
+
+        return created;
+    }
+
     private async Task<TemporaryBoostPreviewResult> BuildPreviewAsync(
         AtriumDbContext db,
         Guid projectId,
@@ -541,9 +966,11 @@ public sealed class TemporaryBoostService(
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        if (request.Mode is not (TemporaryBoostMode.Duration or TemporaryBoostMode.TaskSet))
+        if (request.Mode is not (TemporaryBoostMode.Duration
+            or TemporaryBoostMode.TaskSet
+            or TemporaryBoostMode.Auto))
         {
-            return TemporaryBoostPreviewResult.Failed("Choose duration or task-set mode.");
+            return TemporaryBoostPreviewResult.Failed("Choose duration, task-set or auto mode.");
         }
 
         var project = await db.Projects
@@ -554,42 +981,65 @@ public sealed class TemporaryBoostService(
             return TemporaryBoostPreviewResult.Failed("The project is missing or archived.");
         }
 
-        if (request.Roles.Count == 0)
+        if (request.Mode != TemporaryBoostMode.Auto && request.Roles.Count == 0)
         {
             return TemporaryBoostPreviewResult.Failed("Choose at least one role.");
         }
 
-        if (request.Mode == TemporaryBoostMode.Duration &&
-            request.DurationMinutes is < MinMinutes or > MaxMinutes)
+        if (request.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto
+            && request.DurationMinutes is < MinMinutes or > MaxMinutes)
         {
             return TemporaryBoostPreviewResult.Failed(
-                $"A duration boost lasts between {MinMinutes} and {MaxMinutes} minutes; the board offers 15, 30, 60 and 120.");
+                $"A timed boost lasts between {MinMinutes} and {MaxMinutes} minutes; the board offers 15, 30, 60 and 120.");
         }
 
         var requestedRoles = new List<TemporaryBoostRoleAllocation>();
-        foreach (var requestedRole in request.Roles)
+        var perBoostLimit = MaxAgents;
+        int requested;
+        if (request.Mode == TemporaryBoostMode.Auto)
         {
-            if (requestedRole.Count is < 1 or > MaxAgents)
+            if (request.Ceiling is not { } ceiling || ceiling is < 1 or > MaxAgents)
             {
                 return TemporaryBoostPreviewResult.Failed(
-                    $"A role can add 1 to {MaxAgents} externalists.");
+                    $"An auto boost needs a ceiling between 1 and {MaxAgents} externalist(s).");
             }
 
-            var role = await db.Roles
-                .AsNoTracking()
-                .SingleOrDefaultAsync(row => row.Id == requestedRole.RoleId, cancellationToken);
-            if (role is null)
+            if (queue is null)
             {
-                return TemporaryBoostPreviewResult.Failed("The selected role does not exist.");
+                return TemporaryBoostPreviewResult.Failed(
+                    "The task queue is unavailable, so an auto boost cannot read waiting work.");
             }
 
-            requestedRoles.Add(new TemporaryBoostRoleAllocation(role.Id, role.Name, requestedRole.Count));
+            requestedRoles.AddRange(await ReadAutoDemandAsync(db, projectId, now, cancellationToken));
+            requested = requestedRoles.Sum(role => role.Agents);
+            perBoostLimit = ceiling;
         }
-
-        var requested = requestedRoles.Sum(role => role.Agents);
-        if (requested == 0)
+        else
         {
-            return TemporaryBoostPreviewResult.Failed("A boost needs at least one externalist.");
+            foreach (var requestedRole in request.Roles)
+            {
+                if (requestedRole.Count is < 1 or > MaxAgents)
+                {
+                    return TemporaryBoostPreviewResult.Failed(
+                        $"A role can add 1 to {MaxAgents} externalists.");
+                }
+
+                var role = await db.Roles
+                    .AsNoTracking()
+                    .SingleOrDefaultAsync(row => row.Id == requestedRole.RoleId, cancellationToken);
+                if (role is null)
+                {
+                    return TemporaryBoostPreviewResult.Failed("The selected role does not exist.");
+                }
+
+                requestedRoles.Add(new TemporaryBoostRoleAllocation(role.Id, role.Name, requestedRole.Count));
+            }
+
+            requested = requestedRoles.Sum(role => role.Agents);
+            if (requested == 0)
+            {
+                return TemporaryBoostPreviewResult.Failed("A boost needs at least one externalist.");
+            }
         }
 
         IReadOnlyList<Guid> taskIds = [];
@@ -639,7 +1089,7 @@ public sealed class TemporaryBoostService(
         var worker = await ReadWorkerCapacityAsync(db, project, now, cancellationToken);
         var plan = TemporaryBoostPlanner.Plan(new TemporaryBoostPlanningInput(
             requested,
-            MaxAgents,
+            perBoostLimit,
             MaxActiveAgentsPerProject,
             activeTemporaryInProject,
             permanent,
@@ -649,17 +1099,26 @@ public sealed class TemporaryBoostService(
             ReviewerReservedLanes,
             otherReadyProjects));
 
-        var grantedRoles = TemporaryBoostPlanner.DistributeRoles(requestedRoles, plan.GrantedAgents);
+        var grantedRoles = request.Mode == TemporaryBoostMode.Auto
+            ? TemporaryBoostPlanner.DistributeDemand(requestedRoles, plan.GrantedAgents)
+            : TemporaryBoostPlanner.DistributeRoles(requestedRoles, plan.GrantedAgents);
         var estimate = await EstimateAsync(db, projectId, request, taskIds, plan, now, cancellationToken);
 
-        DateTimeOffset? expiresAt = request.Mode == TemporaryBoostMode.Duration
+        DateTimeOffset? expiresAt = request.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto
             ? now.AddMinutes(request.DurationMinutes)
             : null;
 
+        // An auto boost may start with no waiting work: it then holds zero externalists and the
+        // next supervisor/reaper pass either staffs a new role or completes it because no work is
+        // left. Any other mode must grant at least one externalist to be meaningful.
+        var error = plan.GrantedAgents == 0 && request.Mode != TemporaryBoostMode.Auto
+            ? plan.Warning ?? "No worker capacity is available for a temporary boost."
+            : plan.GrantedAgents == 0 && requested > 0
+                ? plan.Warning ?? "No worker capacity is available for a temporary boost right now."
+                : null;
+
         return new TemporaryBoostPreviewResult(
-            Error: plan.GrantedAgents == 0
-                ? plan.Warning ?? "No worker capacity is available for a temporary boost."
-                : null,
+            Error: error,
             Mode: request.Mode,
             RequestedAgents: requested,
             GrantedAgents: plan.GrantedAgents,
@@ -681,7 +1140,83 @@ public sealed class TemporaryBoostService(
             ExpiresAt: expiresAt,
             EstimatedMinutes: estimate.Minutes,
             EstimatedCostUsd: estimate.CostUsd,
-            Warning: plan.Warning);
+            Warning: plan.Warning,
+            Ceiling: request.Mode == TemporaryBoostMode.Auto ? request.Ceiling : null,
+            WaitingTasks: requested);
+    }
+
+    /// <summary>
+    /// Reads the auto scheduler's per-role demand: claimable Ready work per role minus the agents of
+    /// that role that are idle right now. An agent already holding a run or a claimed task is not
+    /// available, so a second waiting task still needs another externalist. The result is ordered by
+    /// the highest-priority waiting task so a tightly capped boost staffs the urgent role first.
+    /// </summary>
+    private async Task<IReadOnlyList<TemporaryBoostRoleAllocation>> ReadAutoDemandAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (queue is null)
+        {
+            return [];
+        }
+
+        var demand = await queue.GetClaimableReadyByRoleAsync(projectId, cancellationToken);
+        if (demand.Count == 0)
+        {
+            return [];
+        }
+
+        var agents = await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.ProjectId == projectId
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                && (agent.TemporaryBoostId == null
+                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
+            .Select(agent => new { agent.Id, agent.RoleId })
+            .ToListAsync(cancellationToken);
+
+        var agentIds = agents.Select(agent => agent.Id).ToArray();
+        var busy = new HashSet<Guid>();
+        if (agentIds.Length > 0)
+        {
+            var claimed = await db.TaskItems
+                .AsNoTracking()
+                .Where(task => task.ClaimedAgentId != null
+                    && agentIds.Contains(task.ClaimedAgentId!.Value)
+                    && task.Status == WorkItemStatus.Running)
+                .Select(task => task.ClaimedAgentId!.Value)
+                .ToListAsync(cancellationToken);
+            busy.UnionWith(claimed);
+
+            var running = await db.Runs
+                .AsNoTracking()
+                .Where(run => agentIds.Contains(run.AgentInstanceId)
+                    && (run.Status == RunStatus.Starting
+                        || run.Status == RunStatus.Running
+                        || run.Status == RunStatus.WaitingForApproval))
+                .Select(run => run.AgentInstanceId)
+                .ToListAsync(cancellationToken);
+            busy.UnionWith(running);
+        }
+
+        var idleByRole = agents
+            .Where(agent => !busy.Contains(agent.Id))
+            .GroupBy(agent => agent.RoleId)
+            .ToDictionary(group => group.Key, group => group.Count());
+
+        var deficits = new List<TemporaryBoostRoleAllocation>();
+        foreach (var role in demand)
+        {
+            var deficit = Math.Max(0, role.ReadyCount - idleByRole.GetValueOrDefault(role.RoleId));
+            if (deficit > 0)
+            {
+                deficits.Add(new TemporaryBoostRoleAllocation(role.RoleId, role.Role, deficit));
+            }
+        }
+
+        return deficits;
     }
 
     private async Task<TemporaryBoostTaskSet> ResolveTaskSetAsync(
@@ -789,7 +1324,7 @@ public sealed class TemporaryBoostService(
             : Math.Max(1d, runs.Average(run => (run.EndedAt!.Value - run.StartedAt).TotalMinutes));
         var averageCost = runs.Count == 0 ? 0m : runs.Average(run => run.CostUsd);
 
-        if (request.Mode == TemporaryBoostMode.Duration)
+        if (request.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto)
         {
             var cycles = request.DurationMinutes / averageMinutes;
             var cost = (decimal)Math.Max(0, plan.GrantedAgents) * averageCost * (decimal)cycles;
@@ -887,6 +1422,7 @@ public sealed class TemporaryBoostService(
             boost.Status,
             boost.RequestedAgents,
             boost.GrantedAgents,
+            boost.Ceiling,
             boost.Roles
                 .Select(role => new TemporaryBoostRole(role.RoleName, role.Agents, role.RoleId))
                 .ToArray(),
@@ -903,6 +1439,9 @@ public sealed class TemporaryBoostService(
     private sealed record TemporaryBoostTaskSet(IReadOnlyList<Guid> TaskIds, string? Error);
 
     private sealed record TemporaryBoostWorkerCapacity(int LaneCapacity, string Source);
+
+    /// <summary>The physical work-lane picture shown on the active boost card.</summary>
+    private sealed record TemporaryBoostCapacityView(int WorkerLaneCapacity, int Used, int Remaining);
 
     /// <summary>
     /// One committed start decision. The boost row is detached from the disposed context, but the
@@ -955,8 +1494,20 @@ public sealed record TemporaryBoostStartRequest(
     int DurationMinutes = 30,
     IReadOnlyList<Guid>? TaskIds = null,
     bool SnapshotClaimableTasks = true,
-    string Actor = TemporaryBoostActors.Human)
+    string Actor = TemporaryBoostActors.Human,
+    int? Ceiling = null)
 {
+    public static TemporaryBoostStartRequest Auto(
+        int minutes,
+        int ceiling,
+        string actor = TemporaryBoostActors.Human) =>
+        new(
+            TemporaryBoostMode.Auto,
+            [],
+            minutes,
+            Actor: actor,
+            Ceiling: ceiling);
+
     public static TemporaryBoostStartRequest Duration(
         Guid roleId,
         int count,
@@ -999,9 +1550,15 @@ public sealed record TemporaryBoostPreviewResult(
     DateTimeOffset? ExpiresAt,
     int EstimatedMinutes,
     decimal EstimatedCostUsd,
-    string? Warning)
+    string? Warning,
+    int? Ceiling = null,
+    int WaitingTasks = 0)
 {
-    public bool CanStart => Error is null && GrantedAgents > 0;
+    /// <summary>
+    /// An explicit boost must grant at least one externalist. An auto boost may start empty: the
+    /// scheduler waits for claimable work, adds the needed roles and ignores an empty snapshot.
+    /// </summary>
+    public bool CanStart => Error is null && (GrantedAgents > 0 || Mode == TemporaryBoostMode.Auto);
     public bool Capped => GrantedAgents < RequestedAgents;
 
     public static TemporaryBoostPreviewResult Failed(string error) => new(
@@ -1025,7 +1582,9 @@ public sealed record TemporaryBoostPreviewResult(
         null,
         0,
         0m,
-        null);
+        null,
+        null,
+        0);
 }
 
 /// <summary>The persisted state of one boost for the UI and API.</summary>
@@ -1036,6 +1595,7 @@ public sealed record TemporaryBoostView(
     TemporaryBoostStatus Status,
     int RequestedAgents,
     int GrantedAgents,
+    int? Ceiling,
     IReadOnlyList<TemporaryBoostRole> Roles,
     int TaskSetSize,
     int? RemainingTaskSetTasks,
@@ -1070,7 +1630,10 @@ public sealed record TemporaryBoostActiveStatus(
     Guid? Id = null,
     TemporaryBoostMode Mode = TemporaryBoostMode.Duration,
     string? Warning = null,
-    IReadOnlyList<TemporaryBoostView>? Boosts = null);
+    IReadOnlyList<TemporaryBoostView>? Boosts = null,
+    int WorkerLaneCapacity = 0,
+    int CapacityUsed = 0,
+    int CapacityRemaining = 0);
 
 public sealed record TemporaryBoostResult(
     string? Error,
@@ -1094,13 +1657,17 @@ public sealed record TemporaryBoostInput(
     int Minutes,
     TemporaryBoostMode Mode = TemporaryBoostMode.Duration,
     bool UseClaimableSnapshot = true,
-    IReadOnlyList<Guid>? TaskIds = null)
+    IReadOnlyList<Guid>? TaskIds = null,
+    int Ceiling = 4)
 {
     public TemporaryBoostStartRequest ToRequest() =>
-        Mode == TemporaryBoostMode.Duration
-            ? TemporaryBoostStartRequest.Duration(RoleId, Count, Minutes)
-            : TemporaryBoostStartRequest.TaskSet(
+        Mode switch
+        {
+            TemporaryBoostMode.Auto => TemporaryBoostStartRequest.Auto(Minutes, Ceiling),
+            TemporaryBoostMode.Duration => TemporaryBoostStartRequest.Duration(RoleId, Count, Minutes),
+            _ => TemporaryBoostStartRequest.TaskSet(
                 RoleId,
                 Count,
-                UseClaimableSnapshot ? null : TaskIds);
+                UseClaimableSnapshot ? null : TaskIds)
+        };
 }

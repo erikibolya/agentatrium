@@ -112,6 +112,7 @@ public static class OfficeFloor
                 AtDesk: agent.State != AgentState.Idle,
                 Pose: PoseFor(agent.State),
                 Task: agent.CurrentTask,
+                Temporary: agent.IsTemporary,
                 Idle: idle));
         }
 
@@ -323,6 +324,7 @@ public sealed record OfficeDesk(
     bool AtDesk,
     string Pose,
     string? Task,
+    bool Temporary,
     OfficeIdlePlan? Idle);
 
 public sealed record OfficeRoom(string Id, string Label, bool Decoration, string Note);

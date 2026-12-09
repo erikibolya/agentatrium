@@ -179,7 +179,7 @@ public sealed class DapperTaskQueue(
                        AND boost."Status" = 'Active'
                        AND (boost."ExpiresAt" IS NULL OR boost."ExpiresAt" > @now)
                        AND (
-                           boost."Mode" = 'Duration'
+                           boost."Mode" IN ('Duration', 'Auto')
                            OR boost."TaskSetTaskIds" ? t."Id"::text
                        )
                  )
@@ -357,7 +357,7 @@ public sealed class DapperTaskQueue(
                         AND staffed_boost."Status" = 'Active'
                         AND (staffed_boost."ExpiresAt" IS NULL OR staffed_boost."ExpiresAt" > @now)
                         AND (
-                            staffed_boost."Mode" = 'Duration'
+                            staffed_boost."Mode" IN ('Duration', 'Auto')
                             OR staffed_boost."TaskSetTaskIds" ? t."Id"::text
                         )
                   )
@@ -413,6 +413,26 @@ public sealed class DapperTaskQueue(
         GROUP BY COALESCE(role."Name", 'unassigned')
         ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, MIN(COALESCE(role."Name", 'unassigned'))
         LIMIT 1;
+        """;
+
+    /// <summary>
+    /// Groups claimable Ready work by role for the auto boost scheduler. The predicate is the claim
+    /// predicate, so the scheduler never staffs a role whose only rows are still waiting on a
+    /// dependency or on an earlier same-scope task. The order (highest priority first) is the
+    /// scheduler's allocation order when capacity is tight.
+    /// </summary>
+    private static readonly string ClaimableReadyByRoleSql = $"""
+        SELECT t."RoleId" AS "RoleId",
+               role."Name" AS "Role",
+               COUNT(*)::int AS "ReadyCount"
+        FROM "TaskItems" AS t
+        JOIN "Roles" AS role ON role."Id" = t."RoleId"
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND {ActiveProjectPredicateSql}
+        GROUP BY t."RoleId", role."Name"
+        ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, role."Name";
         """;
 
     /// <summary>
@@ -785,6 +805,24 @@ public sealed class DapperTaskQueue(
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<RoleReadyWork>> GetClaimableReadyByRoleAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var rows = await db.Database.GetDbConnection().QueryAsync<ClaimableReadyByRoleRow>(
+            new CommandDefinition(
+                ClaimableReadyByRoleSql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+
+        return rows
+            .Select(row => new RoleReadyWork(row.RoleId, row.Role, row.ReadyCount))
+            .ToArray();
+    }
+
+    /// <inheritdoc />
     public async Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)
@@ -1154,6 +1192,13 @@ public sealed class DapperTaskQueue(
         public string Worker { get; set; } = string.Empty;
         public int ReadyCount { get; set; }
         public int EffectiveCapacity { get; set; }
+    }
+
+    private sealed class ClaimableReadyByRoleRow
+    {
+        public Guid RoleId { get; set; }
+        public string Role { get; set; } = string.Empty;
+        public int ReadyCount { get; set; }
     }
 
     private sealed class ExpiredRow

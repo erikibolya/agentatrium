@@ -212,4 +212,47 @@ public static class TemporaryBoostPlanner
 
         return result;
     }
+
+    /// <summary>
+    /// Distributes an auto boost's granted total across the roles that actually have waiting work.
+    /// The roles arrive in demand order (highest priority waiting task first). Every role receives at
+    /// most its own deficit and the grants go round-robin, so one busy role cannot consume the whole
+    /// auto ceiling while another role still has waiting tasks and a free lane. The result never
+    /// exceeds the requested deficits and sums to <paramref name="granted"/>.
+    /// </summary>
+    public static IReadOnlyList<TemporaryBoostRoleAllocation> DistributeDemand(
+        IReadOnlyList<TemporaryBoostRoleAllocation> demand,
+        int granted)
+    {
+        ArgumentNullException.ThrowIfNull(demand);
+
+        var remaining = Math.Max(0, granted);
+        var result = demand
+            .Select(allocation => allocation with { Agents = 0 })
+            .ToList();
+        var caps = demand.Select(allocation => Math.Max(0, allocation.Agents)).ToArray();
+
+        // Round-robin in demand order. The loop terminates because every pass either assigns a slot
+        // or finds every role already at its deficit.
+        var progress = true;
+        while (remaining > 0 && progress)
+        {
+            progress = false;
+            for (var index = 0; index < result.Count && remaining > 0; index++)
+            {
+                if (result[index].Agents >= caps[index])
+                {
+                    continue;
+                }
+
+                result[index] = result[index] with { Agents = result[index].Agents + 1 };
+                remaining--;
+                progress = true;
+            }
+        }
+
+        return result
+            .Where(allocation => allocation.Agents > 0)
+            .ToArray();
+    }
 }

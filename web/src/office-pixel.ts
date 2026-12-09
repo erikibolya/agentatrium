@@ -55,6 +55,7 @@ type OfficeAgent = {
   avatar: string;
   characterRow?: number;
   initials: string;
+  temporary?: boolean;
   stateChangedAt?: string | null;
 };
 
@@ -72,6 +73,7 @@ type OfficeDesk = {
   atDesk: boolean;
   pose: string;
   task?: string | null;
+  temporary?: boolean;
   idle?: IdlePlan | null;
 };
 
@@ -901,6 +903,7 @@ function desksOf(state: OfficeState): OfficeDesk[] {
       atDesk: agent.state !== "Idle",
       pose: "idle",
       task: agent.task,
+      temporary: agent.temporary,
       idle: null
     }));
 }
@@ -1016,6 +1019,12 @@ function drawDeskPlaque(
   label(scene, truncate(desk.name, 18), plaque.x + 6, plaque.y + 12, 10, PALETTE.ink, "700", 0);
   label(scene, truncate(desk.role, 18).toUpperCase(), plaque.x + 6, plaque.y + 26, 7, PALETTE.inkSoft, "700", 0);
   label(scene, `D${desk.deskIndex + 1}`, plaque.x + plaque.width - 8, plaque.y + 26, 7, PALETTE.inkSoft, "700", 1);
+  if (desk.temporary) {
+    // The temporary marker is part of the desk plaque, so an auto-boost externalist is visibly
+    // different from the permanent roster on the canvas and in a screenshot.
+    rect(scene, plaque.x + plaque.width - 34, plaque.y + 4, 30, 10, PALETTE.amber, 0.92);
+    label(scene, "TEMP", plaque.x + plaque.width - 19, plaque.y + 11, 6, PALETTE.ink, "700", 0.5);
+  }
 
   rect(
     scene,

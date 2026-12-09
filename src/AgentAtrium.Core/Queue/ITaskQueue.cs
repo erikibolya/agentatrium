@@ -154,6 +154,16 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Groups the project's claimable <see cref="WorkItemStatus.Ready"/> work by its persisted role,
+    /// highest-priority role first. The predicate is exactly the claim predicate, so an auto boost
+    /// only adds an externalist where a task could actually be claimed now. A task without a role
+    /// cannot be matched to an agent and is not reported.
+    /// </summary>
+    Task<IReadOnlyList<RoleReadyWork>> GetClaimableReadyByRoleAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Reclaims tasks whose lease expired before <paramref name="now"/>. Only tasks that are still
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked
@@ -194,3 +204,12 @@ public sealed record WorkerCapacityReadyWork(
     string Worker,
     int ReadyCount,
     int EffectiveCapacity);
+
+/// <summary>
+/// One role's share of the project's claimable Ready work. The auto scheduler adds capacity only
+/// for a role with waiting tasks that no available agent can staff.
+/// </summary>
+/// <param name="RoleId">The persisted role the waiting tasks need.</param>
+/// <param name="Role">The role name for the UI and the audit detail.</param>
+/// <param name="ReadyCount">How many claimable tasks wait in that role.</param>
+public sealed record RoleReadyWork(Guid RoleId, string Role, int ReadyCount);
