@@ -402,6 +402,100 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(LoopStopReason.QueueEmpty, stopped.StopReason);
     }
 
+    [Fact]
+    public async Task LeaseExpiredAndRequeuedWhileTheOldPipelineRuns_KeepsTheNewClaimActiveAndNeverStopsQueueEmpty()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running);
+        var ready = await AddReadyTasksAsync(graph, count: 1);
+        var task = Assert.Single(ready);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
+        var executor = new GatedRunExecutor();
+        var coordinator = new SupervisorRunCoordinator(state);
+        var loop = new SupervisorLoop(
+            factory,
+            new ProjectLoopStore(factory, time),
+            queue,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            new RecordingRunLifecycle
+            {
+                Result = new RunLifecycleResult
+                {
+                    Action = RunLifecycleAction.Completed,
+                    FromStatus = WorkItemStatus.Running,
+                    ToStatus = WorkItemStatus.Done
+                }
+            },
+            new NoOpReviewGate(),
+            state,
+            Options.Create(options),
+            time,
+            NullLogger<SupervisorLoop>.Instance,
+            coordinator);
+
+        // The pool may hold both the old and the new pipeline while the recovery window is open.
+        coordinator.SetCapacity(3);
+
+        // The first pipeline claims attempt 1 and blocks inside the executor. It is still alive when
+        // the lease expires.
+        var oldPipeline = loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+        var oldClaim = Assert.Single(executor.Claims);
+        Assert.Equal(1, oldClaim.Attempt);
+
+        // Force the real lease-expiry path: recovery requeues the task with the infrastructure
+        // backoff while the old pipeline still holds the old claim.
+        time.Advance(TimeSpan.FromMinutes(6));
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, time.GetUtcNow());
+        Assert.Equal(1, recovered);
+        time.Advance(TimeSpan.FromSeconds(31));
+
+        // The queue reclaims the same task as attempt 2. Both pipelines are now registered.
+        var newPipeline = loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        var newClaim = executor.Claims.Single(claim => claim.Attempt == 2);
+        Assert.Equal(task.Id, newClaim.TaskId);
+        Assert.Equal(2, coordinator.ActiveCount);
+
+        // Release only the old pipeline. Its completion removes the old claim; the new claim must
+        // stay registered and keep the task in the state projection.
+        executor.ReleaseNext();
+        await oldPipeline.WaitAsync(WaitTimeout);
+
+        Assert.Equal(1, coordinator.ActiveCount);
+        Assert.True(coordinator.HasInFlight);
+        Assert.Equal(task.Id, Assert.Single(coordinator.ActiveTaskIds));
+        var active = state.Snapshot();
+        Assert.Equal(1, active.ActiveCount);
+        Assert.Equal("running", active.Status);
+
+        // A no-work tick now runs while the new pipeline is still alive. It must report a wait and
+        // keep the loop Running. Keyed by the task id, the old completion removed the shared entry
+        // and this tick wrote a premature QueueEmpty stop.
+        var noWork = await loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+        Assert.Equal(LoopOutcomeKind.NoWork, noWork.Kind);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var loopRow = await db.ProjectLoops.AsNoTracking().SingleAsync();
+            Assert.Equal(LoopStatus.Running, loopRow.Status);
+            Assert.Null(loopRow.StopReason);
+            Assert.Null(loopRow.StopDetail);
+        }
+
+        executor.ReleaseAll();
+        await newPipeline.WaitAsync(WaitTimeout);
+
+        Assert.Equal(0, coordinator.ActiveCount);
+        Assert.False(coordinator.HasInFlight);
+        Assert.Equal(0, state.Snapshot().ActiveCount);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

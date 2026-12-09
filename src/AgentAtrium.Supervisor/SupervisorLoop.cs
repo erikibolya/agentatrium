@@ -346,6 +346,7 @@ public sealed class SupervisorLoop(
 
         WorkItem? claimedWork = null;
         TaskClaim? claimed = null;
+        SupervisorRunRegistration? registration = null;
         Run? reviewToAdvance = null;
 
         // Only the claim decision is serialised. The executor, lifecycle and review gate run after
@@ -459,7 +460,9 @@ public sealed class SupervisorLoop(
 
                     // Register before releasing the gate. This is the atomic point that prevents a
                     // concurrent no-work tick from writing a QueueEmpty stop while this pipeline runs.
-                    Coordinator.Register(work.TaskId);
+                    // The registration is the exact claim: an older attempt of the same task that is
+                    // still alive cannot be removed by this pipeline's completion, and vice versa.
+                    registration = Coordinator.Register(claim);
                 }
                 else if (Coordinator.ActiveCount > 0)
                 {
@@ -605,7 +608,11 @@ public sealed class SupervisorLoop(
             return await AdvanceReviewAsync(projectId, reviewToAdvance, cancellationToken);
         }
 
-        return await RunClaimedTaskAsync(claimedWork!, claimed!, cancellationToken);
+        return await RunClaimedTaskAsync(
+            claimedWork!,
+            claimed!,
+            registration!.Value,
+            cancellationToken);
     }
 
     /// <summary>
@@ -978,6 +985,7 @@ public sealed class SupervisorLoop(
     private async Task<LoopOutcome> RunClaimedTaskAsync(
         WorkItem work,
         TaskClaim claim,
+        SupervisorRunRegistration registration,
         CancellationToken cancellationToken)
     {
         var workerId = options.Value.WorkerId;
@@ -1072,9 +1080,10 @@ public sealed class SupervisorLoop(
         }
         finally
         {
-            // The pipeline is no longer executing. Other concurrent pipelines remain in the active
-            // set; the state returns to idle only when the last one completes.
-            Coordinator.Complete(work.TaskId);
+            // Only this exact claim is removed. A newer attempt of the same task that was claimed
+            // after a lease expiry stays registered, so the pool cannot observe an empty queue while
+            // that pipeline still runs. Other concurrent pipelines remain active as well.
+            Coordinator.Complete(registration);
         }
     }
 

@@ -178,7 +178,7 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
             out _,
             pool);
 
-        pool.Register(graph.Task.Id);
+        var registration = pool.Register(TestClaim.For(graph.Task, WorkerId));
 
         var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
             Actor: "ci-deploy",
@@ -198,7 +198,7 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         Assert.False(wait.IsCompleted);
 
         // The executor finishes (or the claim aborts) and unregisters; only then is the drain ready.
-        pool.Complete(graph.Task.Id);
+        pool.Complete(registration);
         var ready = await wait.WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
 
         Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
