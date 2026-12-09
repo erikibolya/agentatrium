@@ -107,12 +107,19 @@ public sealed record WorkerView(
 }
 
 /// <summary>One command returned to a worker. The payload is a JSON object owned by its kind.</summary>
+/// <param name="ExpiresAt">
+/// The absolute deadline the server waiter enforces. The worker must derive its execution timeout
+/// from it (minus a safety margin) so it cancels and posts a result before the server gives up.
+/// Null for a legacy command that was persisted without a deadline; the worker then falls back to
+/// the command kind's own deadline.
+/// </param>
 public sealed record WorkerCommandView(
     Guid Id,
     string Kind,
     string PayloadJson,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? LeaseUntil);
+    DateTimeOffset? LeaseUntil,
+    DateTimeOffset? ExpiresAt = null);
 
 /// <summary>
 /// A command platform maintenance failed because its worker went silent or its running lease

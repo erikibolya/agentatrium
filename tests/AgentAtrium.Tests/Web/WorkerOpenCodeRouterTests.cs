@@ -62,6 +62,16 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
                 payload.RootElement.GetProperty("timeoutMilliseconds").GetInt32());
         }
 
+        // The persisted absolute deadline travels with the claim, so the worker can cap its own
+        // execution below the server's waiter instead of starting a long kind deadline late.
+        Assert.NotNull(createCommand.ExpiresAt);
+        Assert.True(createCommand.ExpiresAt.Value > DateTimeOffset.UtcNow);
+        var workerDeadline = WorkerCommandTimeouts.ForCommand(
+            createCommand.Kind,
+            createCommand.PayloadJson);
+        Assert.Equal(TimeSpan.FromSeconds(42), workerDeadline);
+        Assert.True(createCommand.ExpiresAt.Value - DateTimeOffset.UtcNow > workerDeadline);
+
         Assert.NotNull(await commands.CompleteAsync(
             created.Worker.Id,
             createCommand.Id,
@@ -222,6 +232,68 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
             Assert.True(payload.RootElement.GetProperty("chat").GetBoolean());
             Assert.False(payload.RootElement.TryGetProperty("reviewer", out _));
         }
+
+        Assert.NotNull(await commands.CompleteAsync(
+            created.Worker.Id,
+            promptCommand.Id,
+            new WorkerCommandResultRequest(true, "null", null)));
+        await prompt;
+    }
+
+    [Fact]
+    public async Task PromptCommand_KeepsTheWorkerDeadlineInsideTheServerWaiter()
+    {
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
+        var created = await registry.CreateAsync("prompt-deadline-worker");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token!,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = 1,
+            WorktreePath = "/server/prompt-worktree",
+            BranchName = "atrium/prompt",
+            WorkerId = created.Worker!.Id,
+            OpenCodeSessionId = "ses_prompt",
+            StartedAt = DateTimeOffset.UtcNow
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new StubHttpClientFactory(),
+            NullLogger<OpenCodeRunApi>.Instance,
+            Options.Create(new SupervisorOptions { OpenCodeCommandTimeoutSeconds = 60 }));
+
+        var prompt = router.PromptAsync("ses_prompt", "Explain the failure.");
+        var promptCommand = await NextAsync(commands, created.Worker.Id);
+        Assert.Equal(WorkerCommandKinds.OpenCodePrompt, promptCommand.Kind);
+
+        // The old five-minute floor made the worker outlive this 60-second server deadline by
+        // almost three minutes. The worker deadline must stay inside the server's waiter and the
+        // absolute ExpiresAt must be shipped so the worker can cap an execution that starts late.
+        var serverTimeout = TimeSpan.FromSeconds(60) + WorkerCommandTimeouts.OpenCodeCommandGrace;
+        var workerDeadline = WorkerCommandTimeouts.ForCommand(
+            promptCommand.Kind,
+            promptCommand.PayloadJson);
+        Assert.True(
+            workerDeadline <= serverTimeout,
+            $"The worker deadline {workerDeadline} exceeded the server waiter {serverTimeout}.");
+        Assert.NotNull(promptCommand.ExpiresAt);
+        var remainingServerTime = promptCommand.ExpiresAt.Value - DateTimeOffset.UtcNow;
+        Assert.True(
+            workerDeadline < remainingServerTime,
+            $"The worker must give up before the server: worker {workerDeadline}, server {remainingServerTime}.");
 
         Assert.NotNull(await commands.CompleteAsync(
             created.Worker.Id,

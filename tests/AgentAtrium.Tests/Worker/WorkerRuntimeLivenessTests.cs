@@ -305,6 +305,132 @@ public sealed class WorkerRuntimeLivenessTests
         await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task WorkerRuntime_CancelsACommandBeforeItsAbsoluteServerDeadline()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new HangingWaitExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ExecutorAbandonGrace = TimeSpan.FromMilliseconds(250),
+            ShutdownTimeout = TimeSpan.FromSeconds(5)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The opencode.wait kind deadline is minutes away, but the server's absolute deadline for
+        // this command is six seconds. The worker must use the smaller remaining budget (minus the
+        // safety margin) and post the failure before the server waiter gives up.
+        var expiresAt = DateTimeOffset.UtcNow.AddSeconds(6);
+        var command = api.Enqueue(
+            WorkerCommandKinds.OpenCodeWait,
+            """{"sessionId":"ses_deadline","deadline":"2026-12-03T12:10:00+00:00"}""",
+            expiresAt);
+
+        var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(result.Success);
+        Assert.Contains("timed out", result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(executor.WaitCancelledAt);
+        Assert.True(
+            executor.WaitCancelledAt < expiresAt,
+            $"The worker cancelled at {executor.WaitCancelledAt:O}, after the server deadline {expiresAt:O}.");
+        Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_DoesNotExecuteAnExpiredCommand()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new CountingExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(
+            WorkerCommandKinds.GitResolveHandle,
+            "{}",
+            DateTimeOffset.UtcNow.AddSeconds(-1));
+
+        var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(result.Success);
+        Assert.Contains("expired", result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, executor.Calls);
+        Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_DoesNotRetryAResultPostPastTheCommandDeadline()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { RemainingCompletionFailures = int.MaxValue };
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            // Show that it is the absolute deadline, not the kind deadline, that stops the retry.
+            ExpirySafetyMargin = TimeSpan.Zero,
+            CompletionAttempts = 4,
+            CompletionRetryBaseDelay = TimeSpan.FromSeconds(1),
+            CompletionRetryMaxDelay = TimeSpan.FromSeconds(1)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(
+            WorkerCommandKinds.GitResolveHandle,
+            "{}",
+            DateTimeOffset.UtcNow.AddMilliseconds(250));
+
+        // The first post fails transiently. Sleeping the one-second backoff would already be past
+        // the command's deadline, so the worker must stop after that one attempt instead of posting
+        // into a row the server has settled.
+        await WaitForStatusMessageAsync(runtime, "after 1 attempt(s).");
+        Assert.Equal(1, api.CompletionAttempts);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     private static async Task WaitForStatusMessageAsync(WorkerRuntime runtime, string fragment)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -809,11 +935,24 @@ public sealed class WorkerRuntimeLivenessTests
         Assert.Equal(
             WorkerCommandTimeouts.OpenCode,
             WorkerCommandTimeouts.ForCommand(WorkerCommandKinds.OpenCodePrompt, "{}"));
+
+        // The old five-minute prompt floor outlived a shorter server waiter and let the worker
+        // mutate the checkout after the run had already failed. The prompt deadline now stays
+        // inside the server's configured deadline plus its grace.
+        var promptDeadline = WorkerCommandTimeouts.ForCommand(
+            WorkerCommandKinds.OpenCodePrompt,
+            """{"timeoutMilliseconds":60000}""");
+        Assert.Equal(TimeSpan.FromSeconds(60), promptDeadline);
+        Assert.True(
+            promptDeadline <= TimeSpan.FromSeconds(60) + WorkerCommandTimeouts.OpenCodeCommandGrace);
         Assert.Equal(
-            WorkerCommandTimeouts.OpenCodePrompt,
+            WorkerCommandTimeouts.OpenCodePromptMinimum,
             WorkerCommandTimeouts.ForCommand(
                 WorkerCommandKinds.OpenCodePrompt,
-                """{"timeoutMilliseconds":60000}"""));
+                """{"timeoutMilliseconds":1000}"""));
+        Assert.True(
+            WorkerCommandTimeouts.OpenCodePromptMinimum <= WorkerCommandTimeouts.OpenCodeCommandGrace);
+
         Assert.Equal(
             WorkerCommandTimeouts.FileWrite,
             WorkerCommandTimeouts.ForCommand(WorkerCommandKinds.FileWrite, "{}"));
@@ -829,6 +968,33 @@ public sealed class WorkerRuntimeLivenessTests
             TimeSpan.FromMinutes(5.5),
             WorkerCommandTimeouts.CommandRun(30_000));
         Assert.Equal(TimeSpan.FromHours(6), WorkerCommandTimeouts.CommandRun(-1));
+
+        // A normal command keeps its kind deadline; only a nearer absolute expiry shortens it.
+        var margin = WorkerCommandTimeouts.ExpirySafetyMargin;
+        Assert.Equal(
+            WorkerCommandTimeouts.Git,
+            WorkerCommandTimeouts.ClampToExpiry(
+                WorkerCommandTimeouts.Git,
+                now.AddMinutes(30),
+                now,
+                margin));
+        Assert.Equal(
+            WorkerCommandTimeouts.Git,
+            WorkerCommandTimeouts.ClampToExpiry(WorkerCommandTimeouts.Git, null, now, margin));
+        Assert.Equal(
+            TimeSpan.FromSeconds(55),
+            WorkerCommandTimeouts.ClampToExpiry(
+                WorkerCommandTimeouts.Git,
+                now.AddMinutes(1),
+                now,
+                TimeSpan.FromSeconds(5)));
+        Assert.Equal(
+            TimeSpan.Zero,
+            WorkerCommandTimeouts.ClampToExpiry(
+                WorkerCommandTimeouts.Git,
+                now.AddSeconds(1),
+                now,
+                TimeSpan.FromSeconds(5)));
     }
 
     private sealed class QueueWorkerApiClient : IWorkerApiClient
@@ -843,14 +1009,19 @@ public sealed class WorkerRuntimeLivenessTests
 
         public WorkerHeartbeatRequest? LastHeartbeatRequest { get; private set; }
 
-        public WorkerCommandView Enqueue(string kind, string payloadJson)
+        public WorkerCommandView Enqueue(
+            string kind,
+            string payloadJson,
+            DateTimeOffset? expiresAt = null)
         {
+            var now = DateTimeOffset.UtcNow;
             var command = new WorkerCommandView(
                 Guid.NewGuid(),
                 kind,
                 payloadJson,
-                DateTimeOffset.UtcNow,
-                DateTimeOffset.UtcNow.AddMinutes(10));
+                now,
+                now.AddMinutes(10),
+                expiresAt ?? now.AddMinutes(10));
             _commands.Writer.TryWrite(command);
             return command;
         }
@@ -970,6 +1141,22 @@ public sealed class WorkerRuntimeLivenessTests
             Task.FromResult("null");
     }
 
+    private sealed class CountingExecutor : IWorkerCommandExecutor
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _calls);
+            return Task.FromResult("null");
+        }
+    }
+
     private sealed class HangingWaitExecutor : IWorkerCommandExecutor
     {
         public TaskCompletionSource WaitStarted { get; } =
@@ -977,6 +1164,9 @@ public sealed class WorkerRuntimeLivenessTests
 
         public TaskCompletionSource WaitCancelled { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>When the runtime's execution deadline cancelled the hung wait.</summary>
+        public DateTimeOffset? WaitCancelledAt { get; private set; }
 
         public Task<string> ExecuteAsync(
             string kind,
@@ -990,6 +1180,7 @@ public sealed class WorkerRuntimeLivenessTests
                     TaskCreationOptions.RunContinuationsAsynchronously);
                 cancellationToken.Register(() =>
                 {
+                    WaitCancelledAt = DateTimeOffset.UtcNow;
                     WaitCancelled.TrySetResult();
                     result.TrySetCanceled(cancellationToken);
                 });

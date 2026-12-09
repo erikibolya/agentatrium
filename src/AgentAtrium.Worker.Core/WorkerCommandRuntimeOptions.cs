@@ -52,6 +52,13 @@ public sealed class WorkerCommandRuntimeOptions
         WorkerCommandTimeouts.ForCommand;
 
     /// <summary>
+    /// How long before the command's absolute server deadline the worker cancels execution. The
+    /// margin is reserved for posting the terminal result, so the worker always gives up before the
+    /// server waiter. A non-positive remaining budget is never executed.
+    /// </summary>
+    public TimeSpan ExpirySafetyMargin { get; init; } = WorkerCommandTimeouts.ExpirySafetyMargin;
+
+    /// <summary>
     /// The minimum number of OpenCode commands the worker starts with. The supervisor runs up to
     /// one task per roster agent, so a lane width of one would serialize every agent behind the
     /// first wait. <see cref="WorkerRuntime"/> widens this lane to the roster total reported by a
