@@ -1599,3 +1599,29 @@ handler and `HtmlRenderer`; they do not reuse the implementation's unit tests.
 | A brand-new database applies the `AddKnowledge` migration and persists knowledge documents and citations with every column | `KnowledgeMigrationTests.FreshDatabase_AppliesTheKnowledgeMigrationAndPersistsBothTables` | ✅ |
 | A run without citations renders no knowledge section | `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | ✅ |
 | An anonymous knowledge API caller returns 401; a member without `CanReview` cannot approve | `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | ✅ |
+
+## 10. Knowledge domain and curation
+
+The knowledge slice is exercised by `KnowledgeSchemaTests` (fresh database migration and catalog
+assertions) and `KnowledgeCurationServiceTests` (the real EF service against PostgreSQL). The
+service never exposes a row from another project: every method takes the project id and filters on
+it before returning or mutating anything.
+
+| Feature | Test | Status |
+|---|---|---|
+| A fresh `MigrateAsync` applies `AddKnowledgeCuration` with no pending migrations and the expected project FK, check constraint, jsonb tags, generated tsvector + GIN index, project-only active title fence and conditional pg_trgm index | `KnowledgeSchemaTests.FreshDatabase_AppliesKnowledgeMigrationWithoutPendingMigrations` | ✅ |
+| The EF model matches the merged migration snapshot after the knowledge tables are added | `KnowledgeSchemaTests.Model_MatchesTheLatestKnowledgeMigrationSnapshot` | ✅ |
+| A proposal persists `Proposed`, content hash, a created version row and an audit row; active list, search and active-get exclude it | `KnowledgeCurationServiceTests.Propose_PersistsProposedAndActiveLookupsExcludeIt` | ✅ |
+| Project A cannot read, get, list, search, edit, approve or write project B's entries | `KnowledgeCurationServiceTests.ProjectA_CannotReadWriteOrListProjectBEntries` | ✅ |
+| Role scope requires a role id, project scope rejects one, and a role entry is unique per project + role at the service and database fence | `KnowledgeCurationServiceTests.RoleEntry_RequiresRoleId_AndIsUniquePerProjectAndRole` | ✅ |
+| Two roles in one project may each hold an active entry with the same title; dedupe is per role, not per project title | `KnowledgeCurationServiceTests.SameTitleRoleEntries_ForDifferentRoles_BothBecomeActive` | ✅ |
+| Search finds active entries by query and honours scope/role filters while excluding proposed, superseded and archived rows | `KnowledgeCurationServiceTests.Search_ReturnsOnlyMatchingActiveEntries_AndAppliesScopeAndRoleFilters` | ✅ |
+| Editing an active project entry appends an immutable version row, increments the version and writes the edited audit fields | `KnowledgeCurationServiceTests.EditActiveEntry_AppendsVersionAndUpdatesAuditFields` | ✅ |
+| A review-capable project member can approve a role entry; a non-reviewer cannot | `KnowledgeCurationServiceTests.RoleApproval_ReviewerCapableMemberSucceeds_NonReviewerIsRefused` | ✅ |
+| Project entries require an administrator or project owner, and the author cannot approve their own entry even as owner or admin | `KnowledgeCurationServiceTests.ProjectApproval_RequiresAdminOrOwner_AndRefusesAuthorSelfApproval` | ✅ |
+| Archive and supersede retain rows, history and `SupersededById`, and remove the entry from active lookups | `KnowledgeCurationServiceTests.ArchiveAndSupersede_RetainRowsHistoryAndSupersededById` | ✅ |
+| Supersede refuses a replacement that is not active, leaving the current entry unchanged | `KnowledgeCurationServiceTests.Supersede_RequiresAnActiveReplacement` | ✅ |
+| A near-duplicate title in the same project/scope becomes a revision proposal; approving it supersedes the original without a second active entry | `KnowledgeCurationServiceTests.NearDuplicateTitle_ReturnsRevisionProposal_AndApprovalSupersedesTheOriginal` | ✅ |
+| Repeating an identical proposal is idempotent, while changed content under the same title creates a new revision proposal | `KnowledgeCurationServiceTests.IdenticalProposal_IsIdempotent_ButChangedContentCreatesRevisionProposal` | ✅ |
+| A body with a token or a private URL is rejected and nothing is persisted | `KnowledgeCurationServiceTests.BodyWithTokenOrPrivateUrl_IsRejected` | ✅ |
+| Markdown is sanitized before it reaches the entry and version rows | `KnowledgeCurationServiceTests.Propose_SanitizesMarkdownBeforeStorage` | ✅ |

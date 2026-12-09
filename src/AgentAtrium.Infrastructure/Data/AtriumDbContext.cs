@@ -37,6 +37,9 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<RemediationChatMessage> RemediationChatMessages => Set<RemediationChatMessage>();
     public DbSet<KnowledgeDocument> KnowledgeDocuments => Set<KnowledgeDocument>();
     public DbSet<KnowledgeCitation> KnowledgeCitations => Set<KnowledgeCitation>();
+    public DbSet<KnowledgeEntry> KnowledgeEntries => Set<KnowledgeEntry>();
+    public DbSet<KnowledgeEntryVersion> KnowledgeEntryVersions => Set<KnowledgeEntryVersion>();
+    public DbSet<KnowledgeEntryAudit> KnowledgeEntryAudits => Set<KnowledgeEntryAudit>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -771,6 +774,136 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasOne(x => x.Document)
                 .WithMany(x => x.Citations)
                 .HasForeignKey(x => x.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<KnowledgeEntry>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Scope).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.SourceKind).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Title).HasMaxLength(KnowledgeLimits.MaxTitleLength).IsRequired();
+            entity.Property(x => x.NormalizedTitle).HasMaxLength(KnowledgeLimits.MaxTitleLength).IsRequired();
+            entity.Property(x => x.Body).HasMaxLength(KnowledgeLimits.MaxBodyLength).IsRequired();
+            entity.Property(x => x.Author).HasMaxLength(KnowledgeLimits.MaxAuthorLength).IsRequired();
+            entity.Property(x => x.ApprovedBy).HasMaxLength(KnowledgeLimits.MaxApprovedByLength);
+            entity.Property(x => x.ContentHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Pinned).HasDefaultValue(false);
+            entity.Property(x => x.Version).HasDefaultValue(1);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            var tagsConverter = new ValueConverter<List<string>, string>(
+                tags => JsonSerializer.Serialize(tags, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<string>>(json, DependsOnJsonOptions) ?? new List<string>());
+            var tagsComparer = new ValueComparer<List<string>>(
+                (left, right) => left!.SequenceEqual(right!, StringComparer.Ordinal),
+                tags => tags.Aggregate(0, (hash, tag) => HashCode.Combine(hash, tag)),
+                tags => tags.ToList());
+
+            entity.Property(x => x.Tags)
+                .HasColumnType("jsonb")
+                .HasConversion(tagsConverter, tagsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
+
+            // Role scope is exactly the role-scoped rows; project scope carries no role.
+            entity.ToTable(table => table.HasCheckConstraint(
+                "ck_knowledge_entries_scope_role",
+                "(\"Scope\" = 'Role' AND \"RoleId\" IS NOT NULL) OR (\"Scope\" = 'Project' AND \"RoleId\" IS NULL)"));
+
+            entity.HasIndex(x => new { x.ProjectId, x.Scope, x.Status })
+                .HasDatabaseName("ix_knowledge_entries_project_scope_status");
+            entity.HasIndex(x => new { x.ProjectId, x.Status, x.UpdatedAt })
+                .HasDatabaseName("ix_knowledge_entries_project_status_updated");
+
+            // One active entry per role. Historical (superseded/archived) rows are exempt so the
+            // replacement can become active without deleting the old row.
+            entity.HasIndex(x => new { x.ProjectId, x.RoleId })
+                .IsUnique()
+                .HasFilter("\"Scope\" = 'Role' AND \"Status\" = 'Active'")
+                .HasDatabaseName("ux_knowledge_entries_project_role_active");
+
+            // Exact duplicate active project-scope titles are refused by the database as the last
+            // fence; near duplicates are turned into revision proposals by the service. Role
+            // entries are deduped by project and role instead, so the same title may be active for
+            // two different roles in one project.
+            entity.HasIndex(x => new { x.ProjectId, x.NormalizedTitle })
+                .IsUnique()
+                .HasFilter("\"Scope\" = 'Project' AND \"Status\" = 'Active'")
+                .HasDatabaseName("ux_knowledge_entries_active_title");
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Role)
+                .WithMany()
+                .HasForeignKey(x => x.RoleId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.SupersededBy)
+                .WithMany()
+                .HasForeignKey(x => x.SupersededById)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(x => x.RevisionOf)
+                .WithMany()
+                .HasForeignKey(x => x.RevisionOfEntryId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<KnowledgeEntryVersion>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(24).IsRequired();
+            entity.Property(x => x.Title).HasMaxLength(KnowledgeLimits.MaxTitleLength).IsRequired();
+            entity.Property(x => x.NormalizedTitle).HasMaxLength(KnowledgeLimits.MaxTitleLength).IsRequired();
+            entity.Property(x => x.Body).HasMaxLength(KnowledgeLimits.MaxBodyLength).IsRequired();
+            entity.Property(x => x.ContentHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Author).HasMaxLength(KnowledgeLimits.MaxAuthorLength).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+
+            var tagsConverter = new ValueConverter<List<string>, string>(
+                tags => JsonSerializer.Serialize(tags, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<string>>(json, DependsOnJsonOptions) ?? new List<string>());
+            var tagsComparer = new ValueComparer<List<string>>(
+                (left, right) => left!.SequenceEqual(right!, StringComparer.Ordinal),
+                tags => tags.Aggregate(0, (hash, tag) => HashCode.Combine(hash, tag)),
+                tags => tags.ToList());
+
+            entity.Property(x => x.Tags)
+                .HasColumnType("jsonb")
+                .HasConversion(tagsConverter, tagsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
+
+            // A version number is unique per entry and is never reused.
+            entity.HasIndex(x => new { x.KnowledgeEntryId, x.Version })
+                .IsUnique()
+                .HasDatabaseName("ux_knowledge_versions_entry_version");
+
+            entity.HasOne(x => x.Entry)
+                .WithMany(x => x.Versions)
+                .HasForeignKey(x => x.KnowledgeEntryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<KnowledgeEntryAudit>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Action).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(KnowledgeLimits.MaxActorNameLength).IsRequired();
+            entity.Property(x => x.Detail).HasMaxLength(KnowledgeLimits.MaxAuditDetailLength);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.HasIndex(x => new { x.KnowledgeEntryId, x.CreatedAt })
+                .HasDatabaseName("ix_knowledge_audits_entry_created");
+
+            entity.HasOne(x => x.Entry)
+                .WithMany(x => x.Audits)
+                .HasForeignKey(x => x.KnowledgeEntryId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
     }

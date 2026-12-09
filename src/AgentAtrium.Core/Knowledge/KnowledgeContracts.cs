@@ -1,31 +1,6 @@
+using AgentAtrium.Core.Domain;
+
 namespace AgentAtrium.Core.Knowledge;
-
-/// <summary>
-/// The two knowledge scopes. A role guideline belongs to one role inside one project; project
-/// knowledge belongs to the project and is visible to every agent working in it. A document never
-/// belongs to more than one project, which is the base of the isolation rule.
-/// </summary>
-public enum KnowledgeScope
-{
-    Role,
-    Project
-}
-
-/// <summary>The lifecycle of a knowledge document.</summary>
-public enum KnowledgeStatus
-{
-    /// <summary>Written but never used in a prompt; an agent may propose, a human must approve.</summary>
-    Proposed,
-
-    /// <summary>Approved and eligible for prompts and citations.</summary>
-    Active,
-
-    /// <summary>Replaced by a newer revision; kept as history and never injected.</summary>
-    Superseded,
-
-    /// <summary>Rejected by a human with a reason; kept as history and never injected.</summary>
-    Rejected
-}
 
 /// <summary>Stable, machine-readable reasons a knowledge write can be refused.</summary>
 public enum KnowledgeError
