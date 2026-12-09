@@ -265,6 +265,76 @@ public sealed class WorkerCoreTests
     }
 
     [Fact]
+    public void WorkerPathMapper_MapsAnExactPrefixToAWindowsRootWithoutLosingTheSeparator()
+    {
+        var drive = new WorkerPathMapper(
+        [
+            new WorkerPathMapping("/mnt/user", @"Z:\")
+        ]);
+
+        Assert.Equal(@"Z:\", drive.Map("/mnt/user"));
+        Assert.Equal(@"Z:\", drive.Map("/mnt/user/"));
+        Assert.Equal(@"Z:\repos\app", drive.Map("/mnt/user/repos/app"));
+
+        var bareDrive = new WorkerPathMapper(
+        [
+            new WorkerPathMapping("/mnt/user", "Z:")
+        ]);
+
+        Assert.Equal(@"Z:\", bareDrive.Map("/mnt/user"));
+    }
+
+    [Fact]
+    public void WorkerPathMapper_MatchesWindowsLocalPrefixesCaseInsensitivelyAndKeepsUnixOnesCaseSensitive()
+    {
+        var windows = new WorkerPathMapper(
+        [
+            new WorkerPathMapping("/mnt/user", @"Z:\")
+        ]);
+
+        Assert.Equal(@"Z:\", windows.Map("/MNT/USER"));
+        Assert.Equal(@"Z:\repos\app", windows.Map("/MNT/User/repos/app"));
+
+        var unix = new WorkerPathMapper(
+        [
+            new WorkerPathMapping("/mnt/user", "/srv/atrium")
+        ]);
+
+        Assert.Equal("/srv/atrium/repos/app", unix.Map("/mnt/user/repos/app"));
+        Assert.Equal("/MNT/user/repos/app", unix.Map("/MNT/user/repos/app"));
+    }
+
+    [Fact]
+    public void WorkerPathMapper_HandlesTrailingSeparatorsAndUncRoots()
+    {
+        var unix = new WorkerPathMapper(
+        [
+            new WorkerPathMapping("/mnt/user/", "/srv/atrium/")
+        ]);
+
+        Assert.Equal("/srv/atrium", unix.Map("/mnt/user"));
+        Assert.Equal("/srv/atrium", unix.Map("/mnt/user/"));
+        Assert.Equal("/srv/atrium/repos", unix.Map("/mnt/user/repos"));
+
+        var unc = new WorkerPathMapper(
+        [
+            new WorkerPathMapping("/mnt/user/", @"\\server\share\")
+        ]);
+
+        Assert.Equal(@"\\server\share\", unc.Map("/mnt/user"));
+        Assert.Equal(@"\\server\share\", unc.Map("/mnt/user/"));
+        Assert.Equal(@"\\server\share\repos\app", unc.Map("/mnt/user/repos/app"));
+
+        var bareUnc = new WorkerPathMapper(
+        [
+            new WorkerPathMapping("/mnt/user", @"\\server\share")
+        ]);
+
+        Assert.Equal(@"\\server\share", bareUnc.Map("/mnt/user"));
+        Assert.Equal(@"\\server\share\repos\app", bareUnc.Map("/mnt/user/repos/app"));
+    }
+
+    [Fact]
     public async Task WorkerRuntime_BeatsImmediatelyAndReportsOnline()
     {
         using var directory = new TemporaryDirectory();
