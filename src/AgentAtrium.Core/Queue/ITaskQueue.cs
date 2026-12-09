@@ -117,6 +117,22 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Whether the project has at least one <see cref="WorkItemStatus.Ready"/> task the queue could
+    /// claim right now. This is the exact claim predicate: due, agent attempts left, dependencies
+    /// done, no earlier same-scope task, a same-role agent on the roster, an idle agent, a worker
+    /// with a free session, and an active (non-archived) project.
+    /// </summary>
+    /// <remarks>
+    /// The keep-alive and platform maintenance use this instead of counting any Ready row, so a
+    /// task waiting on a dependency, a work scope, a retry backoff, a hire or a full worker never
+    /// resets a stopped loop's <c>StartedAt</c>/<c>DeadlineAt</c>. It is the existence form of the
+    /// claim, not a second, weaker predicate.
+    /// </remarks>
+    Task<bool> HasClaimableWorkAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Returns the earliest <see cref="TaskItem.AvailableAt"/> among the project's claimable
     /// <see cref="WorkItemStatus.Ready"/> tasks, or <c>null</c> when the project has none.
     /// </summary>

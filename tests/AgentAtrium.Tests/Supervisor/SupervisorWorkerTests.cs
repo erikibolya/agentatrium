@@ -638,10 +638,9 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
         graph.Task.Status = taskStatus;
-        if (availableAt is { } readyAt)
-        {
-            graph.Task.AvailableAt = readyAt;
-        }
+        // The worker tests use a fixed manual clock; the row must be due on that clock, not wall time.
+        graph.Task.CreatedAt = Now.AddMinutes(-5);
+        graph.Task.AvailableAt = availableAt ?? Now.AddMinutes(-5);
 
         db.ProjectLoops.Add(new ProjectLoop
         {

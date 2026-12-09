@@ -398,6 +398,7 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// <summary>
     /// Counts Ready work held back by an unfinished dependency or by an earlier same-scope task.
     /// This is the complement of the claim predicate inside the Ready rows that still have agent
     /// attempts left: backoff, staffing and worker capacity are separate wait states and are not
@@ -412,6 +413,56 @@ public sealed class DapperTaskQueue(
           AND NOT ({ClaimablePredicateSql})
           AND {ActiveProjectPredicateSql};
         """;
+
+    /// <summary>
+    /// The existence form of the claim, used by keep-alive and platform maintenance. It embeds the
+    /// same predicate fragments as <see cref="ClaimSql"/> (due time, attempts, dependencies, work
+    /// scope, staffing/boost, an idle agent, worker session capacity and the active-project guard)
+    /// so a restart cannot be triggered by a row the claimant would skip.
+    /// </summary>
+    private static readonly string HasClaimableWorkSql = $"""
+        SELECT EXISTS (
+            SELECT 1
+            FROM "TaskItems" AS t
+            JOIN "Agents" AS a
+              ON a."ProjectId" = t."ProjectId"
+             AND a."RoleId" = t."RoleId"
+             AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+             AND (
+                 a."TemporaryBoostId" IS NULL
+                 OR EXISTS (
+                     SELECT 1
+                     FROM "TemporaryBoosts" AS boost
+                     WHERE boost."Id" = a."TemporaryBoostId"
+                       AND boost."Status" = 'Active'
+                       AND (boost."ExpiresAt" IS NULL OR boost."ExpiresAt" > @now)
+                       AND (
+                           boost."Mode" IN ('Duration', 'Auto')
+                           OR boost."TaskSetTaskIds" ? t."Id"::text
+                       )
+                 )
+             )
+            WHERE t."ProjectId" = @projectId
+              AND t."AvailableAt" <= @now
+              AND {ClaimablePredicateSql}
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM "TaskItems" AS busy
+                  WHERE busy."ProjectId" = t."ProjectId"
+                    AND busy."ClaimedAgentId" = a."Id"
+                    AND busy."Status" = 'Running'
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM "Runs" AS active_run
+                  WHERE active_run."AgentInstanceId" = a."Id"
+                    AND active_run."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+              )
+              AND {WorkerCapacityPredicateSql}
+              AND {ActiveProjectPredicateSql}
+        );
+        """;
+
 
     /// <summary>
     /// Finds otherwise-claimable work that is waiting only for a same-role agent. The role name is
@@ -799,6 +850,20 @@ public sealed class DapperTaskQueue(
         return await db.Database.GetDbConnection().ExecuteScalarAsync<int>(
             new CommandDefinition(
                 CountReadySql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> HasClaimableWorkAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.GetDbConnection().ExecuteScalarAsync<bool>(
+            new CommandDefinition(
+                HasClaimableWorkSql,
                 new { projectId, now = _time.GetUtcNow() },
                 cancellationToken: cancellationToken));
     }
