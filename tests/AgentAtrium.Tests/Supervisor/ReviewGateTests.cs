@@ -1556,7 +1556,11 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         {
             var response = await registry.HeartbeatAsync(token, request, cancellationToken)
                 ?? throw new InvalidOperationException("The test worker token was rejected.");
-            await commands.ExtendLeasesAsync(workerId, cancellationToken);
+            await commands.ExtendLeasesAsync(
+                workerId,
+                request.WorkerInstanceId,
+                request.ActiveCommandIds,
+                cancellationToken);
             return response;
         }
 

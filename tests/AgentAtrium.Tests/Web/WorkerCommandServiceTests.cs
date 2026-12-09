@@ -124,6 +124,178 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
             command => command.Kind == WorkerCommandKinds.OpenCodeWait);
     }
 
+    [Fact]
+    public async Task HeartbeatWithoutAnActiveCommand_FailsTheRunningCommandAndTheWaiterSeesIt()
+    {
+        var clock = TimeProvider.System;
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var wait = commands.EnqueueAndWaitAsync(
+            workerId,
+            "test.echo",
+            new { value = 1 },
+            TimeSpan.FromSeconds(10));
+        var claimed = await NextAsync(commands, workerId);
+        var instance = Guid.CreateVersion7();
+
+        var result = await commands.ExtendLeasesAsync(workerId, instance, []);
+
+        Assert.Equal(0, result.Extended);
+        Assert.Equal(1, result.Failed);
+        var error = await Assert.ThrowsAsync<WorkerCommandFailedException>(() => wait);
+        Assert.Contains(instance.ToString(), error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("active", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync();
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerInstanceAbandoned, row.FailureReason);
+        Assert.NotNull(row.CompletedAt);
+        Assert.Null(row.LeaseUntil);
+        Assert.Contains(instance.ToString(), row.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(claimed.Id, row.Id);
+    }
+
+    [Fact]
+    public async Task HeartbeatWithTheActiveCommand_ExtendsThatLeaseAndLeavesItRunning()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var commandId = await InsertPendingCommandAsync(workerId, start);
+        var claimed = await commands.NextAsync(workerId);
+        Assert.NotNull(claimed);
+        Assert.Equal(commandId, claimed!.Id);
+        Assert.Equal(start + WorkerCommandTimeouts.CommandLease, claimed.LeaseUntil);
+
+        clock.Advance(TimeSpan.FromMinutes(4));
+        var result = await commands.ExtendLeasesAsync(workerId, Guid.CreateVersion7(), [claimed.Id]);
+
+        Assert.Equal(1, result.Extended);
+        Assert.Equal(0, result.Failed);
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync();
+        Assert.Equal(WorkerCommandStatus.Running, row.Status);
+        Assert.Equal(start + TimeSpan.FromMinutes(14), row.LeaseUntil);
+        Assert.Null(row.FailureReason);
+        Assert.Null(row.CompletedAt);
+    }
+
+    [Fact]
+    public async Task ANewWorkerInstance_FailsThePriorInstancesRunningCommand()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var commandId = await InsertPendingCommandAsync(workerId, start);
+        var claimed = await commands.NextAsync(workerId);
+        Assert.NotNull(claimed);
+
+        var firstInstance = Guid.CreateVersion7();
+        var firstBeat = await commands.ExtendLeasesAsync(workerId, firstInstance, [claimed!.Id]);
+        Assert.Equal(1, firstBeat.Extended);
+        Assert.Equal(0, firstBeat.Failed);
+
+        // The worker restarted: the new instance reports no command from the old process.
+        var secondInstance = Guid.CreateVersion7();
+        var secondBeat = await commands.ExtendLeasesAsync(workerId, secondInstance, []);
+
+        Assert.Equal(0, secondBeat.Extended);
+        Assert.Equal(1, secondBeat.Failed);
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerInstanceAbandoned, row.FailureReason);
+        Assert.Contains(secondInstance.ToString(), row.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Heartbeat_ExtendsTheListedCommandAndFailsTheOtherRunningCommand()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var firstId = await InsertPendingCommandAsync(workerId, start);
+        var secondId = await InsertPendingCommandAsync(workerId, start.AddSeconds(1));
+        var first = await commands.NextAsync(workerId);
+        var second = await commands.NextAsync(workerId);
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.Equal(firstId, first!.Id);
+        Assert.Equal(secondId, second!.Id);
+
+        clock.Advance(TimeSpan.FromMinutes(3));
+        var result = await commands.ExtendLeasesAsync(workerId, Guid.CreateVersion7(), [first.Id]);
+
+        Assert.Equal(1, result.Extended);
+        Assert.Equal(1, result.Failed);
+        await using var db = Database.CreateDbContext();
+        var rows = await db.WorkerCommands.AsNoTracking().ToDictionaryAsync(command => command.Id);
+        Assert.Equal(WorkerCommandStatus.Running, rows[firstId].Status);
+        Assert.Equal(start + TimeSpan.FromMinutes(13), rows[firstId].LeaseUntil);
+        Assert.Null(rows[firstId].FailureReason);
+        Assert.Equal(WorkerCommandStatus.Failed, rows[secondId].Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerInstanceAbandoned, rows[secondId].FailureReason);
+    }
+
+    [Fact]
+    public async Task AnOlderWorkerWithoutAnInstanceId_StillExtendsEveryRunningCommand()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        await InsertPendingCommandAsync(workerId, start);
+        var claimed = await commands.NextAsync(workerId);
+        Assert.NotNull(claimed);
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        var result = await commands.ExtendLeasesAsync(workerId, null, null);
+
+        Assert.Equal(1, result.Extended);
+        Assert.Equal(0, result.Failed);
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync();
+        Assert.Equal(WorkerCommandStatus.Running, row.Status);
+        Assert.Equal(start + TimeSpan.FromMinutes(12), row.LeaseUntil);
+        Assert.Null(row.FailureReason);
+    }
+
+    private async Task<Guid> InsertPendingCommandAsync(Guid workerId, DateTimeOffset createdAt)
+    {
+        var commandId = Guid.CreateVersion7();
+        await using var db = Database.CreateDbContext();
+        db.WorkerCommands.Add(new WorkerCommand
+        {
+            Id = commandId,
+            WorkerId = workerId,
+            Kind = "test.echo",
+            PayloadJson = "{}",
+            Status = WorkerCommandStatus.Pending,
+            CreatedAt = createdAt
+        });
+        await db.SaveChangesAsync();
+        return commandId;
+    }
+
     private static WorkerCommand NewCommand(
         Guid workerId,
         string kind,

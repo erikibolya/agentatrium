@@ -16,6 +16,9 @@ public sealed class WorkerCommandTimeoutException(string message) : Exception(me
 /// <summary>The worker ran the command but reported a failure.</summary>
 public sealed class WorkerCommandFailedException(string message) : Exception(message);
 
+/// <summary>What one heartbeat changed on the worker's running command rows.</summary>
+public sealed record WorkerCommandLeaseResult(int Extended, int Failed);
+
 /// <summary>
 /// The narrow bridge seam used by read models that need one worker round trip. The durable
 /// implementation is <see cref="WorkerCommandService"/>; tests substitute it directly.
@@ -42,6 +45,10 @@ public sealed class WorkerCommandService(
 {
     private static readonly TimeSpan CommandLease = WorkerCommandTimeouts.CommandLease;
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(200);
+
+    // A worker cannot own more commands than its lanes can execute and queue; the bound only
+    // protects the heartbeat statements from a malformed or hostile list.
+    private const int MaxActiveCommandIds = 1024;
 
     // The board asks a worker for its live OpenCode state every few seconds for the whole run.
     // Completed reads are telemetry, not evidence, so keep only a short window: a few minutes of
@@ -321,21 +328,80 @@ public sealed class WorkerCommandService(
         return true;
     }
 
-    /// <summary>Extends running command leases; called from the worker heartbeat.</summary>
-    public async Task ExtendLeasesAsync(
+    /// <summary>
+    /// Renews the command leases the heartbeat still owns and fails the running rows it does not.
+    /// A worker that does not send an instance id is an older build; it keeps the previous
+    /// extend-everything behavior so a mixed fleet does not fail commands during a rolling deploy.
+    /// A worker that sends an instance id is authoritative: only the listed ids are extended, and
+    /// any other <c>Running</c> row for that worker is abandoned (the worker restarted, lost the
+    /// claim response or shut down before the result), so its waiter observes a terminal failure
+    /// instead of waiting for the full timeout.
+    /// </summary>
+    public async Task<WorkerCommandLeaseResult> ExtendLeasesAsync(
         Guid workerId,
+        Guid? workerInstanceId,
+        IReadOnlyList<Guid>? activeCommandIds,
         CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = time.GetUtcNow();
-        await db.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            UPDATE "WorkerCommands"
-            SET "LeaseUntil" = {now + CommandLease}
-            WHERE "WorkerId" = {workerId}
-              AND "Status" = {"Running"}
-            """,
+
+        if (workerInstanceId is not { } instance || instance == Guid.Empty)
+        {
+            // Older worker: it cannot describe ownership, so keep every running command alive.
+            var legacyExtended = await db.WorkerCommands
+                .Where(command =>
+                    command.WorkerId == workerId &&
+                    command.Status == WorkerCommandStatus.Running)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(command => command.LeaseUntil, now + CommandLease),
+                    cancellationToken);
+            return new WorkerCommandLeaseResult(legacyExtended, 0);
+        }
+
+        var activeIds = (activeCommandIds ?? [])
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .Take(MaxActiveCommandIds)
+            .ToArray();
+
+        var extended = 0;
+        if (activeIds.Length > 0)
+        {
+            extended = await db.WorkerCommands
+                .Where(command =>
+                    command.WorkerId == workerId &&
+                    command.Status == WorkerCommandStatus.Running &&
+                    activeIds.Contains(command.Id))
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(command => command.LeaseUntil, now + CommandLease),
+                    cancellationToken);
+        }
+
+        var running = db.WorkerCommands.Where(command =>
+            command.WorkerId == workerId &&
+            command.Status == WorkerCommandStatus.Running);
+        if (activeIds.Length > 0)
+        {
+            running = running.Where(command => !activeIds.Contains(command.Id));
+        }
+
+        // Only the failing update settles the row: a command completed by the worker between the
+        // two statements is no longer Running and is left alone. The affected count is returned so
+        // the caller and the tests can see exactly how many waiters were released.
+        WorkerCommandFailureReason? abandoned = WorkerCommandFailureReason.WorkerInstanceAbandoned;
+        var error =
+            $"The worker command was abandoned by worker instance {instance}: the heartbeat no longer lists it as active. The worker restarted, lost the claim response, or cancelled the command.";
+        var failed = await running.ExecuteUpdateAsync(
+            setters => setters
+                .SetProperty(command => command.Status, WorkerCommandStatus.Failed)
+                .SetProperty(command => command.Error, error)
+                .SetProperty(command => command.FailureReason, abandoned)
+                .SetProperty(command => command.CompletedAt, now)
+                .SetProperty(command => command.LeaseUntil, (DateTimeOffset?)null),
             cancellationToken);
+
+        return new WorkerCommandLeaseResult(extended, failed);
     }
 
     /// <summary>

@@ -13,7 +13,13 @@ public enum WorkerCommandFailureReason
     WorkerOffline,
 
     /// <summary>The running command's lease expired before the worker posted a result.</summary>
-    CommandLeaseExpired
+    CommandLeaseExpired,
+
+    /// <summary>
+    /// The worker instance that claimed the command no longer reports it as active. The worker
+    /// restarted, lost the claim response or shut down between the claim and the result.
+    /// </summary>
+    WorkerInstanceAbandoned
 }
 
 /// <summary>
