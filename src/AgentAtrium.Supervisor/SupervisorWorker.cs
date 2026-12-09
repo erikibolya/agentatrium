@@ -98,6 +98,18 @@ public sealed class SupervisorWorker(
     private int _shareRotation;
 
     /// <summary>
+    /// The project whose review the single reserved reviewer lane served last. The builder rotation
+    /// exists because the pool has several slots; the reviewer lane has exactly one, so without a
+    /// rotation an older project with a continuous review backlog would be the first match on every
+    /// scan and a newer running project's completed work would wait indefinitely. The next
+    /// due-review scan starts at the project after this one and wraps, so another running project
+    /// with a due review is offered the lane before the same project reviews again. It is process
+    /// state, not a persisted setting: a restart starts again at the oldest project, which is
+    /// deterministic.
+    /// </summary>
+    private Guid? _lastReviewedProjectId;
+
+    /// <summary>
     /// Completed builder runs whose reviewer has not taken the reserved review lane yet. This is
     /// the worker's minimal review seam: each entry is the exact claim and run outcome the executor
     /// produced, so the reviewer sees the same task, run and retained worktree. The builder pipeline
@@ -314,27 +326,58 @@ public sealed class SupervisorWorker(
                 }
 
                 // A pending review is a completed run whose builder slot has already been released.
-                // It is admitted before a new scheduled review and is not subject to the builder
-                // wake budget: the pass must not end with a due review still queued. The extra
-                // pipeline is still not a builder and the loop still reserves the single reviewer
-                // slot, so a duplicate tick is a no-op.
+                // It is normally admitted before a new scheduled review and is not subject to the
+                // builder wake budget: the pass must not end with a due review still queued. The
+                // extra pipeline is still not a builder and the loop still reserves the single
+                // reviewer slot, so a duplicate tick is a no-op. The lane still rotates: when the
+                // queued entry belongs to the project that reviewed last and another running
+                // project has a due review, that project is served first. The pending entry stays
+                // queued (never dropped) and is admitted on the next allocation, so one busy
+                // project cannot own the only reviewer forever.
                 if (!inFlight.Any(pipeline => !pipeline.IsBuilder) &&
                     !loop.Coordinator.ReviewInFlight)
                 {
-                    if (_pendingReviews.Count > 0)
+                    PendingReview? pending = null;
+                    Guid? scheduledProjectId = null;
+
+                    if (_pendingReviews.TryPeek(out var queued))
                     {
-                        var pending = _pendingReviews.Dequeue();
+                        Guid? rotationDueProjectId = null;
+                        if (starts < wakeBudget &&
+                            queued.ProjectId == _lastReviewedProjectId)
+                        {
+                            rotationDueProjectId = await FindProjectWithDueReviewAsync(cancellationToken);
+                        }
+
+                        if (rotationDueProjectId is { } dueProjectId &&
+                            dueProjectId != queued.ProjectId)
+                        {
+                            scheduledProjectId = dueProjectId;
+                        }
+                        else
+                        {
+                            pending = _pendingReviews.Dequeue();
+                        }
+                    }
+                    else if (starts < wakeBudget)
+                    {
+                        scheduledProjectId = await FindProjectWithDueReviewAsync(cancellationToken);
+                    }
+
+                    if (pending is not null)
+                    {
                         starts++;
+                        _lastReviewedProjectId = pending.ProjectId;
                         inFlight.Add(new Pipeline(
                             RunPendingReviewPipelineAsync(pending, cancellationToken),
                             pending.ProjectId,
                             IsBuilder: false,
                             PendingReview: pending));
                     }
-                    else if (starts < wakeBudget &&
-                        await FindProjectWithDueReviewAsync(cancellationToken) is { } reviewProjectId)
+                    else if (scheduledProjectId is { } reviewProjectId)
                     {
                         starts++;
+                        _lastReviewedProjectId = reviewProjectId;
                         inFlight.Add(new Pipeline(
                             RunReviewPipelineAsync(reviewProjectId, cancellationToken),
                             reviewProjectId,
@@ -567,18 +610,40 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// The first running project with a review the policy can advance now. Used to decide which
-    /// project owns the reserved reviewer pipeline; the review lane is independent of the builder
-    /// slots, so a review cannot be blocked forever by builders from another project.
+    /// The next running project with a review the policy can advance now, in review-lane rotation
+    /// order. The scan starts at the project after the one whose review ran last and wraps, so a
+    /// project with a continuous backlog cannot monopolize the single reviewer lane while another
+    /// running project has completed work. A project that is no longer running is simply absent;
+    /// the scan then starts at the oldest project. Used to decide which project owns the reserved
+    /// reviewer pipeline; the review lane is independent of the builder slots, so a review cannot
+    /// be blocked forever by builders from another project.
     /// </summary>
     private async Task<Guid?> FindProjectWithDueReviewAsync(CancellationToken cancellationToken)
     {
         var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
             factory,
             cancellationToken);
-
-        foreach (var projectId in projectIds)
+        if (projectIds.Count == 0)
         {
+            return null;
+        }
+
+        var start = 0;
+        if (_lastReviewedProjectId is { } lastReviewed)
+        {
+            for (var index = 0; index < projectIds.Count; index++)
+            {
+                if (projectIds[index] == lastReviewed)
+                {
+                    start = index + 1;
+                    break;
+                }
+            }
+        }
+
+        for (var offset = 0; offset < projectIds.Count; offset++)
+        {
+            var projectId = projectIds[(start + offset) % projectIds.Count];
             if (await loop.HasDueReviewAsync(projectId, cancellationToken))
             {
                 return projectId;

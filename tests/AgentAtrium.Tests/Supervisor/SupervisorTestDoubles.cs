@@ -725,12 +725,28 @@ internal sealed class BlockingReviewGate : IReviewGate
     private readonly TaskCompletionSource<bool> _release =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _gate = new();
+    private readonly List<Guid> _startedTaskIds = [];
     private readonly List<(Guid? RunId, Guid TaskId, ReviewGateResult Result)> _reviews = [];
     private int _calls;
 
     public Task Started => _started.Task;
 
     public int Calls => Volatile.Read(ref _calls);
+
+    /// <summary>
+    /// The exact task each reviewer call started (blocked or completed), in start order. Rotation
+    /// tests use it to prove which project's review took the single lane before it is released.
+    /// </summary>
+    public IReadOnlyList<Guid> StartedTaskIds
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _startedTaskIds.ToArray();
+            }
+        }
+    }
 
     /// <summary>
     /// One entry per completed reviewer call, in completion order. It records the exact run and the
@@ -760,6 +776,11 @@ internal sealed class BlockingReviewGate : IReviewGate
         CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _calls);
+        lock (_gate)
+        {
+            _startedTaskIds.Add(taskId);
+        }
+
         _started.TrySetResult(true);
         await _release.Task.WaitAsync(cancellationToken);
 
