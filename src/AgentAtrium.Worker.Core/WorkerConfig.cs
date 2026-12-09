@@ -25,6 +25,19 @@ public sealed class WorkerConfig
     /// <summary>Server-to-worker path mappings for shared worktrees (e.g. /mnt/user -> Z:\).</summary>
     public List<WorkerPathMapping> PathMappings { get; set; } = [];
 
+    /// <summary>
+    /// The folder a self-update replaces. Empty means the directory the running worker was started
+    /// from (<see cref="AppContext.BaseDirectory"/>). Set it when the tray runs from a copy and the
+    /// deployed build lives elsewhere.
+    /// </summary>
+    public string UpdateInstallDirectory { get; set; } = string.Empty;
+
+    /// <summary>The dotnet executable used by a self-update publish.</summary>
+    public string UpdateDotnetPath { get; set; } = "dotnet";
+
+    /// <summary>The build configuration used by a self-update publish.</summary>
+    public string UpdateBuildConfiguration { get; set; } = "Release";
+
     public bool IsConfigured =>
         Uri.TryCreate(ServerUrl, UriKind.Absolute, out _) &&
         Uri.TryCreate(OpenCodeUrl, UriKind.Absolute, out _) &&
@@ -41,6 +54,9 @@ public sealed class WorkerConfig
         OpenCodePassword = OpenCodePassword,
         HeartbeatSeconds = HeartbeatSeconds,
         OpenCodeConcurrency = OpenCodeConcurrency,
+        UpdateInstallDirectory = UpdateInstallDirectory,
+        UpdateDotnetPath = UpdateDotnetPath,
+        UpdateBuildConfiguration = UpdateBuildConfiguration,
         PathMappings = PathMappings.Select(mapping => new WorkerPathMapping(
             mapping.ServerPrefix,
             mapping.LocalPrefix)).ToList()

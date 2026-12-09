@@ -683,7 +683,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock,
             Options.Create(new SupervisorOptions()),
-            NullLogger<PlatformMaintenanceCoordinator>.Instance);
+            NullLogger<PlatformMaintenanceCoordinator>.Instance,
+            new FixedBuildIdentity("new1234"));
 
         await using var host = await LoopPanelHost.StartAsync(
             Database,
@@ -695,6 +696,11 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("data-testid=\"loop-worker-health-row\"", host.Html);
         Assert.Contains($"data-worker-id=\"{workerId}\"", host.Html);
         Assert.Contains("data-health=\"Stale\"", host.Html);
+        Assert.Contains("data-build-commit=\"abc1234\"", host.Html);
+        Assert.Contains("data-expected-build-commit=\"new1234\"", host.Html);
+        Assert.Contains("data-build-state=\"Stale\"", host.Html);
+        Assert.Contains("data-stale-worker=\"true\"", host.Html);
+        Assert.Contains("Stale build", host.Html);
         Assert.Contains("abc1234", host.Html);
         Assert.Contains("stale-pc", host.Html);
     }

@@ -151,6 +151,57 @@ a commit and is reported as no commit. `/api/workers` and the `/workers` page sh
 heartbeat age, and the loop API/panel show the same health for every worker assigned to a project
 (default or agent override) with `Online`, `Stale`, `Offline`, `NeverSeen` or `Revoked` state.
 
+The platform also knows its own build commit (the Web assembly's informational version) and
+compares every worker against it. CI passes the pushed commit as the image `SOURCE_COMMIT` build
+argument because the Docker context excludes `.git`; the SDK then stamps the same
+`AssemblyInformationalVersion` the worker gets from its checkout. The typed state is
+`WorkerBuildState.Current`, `WorkerBuildState.Stale` or `WorkerBuildState.Unknown`; `Stale` means
+both commits are known and differ, while `Unknown` covers an older worker without a commit and a
+platform build without one. The API exposes `ExpectedBuildCommit`, `BuildState`,
+`BuildDriftReason` and `IsStaleWorker`; the workers page and the loop panel render the same values
+with a distinct `Stale build` badge.
+
+### Platform-triggered worker update
+
+A worker is a manually deployed binary, so the platform owns the update instead of a local watchdog
+or scheduled script:
+
+- `POST /api/workers/{id}/update` enqueues one documented `worker.update` command and returns
+  immediately. The payload carries the assigned project's worker-local `RepoPath` as the source
+  checkout and the platform's `ExpectedCommit`. The workers page exposes the same call as **Update
+  worker** and reports the queued command.
+- The request is refused with a typed reason while the worker is busy:
+  `RunsActive` for a `Starting`, `Running` or `WaitingForApproval` run,
+  `ReviewerSessionActive` for an OpenCode command marked `reviewer: true`,
+  `RunsActive` for any other pending/running bridge command, `UpdateAlreadyQueued`,
+  `WorkerOffline`, `WorkerRevoked`, `WorkerNotFound` or `NoSourceCheckout` when no active project
+  with a repo path is assigned to the worker.
+- The worker maps the source path through its path mappings and publishes
+  `src/AgentAtrium.Worker/AgentAtrium.Worker.csproj` into a fresh staging directory beside the
+  install directory (never over it). The build commit is read from the staged assembly's product
+  version. If the staged commit differs from `ExpectedCommit`, the command fails before the old
+  process is stopped; the operator syncs the checkout and retries.
+- Only after a successful publish does the worker write `plan.json` and spawn a detached
+  `AgentAtrium.Worker.exe --apply-update <plan>` process. The applier waits for the old process,
+  moves the install aside, swaps the staged build in and starts the new worker. On any failure it
+  restores and starts the old build; a failed publish never starts the applier at all, so the old
+  worker keeps running.
+- The new worker reports its commit on the next heartbeat and the worker card flips from
+  `Stale build` to `Build current`. The command result also contains the staged commit; the
+  heartbeat is the authoritative confirmation.
+
+The detached applier writes `%TEMP%\AgentAtrium\update-<id>\plan.log`; a successful update removes
+the previous build, while a failed swap leaves the backup directory in place for diagnosis. The worker
+settings (`%APPDATA%\AgentAtrium\worker.json`) accept `updateInstallDirectory`,
+`updateDotnetPath` and `updateBuildConfiguration`; the install directory defaults to the running
+worker's base directory. No local scheduled script or watchdog is required.
+
+The update lane is separate from git, verify and OpenCode, so the publish cannot serialize project
+work. The claim predicate refuses new work for a worker while a `worker.update` command is pending
+or running, so the idle decision at enqueue time cannot be undone by a run claimed during the
+build. The server still owns the idle gate: do not rely on a local trigger to decide when it is
+safe to restart.
+
 When a deadline expires the worker cancels the executor's linked token, waits a short grace period
 (5 seconds by default) and abandons an executor that ignores cancellation. It then posts
 `CompleteCommandAsync` with `WorkerCommandResultRequest(false, null, "…timed out…")` using
@@ -275,7 +326,8 @@ For a worker that runs on the same host as the server, leave the path mappings e
 2. **Claims and leases.** Let a worker claim task work directly (`next`/heartbeat/release) instead of only receiving OpenCode commands; the server caps concurrency and keeps one branch owner.
 3. **Live activity.** Add a worker activity endpoint with the last step/log lines and a live session transcript in the run page.
 4. **Assignment UI.** The current `/settings` selects one worker for a project and an optional override per agent. Add online/repo matching and fallback when the assigned worker is offline.
-5. **Tray packaging.** Installer/autostart, Windows service mode for headless PCs, update check and a dedicated OpenCode-server setting.
+5. **Tray packaging.** Installer/autostart, Windows service mode for headless PCs and a tray prompt
+   for the platform-queued update (the self-update command itself is documented above).
 
 ## Why this shape
 

@@ -44,6 +44,42 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task WorkerRuntime_RequestsARestartAfterAWorkerUpdate()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        var restart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runtime.RestartRequested += () => restart.TrySetResult();
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(
+            WorkerCommandKinds.WorkerUpdate,
+            """{"sourcePath":"/work","expectedCommit":"new1234"}""");
+
+        var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(result.Success);
+        // The host must stop this process so the detached applier can swap the staged build.
+        await restart.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task WorkerRuntime_KeepsLanesIndependentWhenACommandHangs()
     {
         using var directory = new TemporaryDirectory();

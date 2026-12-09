@@ -1,4 +1,3 @@
-using System.Text.Json;
 using AgentAtrium.Core.Workers;
 
 namespace AgentAtrium.Worker.Core;
@@ -40,17 +39,23 @@ public enum WorkerCommandLane
 
     Git,
     CommandRun,
-    FileWrite
+    FileWrite,
+
+    /// <summary>
+    /// The self-update lane. A publish can take minutes, so it never occupies the git or verify lane
+    /// and cannot serialize project work behind a rebuild.
+    /// </summary>
+    WorkerUpdate
 }
 
 /// <summary>Maps every command kind to the lane that executes it.</summary>
 public static class WorkerCommandLanes
 {
     /// <summary>The payload flag the server sets on every command of a reviewer session.</summary>
-    public const string ReviewerPayloadFlag = "reviewer";
+    public const string ReviewerPayloadFlag = WorkerCommandPayloadFlags.Reviewer;
 
     /// <summary>The payload flag the server sets on every command of a remediation chat session.</summary>
-    public const string ChatPayloadFlag = "chat";
+    public const string ChatPayloadFlag = WorkerCommandPayloadFlags.Chat;
 
     public static WorkerCommandLane Resolve(string kind, string? payloadJson = null)
     {
@@ -79,37 +84,18 @@ public static class WorkerCommandLanes
             WorkerCommandKinds.FileWrite => WorkerCommandLane.FileWrite,
             WorkerCommandKinds.FilePrepareEvidence => WorkerCommandLane.FileWrite,
             WorkerCommandKinds.FileCaptureEvidence => WorkerCommandLane.FileWrite,
+            WorkerCommandKinds.WorkerUpdate => WorkerCommandLane.WorkerUpdate,
             _ => WorkerCommandLane.Git
         };
     }
 
     /// <summary>True when the server marked the command as belonging to a reviewer session.</summary>
     public static bool IsReviewerPayload(string? payloadJson) =>
-        HasTrueFlag(payloadJson, ReviewerPayloadFlag);
+        WorkerCommandPayloadFlags.HasTrueFlag(payloadJson, ReviewerPayloadFlag);
 
     /// <summary>True when the server marked the command as belonging to a remediation chat session.</summary>
     public static bool IsChatPayload(string? payloadJson) =>
-        HasTrueFlag(payloadJson, ChatPayloadFlag);
-
-    private static bool HasTrueFlag(string? payloadJson, string flagName)
-    {
-        if (string.IsNullOrWhiteSpace(payloadJson))
-        {
-            return false;
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(payloadJson);
-            return document.RootElement.ValueKind == JsonValueKind.Object &&
-                   document.RootElement.TryGetProperty(flagName, out var flag) &&
-                   flag.ValueKind == JsonValueKind.True;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
+        WorkerCommandPayloadFlags.HasTrueFlag(payloadJson, ChatPayloadFlag);
 }
 
 /// <summary>
@@ -120,24 +106,33 @@ public sealed class WorkerCommandDispatcher : IWorkerCommandExecutor, IDisposabl
 {
     private readonly WorkerOpenCodeExecutor _openCode;
     private readonly WorkerGitExecutor _git;
+    private readonly WorkerUpdateExecutor _update;
 
     public WorkerCommandDispatcher(WorkerConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
         _openCode = new WorkerOpenCodeExecutor(config);
         _git = new WorkerGitExecutor(config);
+        _update = new WorkerUpdateExecutor(config);
     }
 
     public Task<string> ExecuteAsync(
         string kind,
         string payloadJson,
-        CancellationToken cancellationToken = default) =>
-        WorkerCommandLanes.Resolve(kind) is WorkerCommandLane.OpenCode
+        CancellationToken cancellationToken = default)
+    {
+        if (kind == WorkerCommandKinds.WorkerUpdate)
+        {
+            return _update.ExecuteAsync(kind, payloadJson, cancellationToken);
+        }
+
+        return WorkerCommandLanes.Resolve(kind) is WorkerCommandLane.OpenCode
             or WorkerCommandLane.OpenCodeReview
             or WorkerCommandLane.OpenCodeLive
             or WorkerCommandLane.OpenCodeChat
             ? _openCode.ExecuteAsync(kind, payloadJson, cancellationToken)
             : _git.ExecuteAsync(kind, payloadJson, cancellationToken);
+    }
 
     public void Dispose() => _openCode.Dispose();
 }

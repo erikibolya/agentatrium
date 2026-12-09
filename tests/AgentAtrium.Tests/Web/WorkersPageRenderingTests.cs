@@ -1,4 +1,5 @@
-﻿using AgentAtrium.Core.Workers;
+﻿using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
@@ -21,7 +22,8 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
         var factory = Database.CreateFactory();
-        var registry = new WorkerRegistryService(factory, clock);
+        var identity = new FixedBuildIdentity("abc1234");
+        var registry = new WorkerRegistryService(factory, clock, buildIdentity: identity);
         var existing = await registry.CreateAsync("erik-pc");
         Assert.True(existing.Succeeded);
         Assert.NotNull(await registry.HeartbeatAsync(
@@ -43,11 +45,30 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
                     CapturedAt: clock.GetUtcNow()),
                 BuildCommit: "abc1234")));
 
+        await using (var seedDb = Database.CreateDbContext())
+        {
+            seedDb.Projects.Add(new Project
+            {
+                Name = "AgentAtrium",
+                RepoPath = @"D:\dev\AgentAtrium",
+                DefaultBranch = "dev",
+                DefaultWorkerId = existing.Worker!.Id
+            });
+            await seedDb.SaveChangesAsync();
+        }
+
+        var audits = new PlatformMaintenanceAuditStore(factory);
+        var commands = new WorkerCommandService(factory, clock, audits);
+        var updates = new WorkerUpdateService(factory, commands, clock, identity);
+
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
         services.AddSingleton<TimeProvider>(clock);
         services.AddSingleton(registry);
+        services.AddSingleton(commands);
+        services.AddSingleton(updates);
+        services.AddSingleton<IPlatformBuildIdentity>(identity);
         services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(new StubNavigationManager());
 
         await using var provider = services.BuildServiceProvider();
@@ -61,7 +82,12 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("Online", html);
         Assert.Contains("data-health=\"Online\"", html);
         Assert.Contains("data-build-commit=\"abc1234\"", html);
+        Assert.Contains("data-expected-build-commit=\"abc1234\"", html);
+        Assert.Contains("data-build-state=\"Current\"", html);
+        Assert.Contains("data-stale-worker=\"false\"", html);
+        Assert.Contains("Build current", html);
         Assert.Contains("build abc1234", html);
+        Assert.Contains("data-testid=\"worker-update\"", html);
         Assert.Contains("data-testid=\"worker-health-badge\"", html);
         Assert.Contains("AgentAtrium", html);
         Assert.Contains("data-testid=\"worker-hardware\"", html);
@@ -82,6 +108,23 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("effective 2", afterOverride);
         Assert.Contains("override 2", afterOverride);
 
+        // The platform queues the update from the page; the worker itself restarts and reports the
+        // new commit on the next heartbeat.
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            await component.Component.RequestUpdateAsync(existing.Worker.Id);
+            await component.Component.SetParametersAsync(ParameterView.Empty);
+        });
+        var afterUpdate = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"workers-message\"", afterUpdate);
+        Assert.Contains("Update queued", afterUpdate);
+        await using (var commandDb = Database.CreateDbContext())
+        {
+            var command = await commandDb.WorkerCommands.AsNoTracking()
+                .SingleAsync(row => row.Kind == WorkerCommandKinds.WorkerUpdate);
+            Assert.Equal(WorkerCommandStatus.Pending, command.Status);
+        }
+
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
             component.Component.NewWorkerName = "colleague-pc";
@@ -100,6 +143,40 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         await renderer.Dispatcher.InvokeAsync(() => component.Component.RevokeAsync(colleague.Id));
         await using var verify = Database.CreateDbContext();
         Assert.NotNull((await verify.Workers.AsNoTracking().SingleAsync(row => row.Id == colleague.Id)).RevokedAt);
+    }
+
+    [Fact]
+    public async Task Page_RendersTheTypedStaleWorkerStateWhenTheBuildCommitDiffers()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(
+            factory,
+            clock,
+            buildIdentity: new FixedBuildIdentity("new1234"));
+        var created = await registry.CreateAsync("drifted-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("DRIFTED-PC", "Windows 11", "0.1.0", [], BuildCommit: "old9999")));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton(registry);
+        services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(new StubNavigationManager());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await renderer.RenderAsync<Workers>(ParameterView.Empty);
+        var html = renderer.GetHtml(component.ComponentId);
+
+        Assert.Contains("data-build-state=\"Stale\"", html);
+        Assert.Contains("data-stale-worker=\"true\"", html);
+        Assert.Contains("data-expected-build-commit=\"new1234\"", html);
+        Assert.Contains("Stale build", html);
+        Assert.Contains("build old9999", html);
     }
 
     [Fact]

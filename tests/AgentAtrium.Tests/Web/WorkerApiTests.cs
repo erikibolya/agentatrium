@@ -125,6 +125,83 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task UpdateEndpoint_QueuesWhenIdleAndRefusesWhileARunIsActive()
+    {
+        await using var host = await WorkerApiHost.StartAsync(Database);
+        var createdResponse = await host.Client.PostAsJsonAsync(
+            "/api/workers",
+            new WorkerCreateRequest("erik-pc"));
+        createdResponse.EnsureSuccessStatusCode();
+        var created = (await createdResponse.Content.ReadFromJsonAsync<WorkerCreateResponse>())!;
+
+        var heartbeatRequest = new HttpRequestMessage(HttpMethod.Post, "/api/worker/heartbeat")
+        {
+            Content = JsonContent.Create(new WorkerHeartbeatRequest("PC", "Windows", "1.0.0", [], BuildCommit: "old9999"))
+        };
+        heartbeatRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", created.Token);
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(heartbeatRequest)).StatusCode);
+
+        AgentAtrium.Tests.Database.TaskGraph graph;
+        await using (var db = Database.CreateDbContext())
+        {
+            graph = await AgentAtrium.Tests.Database.TestData.SeedTaskGraphAsync(db);
+            graph.Project.DefaultWorkerId = created.Worker.Id;
+            graph.Project.RepoPath = @"D:\dev\AgentAtrium";
+            await db.SaveChangesAsync();
+        }
+
+        var update = await host.Client.PostAsync($"/api/workers/{created.Worker.Id}/update", null);
+        Assert.Equal(HttpStatusCode.OK, update.StatusCode);
+        var decision = await update.Content.ReadFromJsonAsync<WorkerUpdateDecision>();
+        Assert.NotNull(decision);
+        Assert.True(decision!.Accepted, decision.Message);
+        Assert.Equal("new1234", decision.ExpectedCommit);
+
+        var commands = host.Services.GetRequiredService<WorkerCommandService>();
+        var claimed = await commands.NextAsync(created.Worker.Id);
+        Assert.NotNull(claimed);
+        Assert.Equal(WorkerCommandKinds.WorkerUpdate, claimed!.Kind);
+        Assert.True(await commands.CompleteAsync(
+            created.Worker.Id,
+            claimed.Id,
+            new WorkerCommandResultRequest(true, """{"status":"scheduled","commit":"new1234"}""", null)));
+
+        var afterRestart = new HttpRequestMessage(HttpMethod.Post, "/api/worker/heartbeat")
+        {
+            Content = JsonContent.Create(new WorkerHeartbeatRequest("PC", "Windows", "1.0.0", [], BuildCommit: "new1234"))
+        };
+        afterRestart.Headers.Authorization = new AuthenticationHeaderValue("Bearer", created.Token);
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(afterRestart)).StatusCode);
+
+        var list = await host.Client.GetFromJsonAsync<WorkerView[]>("/api/workers");
+        var worker = Assert.Single(list!);
+        Assert.Equal(nameof(WorkerBuildState.Current), worker.BuildState);
+        Assert.False(worker.IsStaleWorker);
+
+        // A run now makes the worker busy; the endpoint must refuse instead of restarting it.
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Runs.Add(new AgentAtrium.Core.Domain.Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                WorkerId = created.Worker.Id,
+                Status = AgentAtrium.Core.Domain.RunStatus.Running,
+                Attempt = 1,
+                StartedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var busy = await host.Client.PostAsync($"/api/workers/{created.Worker.Id}/update", null);
+        Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
+        var refused = await busy.Content.ReadFromJsonAsync<WorkerUpdateDecision>();
+        Assert.NotNull(refused);
+        Assert.False(refused!.Accepted);
+        Assert.Equal(nameof(WorkerUpdateRefusal.RunsActive), refused.Refusal);
+    }
+
+    [Fact]
     public async Task HeartbeatWithoutAValidToken_IsUnauthorized()
     {
         await using var host = await WorkerApiHost.StartAsync(Database);
@@ -165,6 +242,8 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             builder.Services.AddScoped<WorkerRegistryService>();
             builder.Services.AddSingleton<PlatformMaintenanceAuditStore>();
             builder.Services.AddSingleton<WorkerCommandService>();
+            builder.Services.AddSingleton<IPlatformBuildIdentity>(new FixedBuildIdentity("new1234"));
+            builder.Services.AddScoped<WorkerUpdateService>();
 
             var app = builder.Build();
             app.MapWorkerApi();

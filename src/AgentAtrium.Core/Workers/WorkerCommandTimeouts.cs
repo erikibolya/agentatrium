@@ -46,6 +46,13 @@ public static class WorkerCommandTimeouts
     /// <summary>Pushing an auto-sync branch and opening or closing its pull request on the worker.</summary>
     public static readonly TimeSpan Forge = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// A self-update publishes the worker from source. Building and publishing a clean checkout is
+    /// slower than a run's verify, but it is still bounded so a hung dotnet process is reported as a
+    /// failed command rather than wedging the update lane forever.
+    /// </summary>
+    public static readonly TimeSpan WorkerUpdate = TimeSpan.FromMinutes(20);
+
     /// <summary>Fallback for a command kind without a more specific deadline.</summary>
     public static readonly TimeSpan Default = TimeSpan.FromMinutes(5);
 
@@ -98,6 +105,7 @@ public static class WorkerCommandTimeouts
             WorkerCommandKinds.FileWrite => FileWrite,
             WorkerCommandKinds.FilePrepareEvidence or WorkerCommandKinds.FileCaptureEvidence => Evidence,
             WorkerCommandKinds.ForgePublishAutoSync or WorkerCommandKinds.ForgeSupersedeAutoSync => Forge,
+            WorkerCommandKinds.WorkerUpdate => WorkerUpdate,
             _ when kind.StartsWith("git.", StringComparison.Ordinal) => Git,
             _ => Default
         };

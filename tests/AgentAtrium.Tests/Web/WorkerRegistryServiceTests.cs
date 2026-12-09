@@ -490,6 +490,48 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
         Assert.Contains("already exists", duplicate.Error, StringComparison.OrdinalIgnoreCase);
     }
 
-    private WorkerRegistryService CreateService(TimeProvider time) =>
-        new(Database.CreateFactory(), time);
+    [Fact]
+    public async Task HeartbeatAsync_DetectsBuildDriftAgainstThePlatformCommit()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock, new FixedBuildIdentity("abc1234"));
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        Assert.NotNull(await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "1.0.0", [], BuildCommit: "abc1234")));
+
+        var current = Assert.Single(await service.GetAllAsync());
+        Assert.Equal("abc1234", current.ExpectedBuildCommit);
+        Assert.Equal(nameof(WorkerBuildState.Current), current.BuildState);
+        Assert.False(current.IsStaleWorker);
+
+        // The same worker rebuilt from another revision is the typed StaleWorker state.
+        Assert.NotNull(await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "1.0.0", [], BuildCommit: "def5678")));
+
+        var stale = Assert.Single(await service.GetAllAsync());
+        Assert.Equal("abc1234", stale.ExpectedBuildCommit);
+        Assert.Equal("def5678", stale.BuildCommit);
+        Assert.Equal(nameof(WorkerBuildState.Stale), stale.BuildState);
+        Assert.Equal(nameof(WorkerBuildDriftReason.CommitMismatch), stale.BuildDriftReason);
+        Assert.True(stale.IsStaleWorker);
+
+        // An older worker that cannot report a commit is Unknown, never a fabricated mismatch.
+        Assert.NotNull(await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "1.0.0", [], BuildCommit: null)));
+
+        var unknown = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(nameof(WorkerBuildState.Unknown), unknown.BuildState);
+        Assert.Equal(nameof(WorkerBuildDriftReason.WorkerCommitMissing), unknown.BuildDriftReason);
+        Assert.False(unknown.IsStaleWorker);
+    }
+
+    private WorkerRegistryService CreateService(
+        TimeProvider time,
+        IPlatformBuildIdentity? buildIdentity = null) =>
+        new(Database.CreateFactory(), time, buildIdentity: buildIdentity);
 }

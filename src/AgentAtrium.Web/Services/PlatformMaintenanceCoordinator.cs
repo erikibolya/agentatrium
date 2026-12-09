@@ -29,7 +29,8 @@ public sealed class PlatformMaintenanceCoordinator(
     SupervisorEvents events,
     TimeProvider time,
     IOptions<SupervisorOptions> supervisorOptions,
-    ILogger<PlatformMaintenanceCoordinator> logger)
+    ILogger<PlatformMaintenanceCoordinator> logger,
+    IPlatformBuildIdentity? buildIdentity = null)
 {
     private static readonly RunStatus[] TerminalRunStatuses =
     [
@@ -320,6 +321,8 @@ public sealed class PlatformMaintenanceCoordinator(
             .Where(worker => ids.Contains(worker.Id))
             .ToDictionaryAsync(worker => worker.Id, cancellationToken);
 
+        var expectedBuildCommit = (buildIdentity ?? PlatformBuildIdentity.Instance).Commit;
+
         return assignments
             .Where(pair => workers.ContainsKey(pair.Key))
             .Select(pair =>
@@ -330,6 +333,10 @@ public sealed class PlatformMaintenanceCoordinator(
                     now,
                     worker.RevokedAt is not null,
                     worker.HeartbeatSeconds);
+                var buildState = WorkerBuildDrift.Classify(
+                    expectedBuildCommit,
+                    worker.BuildCommit,
+                    out var buildReason);
                 return new ProjectWorkerHealthView(
                     worker.Id,
                     worker.Name,
@@ -337,7 +344,10 @@ public sealed class PlatformMaintenanceCoordinator(
                     string.Join(" + ", pair.Value.OrderBy(value => value, StringComparer.Ordinal)),
                     worker.BuildCommit,
                     worker.LastSeenAt,
-                    WorkerHealthPolicy.Age(worker.LastSeenAt, now));
+                    WorkerHealthPolicy.Age(worker.LastSeenAt, now),
+                    expectedBuildCommit,
+                    buildState.ToString(),
+                    buildReason.ToString());
             })
             .OrderBy(view => view.Assignment, StringComparer.Ordinal)
             .ThenBy(view => view.Name, StringComparer.Ordinal)

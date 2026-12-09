@@ -89,7 +89,11 @@ public sealed record LoopStatusResponse(
                             worker.Assignment,
                             worker.BuildCommit,
                             worker.LastSeenAt,
-                            worker.HeartbeatAge))
+                            worker.HeartbeatAge,
+                            worker.ExpectedBuildCommit,
+                            worker.BuildState,
+                            worker.BuildDriftReason,
+                            worker.IsStaleWorker))
                         .ToArray(),
                     health.NeedsAttention)
                 : null);
@@ -110,7 +114,11 @@ public sealed record LoopWorkerHealthResponse(
     string Assignment,
     string? BuildCommit,
     DateTimeOffset? LastSeenAt,
-    TimeSpan? HeartbeatAge);
+    TimeSpan? HeartbeatAge,
+    string? ExpectedBuildCommit = null,
+    string BuildState = nameof(AgentAtrium.Core.Workers.WorkerBuildState.Unknown),
+    string? BuildDriftReason = null,
+    bool IsStaleWorker = false);
 
 public sealed record LoopActiveTaskResponse(
     Guid TaskId,

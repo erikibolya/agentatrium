@@ -154,11 +154,19 @@
                                 data-worker-id="@worker.WorkerId"
                                 data-health="@worker.Health"
                                 data-build-commit="@worker.BuildCommit"
+                                data-expected-build-commit="@worker.ExpectedBuildCommit"
+                                data-build-state="@worker.BuildState"
+                                data-stale-worker="@worker.IsStaleWorker.ToString().ToLowerInvariant()"
                                 data-heartbeat-age="@((int?)worker.HeartbeatAge?.TotalSeconds)"
                                 class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-[10px]">
                                 <span class="truncate text-slate-300">@worker.Name <span class="text-slate-500">· @worker.Assignment</span></span>
                                 <span class="@WorkerTone(worker)">@WorkerHealthLabel(worker) · @UiText.Common.Age(worker.HeartbeatAge)</span>
-                                <span class="w-full truncate text-[9px] text-slate-500" title="@UiText.Loop.WorkerBuildTitle">@UiText.Loop.WorkerBuildLabel @(string.IsNullOrWhiteSpace(worker.BuildCommit) ? "—" : worker.BuildCommit)</span>
+                                <span class="w-full truncate text-[9px] text-slate-500" title="@UiText.Loop.WorkerBuildTitle">@UiText.Loop.WorkerBuildLabel @(string.IsNullOrWhiteSpace(worker.BuildCommit) ? "—" : worker.BuildCommit)
+                                    @if (worker.IsStaleWorker)
+                                    {
+                                        <span data-testid="@($"{IdPrefix}loop-worker-build-stale")" class="ml-1 rounded-full border border-amber-300/40 bg-amber-300/10 px-1.5 py-0.5 text-amber-100">@UiText.Workers.BuildStateLabel(worker.BuildState)</span>
+                                    }
+                                </span>
                             </li>
                         }
                     </ul>

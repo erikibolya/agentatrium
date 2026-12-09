@@ -873,6 +873,20 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 4. Wait more than 180 seconds with the tray stopped; the registry shows `Offline`. Revoke the token; the tray reports a 401 on the next heartbeat and no longer appears online.
 5. This slice does not start OpenCode sessions. A remote run/review manual path is added with the claim slice.
 
+### Worker self-update manual path
+
+1. Assign a project whose `RepoPath` is the worker-local checkout (for example
+   `D:\dev\AgentAtrium`) to the worker, then run the worker from its deployed folder. Confirm
+   `/workers` shows its build commit and either `Build current` or `Stale build`.
+2. Click **Update worker** (or `POST /api/workers/{id}/update`). While a run or reviewer session is
+   active the request returns `409` with `RunsActive` or `ReviewerSessionActive` and no command row.
+3. On an idle worker the command is queued. The worker publishes into `%TEMP%\AgentAtrium\update-*`,
+   the detached applier restarts it, and the next heartbeat reports the built commit. The card
+   flips to `Build current`.
+4. Break the source checkout (or point `updateInstallDirectory` at an unwritable folder) and repeat:
+   the command fails, the old worker keeps heartbeating and the page still shows the old commit. No
+   local scheduled script is involved.
+
 ### Settings manual path
 
 1. Open `/settings` with a seeded project.
@@ -1596,7 +1610,10 @@ only the cookie.
 | The hosted maintenance timer runs the coordinator on its interval, recovers each covered project once and survives a tick that throws instead of taking the host down | `PlatformMaintenanceServiceTests.ExecuteAsync_RecoversOnTheFirstTickAndRepeatsIdempotentlyOnTheNextTick` / `ExecuteAsync_WhenATickThrows_KeepsTheHostAliveAndStopsCleanly` | ✅ |
 | The loop-recovery audit row is committed in the same transaction as the start: a failed audit insert rolls the transition back, an existing key still starts the loop without duplicating the row, and a repeated tick writes nothing | `ProjectLoopStoreTests.StartWithAudit_CommitsTheRecoveryTransitionAndItsAuditRowTogether` / `StartWithAudit_WhenTheAuditInsertFails_RollsTheStartBack` / `StartWithAudit_WhenTheRecoveryAuditAlreadyExists_StillStartsWithoutDuplicatingIt` | ✅ |
 | Worker health labels and heartbeat ages come from the UI catalog, so the stale/offline badges and the loop panel render Czech copy instead of hardcoded English | `WorkersPageRenderingTests.Page_RendersCzechHealthAndHeartbeatAgeFromTheCatalog` / `LoopPanelRenderingTests.RunningLoop_RendersCzechWorkerHealthAndHeartbeatAgeFromTheCatalog` / `QueueEmptyLoopWithClaimableWork_RendersReadyToRecover` | ✅ |
-| Only the source-revision tail after `+` is a build commit; a plain informational version is reported as no commit | `WorkerHealthPolicyTests.ParseCommit_ReadsTheSourceRevisionTail` | ✅ |
+| Only the source-revision tail after `+` is a build commit; a plain informational version is reported as no commit | `WorkerHealthPolicyTests.ParseCommit_ReadsTheSourceRevisionTail` / `WorkerBuildDriftTests.ParseCommit_ReadsTheSourceRevisionTail` | ✅ |
+| A worker is `Current`, `Stale` or `Unknown` against the platform's own build commit; only a known, different commit raises the typed StaleWorker state, and the page/API/loop panel render it | `WorkerBuildDriftTests.Classify_MatchingCommits_IsCurrent` / `Classify_DifferentCommits_IsTheTypedStaleState` / `Classify_WithoutAWorkerCommit_IsUnknownInsteadOfStale` / `Classify_WithoutAnExpectedCommit_IsUnknown` / `WorkerRegistryServiceTests.HeartbeatAsync_DetectsBuildDriftAgainstThePlatformCommit` / `WorkersPageRenderingTests.Page_RendersTheTypedStaleWorkerStateWhenTheBuildCommitDiffers` / `LoopPanelRenderingTests.RunningLoop_RendersWorkerHealthWithBuildCommitAndStaleState` / `LoopWorkerShareResponseTests.From_ProjectsThePlatformHealthAndWorkerBuildEvidence` | ✅ |
+| The platform queues one `worker.update` command only when the worker is idle; a run, a reviewer session or any other bridge command is refused with a typed reason and no command row | `WorkerUpdateServiceTests.Update_WhenIdle_QueuesTheCommandAndTheNewHeartbeatMakesItCurrent` / `Update_WhileARunIsActive_IsRefusedWithTheTypedRunReason` / `Update_WhileAReviewerSessionIsActive_IsRefusedWithTheTypedReviewerReason` / `Update_WhenOneIsAlreadyQueued_IsRefusedInsteadOfQueueingASecond` / `Update_ForAnOfflineWorker_IsRefused` / `Update_WithoutAnAssignedCheckout_IsRefusedWithTheTypedSourceReason` / `Update_BlocksNewClaimsUntilTheWorkerFinishes` / `WorkerApiTests.UpdateEndpoint_QueuesWhenIdleAndRefusesWhileARunIsActive` | ✅ |
+| A successful worker update reports the staged commit, the next heartbeat makes the worker Current, and a failed or mismatched publish never starts the detached applier so the old worker keeps running | `WorkerSelfUpdateTests.Update_BuildsPublishesAndStartsTheDetachedApplier` / `Update_WhenThePublishFails_LeavesTheOldWorkerRunning` / `Update_WhenTheStagedCommitDiffersFromThePlatformCommit_DoesNotRestart` / `Swap_MovesTheStagedBuildIntoPlaceAndKeepsTheOldOneAsBackup` / `Swap_WhenTheStagedMoveFails_RestoresTheOldInstall` / `Swap_WithoutAStagedBuild_LeavesTheInstallUntouched` / `WorkerRuntimeLivenessTests.WorkerRuntime_RequestsARestartAfterAWorkerUpdate` | ✅ |
 
 See `docs/AUTH.md` for the password policy, cookie settings, bootstrap/recovery runbook and the
 anonymous allowlist, and `docs/PROJECT_ACCESS.md` for the Admin/User roles, project membership,

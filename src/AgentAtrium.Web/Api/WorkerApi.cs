@@ -47,6 +47,19 @@ public static class WorkerApi
                 : Results.NotFound(new WorkerErrorResponse("not_found", result.Error ?? "The worker does not exist."));
         });
 
+        // Platform-triggered self-update. It is queued, not awaited: the worker may take minutes to
+        // publish, stop and restart. The next heartbeat proves the new commit.
+        admin.MapPost("/{workerId:guid}/update", async (
+            Guid workerId,
+            WorkerUpdateService updates,
+            CancellationToken cancellationToken) =>
+        {
+            var decision = await updates.RequestAsync(workerId, cancellationToken);
+            return decision.Accepted
+                ? Results.Ok(decision)
+                : Results.Json(decision, statusCode: StatusCodes.Status409Conflict);
+        });
+
         worker.MapPost("/heartbeat", async (
             HttpContext context,
             WorkerHeartbeatRequest request,

@@ -26,9 +26,14 @@ public sealed record WorkerRuntimeStatus(
     int OpenCodeConcurrency = 0,
     string? HardwareSummary = null,
     int RecommendedSessionCapacity = 0,
-    int EffectiveSessionCapacity = 0)
+    int EffectiveSessionCapacity = 0,
+    string? BuildCommit = null,
+    string? ExpectedBuildCommit = null,
+    string BuildState = nameof(WorkerBuildState.Unknown))
 {
     public bool IsOnline => State == WorkerRuntimeState.Online;
+
+    public bool IsStaleBuild => BuildState == nameof(WorkerBuildState.Stale);
 }
 
 /// <summary>
@@ -99,6 +104,13 @@ public sealed class WorkerRuntime : IAsyncDisposable
     }
 
     public event Action<WorkerRuntimeStatus>? StatusChanged;
+
+    /// <summary>
+    /// Raised after a successful <c>worker.update</c> command result is posted. The host stops the
+    /// process so the waiting detached applier can swap the staged build; the server already owns
+    /// the idle gate, so no run can be lost by this restart.
+    /// </summary>
+    public event Action? RestartRequested;
 
     public WorkerRuntimeStatus Status { get; private set; }
 
@@ -568,6 +580,16 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 "Command completed but the result could not be posted.",
                 ex.Message);
         }
+        finally
+        {
+            if (string.Equals(command.Kind, WorkerCommandKinds.WorkerUpdate, StringComparison.Ordinal))
+            {
+                // The staged build is ready and the applier is waiting. Stop this process so the
+                // applier can replace it; a result-post failure must not leave the update staged
+                // forever.
+                RestartRequested?.Invoke();
+            }
+        }
     }
 
     private async Task CompleteFailureAsync(
@@ -773,9 +795,15 @@ public sealed class WorkerRuntime : IAsyncDisposable
             var effective = response.EffectiveSessionCapacity ?? 0;
             var recommended = response.RecommendedSessionCapacity ?? 0;
             var capText = effective > 0 ? $", cap {effective} session(s)" : string.Empty;
+            var buildState = WorkerBuildDrift.Classify(
+                response.ExpectedBuildCommit,
+                WorkerBuildInfo.BuildCommit);
+            var buildText = buildState == WorkerBuildState.Stale
+                ? $", build {WorkerBuildInfo.BuildCommit} differs from expected {response.ExpectedBuildCommit}"
+                : string.Empty;
             SetStatus(new WorkerRuntimeStatus(
                 WorkerRuntimeState.Online,
-                $"Connected as {response.Name} · {OpenCodeLaneWidth} OpenCode lanes + {OpenCodeReviewLaneWidth} reviewer{capText}.",
+                $"Connected as {response.Name} · {OpenCodeLaneWidth} OpenCode lanes + {OpenCodeReviewLaneWidth} reviewer{capText}{buildText}.",
                 response.WorkerId,
                 response.Name,
                 repositories,
@@ -783,7 +811,10 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 ActiveCommand: Status.ActiveCommand,
                 HardwareSummary: DescribeHardware(hardware),
                 RecommendedSessionCapacity: recommended,
-                EffectiveSessionCapacity: effective));
+                EffectiveSessionCapacity: effective,
+                BuildCommit: WorkerBuildInfo.BuildCommit,
+                ExpectedBuildCommit: response.ExpectedBuildCommit,
+                BuildState: buildState.ToString()));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -825,7 +856,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
             (WorkerCommandLane.OpenCodeChat, options.OpenCodeChatConcurrency),
             (WorkerCommandLane.Git, options.GitConcurrency),
             (WorkerCommandLane.CommandRun, options.CommandRunConcurrency),
-            (WorkerCommandLane.FileWrite, options.FileWriteConcurrency)
+            (WorkerCommandLane.FileWrite, options.FileWriteConcurrency),
+            (WorkerCommandLane.WorkerUpdate, options.WorkerUpdateConcurrency)
         };
 
         var lanes = new List<LaneRuntime>(definitions.Length);

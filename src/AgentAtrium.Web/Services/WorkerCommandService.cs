@@ -64,46 +64,7 @@ public sealed class WorkerCommandService(
         TimeSpan timeout,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
-        ArgumentNullException.ThrowIfNull(payload);
-
-        var commandId = Guid.CreateVersion7();
-        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
-        {
-            var worker = await db.Workers
-                .AsNoTracking()
-                .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
-            if (worker is null || worker.RevokedAt is not null)
-            {
-                throw new WorkerUnavailableException("The assigned worker does not exist or is revoked.");
-            }
-
-            if (worker.LastSeenAt is not { } seen ||
-                time.GetUtcNow() - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
-            {
-                throw new WorkerUnavailableException(
-                    $"The assigned worker '{worker.Name}' is offline.");
-            }
-
-            var now = time.GetUtcNow();
-            if (kind == WorkerCommandKinds.OpenCodeLive)
-            {
-                // The live read is a recurring poll; prune its completed receipts before this one
-                // is queued so a board left open all day cannot grow the command table forever.
-                await PruneLiveCommandsAsync(db, workerId, now, cancellationToken);
-            }
-
-            db.WorkerCommands.Add(new WorkerCommand
-            {
-                Id = commandId,
-                WorkerId = workerId,
-                Kind = kind,
-                PayloadJson = JsonSerializer.Serialize(payload, JsonOptions),
-                Status = WorkerCommandStatus.Pending,
-                CreatedAt = now
-            });
-            await db.SaveChangesAsync(cancellationToken);
-        }
+        var commandId = await EnqueueAsync(workerId, kind, payload, cancellationToken);
 
         var deadline = time.GetUtcNow() + timeout;
         try
@@ -149,6 +110,60 @@ public sealed class WorkerCommandService(
             await MarkFailedAsync(commandId, "The server stopped waiting for the worker command.", CancellationToken.None);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Queues one command and returns immediately. The self-update uses this because a publish can
+    /// take minutes; the board must not hold the HTTP request open for the whole rebuild.
+    /// </summary>
+    public async Task<Guid> EnqueueAsync(
+        Guid workerId,
+        string kind,
+        object payload,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        ArgumentNullException.ThrowIfNull(payload);
+
+        var commandId = Guid.CreateVersion7();
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            var worker = await db.Workers
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
+            if (worker is null || worker.RevokedAt is not null)
+            {
+                throw new WorkerUnavailableException("The assigned worker does not exist or is revoked.");
+            }
+
+            if (worker.LastSeenAt is not { } seen ||
+                time.GetUtcNow() - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+            {
+                throw new WorkerUnavailableException(
+                    $"The assigned worker '{worker.Name}' is offline.");
+            }
+
+            var now = time.GetUtcNow();
+            if (kind == WorkerCommandKinds.OpenCodeLive)
+            {
+                // The live read is a recurring poll; prune its completed receipts before this one
+                // is queued so a board left open all day cannot grow the command table forever.
+                await PruneLiveCommandsAsync(db, workerId, now, cancellationToken);
+            }
+
+            db.WorkerCommands.Add(new WorkerCommand
+            {
+                Id = commandId,
+                WorkerId = workerId,
+                Kind = kind,
+                PayloadJson = JsonSerializer.Serialize(payload, JsonOptions),
+                Status = WorkerCommandStatus.Pending,
+                CreatedAt = now
+            });
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        return commandId;
     }
 
     /// <summary>Claims the oldest pending command for a worker, or returns null.</summary>

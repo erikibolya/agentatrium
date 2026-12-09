@@ -1239,6 +1239,33 @@ public class WorkersText
     public virtual string CapacityOverrideInvalid => "The operator cap must be between {0} and {1} sessions, or empty.";
     public virtual string CapacityNotReported => "no hardware profile yet";
     public virtual string CapacityFormula => "Recommendation formula";
+    public virtual string ExpectedBuild => "expected";
+    public virtual string UpdateWorker => "Update worker";
+    public virtual string UpdateRequested => "Update queued for '{0}' (expected build {1}). The worker reports its new commit on the next heartbeat.";
+    public virtual string UpdateRefused => "The worker cannot update now: {0}.";
+    public virtual string UpdateUnavailable => "The update service is not available.";
+    public virtual string UnknownSource => "unknown source";
+
+    /// <summary>The user-facing label of the worker's build comparison.</summary>
+    public virtual string BuildStateLabel(string state) => state switch
+    {
+        "Current" => "Build current",
+        "Stale" => "Stale build",
+        _ => "Build unknown"
+    };
+
+    /// <summary>The user-facing reason an update was refused.</summary>
+    public virtual string UpdateRefusal(string refusal) => refusal switch
+    {
+        "WorkerNotFound" => "the worker does not exist",
+        "WorkerRevoked" => "the worker is revoked",
+        "WorkerOffline" => "the worker is offline",
+        "RunsActive" => "a run is active",
+        "ReviewerSessionActive" => "a reviewer session is active",
+        "UpdateAlreadyQueued" => "an update is already queued",
+        "NoSourceCheckout" => "no source checkout is assigned",
+        _ => refusal
+    };
 
     /// <summary>The user-facing label of a worker health state.</summary>
     public virtual string Health(string health) => health switch

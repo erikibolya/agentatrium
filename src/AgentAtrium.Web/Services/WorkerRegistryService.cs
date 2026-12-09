@@ -25,13 +25,18 @@ public sealed record WorkerMutationResult(WorkerView? Worker, string? Error)
 public sealed class WorkerRegistryService(
     IDbContextFactory<AtriumDbContext> factory,
     TimeProvider time,
-    IProjectAccess? access = null)
+    IProjectAccess? access = null,
+    IPlatformBuildIdentity? buildIdentity = null)
 {
     private const int MaxNameLength = 120;
     private const int MaxRepositoryCount = 50;
     private const int MaxRepositoryKeyLength = 200;
     private const int MaxRepositoryNameLength = 200;
     private const int MaxRepositoryPathLength = 1024;
+
+    /// <summary>The commit every worker is expected to run. The platform always compares against itself.</summary>
+    private string? ExpectedBuildCommit =>
+        (buildIdentity ?? PlatformBuildIdentity.Instance).Commit;
 
     public async Task<IReadOnlyList<WorkerView>> GetAllAsync(CancellationToken cancellationToken = default)
     {
@@ -48,7 +53,7 @@ public sealed class WorkerRegistryService(
             .ThenBy(worker => worker.Id)
             .ToListAsync(cancellationToken);
 
-        return workers.Select(worker => ToView(worker, now)).ToArray();
+        return workers.Select(worker => ToView(worker, now, ExpectedBuildCommit)).ToArray();
     }
 
     public async Task<WorkerView?> GetAsync(Guid workerId, CancellationToken cancellationToken = default)
@@ -62,7 +67,7 @@ public sealed class WorkerRegistryService(
         var worker = await db.Workers
             .AsNoTracking()
             .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
-        return worker is null ? null : ToView(worker, time.GetUtcNow());
+        return worker is null ? null : ToView(worker, time.GetUtcNow(), ExpectedBuildCommit);
     }
 
     public async Task<WorkerCreateResult> CreateAsync(
@@ -108,7 +113,7 @@ public sealed class WorkerRegistryService(
         db.Workers.Add(worker);
         await db.SaveChangesAsync(cancellationToken);
 
-        return new WorkerCreateResult(ToView(worker, time.GetUtcNow()), token, null);
+        return new WorkerCreateResult(ToView(worker, time.GetUtcNow(), ExpectedBuildCommit), token, null);
     }
 
     /// <summary>
@@ -161,7 +166,7 @@ public sealed class WorkerRegistryService(
         worker.EffectiveSessionCapacity = recommendation.EffectiveSessions;
         await db.SaveChangesAsync(cancellationToken);
 
-        return new WorkerMutationResult(ToView(worker, time.GetUtcNow()), null);
+        return new WorkerMutationResult(ToView(worker, time.GetUtcNow(), ExpectedBuildCommit), null);
     }
 
     public async Task<WorkerMutationResult> RevokeAsync(
@@ -182,7 +187,7 @@ public sealed class WorkerRegistryService(
 
         worker.RevokedAt ??= time.GetUtcNow();
         await db.SaveChangesAsync(cancellationToken);
-        return new WorkerMutationResult(ToView(worker, time.GetUtcNow()), null);
+        return new WorkerMutationResult(ToView(worker, time.GetUtcNow(), ExpectedBuildCommit), null);
     }
 
     /// <summary>Reads the worker identified by a bearer token without touching presence.</summary>
@@ -202,7 +207,7 @@ public sealed class WorkerRegistryService(
             .SingleOrDefaultAsync(
                 row => row.TokenHash == hash && row.RevokedAt == null,
                 cancellationToken);
-        return worker is null ? null : ToView(worker, time.GetUtcNow());
+        return worker is null ? null : ToView(worker, time.GetUtcNow(), ExpectedBuildCommit);
     }
 
     /// <summary>
@@ -308,11 +313,20 @@ public sealed class WorkerRegistryService(
             ParseCapabilities(worker.CapabilitiesJson),
             agentCapacity,
             worker.RecommendedSessionCapacity,
-            effective);
+            effective,
+            ExpectedBuildCommit);
     }
 
-    private static WorkerView ToView(Core.Domain.WorkerNode worker, DateTimeOffset now) =>
-        new(
+    private static WorkerView ToView(
+        Core.Domain.WorkerNode worker,
+        DateTimeOffset now,
+        string? expectedBuildCommit)
+    {
+        var buildState = WorkerBuildDrift.Classify(
+            expectedBuildCommit,
+            worker.BuildCommit,
+            out var buildReason);
+        return new(
             worker.Id,
             worker.Name,
             worker.MachineName,
@@ -337,7 +351,11 @@ public sealed class WorkerRegistryService(
                 worker.LastSeenAt,
                 now,
                 worker.RevokedAt is not null,
-                worker.HeartbeatSeconds).ToString());
+                worker.HeartbeatSeconds).ToString(),
+            expectedBuildCommit,
+            buildState.ToString(),
+            buildReason.ToString());
+    }
 
     /// <summary>
     /// Validates and bounds a reported profile. A value the host did not report stays null; the

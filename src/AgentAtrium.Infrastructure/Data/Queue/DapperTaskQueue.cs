@@ -117,6 +117,7 @@ public sealed class DapperTaskQueue(
                        WHERE cap_project."Id" = t."ProjectId"))
               AND cap_worker."RevokedAt" IS NULL
               AND (
+                  (
                   SELECT COUNT(*)
                   FROM "TaskItems" AS busy_task
                   JOIN "Agents" AS busy_agent
@@ -129,6 +130,14 @@ public sealed class DapperTaskQueue(
                              WHERE busy_project."Id" = busy_task."ProjectId"))
                         = cap_worker."Id"
               ) >= {WorkerEffectiveCapacitySql}
+              OR EXISTS (
+                  SELECT 1
+                  FROM "WorkerCommands" AS update_command
+                  WHERE update_command."WorkerId" = cap_worker."Id"
+                    AND update_command."Kind" = 'worker.update'
+                    AND update_command."Status" IN ('Pending', 'Running')
+              )
+          )
         )
         """;
 
