@@ -84,6 +84,14 @@ public sealed class SupervisorOptions
     public int ReviewTimeoutSeconds { get; set; } = 900;
 
     /// <summary>
+    /// Lease for the durable reviewer attempt that is written before any OpenCode reviewer session
+    /// exists. A live review renews the lease while it waits; after a crash another process may
+    /// take the attempt over once the lease expires and resume or interrupt the recorded session
+    /// instead of starting a duplicate. Default 300 seconds.
+    /// </summary>
+    public int ReviewAttemptLeaseSeconds { get; set; } = 300;
+
+    /// <summary>
     /// Deadline for one OpenCode command sent to a worker (create session, set agent, prompt,
     /// messages, stats, diff, interrupt). Default 600 seconds; the previous fixed two minutes was
     /// too short for a loaded worker to create a session.

@@ -1380,6 +1380,73 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("RemediationChatMessages");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.ReviewAttempt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempt")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Directory")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<DateTimeOffset>("LeaseExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LeaseOwner")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("OpenCodeSessionId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("TaskId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RunId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_review_attempts_active_run")
+                        .HasFilter("\"Status\" IN ('Pending', 'Prompted')");
+
+                    b.HasIndex("WorkerId");
+
+                    b.HasIndex("RunId", "Attempt")
+                        .IsUnique()
+                        .HasDatabaseName("ux_review_attempts_run_attempt");
+
+                    b.HasIndex("Status", "LeaseExpiresAt")
+                        .HasDatabaseName("ix_review_attempts_status_lease");
+
+                    b.ToTable("ReviewAttempts");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.Role", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2444,6 +2511,24 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Chat");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.ReviewAttempt", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Run", "Run")
+                        .WithMany()
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AgentAtrium.Core.Domain.WorkerNode", "Worker")
+                        .WithMany()
+                        .HasForeignKey("WorkerId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Run");
+
+                    b.Navigation("Worker");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.Run", b =>

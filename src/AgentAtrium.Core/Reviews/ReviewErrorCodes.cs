@@ -20,6 +20,12 @@ public static class ReviewErrorCodes
     /// <summary>The reviewer result could not be collected through the worker lane.</summary>
     public const string EvidenceFailed = "ReviewEvidenceFailed";
 
+    /// <summary>Another process or tick holds the run's durable reviewer attempt.</summary>
+    public const string InProgress = "ReviewInProgress";
+
+    /// <summary>The durable reviewer claim was lost before a verdict could be persisted.</summary>
+    public const string ClaimLost = "ReviewClaimLost";
+
     public static bool IsInfrastructure(string? code) =>
         code is InfrastructureFailed or Timeout or OpenCodeFailed or EvidenceFailed;
 }
