@@ -1211,7 +1211,7 @@ public sealed class SupervisorLoop(
                 var budgetOutcome = RunOutcome.NotStarted(
                     RunFailureReason.BudgetExhausted,
                     taskBudget.Detail);
-                var blocked = await lifecycle.ApplyAsync(budgetOutcome, claim, cancellationToken);
+                var blocked = await lifecycle.ApplyAsync(budgetOutcome, claim, CancellationToken.None);
                 return LoopOutcome.RanTask(work, budgetOutcome, blocked);
             }
 
@@ -1223,7 +1223,12 @@ public sealed class SupervisorLoop(
                 claim.Attempt);
 
             var runOutcome = await executor.ExecuteAsync(claim, cancellationToken);
-            var lifecycleResult = await lifecycle.ApplyAsync(runOutcome, claim, cancellationToken);
+
+            // The terminal task transition and the S23 reservation release must run even when the
+            // caller token was cancelled by a graceful shutdown; otherwise a terminal run would
+            // leave the task Running until lease recovery. The lifecycle also uses None for its
+            // own terminal writes, so a late cancellation cannot skip the requeue/block.
+            var lifecycleResult = await lifecycle.ApplyAsync(runOutcome, claim, CancellationToken.None);
 
             // The lifecycle maps both the task's own cap and the project/daily gates to the same
             // BudgetExhausted stop reason, so a blocked task is not by itself a reason to stop the
