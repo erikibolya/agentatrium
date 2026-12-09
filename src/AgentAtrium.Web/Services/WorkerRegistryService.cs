@@ -340,18 +340,18 @@ public sealed class WorkerRegistryService(
             profile = ParseHardware(worker.HardwareProfileJson);
         }
 
-        var recommendation = WorkerHardwareCapacity.Recommend(
-            profile,
-            worker.SessionCapacityOverride);
-        if (profile is not null)
-        {
-            worker.RecommendedSessionCapacity = recommendation.RecommendedSessions;
-        }
-
-        worker.EffectiveSessionCapacity = recommendation.EffectiveSessions;
-
         worker.LastSeenAt = now;
         await db.SaveChangesAsync(cancellationToken);
+
+        // Presence and the hardware profile are saved above. The capacity columns are written
+        // separately and conditionally on the operator override the recommendation was computed
+        // from: an override that commits while this heartbeat is in flight must win, otherwise the
+        // heartbeat would widen the scheduler past the just-lowered operator cap (W17).
+        var capacity = await ApplyAuthoritativeCapacityAsync(
+            db,
+            worker.Id,
+            profile,
+            cancellationToken);
 
         // The roster total is the supervisor's logical pool. It includes the active temporary
         // externalists (so a boost is additive) but excludes stopped boosts and expired rows,
@@ -366,7 +366,7 @@ public sealed class WorkerRegistryService(
                     && (agent.TemporaryBoostId == null
                         || agent.TemporaryBoost!.Status == AgentAtrium.Core.Domain.TemporaryBoostStatus.Active),
                 cancellationToken));
-        var effective = recommendation.EffectiveSessions;
+        var effective = capacity.EffectiveSessions;
         var agentCapacity = Math.Min(roster, effective);
 
         return new WorkerHeartbeatResponse(
@@ -376,10 +376,97 @@ public sealed class WorkerRegistryService(
             WorkerTokens.OnlineSecondsFor(worker.HeartbeatSeconds),
             ParseCapabilities(worker.CapabilitiesJson),
             agentCapacity,
-            worker.RecommendedSessionCapacity,
+            capacity.RecommendedSessions,
             effective,
             WorkerTokens.MaxHeartbeatSeconds);
     }
+
+    /// <summary>
+    /// Writes the hardware recommendation and the effective cap without losing a concurrent
+    /// operator override. The update is conditional on the override value the recommendation was
+    /// computed from; if <see cref="SetCapacityOverrideAsync"/> commits in between, the update
+    /// matches no row and the recommendation is recomputed from the now-current override. The
+    /// returned values are read back from the row, so the heartbeat response agrees with what the
+    /// page and the scheduler enforce.
+    /// </summary>
+    private static async Task<WorkerCapacityState> ApplyAuthoritativeCapacityAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        WorkerHardwareProfile? profile,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (!await TryWriteCapacityAsync(db, workerId, profile, cancellationToken))
+            {
+                continue;
+            }
+
+            return await ReadCapacityAsync(db, workerId, cancellationToken);
+        }
+
+        // A burst of operator changes kept winning the conditional update. Do not overwrite the
+        // operator's latest value; report the stored row so the response cannot disagree with it.
+        return await ReadCapacityAsync(db, workerId, cancellationToken);
+    }
+
+    private static async Task<bool> TryWriteCapacityAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        WorkerHardwareProfile? profile,
+        CancellationToken cancellationToken)
+    {
+        var overrideSessions = await db.Workers
+            .AsNoTracking()
+            .Where(worker => worker.Id == workerId)
+            .Select(worker => worker.SessionCapacityOverride)
+            .SingleAsync(cancellationToken);
+
+        var recommendation = WorkerHardwareCapacity.Recommend(profile, overrideSessions);
+        var query = db.Workers.Where(worker => worker.Id == workerId);
+        query = overrideSessions is { } expected
+            ? query.Where(worker => worker.SessionCapacityOverride == expected)
+            : query.Where(worker => worker.SessionCapacityOverride == null);
+
+        // A worker without a profile keeps its last recommendation; only the effective default is
+        // stored so the page and the scheduler agree. A profile heartbeat refreshes both values.
+        var applied = profile is null
+            ? await query.ExecuteUpdateAsync(
+                setters => setters.SetProperty(
+                    worker => worker.EffectiveSessionCapacity,
+                    recommendation.EffectiveSessions),
+                cancellationToken)
+            : await query.ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(
+                        worker => worker.RecommendedSessionCapacity,
+                        recommendation.RecommendedSessions)
+                    .SetProperty(
+                        worker => worker.EffectiveSessionCapacity,
+                        recommendation.EffectiveSessions),
+                cancellationToken);
+        return applied > 0;
+    }
+
+    private static async Task<WorkerCapacityState> ReadCapacityAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        CancellationToken cancellationToken)
+    {
+        var row = await db.Workers
+            .AsNoTracking()
+            .Where(worker => worker.Id == workerId)
+            .Select(worker => new
+            {
+                worker.RecommendedSessionCapacity,
+                Effective = worker.EffectiveSessionCapacity
+                    ?? WorkerHardwareCapacity.MinimumSessions
+            })
+            .SingleAsync(cancellationToken);
+        return new WorkerCapacityState(row.RecommendedSessionCapacity, row.Effective);
+    }
+
+    private sealed record WorkerCapacityState(int? RecommendedSessions, int EffectiveSessions);
 
     private static WorkerView ToView(Core.Domain.WorkerNode worker, DateTimeOffset now) =>
         new(

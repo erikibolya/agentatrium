@@ -59,10 +59,11 @@ public sealed class WorkerCommandRuntimeOptions
     public TimeSpan ExpirySafetyMargin { get; init; } = WorkerCommandTimeouts.ExpirySafetyMargin;
 
     /// <summary>
-    /// The minimum number of OpenCode commands the worker starts with. The supervisor runs up to
-    /// one task per roster agent, so a lane width of one would serialize every agent behind the
-    /// first wait. <see cref="WorkerRuntime"/> widens this lane to the roster total reported by a
-    /// heartbeat, so this value is a local floor rather than a ceiling.
+    /// The number of OpenCode run consumers the worker starts with, before its first heartbeat. The
+    /// server's reported agent capacity (the active roster capped by the worker's effective session
+    /// cap) is authoritative after each heartbeat: it can widen or narrow this lane. A narrow target
+    /// drains idle consumers between commands and never cancels one already running, so this local
+    /// value is the starting width rather than a permanent floor.
     /// </summary>
     public int OpenCodeConcurrency { get; init; } = 8;
 

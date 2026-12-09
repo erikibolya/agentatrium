@@ -3,6 +3,7 @@ using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
+using AgentAtrium.Tests.Worker;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -536,6 +537,81 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task HeartbeatAsync_LoweredOverrideSurvivesAConcurrentRecommendationChange()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        var initial = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
+        Assert.Equal(12, initial!.RecommendedSessionCapacity);
+
+        // Pause the next heartbeat after its worker row has been read, then commit the operator's
+        // lower cap before the heartbeat persists its new recommendation. Without the conditional
+        // update this is the exact lost-update window: the heartbeat would write effective 6 over
+        // the operator's 2.
+        var gate = new HeartbeatReadGateInterceptor();
+        var racing = new WorkerRegistryService(
+            Database.CreateRetryingFactory(options => options.AddInterceptors(gate)),
+            clock);
+
+        gate.Arm();
+        var heartbeat = racing.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: SlowHardware()));
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            var lowered = await service.SetCapacityOverrideAsync(created.Worker!.Id, 2);
+            Assert.True(lowered.Succeeded, lowered.Error);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        var response = await heartbeat.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.NotNull(response);
+        // The hardware recommendation still moved to the new profile, but the operator cap is the
+        // effective value and was not overwritten by the heartbeat.
+        Assert.Equal(6, response!.RecommendedSessionCapacity);
+        Assert.Equal(2, response.EffectiveSessionCapacity);
+
+        var stored = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(2, stored.SessionCapacityOverride);
+        Assert.Equal(6, stored.RecommendedSessionCapacity);
+        Assert.Equal(2, stored.EffectiveSessionCapacity);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_UpdatesAChangedRecommendationWithoutAnOverride()
+    {
+        var service = CreateService(new ManualTimeProvider(ClockNow));
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: SlowHardware()));
+
+        Assert.NotNull(response);
+        Assert.Equal(6, response!.RecommendedSessionCapacity);
+        Assert.Equal(6, response.EffectiveSessionCapacity);
+
+        var stored = Assert.Single(await service.GetAllAsync());
+        Assert.Null(stored.SessionCapacityOverride);
+        Assert.Equal(6, stored.RecommendedSessionCapacity);
+        Assert.Equal(6, stored.EffectiveSessionCapacity);
+    }
+
+    [Fact]
     public async Task HeartbeatAsync_WithoutAProfileReportsAndStoresTheConservativeDefault()
     {
         var clock = new ManualTimeProvider(ClockNow);
@@ -618,6 +694,18 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
         PhysicalCores: 8,
         TotalRamBytes: 32L * 1024 * 1024 * 1024,
         AvailableRamBytes: 32L * 1024 * 1024 * 1024,
+        GpuName: null,
+        GpuVramBytes: null,
+        OperatingSystem: "Windows 11",
+        Architecture: "X64",
+        CapturedAt: ClockNow);
+
+    /// <summary>A smaller machine: 4 physical cores and 16 GiB recommend six sessions.</summary>
+    private static WorkerHardwareProfile SlowHardware() => new(
+        LogicalCores: 8,
+        PhysicalCores: 4,
+        TotalRamBytes: 16L * 1024 * 1024 * 1024,
+        AvailableRamBytes: 16L * 1024 * 1024 * 1024,
         GpuName: null,
         GpuVramBytes: null,
         OperatingSystem: "Windows 11",

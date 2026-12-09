@@ -1,8 +1,10 @@
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Worker;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -237,6 +239,92 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
         var registry = await ReadWorkerViewAsync(seed.WorkerId);
         Assert.Equal(WorkerHardwareCapacity.DefaultWithoutProfile, registry.SessionCapacity);
     }
+
+    [Fact]
+    public async Task LoweredOverride_SurvivesAConcurrentHeartbeatAndTheClaimStopsAtIt()
+    {
+        var seed = await SeedProjectAsync(agentCount: 6, workerCapacity: 12, namePrefix: "capacity-race");
+        var token = WorkerTokens.Create();
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = await db.Workers.SingleAsync(row => row.Id == seed.WorkerId);
+            worker.TokenHash = WorkerTokens.Hash(token);
+            worker.HardwareProfileJson = JsonSerializer.Serialize(FakeHardware());
+            worker.HardwareProbedAt = DateTimeOffset.UtcNow;
+            worker.RecommendedSessionCapacity = 12;
+            worker.EffectiveSessionCapacity = 12;
+            await db.SaveChangesAsync();
+        }
+
+        // The heartbeat reads the old override (none) while paused, then the operator lowers the cap
+        // and the heartbeat resumes with a new hardware recommendation. The persisted effective cap
+        // must stay at the operator's two sessions; the claim below proves the scheduler agrees.
+        var gate = new HeartbeatReadGateInterceptor();
+        var heartbeatService = new WorkerRegistryService(
+            Database.CreateRetryingFactory(options => options.AddInterceptors(gate)),
+            TimeProvider.System);
+        var overrideService = new WorkerRegistryService(
+            Database.CreateFactory(),
+            TimeProvider.System);
+
+        gate.Arm();
+        var heartbeat = heartbeatService.HeartbeatAsync(
+            token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: SlowHardware()));
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            var lowered = await overrideService.SetCapacityOverrideAsync(seed.WorkerId, 2);
+            Assert.True(lowered.Succeeded, lowered.Error);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        var response = await heartbeat.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.NotNull(response);
+        Assert.Equal(6, response!.RecommendedSessionCapacity);
+        Assert.Equal(2, response.EffectiveSessionCapacity);
+
+        var view = await ReadWorkerViewAsync(seed.WorkerId);
+        Assert.Equal(2, view.SessionCapacityOverride);
+        Assert.Equal(6, view.RecommendedSessionCapacity);
+        Assert.Equal(2, view.SessionCapacity);
+
+        await SeedTasksAsync(seed, 3);
+        Assert.NotNull(await Queue.TryClaimAsync(seed.Project.Id, "race-1", TimeSpan.FromMinutes(10)));
+        Assert.NotNull(await Queue.TryClaimAsync(seed.Project.Id, "race-2", TimeSpan.FromMinutes(10)));
+        Assert.Null(await Queue.TryClaimAsync(seed.Project.Id, "race-3", TimeSpan.FromMinutes(10)));
+
+        var blocked = await Queue.GetWorkerCapacityBlockedReadyAsync(seed.Project.Id);
+        Assert.NotNull(blocked);
+        Assert.Equal(seed.WorkerName, blocked!.Worker);
+        Assert.Equal(2, blocked.EffectiveCapacity);
+    }
+
+    private static WorkerHardwareProfile FakeHardware() => new(
+        LogicalCores: 16,
+        PhysicalCores: 8,
+        TotalRamBytes: 32L * 1024 * 1024 * 1024,
+        AvailableRamBytes: 32L * 1024 * 1024 * 1024,
+        GpuName: null,
+        GpuVramBytes: null,
+        OperatingSystem: "Windows 11",
+        Architecture: "X64",
+        CapturedAt: DateTimeOffset.UtcNow);
+
+    /// <summary>A smaller machine: 4 physical cores and 16 GiB recommend six sessions.</summary>
+    private static WorkerHardwareProfile SlowHardware() => new(
+        LogicalCores: 8,
+        PhysicalCores: 4,
+        TotalRamBytes: 16L * 1024 * 1024 * 1024,
+        AvailableRamBytes: 16L * 1024 * 1024 * 1024,
+        GpuName: null,
+        GpuVramBytes: null,
+        OperatingSystem: "Windows 11",
+        Architecture: "X64",
+        CapturedAt: DateTimeOffset.UtcNow);
 
     [Fact]
     public async Task TryClaim_ConcurrentClaimsNeverExceedTheWorkerCap()
