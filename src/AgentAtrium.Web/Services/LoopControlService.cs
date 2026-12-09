@@ -43,7 +43,8 @@ public sealed class LoopControlService(
     /// <summary>
     /// Reads the loop row, the number of claimable tasks, the active run/task and the in-memory
     /// worker state. A project without a row reads as Stopped and nothing is written, so rendering
-    /// the board never creates loop state; the supervisor and a human action own that write.
+    /// the board never creates loop state; the supervisor, the maintenance tick or a human action
+    /// owns that write.
     /// </summary>
     public async Task<LoopControlResult> GetStatusAsync(
         Guid projectId,
@@ -62,7 +63,7 @@ public sealed class LoopControlService(
 
         // A project without a row reads as Stopped with no update evidence. The row's timestamp and
         // actor stay null so the board can say "no loop row yet" instead of inventing a write that
-        // never happened; the supervisor or a human action owns that insert.
+        // never happened; the supervisor, the maintenance tick or a human action owns that insert.
         var loop = await loops.GetAsync(projectId, cancellationToken);
         var readyCount = await queue.CountReadyAsync(projectId, cancellationToken);
         var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);

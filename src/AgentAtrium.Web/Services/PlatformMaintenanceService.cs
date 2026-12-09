@@ -31,11 +31,6 @@ public sealed class PlatformMaintenanceService(
     TimeProvider time,
     ILogger<PlatformMaintenanceService> logger) : BackgroundService
 {
-    /// <summary>Runs one pass without the timer. Public so a test or an operator action can drive it.</summary>
-    public Task<PlatformMaintenanceTickResult> RunOnceAsync(
-        CancellationToken cancellationToken = default) =>
-        coordinator.RunTickAsync(cancellationToken);
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var settings = options.Value;

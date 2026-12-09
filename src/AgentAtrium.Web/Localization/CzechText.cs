@@ -244,6 +244,16 @@ public sealed class CzechCommonText : CommonText
     public override string Unknown => "Neznámé";
     public override string Exit => "kód";
     public override string Run => "Běh";
+
+    public override string Age(TimeSpan? age) => age switch
+    {
+        null => "nikdy",
+        { TotalSeconds: < 1 } => "právě teď",
+        { TotalSeconds: < 60 } value => $"před {value.TotalSeconds:0} s",
+        { TotalMinutes: < 60 } value => $"před {value.TotalMinutes:0} min",
+        { TotalHours: < 24 } value => $"před {value.TotalHours:0} h",
+        { } value => $"před {value.TotalDays:0} d"
+    };
 }
 
 public sealed class CzechNavText : NavText
@@ -597,7 +607,7 @@ public sealed class CzechLoopText : LoopText
         "AwaitingWork" => "Čeká na práci",
         "NeedsAttention" => NeedsAttention,
         "StoppedByHuman" => StoppedByHuman,
-        "RestartQueueEmpty" or "RestartInfrastructure" => "Obnovuje se",
+        "RestartQueueEmpty" or "RestartInfrastructure" => "Připraveno k obnovení",
         _ => state
     };
 
@@ -1331,6 +1341,16 @@ public sealed class CzechWorkersText : WorkersText
     public override string CapacityOverrideInvalid => "Operátorský strop musí být mezi {0} a {1} relacemi, nebo prázdný.";
     public override string CapacityNotReported => "zatím žádný hardwarový profil";
     public override string CapacityFormula => "Vzorec doporučení";
+
+    public override string Health(string health) => health switch
+    {
+        "Online" => "Online",
+        "Stale" => "Zpožděný · online",
+        "Offline" => "Offline",
+        "NeverSeen" => "Nikdy neviděn",
+        "Revoked" => "Odvolán",
+        _ => health
+    };
 }
 
 public sealed class CzechErrorsText : ErrorsText

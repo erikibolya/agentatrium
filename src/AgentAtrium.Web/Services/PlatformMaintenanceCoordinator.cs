@@ -70,26 +70,24 @@ public sealed class PlatformMaintenanceCoordinator(
                     {
                         case LoopMaintenanceDisposition.RestartQueueEmpty:
                         case LoopMaintenanceDisposition.RestartInfrastructure:
-                            var start = await loops.StartAsync(
+                            var start = await loops.StartWithAuditAsync(
                                 projectId,
                                 ProjectLoopActors.Supervisor,
                                 now,
+                                new PlatformMaintenanceAction
+                                {
+                                    Kind = PlatformMaintenanceActionKinds.LoopRecovered,
+                                    ProjectId = projectId,
+                                    Reason = decision.TypedReason,
+                                    Detail = decision.Detail,
+                                    IdempotencyKey = $"loop.recovered:{projectId}:{loop.UpdatedAt:O}",
+                                    CreatedAt = now
+                                },
                                 cancellationToken);
                             if (start.Outcome == ProjectLoopTransitionOutcome.Changed)
                             {
                                 recovered++;
                                 changed = true;
-                                await audits.RecordAsync(
-                                    new PlatformMaintenanceAction
-                                    {
-                                        Kind = PlatformMaintenanceActionKinds.LoopRecovered,
-                                        ProjectId = projectId,
-                                        Reason = decision.TypedReason,
-                                        Detail = decision.Detail,
-                                        IdempotencyKey = $"loop.recovered:{projectId}:{loop.UpdatedAt:O}",
-                                        CreatedAt = now
-                                    },
-                                    cancellationToken);
                                 logger.LogInformation(
                                     "Platform maintenance restarted project {ProjectId} loop from {StopReason} ({Reason}).",
                                     projectId,

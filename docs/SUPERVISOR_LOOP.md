@@ -202,8 +202,11 @@ The policy is the pure `LoopMaintenancePolicy` in the supervisor assembly.
 | `Stopped` with a blocked `ReviewMergeFailed` task and no other claimable work | stays stopped; reported as `ReviewMergeFailed` |
 | `Stopped` with any other reason, or an infrastructure-shaped reason whose last terminal runs include a success or a non-infrastructure failure | stays stopped; reported with the typed reason |
 
-Every restart is a normal `ProjectLoopStore.StartAsync` conditional transition; a human start,
-budget/deadline/failure gate or a concurrent actor wins and the maintenance write is skipped. The
+Every restart is a normal `ProjectLoopStore.StartWithAuditAsync` transition: it runs the same
+conditional `Stopped → Running` UPDATE and inserts the `loop.recovered` audit row in one database
+transaction, so a crash can never leave a Running loop without its recovery evidence and a failed
+audit insert rolls the start back. A human start, budget/deadline/failure gate or a concurrent
+actor wins and the maintenance write is skipped. The
 queue-empty branch is the same rule the supervisor's keep-alive uses; the maintenance timer covers
 it for worker-owned projects even when the supervisor poll is idle.
 
@@ -230,8 +233,9 @@ row as `Stopped`, so rendering the board never inserts loop state; only the supe
 maintenance tick or a human action creates it. A missing row leaves the update timestamp and actor
 null, and the loop panel says no row is recorded instead of showing a write that never happened. The loop API
 (`GET /api/loop/{projectId}`) and the loop panel render that view, so an offline or stale worker is
-visible instead of being restarted by a hidden script. No local watchdog is a prerequisite for
-these three duties.
+visible instead of being restarted by a hidden script. The panel labels the health state, the typed
+reason and the heartbeat age from the UI catalog, so the Czech board never falls back to English
+chrome. No local watchdog is a prerequisite for these three duties.
 
 Source: `PlatformMaintenanceService.cs`, `PlatformMaintenanceCoordinator.cs`,
 `LoopMaintenancePolicy.cs`, `PlatformMaintenanceAuditStore.cs`, `WorkerHealth.cs`.

@@ -25,17 +25,6 @@ public sealed record ProjectWorkerHealthView(
     public bool Revoked => Health == nameof(WorkerHealthState.Revoked);
 
     public bool Healthy => Health == nameof(WorkerHealthState.Online);
-
-    /// <summary>A short human-readable age; the exact timestamp stays on the row.</summary>
-    public string HeartbeatAgeLabel => HeartbeatAge switch
-    {
-        null => "never",
-        { TotalSeconds: < 1 } => "just now",
-        { TotalSeconds: < 60 } age => $"{age.TotalSeconds:0}s ago",
-        { TotalMinutes: < 60 } age => $"{age.TotalMinutes:0}m ago",
-        { TotalHours: < 24 } age => $"{age.TotalHours:0}h ago",
-        { } age => $"{age.TotalDays:0}d ago"
-    };
 }
 
 /// <summary>

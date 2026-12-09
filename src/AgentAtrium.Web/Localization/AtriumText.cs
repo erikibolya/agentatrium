@@ -136,6 +136,17 @@ public class CommonText
     public virtual string Unknown => "Unknown";
     public virtual string Exit => "exit";
     public virtual string Run => "Run";
+
+    /// <summary>A relative age for a heartbeat, build or other freshness label.</summary>
+    public virtual string Age(TimeSpan? age) => age switch
+    {
+        null => "never",
+        { TotalSeconds: < 1 } => "just now",
+        { TotalSeconds: < 60 } value => $"{value.TotalSeconds:0}s ago",
+        { TotalMinutes: < 60 } value => $"{value.TotalMinutes:0}m ago",
+        { TotalHours: < 24 } value => $"{value.TotalHours:0}h ago",
+        { } value => $"{value.TotalDays:0}d ago"
+    };
 }
 
 public class NavText
@@ -490,7 +501,7 @@ public class LoopText
         "AwaitingWork" => "Awaiting work",
         "NeedsAttention" => NeedsAttention,
         "StoppedByHuman" => StoppedByHuman,
-        "RestartQueueEmpty" or "RestartInfrastructure" => "Recovering",
+        "RestartQueueEmpty" or "RestartInfrastructure" => "Ready to recover",
         _ => state
     };
 
@@ -1227,6 +1238,17 @@ public class WorkersText
     public virtual string CapacityOverrideInvalid => "The operator cap must be between {0} and {1} sessions, or empty.";
     public virtual string CapacityNotReported => "no hardware profile yet";
     public virtual string CapacityFormula => "Recommendation formula";
+
+    /// <summary>The user-facing label of a worker health state.</summary>
+    public virtual string Health(string health) => health switch
+    {
+        "Online" => "Online",
+        "Stale" => "Stale · online",
+        "Offline" => "Offline",
+        "NeverSeen" => "Never seen",
+        "Revoked" => "Revoked",
+        _ => health
+    };
 }
 
 public class ErrorsText

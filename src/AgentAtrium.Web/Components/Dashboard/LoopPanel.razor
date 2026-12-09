@@ -157,7 +157,7 @@
                                 data-heartbeat-age="@((int?)worker.HeartbeatAge?.TotalSeconds)"
                                 class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-[10px]">
                                 <span class="truncate text-slate-300">@worker.Name <span class="text-slate-500">· @worker.Assignment</span></span>
-                                <span class="@WorkerTone(worker)">@WorkerHealthLabel(worker) · @worker.HeartbeatAgeLabel</span>
+                                <span class="@WorkerTone(worker)">@WorkerHealthLabel(worker) · @UiText.Common.Age(worker.HeartbeatAge)</span>
                                 <span class="w-full truncate text-[9px] text-slate-500" title="@UiText.Loop.WorkerBuildTitle">@UiText.Loop.WorkerBuildLabel @(string.IsNullOrWhiteSpace(worker.BuildCommit) ? "—" : worker.BuildCommit)</span>
                             </li>
                         }

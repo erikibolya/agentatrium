@@ -700,6 +700,74 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RunningLoop_RendersCzechWorkerHealthAndHeartbeatAgeFromTheCatalog()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+        var clock = new ManualTimeProvider(Now);
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = new WorkerNode
+            {
+                Name = "stale-pc",
+                TokenHash = Guid.NewGuid().ToString("N"),
+                MachineName = "STALE-PC",
+                OperatingSystem = "Windows",
+                AppVersion = "1.0.0",
+                BuildCommit = "abc1234",
+                LastSeenAt = Now.AddSeconds(-100),
+                CreatedAt = Now.AddHours(-1)
+            };
+            db.Workers.Add(worker);
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+            project.DefaultWorkerId = worker.Id;
+            await db.SaveChangesAsync();
+        }
+
+        var previous = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = new CultureInfo("cs");
+        try
+        {
+            await using var host = await LoopPanelHost.StartAsync(
+                Database,
+                graph.Project.Id,
+                time: clock,
+                maintenance: CreateCoordinator(clock));
+
+            Assert.Contains("Stav platformy", host.Html);
+            Assert.Contains("Zpožděný · před 2 min", host.Html);
+            Assert.DoesNotContain("Stale ·", host.Html);
+            Assert.DoesNotContain("1m ago", host.Html);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
+    }
+
+    [Fact]
+    public async Task QueueEmptyLoopWithClaimableWork_RendersReadyToRecover()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            "The queue drained.",
+            readyTasks: 1);
+        var clock = new ManualTimeProvider(Now);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: CreateCoordinator(clock));
+
+        // No tick is in progress on a read; the disposition means the next maintenance pass will
+        // recover the loop, so the label must not claim a recovery is already happening.
+        Assert.Contains("data-platform-state=\"RestartQueueEmpty\"", host.Html);
+        Assert.Contains("Ready to recover", host.Html);
+        Assert.DoesNotContain("Recovering", host.Html);
+    }
+
+    [Fact]
     public async Task IdleQueueEmptyLoop_RendersAwaitingWorkWithoutAnAttentionBanner()
     {
         var graph = await SeedLoopAsync(

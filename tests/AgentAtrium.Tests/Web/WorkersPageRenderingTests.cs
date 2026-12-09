@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Globalization;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -129,6 +130,43 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("Stale · online", html);
         Assert.Contains("border-amber-300/30", html);
         Assert.Contains("data-heartbeat-age=\"100\"", html);
+    }
+
+    [Fact]
+    public async Task Page_RendersCzechHealthAndHeartbeatAgeFromTheCatalog()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var created = await registry.CreateAsync("stale-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "STALE-PC",
+                "Windows 11",
+                "0.1.0",
+                [],
+                BuildCommit: "abc1234",
+                HeartbeatSeconds: 30)));
+
+        clock.UtcNow = clock.UtcNow.AddSeconds(100);
+
+        var previous = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = new CultureInfo("cs");
+        try
+        {
+            var html = await RenderWorkersAsync(factory, registry, clock);
+
+            Assert.Contains("Zpožděný · online", html);
+            Assert.Contains("před 2 min", html);
+            Assert.DoesNotContain("Stale · online", html);
+            Assert.DoesNotContain("1m ago", html);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
     }
 
     [Fact]
