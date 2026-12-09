@@ -559,6 +559,120 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task FailStaleCommands_PrunesOnlyOldTerminalNonLiveReceipts()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var oldCompletedId = Guid.CreateVersion7();
+        var oldFailedId = Guid.CreateVersion7();
+        var oldWithoutCompletedAtId = Guid.CreateVersion7();
+        var recentId = Guid.CreateVersion7();
+        var oldLiveId = Guid.CreateVersion7();
+        var oldPendingId = Guid.CreateVersion7();
+        var oldRunningId = Guid.CreateVersion7();
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.WorkerCommands.AddRange(
+                new WorkerCommand
+                {
+                    Id = oldCompletedId,
+                    WorkerId = workerId,
+                    Kind = "test.echo",
+                    PayloadJson = "{}",
+                    ResultJson = """{"old":true}""",
+                    Status = WorkerCommandStatus.Completed,
+                    CreatedAt = start.AddDays(-8),
+                    CompletedAt = start.AddDays(-8).AddSeconds(1)
+                },
+                new WorkerCommand
+                {
+                    Id = oldFailedId,
+                    WorkerId = workerId,
+                    Kind = "test.echo",
+                    PayloadJson = "{}",
+                    Status = WorkerCommandStatus.Failed,
+                    Error = "old failure",
+                    CreatedAt = start.AddDays(-8),
+                    CompletedAt = start.AddDays(-8).AddSeconds(1)
+                },
+                new WorkerCommand
+                {
+                    Id = oldWithoutCompletedAtId,
+                    WorkerId = workerId,
+                    Kind = "test.echo",
+                    PayloadJson = "{}",
+                    ResultJson = """{"legacy":true}""",
+                    Status = WorkerCommandStatus.Completed,
+                    CreatedAt = start.AddDays(-8),
+                    CompletedAt = null
+                },
+                new WorkerCommand
+                {
+                    Id = recentId,
+                    WorkerId = workerId,
+                    Kind = "test.echo",
+                    PayloadJson = "{}",
+                    ResultJson = """{"recent":true}""",
+                    Status = WorkerCommandStatus.Completed,
+                    CreatedAt = start.AddMinutes(-10),
+                    CompletedAt = start.AddMinutes(-10).AddSeconds(1)
+                },
+                new WorkerCommand
+                {
+                    Id = oldLiveId,
+                    WorkerId = workerId,
+                    Kind = WorkerCommandKinds.OpenCodeLive,
+                    PayloadJson = "{}",
+                    ResultJson = """{"live":true}""",
+                    Status = WorkerCommandStatus.Completed,
+                    CreatedAt = start.AddDays(-8),
+                    CompletedAt = start.AddDays(-8).AddSeconds(1)
+                },
+                new WorkerCommand
+                {
+                    Id = oldPendingId,
+                    WorkerId = workerId,
+                    Kind = "test.echo",
+                    PayloadJson = "{}",
+                    Status = WorkerCommandStatus.Pending,
+                    CreatedAt = start.AddDays(-8),
+                    ExpiresAt = start.AddMinutes(10)
+                },
+                new WorkerCommand
+                {
+                    Id = oldRunningId,
+                    WorkerId = workerId,
+                    Kind = "test.echo",
+                    PayloadJson = "{}",
+                    Status = WorkerCommandStatus.Running,
+                    CreatedAt = start.AddDays(-8),
+                    StartedAt = start.AddMinutes(-1),
+                    LeaseUntil = start.AddMinutes(10)
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var failed = await commands.FailStaleCommandsAsync();
+
+        Assert.Empty(failed);
+        await using var after = Database.CreateDbContext();
+        var remaining = await after.WorkerCommands.AsNoTracking().Select(command => command.Id).ToListAsync();
+        Assert.DoesNotContain(oldCompletedId, remaining);
+        Assert.DoesNotContain(oldFailedId, remaining);
+        Assert.DoesNotContain(oldWithoutCompletedAtId, remaining);
+        Assert.Contains(recentId, remaining);
+        Assert.Contains(oldLiveId, remaining);
+        Assert.Contains(oldPendingId, remaining);
+        Assert.Contains(oldRunningId, remaining);
+    }
+
+    [Fact]
     public async Task HeartbeatWithoutAnActiveCommand_FailsTheRunningCommandAndTheWaiterSeesIt()
     {
         var clock = TimeProvider.System;

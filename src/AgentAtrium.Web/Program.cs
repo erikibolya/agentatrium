@@ -397,6 +397,7 @@ app.MapAutonomySessionReviewApi();
 
 // Worker registration and heartbeat. Tokens are per worker, so the machine surface keeps its own
 // bearer check; the registry UI is a human page behind the cookie gate.
+app.UseWorkerCompletionBodyLimit();
 app.MapWorkerApi();
 app.MapAutonomyApi();
 

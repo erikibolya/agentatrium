@@ -214,6 +214,69 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task CommandCompletion_AcceptsAResultAboveTheKestrelDefaultBodyLimit()
+    {
+        await using var host = await WorkerApiHost.StartAsync(Database);
+        var created = await host.Client.PostAsJsonAsync(
+            "/api/workers",
+            new WorkerCreateRequest("erik-pc"));
+        created.EnsureSuccessStatusCode();
+        var worker = (await created.Content.ReadFromJsonAsync<WorkerCreateResponse>())!;
+
+        var heartbeat = new HttpRequestMessage(HttpMethod.Post, "/api/worker/heartbeat")
+        {
+            Content = JsonContent.Create(new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", []))
+        };
+        heartbeat.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(heartbeat)).StatusCode);
+
+        // A Running row avoids the pending/claim machinery; the assertion is only about the HTTP
+        // body limit and the stored result.
+        var commandId = Guid.CreateVersion7();
+        await using (var db = Database.CreateDbContext())
+        {
+            var now = DateTimeOffset.UtcNow;
+            db.WorkerCommands.Add(new WorkerCommand
+            {
+                Id = commandId,
+                WorkerId = worker.Worker.Id,
+                Kind = "test.echo",
+                PayloadJson = "{}",
+                Status = WorkerCommandStatus.Running,
+                CreatedAt = now,
+                StartedAt = now,
+                LeaseUntil = now.AddMinutes(10)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // Valid JSON just above the 30,000,000-byte Kestrel default. This is the transport a
+        // maximum 25 MiB evidence capture needs; the old default answered 413 and lost it.
+        var resultJson = "{\"data\":\"" + new string('x', 30_500_000) + "\"}";
+        var complete = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/worker/commands/{commandId}/complete")
+        {
+            Content = JsonContent.Create(new WorkerCommandResultRequest(true, resultJson, null))
+        };
+        complete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+
+        var response = await host.Client.SendAsync(complete);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var completion = await response.Content.ReadFromJsonAsync<WorkerCommandCompletionResult>();
+        Assert.NotNull(completion);
+        Assert.Equal(WorkerCommandCompletionOutcome.Applied, completion!.Outcome);
+        Assert.Equal(WorkerCommandStatus.Completed, completion.Status);
+
+        await using var after = Database.CreateDbContext();
+        var row = await after.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Completed, row.Status);
+        Assert.NotNull(row.ResultJson);
+        Assert.True(row.ResultJson!.Length > 30_000_000);
+    }
+
+    [Fact]
     public async Task CommandQueue_NextDoesNotClaimAnExpiredPendingCommand()
     {
         await using var host = await WorkerApiHost.StartAsync(Database);
@@ -383,6 +446,7 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             builder.Services.AddSingleton<WorkerCommandService>();
 
             var app = builder.Build();
+            app.UseWorkerCompletionBodyLimit();
             app.MapWorkerApi();
             await app.StartAsync();
 

@@ -230,6 +230,98 @@ public sealed class ProjectLifecycleServiceTests(PostgresFixture fixture) : Data
         Assert.True(await verify.Projects.AnyAsync(project => project.Id == other.Project.Id));
     }
 
+    [Fact]
+    public async Task Delete_RemovesTerminalEvidenceReceiptsForTheProjectAndKeepsAnotherProjects()
+    {
+        var now = new DateTimeOffset(2026, 12, 4, 14, 30, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(now);
+        var systemNow = TimeProvider.System.GetUtcNow();
+        var repoPath = Path.Combine(Path.GetTempPath(), "agentatrium-w13-evidence", Guid.NewGuid().ToString("N"));
+        var targetWorktree = @"D:\dev\target\.atrium\worktrees\run";
+        var otherWorktree = @"D:\dev\other\.atrium\worktrees\run";
+        SeededLifecycleProject target;
+        SeededLifecycleProject other;
+        WorkerNode targetWorker;
+        WorkerNode otherWorker;
+        Guid targetEvidenceId;
+        Guid otherEvidenceId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            target = await ProjectLifecycleTestSupport.SeedAsync(
+                db,
+                "evidence-delete-target",
+                now.AddDays(-2),
+                repoPath: repoPath,
+                loopStatus: LoopStatus.Running);
+            other = await ProjectLifecycleTestSupport.SeedAsync(
+                db,
+                "evidence-delete-other",
+                now.AddDays(-1),
+                loopStatus: LoopStatus.Stopped);
+
+            targetWorker = NewWorker("worker-evidence-target", systemNow);
+            otherWorker = NewWorker("worker-evidence-other", systemNow);
+            db.Workers.AddRange(targetWorker, otherWorker);
+            await db.SaveChangesAsync();
+
+            target.ParentRun.WorkerId = targetWorker.Id;
+            target.ParentRun.WorktreePath = targetWorktree;
+            target.ParentRun.BranchName = "atrium/" + target.ParentTask.Id.ToString("N");
+            other.ParentRun.WorkerId = otherWorker.Id;
+            other.ParentRun.WorktreePath = otherWorktree;
+            other.ParentRun.BranchName = "atrium/" + other.ParentTask.Id.ToString("N");
+
+            targetEvidenceId = Guid.CreateVersion7();
+            otherEvidenceId = Guid.CreateVersion7();
+            db.WorkerCommands.AddRange(
+                new WorkerCommand
+                {
+                    Id = targetEvidenceId,
+                    WorkerId = targetWorker.Id,
+                    Kind = WorkerCommandKinds.FileCaptureEvidence,
+                    PayloadJson = JsonSerializer.Serialize(
+                        new WorkerEvidencePathRequest(targetWorktree + @"\.agentatrium\evidence")),
+                    Status = WorkerCommandStatus.Completed,
+                    ResultJson = """{"compacted":true,"files":2}""",
+                    CreatedAt = now.AddHours(-1),
+                    CompletedAt = now.AddHours(-1)
+                },
+                new WorkerCommand
+                {
+                    Id = otherEvidenceId,
+                    WorkerId = otherWorker.Id,
+                    Kind = WorkerCommandKinds.FileCaptureEvidence,
+                    PayloadJson = JsonSerializer.Serialize(
+                        new WorkerEvidencePathRequest(otherWorktree + @"\.agentatrium\evidence")),
+                    Status = WorkerCommandStatus.Completed,
+                    ResultJson = """{"compacted":true,"files":1}""",
+                    CreatedAt = now.AddHours(-1),
+                    CompletedAt = now.AddHours(-1)
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await ProjectLifecycleTestSupport
+            .CreateService(Database.CreateFactory(), clock)
+            .DeleteAsync(
+                target.Project.Id,
+                ProjectLifecycleActors.Human,
+                target.Project.Name,
+                cleanupOptions: new ProjectCleanupOptions
+                {
+                    RemoveWorktrees = false,
+                    DeleteBranches = false
+                });
+
+        Assert.True(result.Succeeded, result.Message);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.False(await verify.Projects.AnyAsync(project => project.Id == target.Project.Id));
+        Assert.False(await verify.WorkerCommands.AnyAsync(command => command.Id == targetEvidenceId));
+        Assert.True(await verify.WorkerCommands.AnyAsync(command => command.Id == otherEvidenceId));
+    }
+
     private static WorkerNode NewWorker(string name, DateTimeOffset now) =>
         new()
         {

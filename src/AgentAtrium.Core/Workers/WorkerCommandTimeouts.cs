@@ -56,6 +56,16 @@ public static class WorkerCommandTimeouts
     /// <summary>Preparing or uploading a run's visual evidence folder on the worker.</summary>
     public static readonly TimeSpan Evidence = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// Extra time the server waits beyond the worker's evidence deadline. The base64 completion of
+    /// a maximum capture is ~33 MiB; the worker must cancel before the server waiter, but the
+    /// server still needs a window to receive and store that post.
+    /// </summary>
+    public static readonly TimeSpan EvidenceCompletionGrace = TimeSpan.FromMinutes(2);
+
+    /// <summary>The server's waiter for an evidence command: the worker deadline plus the post grace.</summary>
+    public static readonly TimeSpan EvidenceWaiter = Evidence + EvidenceCompletionGrace;
+
     /// <summary>Pushing an auto-sync branch and opening or closing its pull request on the worker.</summary>
     public static readonly TimeSpan Forge = TimeSpan.FromMinutes(5);
 

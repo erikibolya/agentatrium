@@ -30,10 +30,11 @@ public sealed class WorkerApiClient : IWorkerApiClient
     // Heartbeat and claim calls stay short; a stuck poll must not hold the worker's heartbeat.
     private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(20);
 
-    // A completion can carry the full evidence snapshot (25 MB raw, ~33 MB as base64 JSON). The
-    // old 20-second client budget could abort a successful post while the server was still reading
-    // it, so completion gets its own, much longer budget. This does not change the evidence cap.
-    private static readonly TimeSpan CompletionRequestTimeout = TimeSpan.FromMinutes(5);
+    // A completion can carry the full evidence snapshot (25 MiB raw, ~33 MiB as base64 JSON). The
+    // shared five-minute budget covers the transport and the server's write; the route itself uses
+    // the larger WorkerCommandLimits body ceiling.
+    private static readonly TimeSpan CompletionRequestTimeout =
+        WorkerCommandLimits.CompletionPostTimeout;
 
     private readonly HttpClient _http;
     private readonly bool _ownsClient;
@@ -120,6 +121,18 @@ public sealed class WorkerApiClient : IWorkerApiClient
             $"api/worker/commands/{commandId}/complete",
             result,
             timeout.Token);
+
+        // An oversized completion is terminal. Retrying the same body cannot succeed, so the
+        // worker gets a typed outcome and reports the dropped result instead of losing it silently
+        // or looping.
+        if (response.StatusCode == HttpStatusCode.RequestEntityTooLarge)
+        {
+            return new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.TooLarge,
+                null,
+                $"The worker server rejected the result because it exceeds the completion size limit.");
+        }
 
         // A missing row is terminal, not a transient failure: the worker reports it instead of
         // retrying forever. The typed outcome keeps the caller from treating it as success.

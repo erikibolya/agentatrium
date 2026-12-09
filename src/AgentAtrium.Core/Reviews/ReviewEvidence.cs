@@ -49,6 +49,15 @@ public static class ReviewEvidenceLimits
     public const long MaxTotalBytes = 25 * 1024 * 1024;
     public const string ManifestFileName = "manifest.json";
 
+    /// <summary>
+    /// The largest base64 text one maximum capture needs (three bytes become four characters),
+    /// plus 1 MiB for the manifest and the JSON envelope. The worker completion transport must
+    /// stay above this; <see cref="Workers.WorkerCommandLimits.CompletionBodyBytes"/> reserves a
+    /// wide margin. A manifest larger than that margin is rejected as a typed oversize result
+    /// instead of being silently dropped.
+    /// </summary>
+    public const long MaxBase64TransportBytes = ((MaxTotalBytes + 2) / 3 * 4) + (1024 * 1024);
+
     public static readonly string[] AllowedExtensions = [".png", ".jpg", ".jpeg", ".webp"];
 
     public static bool IsAllowedExtension(string path) =>

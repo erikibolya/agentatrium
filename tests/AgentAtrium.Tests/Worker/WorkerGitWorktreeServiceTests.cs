@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Workers;
@@ -342,6 +343,39 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
             Assert.Equal("Captured on the worker.", screenshot.Caption);
             var stored = Path.Combine(serverRoot, run.Id.ToString("N"), screenshot.FileName);
             Assert.Equal([137, 80, 78, 71], await File.ReadAllBytesAsync(stored));
+
+            // The transport row is compacted after the caller reads it; the evidence store is the
+            // only durable copy of the bytes.
+            await using var db = Database.CreateDbContext();
+            var command = await db.WorkerCommands
+                .AsNoTracking()
+                .SingleAsync(row => row.Kind == WorkerCommandKinds.FileCaptureEvidence);
+            Assert.Equal(WorkerCommandStatus.Completed, command.Status);
+            Assert.NotNull(command.ResultJson);
+            using (var receipt = JsonDocument.Parse(command.ResultJson!))
+            {
+                Assert.True(receipt.RootElement.GetProperty("compacted").GetBoolean());
+                Assert.Contains(
+                    "Evidence bytes were persisted in the server evidence store",
+                    receipt.RootElement.GetProperty("note").GetString(),
+                    StringComparison.Ordinal);
+                Assert.Equal(1, receipt.RootElement.GetProperty("files").GetInt32());
+                Assert.Equal(4, receipt.RootElement.GetProperty("bytes").GetInt64());
+            }
+
+            Assert.DoesNotContain("\"base64\"", command.ResultJson, StringComparison.OrdinalIgnoreCase);
+            Assert.True(
+                command.ResultJson!.Length < 1024,
+                $"The compacted receipt should be a summary, but was {command.ResultJson.Length} characters.");
+
+            // A lost completion response can retry the original payload; the compacted receipt
+            // must still answer with the idempotent ack instead of a mismatch.
+            var duplicate = await commands.CompleteAsync(
+                workerId,
+                command.Id,
+                new WorkerCommandResultRequest(true, """{"path":"retry","files":[]}""", null));
+            Assert.NotNull(duplicate);
+            Assert.Equal(WorkerCommandCompletionOutcome.AlreadyCompleted, duplicate!.Outcome);
         }
         finally
         {
