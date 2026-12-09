@@ -668,9 +668,6 @@ public sealed class DapperTaskQueue(
             throw new ArgumentOutOfRangeException(nameof(lease), lease, "The lease must be positive.");
         }
 
-        var now = _time.GetUtcNow();
-        var leaseUntil = now + lease;
-
         return await InTransactionAsync(
             async (connection, transaction) =>
             {
@@ -681,8 +678,15 @@ public sealed class DapperTaskQueue(
                     connection,
                     transaction,
                     projectId,
-                    now,
+                    _time.GetUtcNow(),
                     cancellationToken);
+
+                // Read the claim clock only after the worker locks are held. A claimant that waited
+                // on another claim must write a lease that is still live when this transaction
+                // commits, not one that expired while it was blocked. StartedAt, the claim
+                // predicates and LeaseUntil all use this same fresh instant.
+                var now = _time.GetUtcNow();
+                var leaseUntil = now + lease;
 
                 var row = await connection.QuerySingleOrDefaultAsync<ClaimRow>(
                     new CommandDefinition(

@@ -81,6 +81,7 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Two concurrent claimers receive distinct tasks | `TaskQueueTests.TryClaim_TwoConcurrentClaimersReceiveDistinctTasks` | ✅ |
 | A row locked by another transaction is skipped without blocking | `TaskQueueTests.TryClaim_SkipsRowsLockedByAnotherTransactionWithoutBlocking` | ✅ |
 | A task whose `AvailableAt` is in the future is skipped | `TaskQueueTests.TryClaim_SkipsTasksWhoseAvailableAtIsInTheFuture` | ✅ |
+| A claim blocked on the project worker advisory lock computes `StartedAt`/`LeaseUntil` after the wait, so the lease is live at commit | `WorkerSessionCapacityTests.TryClaim_ComputesTheLeaseAfterWaitingForTheWorkerAdvisoryLock` | ✅ |
 | Claims are scoped to the project | `TaskQueueTests.TryClaim_IsScopedToTheRequestedProject` | ✅ |
 | A dependent task waits while its dependency is Ready, Running, Review, Blocked or Cancelled and is claimed only after it is Done | `TaskQueueTests.TryClaim_DoesNotTakeATaskWhileItsDependencyIsNotDone` / `TryClaim_DoesNotTakeADependentTaskUntilItsReadyDependencyIsDone` | ✅ |
 | Every dependency must be Done and a missing dependency never satisfies a task | `TaskQueueTests.TryClaim_RequiresEveryDependencyToBeDone` / `TryClaim_DoesNotTakeATaskWhoseDependencyIsMissing` | ✅ |

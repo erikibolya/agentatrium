@@ -5,6 +5,7 @@ using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -237,6 +238,77 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task TryClaim_ComputesTheLeaseAfterWaitingForTheWorkerAdvisoryLock()
+    {
+        // A claimant that loses the worker lock race is blocked inside its transaction. The lease
+        // must be read after that wait, or it is already expired when the claim commits.
+        var seed = await SeedProjectAsync(agentCount: 1, workerCapacity: 1, namePrefix: "lease-lock");
+        await SeedTasksAsync(seed, 1);
+
+        await using var lockConnection = new NpgsqlConnection(Database.ConnectionString);
+        await lockConnection.OpenAsync();
+        await using var lockTransaction = await lockConnection.BeginTransactionAsync();
+        await using (var lockCommand = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended(@key, 0));",
+            lockConnection,
+            lockTransaction))
+        {
+            lockCommand.Parameters.AddWithValue("key", seed.WorkerId.ToString("D"));
+            await lockCommand.ExecuteNonQueryAsync();
+        }
+
+        var lease = TimeSpan.FromSeconds(1);
+        var claimTask = Queue.TryClaimAsync(seed.Project.Id, "lease-lock-worker", lease);
+
+        var releasedAt = DateTimeOffset.UtcNow;
+        try
+        {
+            // Wait until the claim is really parked on the worker lock, then stay past the whole
+            // lease. A timestamp taken before the wait would be expired at commit.
+            await WaitForAdvisoryLockWaiterAsync();
+            await Task.Delay(lease + TimeSpan.FromMilliseconds(750));
+            releasedAt = DateTimeOffset.UtcNow;
+        }
+        finally
+        {
+            // Always release the lock so the claim finishes even when an assertion above fails.
+            await lockTransaction.CommitAsync();
+        }
+
+        var claim = Assert.IsType<TaskClaim>(await claimTask.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.NotNull(claim.Task.StartedAt);
+        Assert.True(
+            claim.Task.StartedAt.Value >= releasedAt,
+            $"StartedAt {claim.Task.StartedAt:o} must be after the worker lock release at {releasedAt:o}.");
+        Assert.True(
+            claim.LeaseUntil > releasedAt,
+            $"LeaseUntil {claim.LeaseUntil:o} was already expired when the claim committed after {releasedAt:o}.");
+        Assert.InRange(
+            claim.LeaseUntil - claim.Task.StartedAt.Value,
+            lease - TimeSpan.FromMilliseconds(1),
+            lease + TimeSpan.FromMilliseconds(1));
+
+        // The returned lease is live, so recovery leaves the claim alone at its own expiry instant.
+        Assert.Equal(0, await Queue.RecoverExpiredAsync(seed.Project.Id, claim.LeaseUntil));
+
+        // Once genuinely expired, the normal recovery path requeues the task.
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.TaskItems
+                .Where(task => task.Id == claim.TaskId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    task => task.LeaseUntil,
+                    DateTimeOffset.UtcNow.AddMinutes(-1)));
+        }
+
+        Assert.Equal(1, await Queue.RecoverExpiredAsync(seed.Project.Id, DateTimeOffset.UtcNow));
+        var recovered = await ReadTaskAsync(claim.TaskId);
+        Assert.Equal(WorkItemStatus.Ready, recovered.Status);
+        Assert.Null(recovered.LeaseOwner);
+        Assert.Null(recovered.LeaseUntil);
+    }
+
+    [Fact]
     public async Task ProjectCapacities_CapTheRosterWithTheClusterRoomAcrossProjects()
     {
         // Two projects share one worker with three session slots. The per-project breakdown the
@@ -396,6 +468,33 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
     {
         var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
         return (await registry.GetAsync(workerId))!;
+    }
+
+    private async Task WaitForAdvisoryLockWaiterAsync()
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await using var probe = new NpgsqlConnection(Database.ConnectionString);
+            await probe.OpenAsync();
+            await using var command = new NpgsqlCommand(
+                """
+                SELECT COUNT(*)
+                FROM pg_locks
+                WHERE locktype = 'advisory'
+                  AND NOT granted
+                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database());
+                """,
+                probe);
+            if ((long)(await command.ExecuteScalarAsync())! > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+
+        Assert.Fail("The claim never parked on the worker advisory lock.");
     }
 
     private async Task<TaskItem> ReadTaskAsync(Guid taskId)
