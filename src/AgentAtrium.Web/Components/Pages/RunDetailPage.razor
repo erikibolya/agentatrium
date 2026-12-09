@@ -145,7 +145,7 @@
                         {
                             <li data-testid="run-knowledge-citation" data-scope="@citation.Scope" class="rounded-2xl border border-[#334155] bg-black/20 p-4">
                                 <div class="flex flex-wrap items-center gap-2">
-                                    <span class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#7dd3fc]">@(citation.Scope == AgentAtrium.Core.Knowledge.KnowledgeScope.Role ? UiText.Runs.KnowledgeScopeRole : UiText.Runs.KnowledgeScopeProject)</span>
+                                    <span class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#7dd3fc]">@(citation.Scope == AgentAtrium.Core.Domain.KnowledgeScope.Role ? UiText.Runs.KnowledgeScopeRole : UiText.Runs.KnowledgeScopeProject)</span>
                                     <span class="text-[13px] font-semibold text-[#e2e8f0]">@citation.Title</span>
                                 </div>
                                 <p class="mt-2 whitespace-pre-wrap text-[12px] leading-5 text-[#94a3b8]">@citation.Excerpt</p>

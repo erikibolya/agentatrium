@@ -1,3 +1,5 @@
+using AgentAtrium.Core.Domain;
+
 namespace AgentAtrium.Core.Knowledge;
 
 /// <summary>

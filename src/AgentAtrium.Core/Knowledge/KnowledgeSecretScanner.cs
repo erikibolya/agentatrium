@@ -4,9 +4,10 @@ using System.Text.RegularExpressions;
 namespace AgentAtrium.Core.Knowledge;
 
 /// <summary>
-/// Refuses documents that look like they contain credentials. Knowledge is injected into prompts
-/// and persisted as evidence, so a secret must never enter that lane. The scan is intentionally
-/// conservative: it matches concrete credential shapes, not the words alone.
+/// Refuses documents that look like they contain credentials or private addresses. Knowledge is
+/// injected into prompts and persisted as evidence, so a secret must never enter that lane. The
+/// scan is intentionally conservative: a false positive only means the author must rephrase, while
+/// a false negative would persist a secret in the knowledge base.
 /// </summary>
 public static partial class KnowledgeSecretScanner
 {
@@ -17,20 +18,33 @@ public static partial class KnowledgeSecretScanner
         ("api key assignment", ApiKeyAssignmentRegex()),
         ("bearer token", BearerTokenRegex()),
         ("AWS access key", AwsAccessKeyRegex()),
-        ("GitHub token", GitHubTokenRegex())
+        ("GitHub token", GitHubTokenRegex()),
+        ("API secret key", ApiSecretKeyRegex()),
+        ("Slack token", SlackTokenRegex()),
+        ("Google API key", GoogleApiKeyRegex()),
+        ("JSON web token", JwtRegex()),
+        ("credential assignment", CredentialAssignmentRegex()),
+        ("private URL", PrivateUrlRegex()),
+        ("private URL", PrivateHostUrlRegex()),
+        ("private URL", FileUrlRegex()),
+        ("URL with credentials", CredentialUrlRegex()),
+        ("private key", OpenSshPrivateKeyRegex())
     ];
 
     /// <summary>Returns the matched credential kind, or null when the body is clean.</summary>
-    public static string? Scan(string? body)
+    public static string? Scan(string? body) => FindFinding(body);
+
+    /// <summary>Returns the matched rule label, or null when the text is clean.</summary>
+    public static string? FindFinding(string? text)
     {
-        if (string.IsNullOrEmpty(body))
+        if (string.IsNullOrWhiteSpace(text))
         {
             return null;
         }
 
         foreach (var (name, pattern) in Patterns)
         {
-            if (pattern.IsMatch(body))
+            if (pattern.IsMatch(text))
             {
                 return name;
             }
@@ -39,9 +53,27 @@ public static partial class KnowledgeSecretScanner
         return null;
     }
 
+    /// <summary>Throws <see cref="KnowledgeSecretException"/> when any field carries a finding.</summary>
+    public static void EnsureSafe(params string?[] fields)
+    {
+        foreach (var field in fields)
+        {
+            var finding = FindFinding(field);
+            if (finding is not null)
+            {
+                throw new KnowledgeSecretException(
+                    $"Knowledge content was rejected because it contains a possible {finding}.");
+            }
+        }
+    }
+
     [GeneratedRegex(@"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----",
         RegexOptions.CultureInvariant)]
     private static partial Regex PrivateKeyRegex();
+
+    [GeneratedRegex(@"-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex OpenSshPrivateKeyRegex();
 
     [GeneratedRegex(@"(?im)^\s*(?:password|passwd|pwd|secret)\s*[:=]\s*\S{3,}",
         RegexOptions.CultureInvariant)]
@@ -51,14 +83,50 @@ public static partial class KnowledgeSecretScanner
         RegexOptions.CultureInvariant)]
     private static partial Regex ApiKeyAssignmentRegex();
 
-    [GeneratedRegex(@"\bBearer\s+[A-Za-z0-9\-._~+/]{20,}=*", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\bBearer\s+[A-Za-z0-9\-._~+/]{12,}=*",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex BearerTokenRegex();
 
     [GeneratedRegex(@"\bAKIA[0-9A-Z]{16}\b", RegexOptions.CultureInvariant)]
     private static partial Regex AwsAccessKeyRegex();
 
-    [GeneratedRegex(@"\bgh[pousr]_[A-Za-z0-9]{20,}\b", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b",
+        RegexOptions.CultureInvariant)]
     private static partial Regex GitHubTokenRegex();
+
+    [GeneratedRegex(@"\bsk-[A-Za-z0-9]{20,}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex ApiSecretKeyRegex();
+
+    [GeneratedRegex(@"\bxox[baprs]-[A-Za-z0-9-]{10,}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex SlackTokenRegex();
+
+    [GeneratedRegex(@"\bAIza[0-9A-Za-z\-_]{35}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex GoogleApiKeyRegex();
+
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex JwtRegex();
+
+    [GeneratedRegex(
+        @"\b(?:api[_-]?key|secret|token|password|passwd|client[_-]?secret|access[_-]?key|private[_-]?key)\b\s*[:=]\s*[""']?[A-Za-z0-9\-_.~+/]{8,}",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex CredentialAssignmentRegex();
+
+    [GeneratedRegex(
+        @"\b(?:https?|ftp)://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?::\d+)?(?:[/?#]\S*)?",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex PrivateUrlRegex();
+
+    [GeneratedRegex(@"\bhttps?://[^\s/]+\.(?:internal|local|lan|home|corp)(?::\d+)?(?:[/?#]\S*)?",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex PrivateHostUrlRegex();
+
+    [GeneratedRegex(@"\bfile://[^\s]+", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex FileUrlRegex();
+
+    [GeneratedRegex(@"\bhttps?://[^/\s:@]+:[^/\s@]+@[^\s]+",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex CredentialUrlRegex();
 }
 
 /// <summary>
