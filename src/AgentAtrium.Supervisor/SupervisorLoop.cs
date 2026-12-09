@@ -1501,8 +1501,9 @@ public sealed class SupervisorLoop(
 
             if (row.ReviewVerdict is null)
             {
-                // The approval row exists but its payload cannot be read. Running the idempotent
-                // gate again turns this into a typed error and the policy retries the task.
+                // The approval row exists but its payload cannot be read. The idempotent gate turns
+                // this into a typed MalformedApprovalPayload error and the policy blocks the task
+                // for a human, so the corrupt row cannot retry forever or starve later reviews.
                 return true;
             }
 

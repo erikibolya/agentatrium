@@ -20,6 +20,13 @@ public static class ReviewErrorCodes
     /// <summary>The reviewer result could not be collected through the worker lane.</summary>
     public const string EvidenceFailed = "ReviewEvidenceFailed";
 
+    /// <summary>
+    /// An existing <c>review</c> approval row exists but its persisted payload cannot be read. This
+    /// is durable evidence corruption, not a transient reviewer error: the review policy blocks the
+    /// task for a human instead of retrying the same unreadable row on every tick.
+    /// </summary>
+    public const string MalformedApprovalPayload = "MalformedApprovalPayload";
+
     /// <summary>Another process or tick holds the run's durable reviewer attempt.</summary>
     public const string InProgress = "ReviewInProgress";
 

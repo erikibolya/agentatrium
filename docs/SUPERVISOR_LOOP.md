@@ -412,6 +412,7 @@ idempotent, a different decision is a conflict, and only one decision row is exp
 | no decision | reviewer `Approve` + `Autonomous` mode | `Approved` | `Review -> Done` after merge | `review.decision`, merge, prune evidence |
 | no decision | reviewer `Reject` | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, `review.auto_retry` |
 | no decision | reviewer `Error` (configuration: role/model/worktree/branch/commit) | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `review.configuration_failed`; attempts unchanged |
+| no decision | stored `review` approval payload unreadable | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `MalformedApprovalPayload` in `StopDetail`, `review.payload_unreadable`; attempts unchanged |
 | no decision | reviewer `Error` (output) | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, reviewer error snapshot |
 | no decision | reviewer `Error` (infrastructure) | no decision | remains `Review` | infrastructure counter/backoff, `review.infrastructure_failure` |
 | no decision | autonomous merge exhausted | `Rejected` with `ErrorCode = AutoMergeFailed` | `Review -> Blocked` | `review.decision`, `review.auto_merge_failed` |
@@ -636,6 +637,7 @@ always conditional on `Review`; a stale/non-`Review` task is a no-op.
 | `Approve` | `Autonomous` | merge the reviewed commit into `Project.DefaultBranch`, then prune | `Review -> Done` | `review.decision` approved, `review.merged`/`review.auto_approved`, prune evidence |
 | `Reject` | either | automatic retry with the reviewer evidence and backoff, or block at the agent attempt budget | `Review -> Ready` or `Review -> Blocked` | `review.decision` rejected, `review.auto_retry`, `task.transitioned` |
 | `Error` (configuration: missing/invalid role or model, missing worktree/branch/commit) | either | block for a human; the reviewer never ran and a builder retry cannot repair the cause | `Review -> Blocked` | `review.configuration_failed`, `TaskStopReason.ReviewerConfigFailed`, reviewer error code in `StopDetail`; attempts unchanged |
+| unreadable stored `review` payload | either | block for a human; no reviewer retry can read the same corrupt row, and the blocked task leaves `Review` so later candidates are not starved | `Review -> Blocked` | `review.payload_unreadable`, `TaskStopReason.ReviewerConfigFailed`, `MalformedApprovalPayload` in `StopDetail`; attempts unchanged |
 | `Error` (output: malformed verdict, OpenCode failure, worktree modification) | either | retry with the reviewer evidence and backoff, or block at the agent attempt budget | `Review -> Ready` or `Review -> Blocked` | `review.decision` rejected with reviewer error snapshot |
 | `Error` (infrastructure: worker/OpenCode lane, timeout, evidence) | either | keep the completed run in `Review`, increment `InfrastructureAttempts`, set `AvailableAt = now + RetryBackoffSeconds`, retry the reviewer; block after `MaxInfrastructureFailures` | remains `Review`, or `Review -> Blocked` | `review.infrastructure_failure`, `task.transitioned` on block |
 
@@ -648,6 +650,9 @@ builder prompt loads the latest decision payload, so reviewer findings/feedback 
 error are present as reviewer evidence, never as human feedback. A reviewer configuration or
 run-evidence failure is the exception: the reviewer never ran, so the policy blocks immediately
 with `TaskStopReason.ReviewerConfigFailed`, keeps the completed run and spends no builder attempt.
+An unreadable stored `review` payload is the same terminal attention state, not a retry: the row
+can never become a verdict, so the policy blocks with `MalformedApprovalPayload` in `StopDetail`
+and `review.payload_unreadable`, keeping the run and approval for a human to repair or replace.
 
 In `Human` mode, the human can approve or reject only a reviewer-approved, latest, succeeded run
 in `Review`. Approve merges and prunes; reject requires feedback and returns `Review -> Ready`/
@@ -1176,7 +1181,7 @@ completes the decision; a human reject in that window is possible and would retu
 | Crash after `Done` + decision but before prune | task `Done`, decision payload with `worktreePruned=false` | repeated approve/Retry prune removes the worktree/branch and updates the payload; a missing worktree/branch counts as pruned/deleted |
 | Crash after prune but before payload update | task `Done`, decision payload stale | repeated approve retries prune; missing worktree/branch are treated as success; payload is corrected |
 | Policy/reviewer throws unexpectedly | reviewer approval (if any) remains durable; task `Review` | the loop logs and the next tick retries; a review policy exception never invents a transition |
-| Existing review approval payload unreadable | `review` approval row exists | `ReviewGate` returns `MalformedApprovalPayload`; the policy returns `Conflict`; the task stays `Review`; the loop retries on the next tick without a dedicated backoff (known gap) |
+| Existing review approval payload unreadable | `review` approval row exists | `ReviewGate` returns `MalformedApprovalPayload`; the policy blocks `Review -> Blocked` with `TaskStopReason.ReviewerConfigFailed`, the typed code in `StopDetail` and `review.payload_unreadable`; the task leaves `Review`, so the next tick can advance a healthy review and the same corrupt row is not retried forever |
 | Duplicate reviewer sessions (two processes) | both may append `review` approvals | latest approval wins; there is no unique `(RunId, Kind)` index; residual risk |
 | Expired lease while the loop is Paused/Stopped | task `Running`, lease expires | the independent recovery timer reclaims it; it never claims work and does not restart the loop |
 | Project archived during a run | run/approval/task rows remain | the project is not selected/claimed; recovery only considers non-archived projects; an in-flight pipeline can still finish |
@@ -1232,9 +1237,10 @@ counted normally.
 10. **Known gap — no separate review-round counter.** The code bounds rounds with
     `AgentAttempts`/`MaxAttempts`, so the development loop's fixed two-round cap only holds at the
     default `MaxAttempts = 3`; a task configured with more attempts gets more rounds.
-11. **Known gap — unreadable approval payload has no backoff.** The task stays in `Review` and the
-    loop retries every tick; there is no `AvailableAt`/infrastructure budget for this specific
-    corruption path.
+11. **Resolved — unreadable approval payload is a typed block.** The task leaves `Review` and is
+    blocked with `TaskStopReason.ReviewerConfigFailed` and `MalformedApprovalPayload` in
+    `StopDetail`; a malformed reviewer *verdict* is still a readable `Error` payload and keeps its
+    automatic retry.
 12. **Known gap — the goal planning worktree has no prune path.** A multi-task goal's planning
     worktree is retained for inspection and is never merged or pruned; a one-task goal reuses the
     worktree for the specialist and follows the normal review/prune path.

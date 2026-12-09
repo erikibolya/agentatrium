@@ -1316,6 +1316,128 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task UnreadableReviewApproval_BlocksTheTaskWithTheTypedCodeInsteadOfConflictForever()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerSummary: "The change meets the criteria.");
+
+        await using (var db = Database.CreateDbContext())
+        {
+            // jsonb requires valid JSON; a JSON string is valid but cannot become a review payload.
+            var approval = await db.Approvals.SingleAsync(row => row.Id == scenario.ReviewApproval.Id);
+            approval.PayloadJson = "\"unreadable-review-payload\"";
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Error,
+            scenario.ReviewApproval.Id,
+            null,
+            ReviewErrorCodes.MalformedApprovalPayload,
+            "An existing review approval could not be parsed; no second reviewer session was started.",
+            null);
+
+        var first = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.True(first.Succeeded, first.Message);
+        Assert.True(first.Applied);
+        Assert.NotEqual(ReviewDecisionFailure.Conflict, first.Failure);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Blocked, task.Status);
+            Assert.Equal(TaskStopReason.ReviewerConfigFailed, task.StopReason);
+            Assert.Contains(ReviewErrorCodes.MalformedApprovalPayload, task.StopDetail, StringComparison.Ordinal);
+            Assert.Equal(1, task.AgentAttempts);
+            Assert.Equal(1, task.Attempts);
+            Assert.Equal(
+                0,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+
+            var events = await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .Select(row => row.Type)
+                .ToListAsync();
+            Assert.Contains(ReviewDecisionCoordinator.TransitionedEventType, events);
+            Assert.Contains("review.payload_unreadable", events);
+        }
+
+        // A second tick is an idempotent no-op, not another Conflict: the task has already left
+        // Review and no decision or second transition is written.
+        var second = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.True(second.Succeeded, second.Message);
+        Assert.False(second.Applied);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                WorkItemStatus.Blocked,
+                (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+            Assert.Equal(
+                1,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind));
+            Assert.Equal(
+                0,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        }
+    }
+
+    [Fact]
+    public async Task MalformedReviewerVerdict_RemainsRetryableAfterTheUnreadablePayloadFix()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Error,
+            reviewerFeedback: string.Empty,
+            reviewerErrorCode: "MalformedVerdict",
+            reviewerError: "The reviewer output was not a valid verdict.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Error,
+            scenario.ReviewApproval.Id,
+            null,
+            "MalformedVerdict",
+            "The reviewer output was not a valid verdict.",
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Applied);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal("MalformedVerdict", payload.ReviewerErrorCode);
+    }
+
+    [Fact]
     public async Task ReviewerConfigurationFailure_BlocksWithTheTypedReasonWithoutSpendingAnAgentAttempt()
     {
         using var repo = new ToyRepoFixture();

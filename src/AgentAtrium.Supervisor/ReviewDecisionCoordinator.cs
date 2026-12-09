@@ -268,9 +268,16 @@ public sealed class ReviewDecisionCoordinator(
         var reviewerPayload = ReviewJson.Deserialize<ReviewApprovalPayload>(approvals.Review.PayloadJson);
         if (reviewerPayload is null)
         {
-            return ReviewDecisionOutcome.Failed(
-                ReviewDecisionFailure.Conflict,
-                "The reviewer approval payload could not be read; the review policy was not applied.");
+            // The approval row is durable evidence, but its payload is not readable. Retrying the
+            // same row can never produce a verdict, so this is a terminal review failure rather
+            // than a Conflict: block the task for a human and let the review lane move on to the
+            // next candidate. A transient malformed *verdict* is a readable Error payload and
+            // still follows the normal automatic retry below.
+            return await ApplyUnreadableReviewPayloadAsync(
+                context,
+                approvals.Review,
+                review,
+                cancellationToken);
         }
 
         if (reviewerPayload.Verdict == ReviewVerdict.Approve)
@@ -390,6 +397,110 @@ public sealed class ReviewDecisionCoordinator(
 
         logger.LogError(
             "Reviewer configuration for run {RunId} task {TaskId} is invalid; the task is blocked: {Code}: {Error}",
+            context.Run.Id,
+            context.Task.Id,
+            code,
+            message);
+
+        return ReviewDecisionOutcome.Success(detail, applied: true);
+    }
+
+    /// <summary>
+    /// Handles a <c>review</c> approval row whose persisted payload cannot be deserialized. The
+    /// reviewer evidence is corrupt, not transient: no reviewer retry can read the same row, so the
+    /// task is blocked in the reviewer configuration/evidence attention state with the typed code in
+    /// the stop detail. The run, worktree and approval row are kept for a human to repair or
+    /// replace; no builder attempt is spent and no decision row is invented.
+    /// </summary>
+    private async Task<ReviewDecisionOutcome> ApplyUnreadableReviewPayloadAsync(
+        ReviewContext context,
+        Approval reviewApproval,
+        ReviewGateResult review,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var code = ReviewErrorCodes.MalformedApprovalPayload;
+        var message = string.IsNullOrWhiteSpace(review.Error)
+            ? $"The stored review approval {reviewApproval.Id} could not be parsed."
+            : review.Error.Trim();
+        var detail = Cap(
+            "The stored reviewer approval could not be read, so the review policy cannot decide " +
+            "this run. The task is blocked until a human repairs or replaces the review evidence; " +
+            "no builder retry was queued and no normal agent attempt was spent. " +
+            $"{code}: {message}",
+            StopDetailCapBytes);
+
+        var applied = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {"Blocked"},
+                        "AvailableAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "StopReason" = {TaskStopReason.ReviewerConfigFailed.ToString()},
+                        "StopDetail" = {detail}
+                    WHERE "Id" = {context.Task.Id}
+                      AND "Status" = {"Review"}
+                      AND "Attempts" = {context.Run.Attempt}
+                      AND ("DecisionClaimToken" IS NULL OR "DecisionClaimUntil" <= {now})
+                    """,
+                    ct);
+
+                return new TransactionStep<bool>(taskRows == 1, taskRows == 1);
+            },
+            cancellationToken);
+
+        if (!applied)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The task changed while the unreadable review approval was being blocked.");
+        }
+
+        await EmitSafeAsync(
+            context.Run.Id,
+            TransitionedEventType,
+            new
+            {
+                taskId = context.Task.Id,
+                from = "Review",
+                to = "Blocked",
+                actor = ReviewActors.Supervisor,
+                reason = "review.payload_unreadable",
+                automatic = true,
+                detail,
+                stopReason = TaskStopReason.ReviewerConfigFailed.ToString(),
+                errorCode = code,
+                error = Cap(message, ErrorCapBytes),
+                approvalId = reviewApproval.Id,
+                runId = context.Run.Id
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            context.Run.Id,
+            "review.payload_unreadable",
+            new
+            {
+                taskId = context.Task.Id,
+                blocked = true,
+                approvalId = reviewApproval.Id,
+                errorCode = code,
+                error = Cap(message, ErrorCapBytes)
+            },
+            CancellationToken.None);
+
+        signal.Signal();
+        supervisorEvents.NotifyChanged();
+
+        logger.LogError(
+            "The stored review approval {ApprovalId} for run {RunId} task {TaskId} is unreadable; the task is blocked: {Code}: {Error}",
+            reviewApproval.Id,
             context.Run.Id,
             context.Task.Id,
             code,
