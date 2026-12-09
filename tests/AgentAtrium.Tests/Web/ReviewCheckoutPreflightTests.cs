@@ -299,7 +299,9 @@ public sealed class ReviewCheckoutPreflightTests(PostgresFixture fixture) : Data
         {
             RetryBackoffSeconds = 0,
             ReviewerRoleName = "Reviewer",
-            IntegrationAttempts = 1
+            IntegrationAttempts = 1,
+            // This test pins the block-only path; the auto-repair policy is covered separately.
+            AutoRepairSameFailureLimit = 0
         };
         var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
 
