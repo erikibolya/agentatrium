@@ -19,11 +19,12 @@ namespace AgentAtrium.Supervisor;
 public interface ISupervisorCapacity
 {
     /// <summary>
-    /// Usable agents per non-archived project: one run per agent, expired temporary agents
-    /// excluded. When <paramref name="scheduledProjectIds"/> is supplied, only those projects share
-    /// the cluster session room; every other non-archived project reports zero so a paused or
-    /// stopped project can never reduce a running project's usable slots. The worker sums only the
-    /// projects it schedules.
+    /// Usable agents per non-archived project: one run per agent, applying the same temporary-agent
+    /// and boost eligibility as the queue claim so a stopped, expired or out-of-snapshot boost
+    /// never opens a slot the queue would refuse. When <paramref name="scheduledProjectIds"/> is
+    /// supplied, only those projects share the cluster session room; every other non-archived
+    /// project reports zero so a paused or stopped project can never reduce a running project's
+    /// usable slots. The worker sums only the projects it schedules.
     /// </summary>
     /// <param name="scheduledProjectIds">
     /// The projects the supervisor is scheduling in this pass. Pass <c>null</c> when the caller has
@@ -37,6 +38,160 @@ public interface ISupervisorCapacity
     /// <summary>Total usable agents across every non-archived project.</summary>
     Task<int> GetCapacityAsync(CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// The one roster read behind every capacity surface. It applies
+/// <see cref="AgentEligibility"/> to the persisted agent, boost and task-set evidence, so a
+/// capacity slot always corresponds to an agent the queue could claim for its project.
+/// </summary>
+internal static class CapacityRosterReader
+{
+    /// <summary>
+    /// Counts the usable agents of every non-archived project, including projects with zero
+    /// usable agents. A task-set boost contributes only while its immutable snapshot still holds a
+    /// non-terminal task of the agent's own project and role; a duration or auto boost has no task
+    /// restriction.
+    /// </summary>
+    public static async Task<IReadOnlyDictionary<Guid, int>> CountByProjectAsync(
+        AtriumDbContext db,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var projectIds = await db.Projects
+            .AsNoTracking()
+            .Where(project => project.ArchivedAt == null)
+            .Select(project => project.Id)
+            .ToListAsync(cancellationToken);
+
+        var counts = projectIds.ToDictionary(projectId => projectId, _ => 0);
+        foreach (var agent in await ReadEligibleAgentsAsync(db, now, cancellationToken))
+        {
+            // A concurrent archive between the two reads must not add a project that is no longer
+            // part of the roster.
+            if (counts.TryGetValue(agent.ProjectId, out var count))
+            {
+                counts[agent.ProjectId] = count + 1;
+            }
+        }
+
+        return counts;
+    }
+
+    /// <summary>The eligible agents of every non-archived project, with the role display name.</summary>
+    public static async Task<IReadOnlyList<CapacityAgent>> ReadEligibleAgentsAsync(
+        AtriumDbContext db,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var agents = await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.Project.ArchivedAt == null)
+            .Select(agent => new
+            {
+                agent.Id,
+                agent.ProjectId,
+                agent.RoleId,
+                RoleName = agent.Role.Name,
+                agent.TemporaryUntil,
+                agent.TemporaryBoostId
+            })
+            .ToListAsync(cancellationToken);
+
+        var boostIds = agents
+            .Where(agent => agent.TemporaryBoostId is not null)
+            .Select(agent => agent.TemporaryBoostId!.Value)
+            .Distinct()
+            .ToArray();
+        var boostsById = boostIds.Length == 0
+            ? new Dictionary<Guid, TemporaryBoost>()
+            : (await db.TemporaryBoosts
+                .AsNoTracking()
+                .Where(boost => boostIds.Contains(boost.Id))
+                .ToListAsync(cancellationToken))
+                .ToDictionary(boost => boost.Id);
+
+        // Only a task-set boost needs task evidence. A terminal snapshot task cannot be claimed,
+        // so it must not keep a phantom slot alive.
+        var taskSetIds = boostsById.Values
+            .Where(boost => boost.Mode == TemporaryBoostMode.TaskSet)
+            .SelectMany(boost => boost.TaskSetTaskIds)
+            .Distinct()
+            .ToArray();
+        var snapshotTasks = new Dictionary<Guid, SnapshotTask>();
+        if (taskSetIds.Length > 0)
+        {
+            var rows = await db.TaskItems
+                .AsNoTracking()
+                .Where(task => taskSetIds.Contains(task.Id)
+                    && task.Status != WorkItemStatus.Done
+                    && task.Status != WorkItemStatus.Cancelled
+                    && task.Status != WorkItemStatus.Blocked)
+                .Select(task => new { task.Id, task.ProjectId, task.RoleId })
+                .ToListAsync(cancellationToken);
+            foreach (var row in rows)
+            {
+                snapshotTasks[row.Id] = new SnapshotTask(row.ProjectId, row.RoleId);
+            }
+        }
+
+        var eligible = new List<CapacityAgent>(agents.Count);
+        foreach (var agent in agents)
+        {
+            var boost = agent.TemporaryBoostId is { } boostId
+                ? boostsById.GetValueOrDefault(boostId)
+                : null;
+            var taskId = boost is { Mode: TemporaryBoostMode.TaskSet }
+                ? FirstSnapshotTask(boost, agent.ProjectId, agent.RoleId, snapshotTasks)
+                : null;
+            if (!AgentEligibility.IsEligible(
+                    agent.TemporaryUntil,
+                    agent.TemporaryBoostId,
+                    boost,
+                    taskId,
+                    now))
+            {
+                continue;
+            }
+
+            eligible.Add(new CapacityAgent(
+                agent.Id,
+                agent.ProjectId,
+                agent.RoleId,
+                agent.RoleName,
+                agent.TemporaryBoostId is not null));
+        }
+
+        return eligible;
+    }
+
+    private static Guid? FirstSnapshotTask(
+        TemporaryBoost boost,
+        Guid projectId,
+        Guid roleId,
+        IReadOnlyDictionary<Guid, SnapshotTask> tasks)
+    {
+        foreach (var taskId in boost.TaskSetTaskIds)
+        {
+            if (tasks.TryGetValue(taskId, out var task)
+                && task.ProjectId == projectId
+                && task.RoleId == roleId)
+            {
+                return taskId;
+            }
+        }
+
+        return null;
+    }
+
+    private sealed record SnapshotTask(Guid ProjectId, Guid? RoleId);
+}
+
+internal sealed record CapacityAgent(
+    Guid Id,
+    Guid ProjectId,
+    Guid RoleId,
+    string RoleName,
+    bool IsTemporary);
 
 /// <summary>
 /// Reads the per-project roster at the start of a pool pass and again before every refill. A newly
@@ -66,18 +221,7 @@ public sealed class RosterSupervisorCapacity(
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = Clock.GetUtcNow();
-        var rows = await db.Projects
-            .AsNoTracking()
-            .Where(project => project.ArchivedAt == null)
-            .Select(project => new
-            {
-                project.Id,
-                Count = project.Agents.Count(
-                    agent => agent.TemporaryUntil == null || agent.TemporaryUntil > now)
-            })
-            .ToListAsync(cancellationToken);
-
-        return rows.ToDictionary(row => row.Id, row => row.Count);
+        return await CapacityRosterReader.CountByProjectAsync(db, now, cancellationToken);
     }
 
     /// <summary>
@@ -132,18 +276,7 @@ public sealed class HardwareAwareSupervisorCapacity(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = DateTimeOffset.UtcNow;
-        var projects = await db.Projects
-            .AsNoTracking()
-            .Where(project => project.ArchivedAt == null)
-            .Select(project => new
-            {
-                project.Id,
-                Count = project.Agents.Count(
-                    agent => agent.TemporaryUntil == null || agent.TemporaryUntil > now)
-            })
-            .ToListAsync(cancellationToken);
-
-        var roster = projects.ToDictionary(row => row.Id, row => row.Count);
+        var roster = await CapacityRosterReader.CountByProjectAsync(db, now, cancellationToken);
         var clusterCapacity = await ReadClusterCapacityAsync(db, now, cancellationToken);
         if (clusterCapacity is null || scheduledProjectIds is null)
         {
@@ -178,16 +311,9 @@ public sealed class HardwareAwareSupervisorCapacity(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = DateTimeOffset.UtcNow;
-        var roster = await db.Agents
-            .AsNoTracking()
-            .CountAsync(
-                agent => agent.Project.ArchivedAt == null
-                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
-                    && (agent.TemporaryBoostId == null
-                        || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active),
-                cancellationToken);
-
-        roster = Math.Max(1, roster);
+        var roster = Math.Max(
+            1,
+            (await CapacityRosterReader.CountByProjectAsync(db, now, cancellationToken)).Values.Sum());
 
         var clusterCapacity = await ReadClusterCapacityAsync(db, now, cancellationToken);
         return clusterCapacity is null
@@ -328,19 +454,9 @@ public static class ProjectRoleCapacity
         CancellationToken cancellationToken = default)
     {
         var activeAt = DateTimeOffset.UtcNow;
-        var agents = await db.Agents
-            .AsNoTracking()
-            .Where(agent => agent.ProjectId == projectId
-                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt)
-                && (agent.TemporaryBoostId == null
-                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
-            .Select(agent => new
-            {
-                agent.Id,
-                Role = agent.Role.Name,
-                IsTemporary = agent.TemporaryBoostId != null
-            })
-            .ToListAsync(cancellationToken);
+        var agents = (await CapacityRosterReader.ReadEligibleAgentsAsync(db, activeAt, cancellationToken))
+            .Where(agent => agent.ProjectId == projectId)
+            .ToList();
 
         var busyAgentIds = await db.TaskItems
             .AsNoTracking()
@@ -366,7 +482,7 @@ public static class ProjectRoleCapacity
             .ToHashSet();
 
         return agents
-            .GroupBy(agent => agent.Role)
+            .GroupBy(agent => agent.RoleName)
             .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
             .Select(group => new RoleCapacityView(
                 group.Key,

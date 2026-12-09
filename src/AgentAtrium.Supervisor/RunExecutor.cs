@@ -1169,25 +1169,8 @@ public sealed class RunExecutor(
         AgentInstance agent,
         TemporaryBoost? boost,
         Guid taskId,
-        DateTimeOffset now)
-    {
-        if (agent.TemporaryUntil is { } until && until <= now)
-        {
-            return false;
-        }
-
-        if (agent.TemporaryBoostId is not { } boostId)
-        {
-            return true;
-        }
-
-        return boost is not null
-            && boost.Id == boostId
-            && boost.Status == TemporaryBoostStatus.Active
-            && (boost.ExpiresAt is null || boost.ExpiresAt > now)
-            && (boost.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto
-                || boost.TaskSetTaskIds.Contains(taskId));
-    }
+        DateTimeOffset now) =>
+        AgentEligibility.IsEligible(agent, boost, taskId, now);
 
     /// <summary>
     /// Chooses an agent for the claimed task and inserts the run row in a single transaction.

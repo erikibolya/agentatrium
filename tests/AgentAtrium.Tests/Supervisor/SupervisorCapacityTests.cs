@@ -107,6 +107,114 @@ public sealed class SupervisorCapacityTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task HardwareAwareProjectCapacities_CountActiveDurationAndAutoBoosts()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 1, LoopStatus.Running);
+        await AddOnlineWorkerAsync(capacity: 8);
+        var now = DateTimeOffset.UtcNow;
+
+        await AddBoostAgentAsync(
+            alpha.Project.Id,
+            alpha.Role.Id,
+            TemporaryBoostMode.Duration,
+            TemporaryBoostStatus.Active,
+            temporaryUntil: now.AddHours(1),
+            expiresAt: now.AddHours(1),
+            deskIndex: 50);
+        await AddBoostAgentAsync(
+            alpha.Project.Id,
+            alpha.Role.Id,
+            TemporaryBoostMode.Auto,
+            TemporaryBoostStatus.Active,
+            temporaryUntil: now.AddHours(1),
+            expiresAt: now.AddHours(1),
+            deskIndex: 51);
+
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+        var capacities = await provider.GetProjectCapacitiesAsync([alpha.Project.Id]);
+
+        // The permanent agent plus both live externalists are claimable.
+        Assert.Equal(3, capacities[alpha.Project.Id]);
+        Assert.Equal(capacities.Values.Sum(), await provider.GetCapacityAsync());
+
+        var roster = new RosterSupervisorCapacity(Database.CreateFactory());
+        var rosterCapacities = await roster.GetProjectCapacitiesAsync(null);
+        Assert.Equal(3, rosterCapacities[alpha.Project.Id]);
+        Assert.Equal(rosterCapacities.Values.Sum(), await roster.GetCapacityAsync());
+    }
+
+    [Fact]
+    public async Task HardwareAwareProjectCapacities_TaskSetBoostCountsOnlyWhileItsSnapshotHasAnOpenTask()
+    {
+        var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 1, LoopStatus.Running);
+        await AddOnlineWorkerAsync(capacity: 8);
+        var now = DateTimeOffset.UtcNow;
+
+        Guid snapshotTaskId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var snapshotTask = NewTask(alpha, "in-snapshot", now);
+            var outsideTask = NewTask(alpha, "outside-snapshot", now);
+            snapshotTaskId = snapshotTask.Id;
+            db.TaskItems.AddRange(snapshotTask, outsideTask);
+            await db.SaveChangesAsync();
+        }
+
+        await AddBoostAgentAsync(
+            alpha.Project.Id,
+            alpha.Role.Id,
+            TemporaryBoostMode.TaskSet,
+            TemporaryBoostStatus.Active,
+            temporaryUntil: now.AddHours(1),
+            taskIds: [snapshotTaskId],
+            deskIndex: 50);
+
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+        var capacities = await provider.GetProjectCapacitiesAsync([alpha.Project.Id]);
+
+        // The permanent agent plus the task-set externalist share a claimable snapshot task.
+        Assert.Equal(2, capacities[alpha.Project.Id]);
+
+        // The snapshot task becoming terminal removes the externalist's only claim. The Ready task
+        // outside the snapshot must not keep the slot alive.
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.TaskItems
+                .Where(task => task.Id == snapshotTaskId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    task => task.Status,
+                    WorkItemStatus.Done));
+        }
+
+        capacities = await provider.GetProjectCapacitiesAsync([alpha.Project.Id]);
+        Assert.Equal(1, capacities[alpha.Project.Id]);
+        Assert.Equal(capacities.Values.Sum(), await provider.GetCapacityAsync());
+    }
+
+    [Fact]
+    public void AgentEligibility_TaskSetBoostCoversOnlyItsSnapshotTasks()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var snapshotTaskId = Guid.NewGuid();
+        var boost = new TemporaryBoost
+        {
+            Status = TemporaryBoostStatus.Active,
+            Mode = TemporaryBoostMode.TaskSet,
+            ExpiresAt = now.AddHours(1),
+            TaskSetTaskIds = [snapshotTaskId]
+        };
+        var agent = new AgentInstance
+        {
+            TemporaryBoostId = boost.Id,
+            TemporaryUntil = now.AddHours(1)
+        };
+
+        Assert.True(AgentEligibility.IsEligible(agent, boost, snapshotTaskId, now));
+        Assert.False(AgentEligibility.IsEligible(agent, boost, Guid.NewGuid(), now));
+        Assert.False(AgentEligibility.IsEligible(agent, boost, taskId: null, now));
+    }
+
+    [Fact]
     public async Task HardwareAwareProjectCapacities_TrimOnlyScheduledProjects_SoAPausedProjectDoesNotReduceTheRunningShare()
     {
         var alpha = await SeedProjectWithAgentsAsync("alpha", AlphaId, agentCount: 4, LoopStatus.Running);
@@ -341,6 +449,60 @@ public sealed class SupervisorCapacityTests(PostgresFixture fixture) : DatabaseT
         });
         await db.SaveChangesAsync();
     }
+
+    private async Task AddBoostAgentAsync(
+        Guid projectId,
+        Guid roleId,
+        TemporaryBoostMode mode,
+        TemporaryBoostStatus status,
+        DateTimeOffset temporaryUntil,
+        DateTimeOffset? expiresAt = null,
+        IReadOnlyCollection<Guid>? taskIds = null,
+        int deskIndex = 50)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var db = Database.CreateDbContext();
+        var boost = new TemporaryBoost
+        {
+            ProjectId = projectId,
+            Mode = mode,
+            Status = status,
+            RequestedAgents = 1,
+            GrantedAgents = 1,
+            ExpiresAt = expiresAt,
+            TaskSetTaskIds = taskIds?.ToList() ?? [],
+            CreatedAt = now.AddMinutes(-1),
+            StatusChangedAt = now.AddMinutes(-1)
+        };
+        db.TemporaryBoosts.Add(boost);
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = projectId,
+            RoleId = roleId,
+            DisplayName = $"Temporary {deskIndex}",
+            Initials = "TB",
+            Color = "#ffffff",
+            DeskIndex = deskIndex,
+            TemporaryUntil = temporaryUntil,
+            TemporaryBoost = boost
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static TaskItem NewTask(CapacitatedProject project, string title, DateTimeOffset now) =>
+        new()
+        {
+            ProjectId = project.Project.Id,
+            RoleId = project.Role.Id,
+            Title = $"{title}-{Guid.NewGuid():N}",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Ready,
+            Priority = 0,
+            CreatedAt = now.AddMinutes(-1),
+            AvailableAt = now.AddMinutes(-1),
+            DependsOnTaskIds = []
+        };
 
     private sealed record CapacitatedProject(Project Project, Role Role);
 
