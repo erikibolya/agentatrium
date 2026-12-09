@@ -25,8 +25,7 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
     private readonly IOpenCodeRunApi _local;
     private readonly TimeSpan _commandTimeout;
     private readonly TimeSpan _serverTimeout;
-    private readonly ConcurrentDictionary<string, Guid> _sessionWorkers = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, OpenCodeSessionKind> _sessionKinds =
+    private readonly ConcurrentDictionary<string, SessionRoute> _sessions =
         new(StringComparer.Ordinal);
 
     public WorkerOpenCodeRouter(
@@ -56,7 +55,7 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
         CancellationToken cancellationToken = default)
     {
-        var workerId = await FindWorkerForDirectoryAsync(directory, cancellationToken);
+        var workerId = await FindWorkerForDirectoryAsync(directory, sessionKind, cancellationToken);
         if (workerId is null)
         {
             var local = await _local.CreateSessionAsync(
@@ -64,7 +63,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
                 title,
                 sessionKind,
                 cancellationToken);
-            _sessionKinds[local.Id] = sessionKind;
+            _sessions[local.Id] = new SessionRoute(null, sessionKind);
+            await RecordOwnerAsync(local.Id, null, sessionKind, cancellationToken);
             return local;
         }
 
@@ -81,8 +81,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
             },
             _serverTimeout,
             cancellationToken);
-        _sessionWorkers[result.Id] = workerId.Value;
-        _sessionKinds[result.Id] = sessionKind;
+        _sessions[result.Id] = new SessionRoute(workerId.Value, sessionKind);
+        await RecordOwnerAsync(result.Id, workerId, sessionKind, cancellationToken);
 
         // The caller asserts that the returned directory is its server worktree. The worker
         // created the session in its mapped local directory; the server path remains the record.
@@ -119,8 +119,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
     {
         var timeout = WorkerCommandTimeouts.OpenCodeWait(deadline, DateTimeOffset.UtcNow);
 
-        var workerId = await ResolveWorkerAsync(sessionId, cancellationToken);
-        if (workerId is null)
+        var route = await ResolveSessionAsync(sessionId, cancellationToken);
+        if (route.WorkerId is null)
         {
             await _local.WaitAsync(sessionId, deadline, cancellationToken);
             return;
@@ -129,9 +129,9 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         try
         {
             await SendRawAsync(
-                workerId.Value,
+                route.WorkerId.Value,
                 WorkerCommandKinds.OpenCodeWait,
-                MarkSessionLane(sessionId, new { sessionId, deadline }),
+                MarkSessionLane(route.Kind, new { sessionId, deadline }),
                 timeout,
                 cancellationToken);
         }
@@ -190,8 +190,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var workerId = await ResolveWorkerAsync(sessionId, cancellationToken);
-        if (workerId is null)
+        var route = await ResolveSessionAsync(sessionId, cancellationToken);
+        if (route.WorkerId is null)
         {
             await InvokeLocalAsync(sessionId, kind, payload, cancellationToken);
             return;
@@ -200,9 +200,9 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         try
         {
             await SendRawAsync(
-                workerId.Value,
+                route.WorkerId.Value,
                 kind,
-                MarkSessionLane(sessionId, payload),
+                MarkSessionLane(route.Kind, payload),
                 timeout,
                 cancellationToken);
         }
@@ -219,29 +219,28 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var workerId = await ResolveWorkerAsync(sessionId, cancellationToken);
-        if (workerId is not { } id)
+        var route = await ResolveSessionAsync(sessionId, cancellationToken);
+        if (route.WorkerId is not { } workerId)
         {
             return await InvokeLocalAsync<T>(sessionId, kind, payload, cancellationToken);
         }
 
         return await SendAsync<T>(
-            id,
+            workerId,
             kind,
-            MarkSessionLane(sessionId, payload),
+            MarkSessionLane(route.Kind, payload),
             timeout,
             cancellationToken);
     }
 
     /// <summary>
     /// Marks every command of a reviewer or remediation-chat session so the worker keeps it on the
-    /// matching lane. The create-session call already carries the flag; later calls learn the kind
-    /// from the session id the worker returned.
+    /// matching lane. The kind is read from the durable session owner (or the create call), so a
+    /// restarted router keeps a review or chat session on its reserved lane.
     /// </summary>
-    private object MarkSessionLane(string sessionId, object payload)
+    private static object MarkSessionLane(OpenCodeSessionKind kind, object payload)
     {
-        if (!_sessionKinds.TryGetValue(sessionId, out var kind) ||
-            kind == OpenCodeSessionKind.Run)
+        if (kind == OpenCodeSessionKind.Run)
         {
             return payload;
         }
@@ -369,16 +368,34 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         };
     }
 
-    private async Task<Guid?> ResolveWorkerAsync(
+    /// <summary>
+    /// Resolves the durable owner of a session. The persisted owner decides first because a chat
+    /// or review session has no Run row of its own; the Run fallback remains for run sessions that
+    /// were created before ownership was recorded, and such a session is adopted into the table.
+    /// A session with no owner and no run stays local: nothing may invent a worker.
+    /// </summary>
+    private async Task<SessionRoute> ResolveSessionAsync(
         string sessionId,
         CancellationToken cancellationToken)
     {
-        if (_sessionWorkers.TryGetValue(sessionId, out var cached))
+        if (_sessions.TryGetValue(sessionId, out var cached))
         {
             return cached;
         }
 
         await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        var owner = await db.OpenCodeSessionOwners
+            .AsNoTracking()
+            .Where(row => row.SessionId == sessionId)
+            .Select(row => new { row.WorkerId, row.Kind })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (owner is not null)
+        {
+            var known = new SessionRoute(owner.WorkerId, owner.Kind);
+            _sessions[sessionId] = known;
+            return known;
+        }
+
         var workerId = await db.Runs
             .AsNoTracking()
             .Where(run => run.OpenCodeSessionId == sessionId && run.WorkerId != null)
@@ -386,16 +403,26 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
             .ThenByDescending(run => run.StartedAt)
             .Select(run => run.WorkerId)
             .FirstOrDefaultAsync(cancellationToken);
-        if (workerId is { } id)
+        if (workerId is { } adopted)
         {
-            _sessionWorkers[sessionId] = id;
+            await UpsertOwnerAsync(
+                db,
+                sessionId,
+                adopted,
+                OpenCodeSessionKind.Run,
+                DateTimeOffset.UtcNow,
+                cancellationToken);
+            var route = new SessionRoute(adopted, OpenCodeSessionKind.Run);
+            _sessions[sessionId] = route;
+            return route;
         }
 
-        return workerId;
+        return new SessionRoute(null, OpenCodeSessionKind.Run);
     }
 
     private async Task<Guid?> FindWorkerForDirectoryAsync(
         string directory,
+        OpenCodeSessionKind sessionKind,
         CancellationToken cancellationToken)
     {
         await using var db = await _factory.CreateDbContextAsync(cancellationToken);
@@ -406,8 +433,59 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
             .ThenByDescending(run => run.StartedAt)
             .Select(run => new { run.WorkerId })
             .FirstOrDefaultAsync(cancellationToken);
-        return latest?.WorkerId;
+        if (latest is not null)
+        {
+            // A run at this checkout is the strongest evidence: a local run (null WorkerId) must
+            // not fall through to the project default and hop to a worker.
+            return latest.WorkerId;
+        }
+
+        // A chat with no run is created in the project checkout. The project's default worker is
+        // the only durable evidence that this checkout is worker-local.
+        if (sessionKind != OpenCodeSessionKind.Chat)
+        {
+            return null;
+        }
+
+        return await db.Projects
+            .AsNoTracking()
+            .Where(project => project.RepoPath == directory && project.DefaultWorkerId != null)
+            .OrderBy(project => project.CreatedAt)
+            .ThenBy(project => project.Id)
+            .Select(project => project.DefaultWorkerId)
+            .FirstOrDefaultAsync(cancellationToken);
     }
+
+    /// <summary>Records the durable owner of a session; a repeated write is an idempotent update.</summary>
+    private async Task RecordOwnerAsync(
+        string sessionId,
+        Guid? workerId,
+        OpenCodeSessionKind kind,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        await UpsertOwnerAsync(db, sessionId, workerId, kind, DateTimeOffset.UtcNow, cancellationToken);
+    }
+
+    private static async Task UpsertOwnerAsync(
+        AtriumDbContext db,
+        string sessionId,
+        Guid? workerId,
+        OpenCodeSessionKind kind,
+        DateTimeOffset now,
+        CancellationToken cancellationToken) =>
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO "OpenCodeSessionOwners" ("Id", "SessionId", "WorkerId", "Kind", "CreatedAt", "UpdatedAt")
+            VALUES ({Guid.CreateVersion7()}, {sessionId}, {workerId}, {kind.ToString()}, {now}, {now})
+            ON CONFLICT ("SessionId") DO UPDATE
+            SET "WorkerId" = EXCLUDED."WorkerId",
+                "Kind" = EXCLUDED."Kind",
+                "UpdatedAt" = EXCLUDED."UpdatedAt"
+            """,
+            cancellationToken);
+
+    private sealed record SessionRoute(Guid? WorkerId, OpenCodeSessionKind Kind);
 
     private sealed record SetAgentPayload(string SessionId, string Agent, OpenCodeModelRef? Model);
     private sealed record PromptPayload(string SessionId, string Text);
