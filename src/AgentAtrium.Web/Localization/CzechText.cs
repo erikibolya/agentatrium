@@ -823,6 +823,9 @@ public sealed class CzechProjectPanelText : ProjectPanelText
     public override string OpenCodeNotQueried => "OpenCode zatím nebyl dotázán.";
     public override string WorkerUnreachable => "OpenCode workera '{0}' není dostupný: {1}";
     public override string WorkerProbeLate => "OpenCode workera '{0}' neodpověděl na živou kontrolu do {1} s.";
+    public override string LiveDelayed => "Živý náhled se zpozdil";
+    public override string StreamDelayed => "sonda zpožděna";
+    public override string WorkerLiveDelayed => "Worker '{0}' je online, ale jeho živý OpenCode náhled se zpozdil. Zobrazují se poslední známé sessiony.";
     public override string WorkerEmptyState => "Worker vrátil prázdný živý stav.";
     public override string WorkerProbeFailed => "Worker '{0}' nevrátil živý stav OpenCode: {1}";
     public override string RunningTool => "{0} · {1}";

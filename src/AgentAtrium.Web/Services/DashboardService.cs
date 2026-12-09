@@ -65,6 +65,7 @@ public sealed class DashboardService(
             OpenCodeWorkerName = null,
             OpenCodeWorkerFetchedAt = null,
             OpenCodeWorkerStale = false,
+            OpenCodeProbeDelayed = false,
             Supervisor = supervisor.Snapshot()
         };
     }
@@ -150,6 +151,7 @@ public sealed class DashboardService(
             OpenCodeWorkerName = names.Length == 0 ? null : string.Join(", ", names),
             OpenCodeWorkerFetchedAt = lastSeen,
             OpenCodeWorkerStale = staleReads.Length > 0,
+            OpenCodeProbeDelayed = results.Any(result => result.Delayed),
             Supervisor = supervisor.Snapshot()
         };
     }

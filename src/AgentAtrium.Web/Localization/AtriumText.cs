@@ -673,6 +673,9 @@ public class ProjectPanelText
     public virtual string OpenCodeNotQueried => "OpenCode has not been queried yet.";
     public virtual string WorkerUnreachable => "Worker '{0}' OpenCode is unreachable: {1}";
     public virtual string WorkerProbeLate => "Worker '{0}' OpenCode has not answered the live probe within {1} s.";
+    public virtual string LiveDelayed => "Live view delayed";
+    public virtual string StreamDelayed => "probe delayed";
+    public virtual string WorkerLiveDelayed => "Worker '{0}' is online, but its live OpenCode view is delayed. The last known sessions are shown.";
     public virtual string WorkerEmptyState => "The worker returned an empty live state.";
     public virtual string WorkerProbeFailed => "Worker '{0}' did not return a live OpenCode state: {1}";
     public virtual string RunningTool => "{0} · {1}";
