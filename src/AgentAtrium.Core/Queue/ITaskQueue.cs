@@ -133,6 +133,22 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Counts the project's <see cref="WorkItemStatus.Ready"/> tasks with attempts left that the
+    /// claim predicate cannot take because an unfinished dependency or an earlier same-scope task
+    /// is still ahead of them. Backoff, staffing and worker capacity are not part of this count;
+    /// they have their own reads and wait states.
+    /// </summary>
+    /// <remarks>
+    /// The supervisor uses this to tell a dependency/scope wait from an empty queue. Such a row is
+    /// not returned by <see cref="CountReadyAsync"/> or <see cref="GetNextReadyAtAsync"/>, because
+    /// both use the claim predicate, so without this read the no-work path would stop the loop with
+    /// <c>QueueEmpty</c> while the project is legitimately waiting for earlier work.
+    /// </remarks>
+    Task<int> CountDeferredReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Returns the first otherwise-claimable <see cref="WorkItemStatus.Ready"/> task whose role has
     /// no agent on the project roster, or <c>null</c> when every Ready task has a same-role agent.
     /// The supervisor uses this to keep the loop Running with an explicit "hire an agent" reason

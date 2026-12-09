@@ -1610,6 +1610,272 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(0, source.Calls);
     }
 
+    [Theory]
+    [InlineData(WorkItemStatus.Running)]
+    [InlineData(WorkItemStatus.Blocked)]
+    [InlineData(WorkItemStatus.Review)]
+    [InlineData(WorkItemStatus.Cancelled)]
+    public async Task ExecuteOnce_WithAReadyTaskBlockedByADependency_DoesNotStopWithNoProgress(
+        WorkItemStatus dependencyStatus)
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5),
+            startedAt: Now.AddHours(-5));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var dependency = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "unfinished dependency",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = dependencyStatus,
+                Priority = 0,
+                CreatedAt = Now.AddHours(-6),
+                AvailableAt = Now.AddHours(-6)
+            };
+            db.TaskItems.Add(dependency);
+
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+            task.DependsOnTaskIds = [dependency.Id];
+            await db.SaveChangesAsync();
+        }
+
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = 60
+        };
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        // The Ready row is real queued work, but the claim predicate cannot take it until the
+        // dependency is Done. That is a wait, not retry churn.
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Equal(LoopWaitKind.Dependency, outcome.WaitKind);
+        Assert.NotNull(outcome.NoWorkDetail);
+        Assert.Contains("dependency", outcome.NoWorkDetail);
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithAReadyTaskInRetryBackoff_DoesNotStopWithNoProgress()
+    {
+        await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(10),
+            startedAt: Now.AddHours(-5));
+
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = 60
+        };
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Equal(LoopWaitKind.Retry, outcome.WaitKind);
+        Assert.NotNull(outcome.NoWorkDetail);
+        Assert.Contains("backoff", outcome.NoWorkDetail);
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithAReadyTaskForAnUnstaffedRole_DoesNotStopWithNoProgress()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5),
+            startedAt: Now.AddHours(-5));
+
+        // The role exists but the project has no agent for it, so the claim can never match.
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.SingleAsync(row => row.Id == graph.Agent.Id);
+            db.Agents.Remove(agent);
+            await db.SaveChangesAsync();
+        }
+
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = 60
+        };
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Equal(LoopWaitKind.RoleStaffing, outcome.WaitKind);
+        Assert.NotNull(outcome.NoWorkDetail);
+        Assert.Contains(graph.Role.Name, outcome.NoWorkDetail);
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithAReadyTaskOnAFullWorker_DoesNotStopWithNoProgress()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5),
+            startedAt: Now.AddHours(-5));
+
+        string workerName;
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = new WorkerNode
+            {
+                Name = $"full-worker-{Guid.NewGuid():N}",
+                TokenHash = Guid.NewGuid().ToString("N"),
+                EffectiveSessionCapacity = 1,
+                RecommendedSessionCapacity = 1,
+                LastSeenAt = Now
+            };
+            db.Workers.Add(worker);
+            workerName = worker.Name;
+
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+            project.DefaultWorkerId = worker.Id;
+
+            // A claimed task fills the worker's only lane. No run row is needed: the capacity
+            // predicate counts the Running task, and the missing run keeps this test independent
+            // of the active-run wait.
+            var runningTask = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "already-running",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Running,
+                Priority = 0,
+                CreatedAt = Now.AddMinutes(-20),
+                AvailableAt = Now.AddMinutes(-20),
+                StartedAt = Now.AddMinutes(-1),
+                LeaseOwner = WorkerId,
+                LeaseUntil = Now.AddMinutes(10),
+                ClaimedAgentId = graph.Agent.Id
+            };
+            db.TaskItems.Add(runningTask);
+            await db.SaveChangesAsync();
+        }
+
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = 60
+        };
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Equal(LoopWaitKind.WorkerCapacity, outcome.WaitKind);
+        Assert.NotNull(outcome.NoWorkDetail);
+        Assert.Contains(workerName, outcome.NoWorkDetail);
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithAnActiveRunOlderThanTheNoProgressWindow_KeepsRunning()
+    {
+        await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            startedAt: Now.AddHours(-5),
+            addActiveRun: true);
+
+        var source = new RecordingWorkSource();
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = 60
+        };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        // A run that is still executing is progress in flight, not retry churn. A hung run is
+        // bounded by its own deadline and lease recovery, not by stopping the project.
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Null(outcome.StopReason);
+        Assert.Equal(1, source.Calls);
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithAStalledRunningClaimAndNoActiveRun_StopsWithNoProgress()
+    {
+        // A Running row with no run and no live pipeline is a claim that cannot finish on its own.
+        // It is the "active" half of the real-stall case: the supervisor must still stop instead of
+        // waiting forever for a run that does not exist.
+        await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Running,
+            startedAt: Now.AddHours(-5));
+
+        var source = new RecordingWorkSource();
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = 60
+        };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.NoProgress, outcome.StopReason);
+        Assert.Contains("1 Running", outcome.StopDetail);
+        Assert.Equal(0, source.Calls);
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(LoopStopReason.NoProgress, loop.StopReason);
+    }
+
     [Fact]
     public async Task ExecuteOnce_AfterRepeatedFailureAndHumanRestart_DoesNotStopOnTheOldStreak()
     {

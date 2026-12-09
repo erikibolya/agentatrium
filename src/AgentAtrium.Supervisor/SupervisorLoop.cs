@@ -45,7 +45,9 @@ namespace AgentAtrium.Supervisor;
 /// future <see cref="TaskItem.AvailableAt"/> returns <see cref="LoopOutcome.NoWork"/> and leaves
 /// the loop Running, while no Ready row at all is the real queue-empty stop. A Ready row that is
 /// already due but was not claimed means another claimant or a race, which is also
-/// <see cref="LoopOutcome.NoWork"/>, not a stop.
+/// <see cref="LoopOutcome.NoWork"/>, not a stop. A Ready row held back by an unfinished dependency
+/// or an earlier same-scope task is named through <see cref="ITaskQueue.CountDeferredReadyAsync"/>
+/// and also keeps the loop Running.
 /// </para>
 /// <para>
 /// All time comes from <see cref="TimeProvider"/>, so tests drive the loop with a manual clock.
@@ -327,6 +329,24 @@ public sealed class SupervisorLoop(
                         projectId,
                         readyAt);
                     return LoopOutcome.NoWork;
+                }
+
+                // A Ready row held back by an unfinished dependency or by an earlier task in the
+                // same work scope is real queued work, not an empty queue. The claim source cannot
+                // return it and the next-ready read cannot see it (both use the claim predicate),
+                // so naming the wait here keeps the loop Running instead of turning a dependency
+                // into a QueueEmpty stop that keep-alive would churn on.
+                var deferred = await queue.CountDeferredReadyAsync(projectId, cancellationToken);
+                if (deferred > 0)
+                {
+                    var deferredDetail = deferred == 1
+                        ? "1 ready task waits for an unfinished dependency or an earlier task in the same work scope."
+                        : $"{deferred} ready tasks wait for an unfinished dependency or an earlier task in the same work scope.";
+                    logger.LogDebug(
+                        "Project {ProjectId} has {DeferredCount} ready task(s) waiting for a dependency or an earlier same-scope task; the loop stays running.",
+                        projectId,
+                        deferred);
+                    return LoopOutcome.WaitingForDependency(deferredDetail);
                 }
 
                 // A review may already be in flight on another tick (the reviewer slot is taken) or
@@ -835,10 +855,14 @@ public sealed class SupervisorLoop(
 
     /// <summary>
     /// Stops a loop that has work but has not moved any task to Done inside the configured window.
-    /// The check only counts work the supervisor could still advance by itself: a Ready/Running
-    /// task, an active run, or a review the policy could auto-advance. A review waiting for a human
-    /// or a blocked task is not automatic churn and does not trip the guard. The stop detail names
-    /// the waiting work so the cause stays visible instead of being hidden by a silent retry loop.
+    /// Only work the supervisor could still advance counts: Ready work the claim predicate can take
+    /// now (dependencies, work scope, retry backoff, role staffing and worker capacity are all
+    /// respected) or a review the policy could auto-advance. A Ready task waiting for a dependency,
+    /// an earlier same-scope task, its retry backoff, a hired same-role agent or a free worker lane
+    /// is a legitimate wait and never trips the guard. An active run means the pipeline is executing
+    /// work, not retrying it, so it also keeps the loop Running; a Running task with no active run is
+    /// a stalled claim and still stops. The stop detail names the waiting counts so the cause stays
+    /// visible instead of being hidden by a silent retry loop.
     /// </summary>
     private async Task<StopDecision?> EvaluateNoProgressAsync(
         Guid projectId,
@@ -874,18 +898,9 @@ public sealed class SupervisorLoop(
             return null;
         }
 
-        var ready = await db.TaskItems
-            .AsNoTracking()
-            .CountAsync(task => task.ProjectId == projectId &&
-                                task.Status == WorkItemStatus.Ready,
-                cancellationToken);
-
-        var running = await db.TaskItems
-            .AsNoTracking()
-            .CountAsync(task => task.ProjectId == projectId &&
-                                task.Status == WorkItemStatus.Running,
-                cancellationToken);
-
+        // A run that is still Starting/Running/WaitingForApproval is executing work, not retry
+        // churn. A hung run is bounded by its own deadline and lease recovery; stopping the whole
+        // project here would strand every task that follows it.
         var activeRuns = await db.Runs
             .AsNoTracking()
             .CountAsync(run => run.Task.ProjectId == projectId &&
@@ -894,26 +909,76 @@ public sealed class SupervisorLoop(
                                 run.Status == RunStatus.WaitingForApproval),
                 cancellationToken);
 
+        if (activeRuns > 0)
+        {
+            logger.LogDebug(
+                "No-progress window elapsed for project {ProjectId}, but {ActiveRuns} run(s) are still active; the pipeline is executing work, not retrying it.",
+                projectId,
+                activeRuns);
+            return null;
+        }
+
+        // Count only Ready work the queue could actually hand to a claim. CountReadyAsync applies
+        // the claim predicate (due, agent attempts, dependencies, work scope and role staffing); a
+        // full worker lane is the one remaining wait and is excluded explicitly. Unstaffed,
+        // backoff, dependency and capacity-blocked rows are waits, not retry churn. A capacity
+        // block on any otherwise-claimable row is treated as a wait: the queue reports one full
+        // lane at a time, so keeping the loop Running is safer than a churn stop for work that may
+        // be waiting behind a lane.
+        var claimableReady = await queue.CountReadyAsync(projectId, cancellationToken);
+        var capacityBlocked = claimableReady > 0
+            ? await queue.GetWorkerCapacityBlockedReadyAsync(projectId, cancellationToken)
+            : null;
+
+        if (capacityBlocked is not null)
+        {
+            logger.LogDebug(
+                "No-progress window elapsed for project {ProjectId}, but {ReadyCount} otherwise-claimable ready task(s) wait for the full worker lane {Worker}; the loop stays running.",
+                projectId,
+                capacityBlocked.ReadyCount,
+                capacityBlocked.Worker);
+            return null;
+        }
+
         var dueReview = await FindReviewToAdvanceAsync(projectId, cancellationToken) is not null;
 
-        if (ready == 0 && running == 0 && activeRuns == 0 && !dueReview)
+        // A Running row with no active run is normally a claimed task whose pipeline is not
+        // executing (the run row is missing, terminal or already recovered): a real stall. It can
+        // also be the unfinished dependency of a Ready task still in the queue, in which case the
+        // project is waiting for that work rather than churning on a lost claim. Ask the deferred
+        // count before classifying a Running row as a stall.
+        var running = await db.TaskItems
+            .AsNoTracking()
+            .CountAsync(task => task.ProjectId == projectId &&
+                                task.Status == WorkItemStatus.Running,
+                cancellationToken);
+
+        var deferred = 0;
+        if (claimableReady == 0 && !dueReview && running > 0)
         {
+            deferred = await queue.CountDeferredReadyAsync(projectId, cancellationToken);
+        }
+
+        if (claimableReady == 0 && !dueReview && (running == 0 || deferred > 0))
+        {
+            logger.LogDebug(
+                "No-progress window elapsed for project {ProjectId}, but the queue holds only work the supervisor cannot advance yet (a dependency or scope wait, retry backoff, missing role or full worker lane); the loop stays running.",
+                projectId);
             return null;
         }
 
         var since = lastDone is { } last ? FormatUtc(last) : FormatUtc(startedAt);
         var detail =
             $"No task reached Done in the last {windowMinutes} minute(s) (since {since}); " +
-            $"{ready} Ready, {running} Running, {activeRuns} active run(s), review work due: {dueReview}. " +
+            $"{claimableReady} Ready, {running} Running, review work due: {dueReview}. " +
             "Automatic claims are stopped to prevent retry churn. Repair the blocking cause (for example a stale project checkout, a failing verify command or an unresolved merge) and Start the loop again.";
 
         logger.LogWarning(
-            "Stop gate reached for project {ProjectId}: no task reached Done in {WindowMinutes} minute(s) with {Ready} Ready, {Running} Running, {ActiveRuns} active run(s), review due {DueReview}.",
+            "Stop gate reached for project {ProjectId}: no task reached Done in {WindowMinutes} minute(s) with {Ready} claimable Ready, {Running} Running and review due {DueReview}.",
             projectId,
             windowMinutes,
-            ready,
+            claimableReady,
             running,
-            activeRuns,
             dueReview);
 
         return new StopDecision(LoopStopReason.NoProgress, detail);

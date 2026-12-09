@@ -42,7 +42,14 @@ public enum LoopWaitKind
     /// Ready work targets a worker whose effective session capacity is already fully claimed. The
     /// task stays Ready and the loop stays Running; the worker/review lane frees a slot later.
     /// </summary>
-    WorkerCapacity
+    WorkerCapacity,
+
+    /// <summary>
+    /// Ready work is held back by an unfinished dependency or an earlier task in the same work
+    /// scope. The queue cannot claim it yet; the loop stays Running until that earlier work
+    /// finishes.
+    /// </summary>
+    Dependency
 }
 
 /// <summary>Result of one <see cref="SupervisorLoop.ExecuteOnceAsync"/> tick.</summary>
@@ -173,6 +180,22 @@ public sealed record LoopOutcome
             null,
             detail,
             waitKind: LoopWaitKind.WorkerCapacity);
+
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick whose Ready work waits for an unfinished
+    /// dependency or an earlier same-scope task. The loop stays Running; the claim source cannot
+    /// take the row until that earlier work finishes.
+    /// </summary>
+    public static LoopOutcome WaitingForDependency(string detail) =>
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            waitKind: LoopWaitKind.Dependency);
 
     public static LoopOutcome RanTask(
         WorkItem work,

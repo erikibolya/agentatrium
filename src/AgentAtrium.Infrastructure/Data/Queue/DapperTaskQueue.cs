@@ -398,6 +398,22 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// Counts Ready work held back by an unfinished dependency or by an earlier same-scope task.
+    /// This is the complement of the claim predicate inside the Ready rows that still have agent
+    /// attempts left: backoff, staffing and worker capacity are separate wait states and are not
+    /// part of this count.
+    /// </summary>
+    private static readonly string DeferredReadyCountSql = $"""
+        SELECT COUNT(*)::int
+        FROM "TaskItems" AS t
+        WHERE t."ProjectId" = @projectId
+          AND t."Status" = 'Ready'
+          AND t."AgentAttempts" < t."MaxAttempts"
+          AND NOT ({ClaimablePredicateSql})
+          AND {ActiveProjectPredicateSql};
+        """;
+
+    /// <summary>
     /// Finds otherwise-claimable work that is waiting only for a same-role agent. The role name is
     /// reported so the board can say "hire a Designer" instead of a generic claim-race message.
     /// </summary>
@@ -801,6 +817,20 @@ public sealed class DapperTaskQueue(
                 cancellationToken: cancellationToken));
 
         return AsUtc(nextReadyAt);
+    }
+
+    /// <inheritdoc />
+    public async Task<int> CountDeferredReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.GetDbConnection().ExecuteScalarAsync<int>(
+            new CommandDefinition(
+                DeferredReadyCountSql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
     }
 
     /// <inheritdoc />
