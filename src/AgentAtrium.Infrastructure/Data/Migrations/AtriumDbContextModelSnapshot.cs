@@ -1007,6 +1007,54 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("MetricsSettings");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.PlatformMaintenanceAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid?>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("WorkerCommandId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique();
+
+                    b.HasIndex("ProjectId", "CreatedAt");
+
+                    b.HasIndex("WorkerId", "CreatedAt");
+
+                    b.ToTable("PlatformMaintenanceActions");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1716,6 +1764,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)");
 
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(80)
@@ -1759,6 +1811,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
 
+                    b.Property<string>("BuildCommit")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("CapabilitiesJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
@@ -1774,6 +1830,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.Property<string>("HardwareProfileJson")
                         .HasColumnType("jsonb");
+
+                    b.Property<int?>("HeartbeatSeconds")
+                        .HasColumnType("integer");
 
                     b.Property<DateTimeOffset?>("LastSeenAt")
                         .HasColumnType("timestamp with time zone");

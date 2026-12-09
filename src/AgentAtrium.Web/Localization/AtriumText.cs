@@ -136,6 +136,17 @@ public class CommonText
     public virtual string Unknown => "Unknown";
     public virtual string Exit => "exit";
     public virtual string Run => "Run";
+
+    /// <summary>A relative age for a heartbeat, build or other freshness label.</summary>
+    public virtual string Age(TimeSpan? age) => age switch
+    {
+        null => "never",
+        { TotalSeconds: < 1 } => "just now",
+        { TotalSeconds: < 60 } value => $"{value.TotalSeconds:0}s ago",
+        { TotalMinutes: < 60 } value => $"{value.TotalMinutes:0}m ago",
+        { TotalHours: < 24 } value => $"{value.TotalHours:0}h ago",
+        { } value => $"{value.TotalDays:0}d ago"
+    };
 }
 
 public class NavText
@@ -467,9 +478,63 @@ public class LoopText
     public virtual string BusyCount => "{0}/{1} busy";
     public virtual string ProjectLabel => "Project";
     public virtual string UpdatedBy => "updated {0} by {1}";
+    public virtual string NoLoopRow => "No loop row recorded yet; the supervisor or a human action creates it.";
     public virtual string WaitingForWork => "Waiting for work · the loop restarts automatically when a task is ready.";
     public virtual string ChangedWhileApplying => "The loop changed while {0} was being applied; it is now {1}. Reload and try again.";
     public virtual string CannotApplyWhile => "Cannot {0} the loop while it is {1}.";
+    public virtual string PlatformHealth => "Platform health";
+    public virtual string NeedsAttention => "Needs attention";
+    public virtual string NoAssignedWorker => "No worker is assigned to this project.";
+    public virtual string WorkerBuildTitle => "Build commit reported by the worker";
+    public virtual string WorkerBuildLabel => "build";
+    public virtual string OpenCodeUnavailable => "OpenCode unavailable";
+    public virtual string UnexpectedError => "Unexpected error";
+    public virtual string AttemptBudgetExhausted => "Attempt budget exhausted";
+    public virtual string ReviewMergeFailed => "Review merge failed";
+    public virtual string ReviewCheckoutNotReady => "Review checkout not ready";
+
+    /// <summary>The user-facing label of a project platform-health state.</summary>
+    public virtual string PlatformState(string state) => state switch
+    {
+        "Running" => "Running",
+        "Paused" => "Paused",
+        "AwaitingWork" => "Awaiting work",
+        "NeedsAttention" => NeedsAttention,
+        "StoppedByHuman" => StoppedByHuman,
+        "RestartQueueEmpty" or "RestartInfrastructure" => "Ready to recover",
+        _ => state
+    };
+
+    /// <summary>The user-facing label of a worker health state.</summary>
+    public virtual string WorkerHealth(string health) => health switch
+    {
+        "Online" => "Online",
+        "Stale" => "Stale",
+        "Offline" => "Offline",
+        "NeverSeen" => "Never seen",
+        "Revoked" => "Revoked",
+        _ => health
+    };
+
+    /// <summary>The user-facing label of a platform attention reason.</summary>
+    public virtual string PlatformReason(string? reason) => reason switch
+    {
+        null or "" => string.Empty,
+        "QueueEmpty" => QueueEmpty,
+        "BudgetExhausted" => BudgetExhausted,
+        "Deadline" => DeadlineReached,
+        "RepeatedFailure" => RepeatedFailures,
+        "PausedByHuman" => PausedByHuman,
+        "StoppedByHuman" => StoppedByHuman,
+        "PausedForDeploy" => PausedForDeploy,
+        "NoProgress" => NoProgress,
+        "OpenCodeUnavailable" => OpenCodeUnavailable,
+        "UnexpectedError" => UnexpectedError,
+        "MaxAttempts" => AttemptBudgetExhausted,
+        "ReviewMergeFailed" => ReviewMergeFailed,
+        "ReviewCheckoutNotReady" => ReviewCheckoutNotReady,
+        _ => reason
+    };
 
     /// <summary>The user-facing name of a loop action; the action code itself stays unchanged.</summary>
     public virtual string ActionName(string action) => action switch
@@ -1173,6 +1238,17 @@ public class WorkersText
     public virtual string CapacityOverrideInvalid => "The operator cap must be between {0} and {1} sessions, or empty.";
     public virtual string CapacityNotReported => "no hardware profile yet";
     public virtual string CapacityFormula => "Recommendation formula";
+
+    /// <summary>The user-facing label of a worker health state.</summary>
+    public virtual string Health(string health) => health switch
+    {
+        "Online" => "Online",
+        "Stale" => "Stale · online",
+        "Offline" => "Offline",
+        "NeverSeen" => "Never seen",
+        "Revoked" => "Revoked",
+        _ => health
+    };
 }
 
 public class ErrorsText

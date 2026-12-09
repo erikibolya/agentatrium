@@ -17,7 +17,7 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     {
         var clock = TimeProvider.System;
         var registry = new WorkerRegistryService(Database.CreateFactory(), clock);
-        var commands = new WorkerCommandService(Database.CreateFactory(), clock);
+        var commands = new WorkerCommandService(Database.CreateFactory(), clock, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
         var workerId = await CreateWorkerAsync(registry);
 
         var wait = commands.EnqueueAndWaitAsync(
@@ -49,7 +49,7 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     {
         var clock = TimeProvider.System;
         var registry = new WorkerRegistryService(Database.CreateFactory(), clock);
-        var commands = new WorkerCommandService(Database.CreateFactory(), clock);
+        var commands = new WorkerCommandService(Database.CreateFactory(), clock, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
         var workerId = await CreateWorkerAsync(registry);
 
         await Assert.ThrowsAsync<WorkerCommandTimeoutException>(() =>
@@ -70,7 +70,7 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     {
         var clock = TimeProvider.System;
         var registry = new WorkerRegistryService(Database.CreateFactory(), clock);
-        var commands = new WorkerCommandService(Database.CreateFactory(), clock);
+        var commands = new WorkerCommandService(Database.CreateFactory(), clock, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
         var created = await registry.CreateAsync("offline-pc");
         Assert.True(created.Succeeded);
 
@@ -87,7 +87,7 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     {
         var clock = TimeProvider.System;
         var registry = new WorkerRegistryService(Database.CreateFactory(), clock);
-        var commands = new WorkerCommandService(Database.CreateFactory(), clock);
+        var commands = new WorkerCommandService(Database.CreateFactory(), clock, new PlatformMaintenanceAuditStore(Database.CreateFactory()));
         var workerId = await CreateWorkerAsync(registry);
         var now = DateTimeOffset.UtcNow;
 

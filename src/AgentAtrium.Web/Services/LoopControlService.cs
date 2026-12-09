@@ -22,7 +22,8 @@ public sealed class LoopControlService(
     SupervisorEvents events,
     TimeProvider time,
     ILogger<LoopControlService> logger,
-    IProjectAccess? access = null)
+    IProjectAccess? access = null,
+    IEnumerable<PlatformMaintenanceCoordinator>? maintenance = null)
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -41,8 +42,9 @@ public sealed class LoopControlService(
 
     /// <summary>
     /// Reads the loop row, the number of claimable tasks, the active run/task and the in-memory
-    /// worker state. The loop row is created as Stopped when the project has none, matching the
-    /// supervisor's own lazy creation.
+    /// worker state. A project without a row reads as Stopped and nothing is written, so rendering
+    /// the board never creates loop state; the supervisor, the maintenance tick or a human action
+    /// owns that write.
     /// </summary>
     public async Task<LoopControlResult> GetStatusAsync(
         Guid projectId,
@@ -59,26 +61,33 @@ public sealed class LoopControlService(
             return ProjectNotFound(projectId);
         }
 
-        var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
+        // A project without a row reads as Stopped with no update evidence. The row's timestamp and
+        // actor stay null so the board can say "no loop row yet" instead of inventing a write that
+        // never happened; the supervisor, the maintenance tick or a human action owns that insert.
+        var loop = await loops.GetAsync(projectId, cancellationToken);
         var readyCount = await queue.CountReadyAsync(projectId, cancellationToken);
         var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);
         var roleCapacities = await LoadRoleCapacitiesAsync(projectId, cancellationToken);
         var spend = await LoadSpendAsync(projectId, project.Value.DailyBudgetUsd, cancellationToken);
         var snapshot = supervisor.Snapshot();
         var shares = await LoadProjectSharesAsync(snapshot.Loads, projectId, cancellationToken);
+        var maintenanceCoordinator = maintenance?.LastOrDefault();
+        var platformHealth = maintenanceCoordinator is null
+            ? null
+            : await maintenanceCoordinator.GetProjectHealthAsync(projectId, cancellationToken);
 
         return LoopControlResult.Success(new LoopStatusView(
             project.Value.Id,
             project.Value.Name,
             project.Value.ReviewMode,
-            loop.Status,
-            loop.StopReason,
-            loop.StopDetail,
-            loop.StartedAt,
-            loop.DeadlineAt,
-            loop.UpdatedAt,
-            loop.UpdatedBy,
-            loop.LastHeartbeatAt,
+            loop?.Status ?? LoopStatus.Stopped,
+            loop?.StopReason,
+            loop?.StopDetail,
+            loop?.StartedAt,
+            loop?.DeadlineAt,
+            loop?.UpdatedAt,
+            loop?.UpdatedBy,
+            loop?.LastHeartbeatAt,
             readyCount,
             activeTasks.Count,
             activeTasks.FirstOrDefault(),
@@ -91,7 +100,8 @@ public sealed class LoopControlService(
             project.Value.DailyBudgetUsd,
             spend.TotalSpentUsd,
             spend.SpentTodayUsd,
-            shares));
+            shares,
+            platformHealth));
     }
 
     /// <summary>

@@ -13,6 +13,37 @@ namespace AgentAtrium.Tests.Worker;
 public sealed class WorkerRuntimeLivenessTests
 {
     [Fact]
+    public async Task WorkerRuntime_HeartbeatReportsTheBuildCommitAndVersion()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.NotNull(api.LastHeartbeatRequest);
+        Assert.NotNull(api.LastHeartbeatRequest!.BuildCommit);
+        Assert.Equal(WorkerBuildInfo.BuildCommit, api.LastHeartbeatRequest.BuildCommit);
+        Assert.Equal(WorkerBuildInfo.AppVersion, api.LastHeartbeatRequest.AppVersion);
+        Assert.Equal(60, api.LastHeartbeatRequest.HeartbeatSeconds);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task WorkerRuntime_KeepsLanesIndependentWhenACommandHangs()
     {
         using var directory = new TemporaryDirectory();
@@ -38,7 +69,9 @@ public sealed class WorkerRuntimeLivenessTests
             RepoRoot = directory.Path,
             HeartbeatSeconds = 60
         });
-        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Generous waits: the assertions are about lane independence, not wall-clock latency, so a
+        // loaded CI host must not flake the test into a false failure.
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         var hung = api.Enqueue(
             WorkerCommandKinds.OpenCodeWait,
@@ -49,8 +82,13 @@ public sealed class WorkerRuntimeLivenessTests
             WorkerCommandKinds.OpenCodeCreateSession,
             """{"directory":"/work","title":"later"}""");
 
+        // Wait for the OpenCode lane to actually enter the hung wait before asserting lane
+        // independence; otherwise a fast git lane can finish first and the test reads as a flake
+        // even though no ordering regressed.
+        await executor.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
         // The git lane is independent: its result arrives while the OpenCode wait is still hung.
-        var gitResult = await api.WaitForResultAsync(git.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var gitResult = await api.WaitForResultAsync(git.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(gitResult.Success);
         Assert.False(api.IsCompleted(hung.Id));
         // The git result can win the race against the OpenCode lane starting the wait; wait for
@@ -60,23 +98,23 @@ public sealed class WorkerRuntimeLivenessTests
 
         // The live lane is independent too: the board keeps seeing the worker while a run's wait
         // still blocks the OpenCode lane.
-        var liveResult = await api.WaitForResultAsync(live.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var liveResult = await api.WaitForResultAsync(live.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(liveResult.Success);
         Assert.False(api.IsCompleted(hung.Id));
 
         // The hung command is cancelled at its deadline and reported as a failure, not left to the
         // server's waiter. The runtime stays Online so the heartbeat keeps extending leases.
-        var hungResult = await api.WaitForResultAsync(hung.Id).WaitAsync(TimeSpan.FromSeconds(10));
+        var hungResult = await api.WaitForResultAsync(hung.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.False(hungResult.Success);
         Assert.Contains("timed out", hungResult.Error, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
 
         // The OpenCode lane recovers and the command queued behind the hung one still runs.
-        var laterResult = await api.WaitForResultAsync(later.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var laterResult = await api.WaitForResultAsync(later.Id).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(laterResult.Success);
         Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
 
-        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(WorkerRuntimeState.Stopped, runtime.Status.State);
     }
 
@@ -489,6 +527,8 @@ public sealed class WorkerRuntimeLivenessTests
         public TaskCompletionSource FirstHeartbeat { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public WorkerHeartbeatRequest? LastHeartbeatRequest { get; private set; }
+
         public WorkerCommandView Enqueue(string kind, string payloadJson)
         {
             var command = new WorkerCommandView(
@@ -517,6 +557,7 @@ public sealed class WorkerRuntimeLivenessTests
             WorkerHeartbeatRequest request,
             CancellationToken cancellationToken = default)
         {
+            LastHeartbeatRequest = request;
             FirstHeartbeat.TrySetResult();
             return Task.FromResult(new WorkerHeartbeatResponse(
                 Guid.NewGuid(),
@@ -568,6 +609,15 @@ public sealed class WorkerRuntimeLivenessTests
         }
 
         public void Dispose() => _commands.Writer.TryComplete();
+    }
+
+    private sealed class NoOpExecutor : IWorkerCommandExecutor
+    {
+        public Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult("null");
     }
 
     private sealed class HangingWaitExecutor : IWorkerCommandExecutor

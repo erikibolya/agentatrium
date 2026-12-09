@@ -78,6 +78,75 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task HeartbeatAsync_PersistsTheBuildCommitAndReportsHeartbeatAgeAndStaleState()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        Assert.NotNull(await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "ERIK-PC",
+                "Windows 11",
+                "1.0.0",
+                [],
+                BuildCommit: "abc1234")));
+
+        var online = Assert.Single(await service.GetAllAsync());
+        Assert.Equal("abc1234", online.BuildCommit);
+        Assert.Equal(nameof(WorkerHealthState.Online), online.Health);
+        Assert.False(online.Stale);
+        Assert.NotNull(online.HeartbeatAge);
+
+        clock.Advance(TimeSpan.FromSeconds(91));
+        var stale = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(nameof(WorkerHealthState.Stale), stale.Health);
+        Assert.True(stale.Stale);
+        Assert.True(stale.Online, "A stale worker is still inside the online presence window.");
+
+        clock.Advance(TimeSpan.FromSeconds(91));
+        var offline = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(nameof(WorkerHealthState.Offline), offline.Health);
+        Assert.False(offline.Online);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_PersistsTheIntervalAndDoesNotMarkASlowWorkerStale()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("slow-pc");
+        Assert.True(created.Succeeded);
+
+        Assert.NotNull(await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "SLOW-PC",
+                "Windows 11",
+                "1.0.0",
+                [],
+                HeartbeatSeconds: 120)));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(120, (await db.Workers.AsNoTracking().SingleAsync()).HeartbeatSeconds);
+        }
+
+        // 150 seconds is inside the 120-second worker's next beat, so it is still Online. The old
+        // fixed 90-second window would have called it Stale for the rest of every cycle.
+        clock.Advance(TimeSpan.FromSeconds(150));
+        var online = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(nameof(WorkerHealthState.Online), online.Health);
+        Assert.False(online.Stale);
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        var offline = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(nameof(WorkerHealthState.Offline), offline.Health);
+    }
+
+    [Fact]
     public async Task HeartbeatAsync_RejectsUnknownAndRevokedTokens()
     {
         var clock = new ManualTimeProvider(ClockNow);

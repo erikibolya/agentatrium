@@ -129,6 +129,28 @@ single source of truth used by both the server waiters and the worker:
 | `forge.*` | 5 minutes |
 | `files.write` | 2 minutes |
 
+Two longer deadlines belong to presence rather than one command. A running command's lease is
+**10 minutes** (`WorkerCommandTimeouts.CommandLease`); the worker heartbeat renews it. A worker is
+**offline after 180 seconds** without a heartbeat (`WorkerCommandTimeouts.WorkerOfflineAfter`). The
+board marks it **stale** after a warning window derived from the worker's own reported heartbeat
+interval: three intervals, with a 90-second floor for the default 30-second heartbeat
+(`WorkerHealthPolicy.StaleAfterFor`). A worker configured to beat every 120 seconds is therefore
+online between beats instead of being reported stale forever, and an interval whose window reaches
+past the 180-second presence window simply has no stale band and goes straight to offline. The
+heartbeat carries `HeartbeatSeconds`; an older worker that does not report it keeps the 90-second
+default. Platform maintenance fails a pending command for an offline worker
+(`WorkerCommandFailureReason.WorkerOffline`) and a running command whose lease expired
+(`CommandLeaseExpired`), records the typed reason on the command and writes one
+`worker-command.stale` audit row through the idempotent audit store. The server waiter then sees a
+normal failed command instead of holding the queue behind a dead worker. This cleanup is in-process;
+no local watchdog script is needed.
+
+Every heartbeat also reports the worker binary's build commit (`BuildCommit`, the source-revision
+tail of the assembly informational version) and app version. A plain version such as `1.0.0` is not
+a commit and is reported as no commit. `/api/workers` and the `/workers` page show the commit and
+heartbeat age, and the loop API/panel show the same health for every worker assigned to a project
+(default or agent override) with `Online`, `Stale`, `Offline`, `NeverSeen` or `Revoked` state.
+
 When a deadline expires the worker cancels the executor's linked token, waits a short grace period
 (5 seconds by default) and abandons an executor that ignores cancellation. It then posts
 `CompleteCommandAsync` with `WorkerCommandResultRequest(false, null, "…timed out…")` using

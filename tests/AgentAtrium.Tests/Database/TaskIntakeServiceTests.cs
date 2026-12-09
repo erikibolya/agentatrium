@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -47,7 +48,7 @@ public sealed class TaskIntakeServiceTests(PostgresFixture fixture) : DatabaseTe
 
             var service = new TaskIntakeService(
                 Database.CreateFactory(),
-                new WorkerCommandService(Database.CreateFactory(), TimeProvider.System),
+                new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory())),
                 TimeProvider.System);
             var bytes = new byte[] { 1, 2, 3, 4 };
 
@@ -108,7 +109,7 @@ public sealed class TaskIntakeServiceTests(PostgresFixture fixture) : DatabaseTe
 
         var service = new TaskIntakeService(
             Database.CreateFactory(),
-            new WorkerCommandService(Database.CreateFactory(), TimeProvider.System),
+            new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory())),
             TimeProvider.System);
 
         var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
@@ -177,7 +178,7 @@ public sealed class TaskIntakeServiceTests(PostgresFixture fixture) : DatabaseTe
 
             var service = new TaskIntakeService(
                 Database.CreateFactory(),
-                new WorkerCommandService(Database.CreateFactory(), TimeProvider.System),
+                new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory())),
                 TimeProvider.System);
 
             var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
@@ -227,7 +228,7 @@ public sealed class TaskIntakeServiceTests(PostgresFixture fixture) : DatabaseTe
 
         var service = new TaskIntakeService(
             Database.CreateFactory(),
-            new WorkerCommandService(Database.CreateFactory(), TimeProvider.System),
+            new WorkerCommandService(Database.CreateFactory(), TimeProvider.System, new PlatformMaintenanceAuditStore(Database.CreateFactory())),
             TimeProvider.System);
 
         var result = await service.CreateAsync(projectId, "Do something", []);

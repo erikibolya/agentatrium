@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Globalization;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -39,7 +40,8 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
                     GpuVramBytes: null,
                     OperatingSystem: "Windows 11",
                     Architecture: "X64",
-                    CapturedAt: clock.GetUtcNow()))));
+                    CapturedAt: clock.GetUtcNow()),
+                BuildCommit: "abc1234")));
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -57,6 +59,10 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("data-testid=\"worker-card\"", html);
         Assert.Contains("erik-pc", html);
         Assert.Contains("Online", html);
+        Assert.Contains("data-health=\"Online\"", html);
+        Assert.Contains("data-build-commit=\"abc1234\"", html);
+        Assert.Contains("build abc1234", html);
+        Assert.Contains("data-testid=\"worker-health-badge\"", html);
         Assert.Contains("AgentAtrium", html);
         Assert.Contains("data-testid=\"worker-hardware\"", html);
         Assert.Contains("8 physical", html);
@@ -94,6 +100,121 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         await renderer.Dispatcher.InvokeAsync(() => component.Component.RevokeAsync(colleague.Id));
         await using var verify = Database.CreateDbContext();
         Assert.NotNull((await verify.Workers.AsNoTracking().SingleAsync(row => row.Id == colleague.Id)).RevokedAt);
+    }
+
+    [Fact]
+    public async Task Page_RendersAStaleWorkerWithTheAmberBadgeAndHeartbeatAge()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var created = await registry.CreateAsync("stale-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "STALE-PC",
+                "Windows 11",
+                "0.1.0",
+                [],
+                BuildCommit: "abc1234",
+                HeartbeatSeconds: 30)));
+
+        // 100 s is inside the 180 s online window but past the 90 s warning window.
+        clock.UtcNow = clock.UtcNow.AddSeconds(100);
+
+        var html = await RenderWorkersAsync(factory, registry, clock);
+
+        Assert.Contains("data-health=\"Stale\"", html);
+        Assert.Contains("data-stale=\"true\"", html);
+        Assert.Contains("Stale · online", html);
+        Assert.Contains("border-amber-300/30", html);
+        Assert.Contains("data-heartbeat-age=\"100\"", html);
+    }
+
+    [Fact]
+    public async Task Page_RendersCzechHealthAndHeartbeatAgeFromTheCatalog()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var created = await registry.CreateAsync("stale-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "STALE-PC",
+                "Windows 11",
+                "0.1.0",
+                [],
+                BuildCommit: "abc1234",
+                HeartbeatSeconds: 30)));
+
+        clock.UtcNow = clock.UtcNow.AddSeconds(100);
+
+        var previous = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = new CultureInfo("cs");
+        try
+        {
+            var html = await RenderWorkersAsync(factory, registry, clock);
+
+            Assert.Contains("Zpožděný · online", html);
+            Assert.Contains("před 2 min", html);
+            Assert.DoesNotContain("Stale · online", html);
+            Assert.DoesNotContain("1m ago", html);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
+    }
+
+    [Fact]
+    public async Task Page_RendersAnOfflineWorkerWithTheRedBadge()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var created = await registry.CreateAsync("offline-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "OFFLINE-PC",
+                "Windows 11",
+                "0.1.0",
+                [],
+                BuildCommit: "abc1234",
+                HeartbeatSeconds: 30)));
+
+        // Past the 180 s online window: the worker is offline, not merely stale.
+        clock.UtcNow = clock.UtcNow.AddSeconds(200);
+
+        var html = await RenderWorkersAsync(factory, registry, clock);
+
+        Assert.Contains("data-health=\"Offline\"", html);
+        Assert.Contains("data-stale=\"false\"", html);
+        Assert.Contains(">Offline<", html);
+        Assert.Contains("border-red-300/25", html);
+        Assert.Contains("data-heartbeat-age=\"200\"", html);
+    }
+
+    private static async Task<string> RenderWorkersAsync(
+        IDbContextFactory<AtriumDbContext> factory,
+        WorkerRegistryService registry,
+        TimeProvider clock)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(factory);
+        services.AddSingleton(clock);
+        services.AddSingleton(registry);
+        services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(new StubNavigationManager());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await renderer.RenderAsync<Workers>(ParameterView.Empty);
+        return renderer.GetHtml(component.ComponentId);
     }
 
     [Fact]

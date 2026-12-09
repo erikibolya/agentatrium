@@ -23,6 +23,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<Approval> Approvals => Set<Approval>();
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
     public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
+    public DbSet<PlatformMaintenanceAction> PlatformMaintenanceActions => Set<PlatformMaintenanceAction>();
     public DbSet<MetricsSettings> MetricsSettings => Set<MetricsSettings>();
     public DbSet<AutonomySchedule> AutonomySchedules => Set<AutonomySchedule>();
     public DbSet<AutonomySession> AutonomySessions => Set<AutonomySession>();
@@ -353,6 +354,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.MachineName).HasMaxLength(200);
             entity.Property(x => x.OperatingSystem).HasMaxLength(100);
             entity.Property(x => x.AppVersion).HasMaxLength(40);
+            entity.Property(x => x.BuildCommit).HasMaxLength(64);
+            entity.Property(x => x.HeartbeatSeconds);
             entity.Property(x => x.RepositoriesJson).HasColumnType("jsonb").IsRequired();
             entity.Property(x => x.CapabilitiesJson).HasColumnType("jsonb").IsRequired();
             entity.Property(x => x.PathMappingsJson).HasColumnType("jsonb").IsRequired();
@@ -369,12 +372,26 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.ResultJson).HasColumnType("jsonb");
             entity.Property(x => x.Error).HasMaxLength(4000);
+            entity.Property(x => x.FailureReason).HasConversion<string>().HasMaxLength(64);
             entity.HasIndex(x => new { x.WorkerId, x.Status, x.CreatedAt });
 
             entity.HasOne(x => x.Worker)
                 .WithMany()
                 .HasForeignKey(x => x.WorkerId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PlatformMaintenanceAction>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Kind).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(64);
+            entity.Property(x => x.Detail).HasMaxLength(2000);
+            entity.Property(x => x.IdempotencyKey).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.HasIndex(x => x.IdempotencyKey).IsUnique();
+            entity.HasIndex(x => new { x.ProjectId, x.CreatedAt });
+            entity.HasIndex(x => new { x.WorkerId, x.CreatedAt });
         });
 
         modelBuilder.Entity<ProjectLoop>(entity =>
