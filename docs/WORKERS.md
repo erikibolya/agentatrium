@@ -366,7 +366,10 @@ The cap is enforced in four places:
   the roster total capped by the effective value, so a hire never widens a worker past its hardware.
   A worker without a profile reports the conservative default instead of an unbounded lane.
 - **Claims.** The durable claim joins the agent's worker (its `WorkerId` override or the project's
-  `DefaultWorkerId`) and refuses the task while the worker's `Running` tasks already equal its
+  `DefaultWorkerId`) and first requires that worker to be non-revoked and inside its heartbeat-aware
+  online window. A revoked or offline worker therefore leaves the task `Ready` instead of starting a
+  claim that would immediately fail and spend an agent attempt; a null worker is the server-local
+  path. The same statement then refuses the task while the worker's `Running` tasks already equal its
   effective capacity. The task stays `Ready`; the supervisor reports `waiting for worker lane` with
   the worker name and cap instead of starting a `createSession` that would queue and time out. The
   claim takes a transaction-scoped PostgreSQL advisory lock for each worker that can run the
