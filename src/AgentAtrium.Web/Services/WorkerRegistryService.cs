@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Web.Localization;
@@ -164,6 +165,15 @@ public sealed class WorkerRegistryService(
         return new WorkerMutationResult(ToView(worker, time.GetUtcNow()), null);
     }
 
+    /// <summary>
+    /// Revokes a worker and applies the command kill switch. Setting <see cref="Core.Domain.WorkerNode.RevokedAt"/>
+    /// alone is not enough: the worker-facing endpoints authenticate the token before they claim a
+    /// command, so a command could otherwise be claimed in the auth-to-claim window and keep
+    /// running after the revocation. Every Pending command is therefore terminally failed here,
+    /// while Running commands are abandoned to the lease/maintenance path (the revoked token can
+    /// no longer heartbeat, so their leases stop being renewed and the sweep fails them with the
+    /// same typed reason).
+    /// </summary>
     public async Task<WorkerMutationResult> RevokeAsync(
         Guid workerId,
         CancellationToken cancellationToken = default)
@@ -180,8 +190,63 @@ public sealed class WorkerRegistryService(
             return new WorkerMutationResult(null, UiText.Workers.Gone);
         }
 
-        worker.RevokedAt ??= time.GetUtcNow();
+        var now = time.GetUtcNow();
+        worker.RevokedAt ??= now;
         await db.SaveChangesAsync(cancellationToken);
+
+        // Kill switch for the queued half of the bridge. The Pending predicate is repeated on the
+        // update, so a command claimed concurrently keeps its Running state and is settled by the
+        // revoked branch of the maintenance sweep instead of being overwritten here. Auditing only
+        // after the conditional update changed a row keeps the evidence authoritative (W9).
+        var pending = await db.WorkerCommands
+            .AsNoTracking()
+            .Where(command =>
+                command.WorkerId == workerId &&
+                command.Status == WorkerCommandStatus.Pending)
+            .OrderBy(command => command.CreatedAt)
+            .Select(command => new { command.Id, command.Kind })
+            .ToListAsync(cancellationToken);
+
+        var error =
+            $"The worker '{worker.Name}' was revoked; the pending command was failed without being claimed.";
+        foreach (var command in pending)
+        {
+            var applied = await db.WorkerCommands
+                .Where(row =>
+                    row.Id == command.Id &&
+                    row.Status == WorkerCommandStatus.Pending)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(row => row.Status, WorkerCommandStatus.Failed)
+                        .SetProperty(row => row.Error, error)
+                        .SetProperty(
+                            row => row.FailureReason,
+                            (WorkerCommandFailureReason?)WorkerCommandFailureReason.WorkerRevoked)
+                        .SetProperty(row => row.CompletedAt, now)
+                        .SetProperty(row => row.LeaseUntil, (DateTimeOffset?)null),
+                    cancellationToken);
+            if (applied == 0)
+            {
+                continue;
+            }
+
+            db.PlatformMaintenanceActions.Add(new PlatformMaintenanceAction
+            {
+                Kind = PlatformMaintenanceActionKinds.WorkerCommandRevoked,
+                WorkerId = workerId,
+                WorkerCommandId = command.Id,
+                Reason = nameof(WorkerCommandFailureReason.WorkerRevoked),
+                Detail = $"Command '{command.Kind}' was pending when the worker was revoked.",
+                IdempotencyKey = $"worker-command.revoked:{command.Id}",
+                CreatedAt = now
+            });
+        }
+
+        if (pending.Count > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
         return new WorkerMutationResult(ToView(worker, time.GetUtcNow()), null);
     }
 
@@ -237,10 +302,14 @@ public sealed class WorkerRegistryService(
         worker.AppVersion = Cap(request.AppVersion, 40);
         worker.BuildCommit = Cap(request.BuildCommit, 64);
         // An older worker does not report its interval; keep the last known value instead of
-        // clearing it. The value feeds the stale warning window, not presence itself.
+        // clearing it. The value derives both the stale warning and the presence window, and it is
+        // bounded so a malformed interval cannot make the worker effectively immortal.
         if (request.HeartbeatSeconds is { } heartbeatSeconds && heartbeatSeconds > 0)
         {
-            worker.HeartbeatSeconds = Math.Clamp(heartbeatSeconds, 1, 3600);
+            worker.HeartbeatSeconds = Math.Clamp(
+                heartbeatSeconds,
+                1,
+                WorkerTokens.MaxHeartbeatSeconds);
         }
 
         worker.RepositoriesJson = JsonSerializer.Serialize(NormalizeRepositories(request.Repositories));
@@ -271,18 +340,18 @@ public sealed class WorkerRegistryService(
             profile = ParseHardware(worker.HardwareProfileJson);
         }
 
-        var recommendation = WorkerHardwareCapacity.Recommend(
-            profile,
-            worker.SessionCapacityOverride);
-        if (profile is not null)
-        {
-            worker.RecommendedSessionCapacity = recommendation.RecommendedSessions;
-        }
-
-        worker.EffectiveSessionCapacity = recommendation.EffectiveSessions;
-
         worker.LastSeenAt = now;
         await db.SaveChangesAsync(cancellationToken);
+
+        // Presence and the hardware profile are saved above. The capacity columns are written
+        // separately and conditionally on the operator override the recommendation was computed
+        // from: an override that commits while this heartbeat is in flight must win, otherwise the
+        // heartbeat would widen the scheduler past the just-lowered operator cap (W17).
+        var capacity = await ApplyAuthoritativeCapacityAsync(
+            db,
+            worker.Id,
+            profile,
+            cancellationToken);
 
         // The roster total is the supervisor's logical pool. It includes the active temporary
         // externalists (so a boost is additive) but excludes stopped boosts and expired rows,
@@ -297,19 +366,107 @@ public sealed class WorkerRegistryService(
                     && (agent.TemporaryBoostId == null
                         || agent.TemporaryBoost!.Status == AgentAtrium.Core.Domain.TemporaryBoostStatus.Active),
                 cancellationToken));
-        var effective = recommendation.EffectiveSessions;
+        var effective = capacity.EffectiveSessions;
         var agentCapacity = Math.Min(roster, effective);
 
         return new WorkerHeartbeatResponse(
             worker.Id,
             worker.Name,
             now,
-            WorkerTokens.OnlineSeconds,
+            WorkerTokens.OnlineSecondsFor(worker.HeartbeatSeconds),
             ParseCapabilities(worker.CapabilitiesJson),
             agentCapacity,
-            worker.RecommendedSessionCapacity,
-            effective);
+            capacity.RecommendedSessions,
+            effective,
+            WorkerTokens.MaxHeartbeatSeconds);
     }
+
+    /// <summary>
+    /// Writes the hardware recommendation and the effective cap without losing a concurrent
+    /// operator override. The update is conditional on the override value the recommendation was
+    /// computed from; if <see cref="SetCapacityOverrideAsync"/> commits in between, the update
+    /// matches no row and the recommendation is recomputed from the now-current override. The
+    /// returned values are read back from the row, so the heartbeat response agrees with what the
+    /// page and the scheduler enforce.
+    /// </summary>
+    private static async Task<WorkerCapacityState> ApplyAuthoritativeCapacityAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        WorkerHardwareProfile? profile,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (!await TryWriteCapacityAsync(db, workerId, profile, cancellationToken))
+            {
+                continue;
+            }
+
+            return await ReadCapacityAsync(db, workerId, cancellationToken);
+        }
+
+        // A burst of operator changes kept winning the conditional update. Do not overwrite the
+        // operator's latest value; report the stored row so the response cannot disagree with it.
+        return await ReadCapacityAsync(db, workerId, cancellationToken);
+    }
+
+    private static async Task<bool> TryWriteCapacityAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        WorkerHardwareProfile? profile,
+        CancellationToken cancellationToken)
+    {
+        var overrideSessions = await db.Workers
+            .AsNoTracking()
+            .Where(worker => worker.Id == workerId)
+            .Select(worker => worker.SessionCapacityOverride)
+            .SingleAsync(cancellationToken);
+
+        var recommendation = WorkerHardwareCapacity.Recommend(profile, overrideSessions);
+        var query = db.Workers.Where(worker => worker.Id == workerId);
+        query = overrideSessions is { } expected
+            ? query.Where(worker => worker.SessionCapacityOverride == expected)
+            : query.Where(worker => worker.SessionCapacityOverride == null);
+
+        // A worker without a profile keeps its last recommendation; only the effective default is
+        // stored so the page and the scheduler agree. A profile heartbeat refreshes both values.
+        var applied = profile is null
+            ? await query.ExecuteUpdateAsync(
+                setters => setters.SetProperty(
+                    worker => worker.EffectiveSessionCapacity,
+                    recommendation.EffectiveSessions),
+                cancellationToken)
+            : await query.ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(
+                        worker => worker.RecommendedSessionCapacity,
+                        recommendation.RecommendedSessions)
+                    .SetProperty(
+                        worker => worker.EffectiveSessionCapacity,
+                        recommendation.EffectiveSessions),
+                cancellationToken);
+        return applied > 0;
+    }
+
+    private static async Task<WorkerCapacityState> ReadCapacityAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        CancellationToken cancellationToken)
+    {
+        var row = await db.Workers
+            .AsNoTracking()
+            .Where(worker => worker.Id == workerId)
+            .Select(worker => new
+            {
+                worker.RecommendedSessionCapacity,
+                Effective = worker.EffectiveSessionCapacity
+                    ?? WorkerHardwareCapacity.MinimumSessions
+            })
+            .SingleAsync(cancellationToken);
+        return new WorkerCapacityState(row.RecommendedSessionCapacity, row.Effective);
+    }
+
+    private sealed record WorkerCapacityState(int? RecommendedSessions, int EffectiveSessions);
 
     private static WorkerView ToView(Core.Domain.WorkerNode worker, DateTimeOffset now) =>
         new(
@@ -322,7 +479,7 @@ public sealed class WorkerRegistryService(
             ParseCapabilities(worker.CapabilitiesJson),
             worker.RevokedAt is null &&
             worker.LastSeenAt is { } lastSeen &&
-            now - lastSeen <= WorkerHealthPolicy.OnlineWindow,
+            now - lastSeen <= WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds),
             worker.LastSeenAt,
             worker.CreatedAt,
             worker.RevokedAt,

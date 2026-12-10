@@ -162,7 +162,7 @@ public sealed class MetricsService(
                 run.Agent.Role.Name,
                 run.StartedAt,
                 run.EndedAt,
-                run.CostUsd,
+                run.CostUsd + run.ReviewCostUsd,
                 run.Status,
                 run.Attempt))
             .ToListAsync(cancellationToken);
@@ -186,7 +186,7 @@ public sealed class MetricsService(
         var projectSpent = await db.Runs
             .AsNoTracking()
             .Where(run => run.Task.ProjectId == project.Id)
-            .SumAsync(run => (decimal?)run.CostUsd, cancellationToken) ?? 0m;
+            .SumAsync(run => (decimal?)(run.CostUsd + run.ReviewCostUsd), cancellationToken) ?? 0m;
 
         var taskById = tasks.ToDictionary(task => task.Id);
         var transitionsByTask = transitions
@@ -1036,7 +1036,7 @@ public sealed class MetricsService(
         "Blocked and cancelled counts come from persisted task.transitioned events, scoped to the selected project and role (a role filter never shows another role's failures); a legacy blocked row without an event falls back to its latest run end inside the range.",
         "Review rejection is (reject + error verdicts) ÷ verdicts in range. Retry rate is the share of runs started in range with Attempt > 1; it counts actual re-runs, not review verdicts.",
         "Utilization clips run time to the elapsed part of the range (start → now, never a future range end) and divides it by the role's agent capacity over the same elapsed window. An open run ends at now. Busy time is actual run time, not wall-clock time from task start to Done.",
-        "Cost is the persisted Run.CostUsd of runs started in the range. Cost per completed task uses completed tasks in the same range.",
+        "Cost is the persisted Run.CostUsd plus Run.ReviewCostUsd of runs started in the range. Cost per completed task uses completed tasks in the same range.",
         "Trend charts stop at the last bucket that has started, and the current bucket is measured to now. Future buckets are omitted because they have not been observed; no value is back-projected into them.",
         "A queue-wait bucket with no run start is a gap, not a zero: the chart breaks the line and the screen-reader table names the bucket “No runs started”, because an average over zero runs is undefined.",
         "Cost per completed task is shown only when at least one task completed in the window. With runs but no completions the page shows “—”, never cost ÷ runs under a per-completion label.",

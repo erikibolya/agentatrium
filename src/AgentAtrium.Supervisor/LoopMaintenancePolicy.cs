@@ -27,7 +27,14 @@ public enum LoopMaintenanceDisposition
     RestartQueueEmpty,
 
     /// <summary>The loop stopped on an infrastructure-shaped reason and the last runs were infrastructure failures.</summary>
-    RestartInfrastructure
+    RestartInfrastructure,
+
+    /// <summary>
+    /// The loop is recoverable, but an active deployment drain blocks claims. The board reports
+    /// this instead of <see cref="RestartQueueEmpty"/> or <see cref="RestartInfrastructure"/>, so
+    /// it never claims a recovery the scheduler cannot perform until the drain ends.
+    /// </summary>
+    HeldByDrain
 }
 
 /// <summary>The typed result of classifying one project loop for platform maintenance.</summary>
@@ -46,10 +53,14 @@ public sealed record LoopMaintenanceDecision(
 /// <summary>
 /// The deterministic recovery policy for stopped project loops. It restarts only the two shapes a
 /// dead worker or an empty queue left behind: a queue-empty stop with claimable work, or a typed
-/// infrastructure stop whose last terminal runs are <c>LeaseExpired</c>/<c>Infrastructure</c>.
-/// Repeated failure, no-progress, budget, deadline and review-merge gates stay stopped and are
-/// reported as Needs Attention with their typed reason; a deliberate human stop stays stopped with
-/// its typed reason but is a normal state, not a fault.
+/// infrastructure stop whose last terminal runs are infrastructure-shaped
+/// (<c>LeaseExpired</c>/<c>LeaseLost</c>/<c>Timeout</c>/<c>Infrastructure</c>). A repeated-failure
+/// stop is restarted only when its durable run evidence is likewise infrastructure-only, which
+/// lets platform maintenance recover a loop already stopped by a worker outage under the old
+/// classification. A genuine repeated failure, no-progress, budget, deadline and a blocked review
+/// (a merge failure or a reviewer configuration failure) stay stopped and are reported as Needs
+/// Attention with their typed reason; a deliberate human stop stays stopped with its typed reason
+/// but is a normal state, not a fault.
 /// </summary>
 public static class LoopMaintenancePolicy
 {
@@ -58,7 +69,7 @@ public static class LoopMaintenancePolicy
         LoopStopReason? stopReason,
         bool hasClaimableWork,
         bool lastTerminalRunsAreInfrastructure,
-        bool hasBlockedReviewMergeFailure)
+        TaskStopReason? blockedReviewAttentionReason)
     {
         if (status == LoopStatus.Running)
         {
@@ -76,10 +87,18 @@ public static class LoopMaintenancePolicy
                 "The loop is paused; platform maintenance never resumes a human or deploy pause.");
         }
 
-        // Every deliberate safety gate wins over an infrastructure reading. A genuine repeated
-        // failure, no-progress window, budget or deadline stop is never restarted by maintenance.
+        // Every deliberate safety gate wins over an infrastructure reading, except that a
+        // repeated-failure stop is re-examined against the durable run evidence: under the old
+        // classification a worker outage could stop the loop after lease expiries, and those runs
+        // must stay recoverable by maintenance. A genuine repeated failure has no infrastructure
+        // evidence and stays stopped.
         switch (stopReason)
         {
+            case LoopStopReason.RepeatedFailure when lastTerminalRunsAreInfrastructure:
+                return new LoopMaintenanceDecision(
+                    LoopMaintenanceDisposition.RestartInfrastructure,
+                    LoopStopReason.RepeatedFailure.ToString(),
+                    "The loop is stopped after repeated terminal failures, but its last terminal runs were lease-expiry, lease-loss, timeout or infrastructure failures; maintenance restarts it on the infrastructure budget.");
             case LoopStopReason.RepeatedFailure:
                 return Attention(
                     LoopStopReason.RepeatedFailure,
@@ -110,7 +129,8 @@ public static class LoopMaintenancePolicy
         }
 
         // A queue-empty stop is recoverable only when work exists. A project whose only blocked
-        // task is a review merge failure is reported with that typed reason instead.
+        // task is a review failure or a reviewer configuration failure is reported with that typed
+        // reason instead. The task-level block never stops the whole project for one review.
         if (stopReason is null or LoopStopReason.QueueEmpty or LoopStopReason.None)
         {
             if (hasClaimableWork)
@@ -121,14 +141,19 @@ public static class LoopMaintenancePolicy
                     "Claimable work appeared while the loop was stopped queue-empty.");
             }
 
-            return hasBlockedReviewMergeFailure
-                ? Attention(
-                    TaskStopReason.ReviewMergeFailed,
-                    "A review merge failed and needs a human; the loop has no other claimable work.")
-                : new LoopMaintenanceDecision(
-                    LoopMaintenanceDisposition.AwaitingWork,
-                    stopReason?.ToString(),
-                    "The loop is stopped with no claimable work; it will restart when work appears.");
+            if (blockedReviewAttentionReason is { } reviewReason)
+            {
+                return Attention(
+                    reviewReason,
+                    reviewReason == TaskStopReason.ReviewerConfigFailed
+                        ? "A reviewer configuration or run-evidence failure is blocked and needs a human; the loop has no other claimable work."
+                        : "A review merge failed and needs a human; the loop has no other claimable work.");
+            }
+
+            return new LoopMaintenanceDecision(
+                LoopMaintenanceDisposition.AwaitingWork,
+                stopReason?.ToString(),
+                "The loop is stopped with no claimable work; it will restart when work appears.");
         }
 
         // OpenCodeUnavailable, UnexpectedError, MaxAttempts and any future infrastructure-shaped

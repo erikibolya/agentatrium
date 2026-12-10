@@ -55,7 +55,12 @@ public sealed record TaskSummaryRead(
     string? StopReason,
     string? StopDetail,
     Guid? LatestRunId,
-    string? LatestRunStatus);
+    string? LatestRunStatus,
+    string Kind = "Implementation",
+    Guid? SourceDesignStudyId = null,
+    Guid? DesignStudyId = null,
+    string? DesignStudyTitle = null,
+    string? DesignStudyStatus = null);
 
 /// <summary>A single task with its acceptance criteria, dependency edges and recent run history.</summary>
 public sealed record TaskDetailRead(
@@ -83,7 +88,12 @@ public sealed record TaskDetailRead(
     string? StopDetail,
     IReadOnlyList<TaskRefRead> DependsOn,
     IReadOnlyList<TaskRefRead> Dependents,
-    IReadOnlyList<RunSummaryRead> Runs);
+    IReadOnlyList<RunSummaryRead> Runs,
+    string Kind = "Implementation",
+    Guid? SourceDesignStudyId = null,
+    Guid? DesignStudyId = null,
+    string? DesignStudyTitle = null,
+    string? DesignStudyStatus = null);
 
 /// <summary>A persisted run without prompts, provider session ids, raw verify output or worktree paths.</summary>
 public sealed record RunSummaryRead(
@@ -244,9 +254,33 @@ public sealed record SupervisorRead(
     int MaxConcurrentRuns,
     DateTimeOffset? LastRecoveryAt,
     int? LastRecoveredCount,
-    string? LastRecoveryError);
+    string? LastRecoveryError,
+    SupervisorLeaseRead? Lease = null);
 
-/// <summary>The durable per-project loop row together with the supervisor's active-task evidence.</summary>
+/// <summary>
+/// Durable supervisor lease evidence: which process may schedule, and when a passive process may
+/// take over. A null lease means the host was built without the supervisor lease service.
+/// </summary>
+public sealed record SupervisorLeaseRead(
+    bool IsOwner,
+    string InstanceId,
+    string? OwnerId,
+    string? WorkerId,
+    DateTimeOffset? LeaseExpiresAt,
+    DateTimeOffset? AcquiredAt,
+    DateTimeOffset? ReleasedAt,
+    DateTimeOffset? UpdatedAt,
+    string? LastError = null);
+
+/// <summary>
+/// The durable per-project loop row together with the supervisor's active-task evidence.
+/// <see cref="ProjectCapacity"/> is this project's own roster capacity, the same number the loop
+/// API returns as <c>projectCapacity</c> and the panel renders on the project's card.
+/// <see cref="PoolCapacity"/> is the process-wide supervisor pool, which may span several
+/// projects. <see cref="MaxConcurrentRuns"/> is the legacy name for the pool: its value is unchanged
+/// for existing MCP clients, but a caller asking how many runs one project can start must read
+/// <see cref="ProjectCapacity"/>.
+/// </summary>
 public sealed record LoopRead(
     Guid ProjectId,
     string ProjectName,
@@ -263,6 +297,8 @@ public sealed record LoopRead(
     int ActiveRunCount,
     LoopActiveTaskRead? ActiveTask,
     int MaxConcurrentRuns,
+    int ProjectCapacity,
+    int PoolCapacity,
     SupervisorRead Worker);
 
 public sealed record LoopActiveTaskRead(

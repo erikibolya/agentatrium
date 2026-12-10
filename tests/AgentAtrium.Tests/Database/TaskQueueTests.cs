@@ -1,4 +1,6 @@
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Prompts;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -45,6 +47,50 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(1, claims[0].Attempt);
         Assert.Equal("worker-0", claims[0].LeaseOwner);
         Assert.Equal(1, claims[0].Task.Attempts);
+    }
+
+    [Fact]
+    public async Task TryClaim_MapsThePersistedRetryGuidanceOntoTheClaimedTaskAndPrompt()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-guidance-{Guid.NewGuid():N}");
+        var task = TestData.NewTask(project, "retried-with-guidance", createdAt: now.AddMinutes(-5));
+        task.RetryGuidance = "Add the missing empty-state test before touching the selector.";
+        task.RetryGuidanceActor = "human";
+        task.RetryGuidanceUpdatedAt = now.AddMinutes(-1);
+        task.RetryGuidancePending = true;
+        await SaveAsync(project, task);
+
+        var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+
+        Assert.NotNull(claim);
+        Assert.Equal(task.Id, claim.TaskId);
+        // The claim SQL projects the whole RETURNING row, so the guidance survives
+        // ClaimRow.ToTaskItem without a second read.
+        Assert.Equal(task.RetryGuidance, claim.Task.RetryGuidance);
+        Assert.Equal("human", claim.Task.RetryGuidanceActor);
+        Assert.True(claim.Task.RetryGuidancePending);
+        Assert.Null(claim.Task.RetryGuidanceAppliedAt);
+        Assert.NotNull(claim.Task.RetryGuidanceUpdatedAt);
+
+        var prompt = TaskPromptRenderer.Render(new TaskPromptInput
+        {
+            ProjectName = project.Name,
+            RepositoryPath = project.RepoPath,
+            BaseBranch = project.DefaultBranch,
+            WorktreePath = "/tmp/atrium-queue-worktree",
+            EvidencePath = "/tmp/atrium-queue-evidence",
+            TaskTitle = claim.Task.Title,
+            TaskDescription = claim.Task.Description,
+            AcceptanceCriteria = claim.Task.AcceptanceCriteria,
+            RetryGuidance = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidance : null,
+            RetryGuidanceActor = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidanceActor : null,
+            Attempt = claim.Attempt
+        });
+
+        Assert.Contains("## Human guidance for this retry", prompt, StringComparison.Ordinal);
+        Assert.Contains("Add the missing empty-state test before touching the selector.", prompt, StringComparison.Ordinal);
+        Assert.Contains("## Acceptance criteria", prompt, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -186,6 +232,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
         Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
         Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+        Assert.Equal(1, await Queue.CountDeferredReadyAsync(project.Id));
         Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(dependent.Id)).Status);
 
         await SetStatusAsync(dependency.Id, WorkItemStatus.Done);
@@ -194,6 +241,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var nextReadyAt = await Queue.GetNextReadyAtAsync(project.Id);
         Assert.NotNull(nextReadyAt);
         Assert.Equal(dependent.AvailableAt, nextReadyAt.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(0, await Queue.CountDeferredReadyAsync(project.Id));
 
         var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
         Assert.NotNull(claim);
@@ -341,6 +389,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
         Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
         Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+        Assert.Equal(1, await Queue.CountDeferredReadyAsync(project.Id));
         Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(later.Id)).Status);
     }
 
@@ -370,6 +419,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var nextReadyAt = await Queue.GetNextReadyAtAsync(project.Id);
         Assert.NotNull(nextReadyAt);
         Assert.Equal(later.AvailableAt, nextReadyAt.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(0, await Queue.CountDeferredReadyAsync(project.Id));
 
         var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
         Assert.NotNull(claim);
@@ -710,12 +760,21 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var claim = await ClaimAsync(graph);
         await ExpireLeaseAsync(graph.Task.Id);
         await AddActiveRunAsync(graph, claim.Attempt);
+        await AddBudgetReservationAsync(graph, claim.Attempt);
         await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
 
         var now = DateTimeOffset.UtcNow;
         var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, now);
 
         Assert.Equal(1, recovered);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            // The crashed run is failed by recovery, so its reservation must not keep the budget
+            // held after the task is requeued on the infrastructure budget.
+            Assert.False(await verify.BudgetReservations.AnyAsync());
+        }
+
         var stored = await ReadTaskAsync(graph.Task.Id);
         Assert.Equal(WorkItemStatus.Ready, stored.Status);
         Assert.Null(stored.LeaseOwner);
@@ -750,12 +809,152 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
-    public async Task RecoverExpired_WhenTheLatestRunSucceeded_TransitionsToReviewAndNeverRequeues()
+    public async Task RecoverExpired_InterruptsTheRecordedLiveSessionOnItsWorker()
     {
         var graph = await SeedGraphAsync();
         var claim = await ClaimAsync(graph);
         await ExpireLeaseAsync(graph.Task.Id);
-        await AddActiveRunAsync(graph, claim.Attempt, RunStatus.Succeeded);
+        var workerId = await AddWorkerAsync();
+        var run = await AddActiveRunAsync(graph, claim.Attempt, workerId: workerId);
+        Assert.NotNull(run.OpenCodeSessionId);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var interrupter = new RecordingSessionInterrupter();
+        var queue = new DapperTaskQueue(
+            Database.CreateFactory(),
+            recoveryInterrupter: interrupter);
+
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+
+        // The queue names the exact persisted session and the run's own worker. A worker is never
+        // inferred from the project or the current roster.
+        var session = Assert.Single(interrupter.Sessions);
+        Assert.Equal(run.Id, session.RunId);
+        Assert.Equal(run.OpenCodeSessionId, session.SessionId);
+        Assert.Equal(workerId, session.WorkerId);
+
+        // A successful interrupt proves the orphan stopped, so the worktree stays reusable.
+        Assert.DoesNotContain(await ReadEventsAsync(run.Id), row => row.Type == "worktree.unsafe");
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(graph.Task.Id)).Status);
+    }
+
+    [Fact]
+    public async Task RecoverExpired_WhenTheInterruptFails_MarksTheWorktreeUnsafeForTheNextAttempt()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        var workerId = await AddWorkerAsync();
+        var run = await AddActiveRunAsync(graph, claim.Attempt, workerId: workerId);
+        Assert.NotNull(run.WorktreePath);
+        Assert.NotNull(run.OpenCodeSessionId);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var interrupter = new RecordingSessionInterrupter
+        {
+            Result = RecoveredRunInterruptResult.Failed("worker is offline")
+        };
+        var queue = new DapperTaskQueue(
+            Database.CreateFactory(),
+            recoveryInterrupter: interrupter);
+
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        Assert.Single(interrupter.Sessions);
+
+        // The requeue and the evidence are still committed; the unsafe marker is what stops the
+        // next attempt from adopting a checkout the orphan may still edit.
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(1, task.InfrastructureAttempts);
+
+        var unsafeEvent = Assert.Single(
+            await ReadEventsAsync(run.Id),
+            row => row.Type == "worktree.unsafe");
+
+        using var payload = JsonDocument.Parse(unsafeEvent.PayloadJson);
+        Assert.Equal(run.Id, payload.RootElement.GetProperty("runId").GetGuid());
+        Assert.Equal(graph.Task.Id, payload.RootElement.GetProperty("taskId").GetGuid());
+        Assert.Equal(run.OpenCodeSessionId, payload.RootElement.GetProperty("sessionId").GetString());
+        Assert.Equal(workerId, payload.RootElement.GetProperty("workerId").GetGuid());
+        Assert.Equal(run.WorktreePath, payload.RootElement.GetProperty("worktreePath").GetString());
+        Assert.Contains("worker is offline", payload.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task RecoverExpired_DoesNotInterruptAnAlreadyTerminalRun()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        await AddTerminalRunAsync(
+            graph,
+            claim.Attempt,
+            RunStatus.Failed,
+            RunFailureReason.VerifyFailed);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var interrupter = new RecordingSessionInterrupter();
+        var queue = new DapperTaskQueue(
+            Database.CreateFactory(),
+            recoveryInterrupter: interrupter);
+
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+
+        // The run was already terminal before recovery. Its failure evidence stays intact and its
+        // session is not killed; "terminal" is a stronger fact than a lease that outlived it.
+        Assert.Empty(interrupter.Sessions);
+        Assert.Equal(RunStatus.Failed, (await ReadRunAsync(graph.Task.Id)).Status);
+        Assert.Equal(
+            WorkItemStatus.Ready,
+            (await ReadTaskAsync(graph.Task.Id)).Status);
+    }
+
+    [Fact]
+    public async Task RecoverExpired_DoesNotInterruptWhenNoSessionWasRecorded_AndMarksTheRecordedWorktreeUnsafe()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        var run = await AddActiveRunAsync(graph, claim.Attempt, withSession: false);
+        Assert.Null(run.OpenCodeSessionId);
+        Assert.NotNull(run.WorktreePath);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var interrupter = new RecordingSessionInterrupter();
+        var queue = new DapperTaskQueue(
+            Database.CreateFactory(),
+            recoveryInterrupter: interrupter);
+
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        Assert.Empty(interrupter.Sessions);
+
+        // Without a session id recovery cannot prove the checkout is idle, so the same unsafe
+        // marker protects the next attempt.
+        Assert.Single(
+            await ReadEventsAsync(run.Id),
+            row => row.Type == "worktree.unsafe");
+    }
+
+    [Fact]
+    public async Task RecoverExpired_WhenTheLatestRunSucceededWithACommit_TransitionsToReviewAndNeverRequeues()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+
+        // A builder success writes the commit in the same transaction as Running -> Review. This is
+        // the shape recovery can see if the process died just after that transaction committed;
+        // the review artifact exists, so the task stays on the review path (R5's exception).
+        const string commitSha = "0123456789abcdef0123456789abcdef01234567";
+        await AddActiveRunAsync(graph, claim.Attempt, RunStatus.Succeeded, commitSha);
         await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
 
         var now = DateTimeOffset.UtcNow;
@@ -779,11 +978,146 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         var run = await ReadRunAsync(graph.Task.Id);
         Assert.Equal(RunStatus.Succeeded, run.Status);
+        Assert.Equal(commitSha, run.CommitSha);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
         Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
         Assert.Equal(now, agent.StateChangedAt!.Value, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public async Task RecoverExpired_WhenTheLatestRunSucceededWithACommit_RecordsTheReviewPendingMarkerAndAgentCostOnce()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+
+        const string commitSha = "0123456789abcdef0123456789abcdef01234567";
+        const decimal runCost = 0.25m;
+        var run = await AddActiveRunAsync(
+            graph,
+            claim.Attempt,
+            RunStatus.Succeeded,
+            commitSha,
+            runCost);
+        var initialCost = (await ReadAgentAsync(graph.Agent.Id)).CostToday;
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var now = DateTimeOffset.UtcNow;
+        var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, now);
+
+        Assert.Equal(1, recovered);
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, stored.Status);
+
+        // The recovered Review must carry the same durable evidence as a normal builder success:
+        // the review-pending marker and the run's agent cost, applied exactly once.
+        var marker = Assert.Single(await ReadEventsAsync(run.Id));
+        Assert.Equal("review.pending", marker.Type);
+
+        using (var payload = JsonDocument.Parse(marker.PayloadJson))
+        {
+            Assert.Equal(graph.Task.Id, payload.RootElement.GetProperty("taskId").GetGuid());
+            Assert.Equal("Review", payload.RootElement.GetProperty("status").GetString());
+            Assert.Equal("supervisor", payload.RootElement.GetProperty("actor").GetString());
+            Assert.Equal("review.pending", payload.RootElement.GetProperty("reason").GetString());
+            Assert.Equal(claim.Attempt, payload.RootElement.GetProperty("attempt").GetInt32());
+            Assert.Equal(run.Id, payload.RootElement.GetProperty("runId").GetGuid());
+            Assert.Equal(graph.Agent.Id, payload.RootElement.GetProperty("agentId").GetGuid());
+            Assert.Equal(runCost, payload.RootElement.GetProperty("costUsd").GetDecimal());
+            Assert.Equal(commitSha, payload.RootElement.GetProperty("commitSha").GetString());
+            Assert.True(payload.RootElement.GetProperty("recovered").GetBoolean());
+        }
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(initialCost + runCost, agent.CostToday);
+
+        // A second recovery sees the task in Review (no expired lease) and the committed marker,
+        // so neither the task nor the agent is changed and the cost is not added again.
+        var second = await Queue.RecoverExpiredAsync(graph.Project.Id, now.AddMinutes(1));
+        Assert.Equal(0, second);
+        Assert.Single(await ReadEventsAsync(run.Id));
+        Assert.Equal(initialCost + runCost, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+    }
+
+    [Fact]
+    public async Task RecoverExpired_WhenTheLatestSucceededRunHasNoCommit_RequeuesTheOrchestratorGoalInsteadOfReview()
+    {
+        // The orchestrator crash window (R5): the run is marked Succeeded in its own transaction
+        // with no commit, but the goal/children/cost lifecycle transaction never ran, so the goal
+        // is still Running under a live lease that has now expired. Sending this commit-less run to
+        // Review would fail the reviewer with CommitMissing and reject the goal.
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        Assert.Equal(1, claim.Attempt);
+        await ExpireLeaseAsync(graph.Task.Id);
+        var succeededRun = await AddActiveRunAsync(
+            graph,
+            claim.Attempt,
+            RunStatus.Succeeded,
+            costUsd: 0.2m);
+        var initialCost = (await ReadAgentAsync(graph.Agent.Id)).CostToday;
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var now = DateTimeOffset.UtcNow;
+        var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, now);
+
+        Assert.Equal(1, recovered);
+        var stored = await ReadTaskAsync(graph.Task.Id);
+
+        // Requeued on the infrastructure/no-fault path, never Review.
+        Assert.Equal(WorkItemStatus.Ready, stored.Status);
+        Assert.NotEqual(WorkItemStatus.Review, stored.Status);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Null(stored.LeaseUntil);
+        Assert.Null(stored.StopReason);
+        Assert.Null(stored.StopDetail);
+        Assert.Null(stored.StartedAt);
+        Assert.Equal(now + DapperTaskQueue.RecoveryBackoff, stored.AvailableAt, TimeSpan.FromMilliseconds(1));
+
+        // The claim's agent attempt is given back and the infrastructure budget pays for the crash.
+        Assert.Equal(0, stored.AgentAttempts);
+        Assert.Equal(1, stored.InfrastructureAttempts);
+
+        // The Succeeded row stays the terminal fact; recovery must not rewrite it as a failure.
+        var run = await ReadRunAsync(graph.Task.Id);
+        Assert.Equal(RunStatus.Succeeded, run.Status);
+        Assert.Null(run.CommitSha);
+        Assert.Null(run.FailureReason);
+
+        // Without a commit this is not a review-pending success: no marker and no agent cost.
+        Assert.Empty(await ReadEventsAsync(succeededRun.Id));
+
+        // No child task was invented by recovery; the plan is replayed by the next run instead.
+        Assert.Single(await ReadTasksAsync(graph.Project.Id));
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(now, agent.StateChangedAt!.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(initialCost, agent.CostToday);
+
+        // Next tick: the backoff holds the goal briefly, then the same task is claimable again.
+        Assert.Null(await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "worker-2",
+            TimeSpan.FromMinutes(10)));
+
+        await SetAvailableAtAsync(graph.Task.Id, now.AddMinutes(-1));
+        var reclaimed = await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "worker-2",
+            TimeSpan.FromMinutes(10));
+
+        Assert.NotNull(reclaimed);
+        Assert.Equal(graph.Task.Id, reclaimed.TaskId);
+        Assert.Equal(WorkItemStatus.Running, reclaimed.Task.Status);
+        Assert.Equal(2, reclaimed.Attempt);
+        Assert.Equal(1, reclaimed.Task.AgentAttempts);
+        Assert.Equal("worker-2", reclaimed.LeaseOwner);
     }
 
     [Fact]
@@ -1202,6 +1536,22 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         return claim;
     }
 
+    private async Task AddBudgetReservationAsync(TaskGraph graph, int attempt)
+    {
+        await using var db = Database.CreateDbContext();
+        db.BudgetReservations.Add(new BudgetReservation
+        {
+            ProjectId = graph.Project.Id,
+            TaskId = graph.Task.Id,
+            Attempt = attempt,
+            LeaseOwner = "worker-1",
+            AmountUsd = 1m,
+            StartedAt = DateTimeOffset.UtcNow,
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+    }
+
     /// <summary>
     /// Seeds the project, one role and enough agents for every task. The queue reserves one agent
     /// per claim, so a queue test that expects N simultaneous claims needs N roster agents.
@@ -1332,24 +1682,73 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         return run;
     }
 
+    private async Task<Guid> AddWorkerAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var worker = new WorkerNode
+        {
+            Name = "recovery-worker-" + Guid.NewGuid().ToString("N"),
+            TokenHash = "test-token-hash",
+            LastSeenAt = DateTimeOffset.UtcNow,
+            RecommendedSessionCapacity = 1,
+            EffectiveSessionCapacity = 1
+        };
+        db.Workers.Add(worker);
+        await db.SaveChangesAsync();
+        return worker.Id;
+    }
+
     private async Task<Run> AddActiveRunAsync(
         TaskGraph graph,
         int attempt,
-        RunStatus status = RunStatus.Running)
+        RunStatus status = RunStatus.Running,
+        string? commitSha = null,
+        decimal costUsd = 0m,
+        Guid? workerId = null,
+        bool withSession = true)
     {
         await using var db = Database.CreateDbContext();
         var run = new Run
         {
             TaskId = graph.Task.Id,
             AgentInstanceId = graph.Agent.Id,
-            OpenCodeSessionId = $"ses_test_{Guid.NewGuid():N}",
+            OpenCodeSessionId = withSession ? $"ses_test_{Guid.NewGuid():N}" : null,
             Status = status,
             Attempt = attempt,
+            CommitSha = commitSha,
             WorktreePath = "/tmp/agentatrium-tests/worktree",
-            BranchName = "feat/test"
+            BranchName = "feat/test",
+            WorkerId = workerId,
+            CostUsd = costUsd
         };
         db.Runs.Add(run);
         await db.SaveChangesAsync();
         return run;
+    }
+
+    private sealed class RecordingSessionInterrupter : IRecoveredRunSessionInterrupter
+    {
+        public List<RecoveredRunSession> Sessions { get; } = [];
+
+        public RecoveredRunInterruptResult Result { get; set; } =
+            RecoveredRunInterruptResult.Success;
+
+        public Task<RecoveredRunInterruptResult> InterruptAsync(
+            RecoveredRunSession session,
+            CancellationToken cancellationToken = default)
+        {
+            Sessions.Add(session);
+            return Task.FromResult(Result);
+        }
+    }
+
+    private async Task<List<RunEvent>> ReadEventsAsync(Guid runId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.RunId == runId)
+            .OrderBy(row => row.CreatedAt)
+            .ToListAsync();
     }
 }

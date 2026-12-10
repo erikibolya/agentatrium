@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Workers;
@@ -10,6 +11,7 @@ using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Services;
 using AgentAtrium.Worker.Core;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -90,6 +92,31 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
                 workerId: workerId);
             Assert.False(string.IsNullOrWhiteSpace(merge.CommitSha));
             Assert.True(File.Exists(Path.Combine(repo.Path, "worker-owned.txt")));
+
+            // The review merge guard reads the default-branch head through this exact worker
+            // command. It must return the worker checkout's tip; a missing branch is null, while
+            // an unreachable worker is a typed failure.
+            var workerHead = await remote.ResolveBranchHeadAsync(
+                project,
+                project.DefaultBranch,
+                CancellationToken.None,
+                workerId);
+            Assert.Equal(repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim(), workerHead);
+            Assert.Null(await remote.ResolveBranchHeadAsync(
+                project,
+                "no-such-branch",
+                CancellationToken.None,
+                workerId));
+
+            await using (var verify = Database.CreateDbContext())
+            {
+                Assert.True(
+                    await verify.WorkerCommands.AsNoTracking().AnyAsync(row =>
+                        row.WorkerId == workerId &&
+                        row.Kind == WorkerCommandKinds.GitResolveBranchHead &&
+                        row.Status == WorkerCommandStatus.Completed),
+                    "The branch head must be read by the worker, not the server.");
+            }
 
             await remote.RemoveAsync(ensured.Handle, force: false);
             Assert.True(await remote.DeleteBranchAsync(
@@ -316,6 +343,39 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
             Assert.Equal("Captured on the worker.", screenshot.Caption);
             var stored = Path.Combine(serverRoot, run.Id.ToString("N"), screenshot.FileName);
             Assert.Equal([137, 80, 78, 71], await File.ReadAllBytesAsync(stored));
+
+            // The transport row is compacted after the caller reads it; the evidence store is the
+            // only durable copy of the bytes.
+            await using var db = Database.CreateDbContext();
+            var command = await db.WorkerCommands
+                .AsNoTracking()
+                .SingleAsync(row => row.Kind == WorkerCommandKinds.FileCaptureEvidence);
+            Assert.Equal(WorkerCommandStatus.Completed, command.Status);
+            Assert.NotNull(command.ResultJson);
+            using (var receipt = JsonDocument.Parse(command.ResultJson!))
+            {
+                Assert.True(receipt.RootElement.GetProperty("compacted").GetBoolean());
+                Assert.Contains(
+                    "Evidence bytes were persisted in the server evidence store",
+                    receipt.RootElement.GetProperty("note").GetString(),
+                    StringComparison.Ordinal);
+                Assert.Equal(1, receipt.RootElement.GetProperty("files").GetInt32());
+                Assert.Equal(4, receipt.RootElement.GetProperty("bytes").GetInt64());
+            }
+
+            Assert.DoesNotContain("\"base64\"", command.ResultJson, StringComparison.OrdinalIgnoreCase);
+            Assert.True(
+                command.ResultJson!.Length < 1024,
+                $"The compacted receipt should be a summary, but was {command.ResultJson.Length} characters.");
+
+            // A lost completion response can retry the original payload; the compacted receipt
+            // must still answer with the idempotent ack instead of a mismatch.
+            var duplicate = await commands.CompleteAsync(
+                workerId,
+                command.Id,
+                new WorkerCommandResultRequest(true, """{"path":"retry","files":[]}""", null));
+            Assert.NotNull(duplicate);
+            Assert.Equal(WorkerCommandCompletionOutcome.AlreadyCompleted, duplicate!.Outcome);
         }
         finally
         {

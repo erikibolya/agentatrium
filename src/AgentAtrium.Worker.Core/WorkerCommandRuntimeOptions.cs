@@ -23,6 +23,18 @@ public sealed class WorkerCommandRuntimeOptions
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// Total attempts (including the first) for posting a finished command's result. Transient
+    /// transport failures are retried; a real 4xx rejection or a terminal server outcome is not.
+    /// </summary>
+    public int CompletionAttempts { get; init; } = 4;
+
+    /// <summary>The first delay before retrying a transient result-post failure.</summary>
+    public TimeSpan CompletionRetryBaseDelay { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The cap for the exponential result-post retry delay.</summary>
+    public TimeSpan CompletionRetryMaxDelay { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
     /// How often the worker refreshes its hardware profile. The probe is a few OS counters and a
     /// time-bounded vendor GPU query, not a benchmark; a slow poll keeps a hot-plugged GPU or a
     /// changed container memory limit visible without measuring every heartbeat.
@@ -40,10 +52,18 @@ public sealed class WorkerCommandRuntimeOptions
         WorkerCommandTimeouts.ForCommand;
 
     /// <summary>
-    /// The minimum number of OpenCode commands the worker starts with. The supervisor runs up to
-    /// one task per roster agent, so a lane width of one would serialize every agent behind the
-    /// first wait. <see cref="WorkerRuntime"/> widens this lane to the roster total reported by a
-    /// heartbeat, so this value is a local floor rather than a ceiling.
+    /// How long before the command's absolute server deadline the worker cancels execution. The
+    /// margin is reserved for posting the terminal result, so the worker always gives up before the
+    /// server waiter. A non-positive remaining budget is never executed.
+    /// </summary>
+    public TimeSpan ExpirySafetyMargin { get; init; } = WorkerCommandTimeouts.ExpirySafetyMargin;
+
+    /// <summary>
+    /// The number of OpenCode run consumers the worker starts with, before its first heartbeat. The
+    /// server's reported agent capacity (the active roster capped by the worker's effective session
+    /// cap) is authoritative after each heartbeat: it can widen or narrow this lane. A narrow target
+    /// drains idle consumers between commands and never cancels one already running, so this local
+    /// value is the starting width rather than a permanent floor.
     /// </summary>
     public int OpenCodeConcurrency { get; init; } = 8;
 
@@ -73,7 +93,11 @@ public sealed class WorkerCommandRuntimeOptions
 
     public int FileWriteConcurrency { get; init; } = 1;
 
-    /// <summary>Maximum commands queued ahead of a lane's execution slots.</summary>
+    /// <summary>
+    /// Maximum commands queued ahead of a lane's execution slots. A claim is made only while the
+    /// lane's queue has a free slot; a full lane is not offered to the server, so its backlog stays
+    /// Pending and cannot block claims for the other lanes.
+    /// </summary>
     public int LaneQueueCapacity { get; init; } = 16;
 
     /// <summary>

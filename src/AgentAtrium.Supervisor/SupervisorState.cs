@@ -26,6 +26,7 @@ public sealed class SupervisorState(TimeProvider time)
     private string? _statusBeforeRecovery;
     private int _capacity = 1;
     private IReadOnlyList<SupervisorProjectShare> _projectLoads = [];
+    private SupervisorLeaseSnapshot? _lease;
 
     public SupervisorSnapshot Snapshot()
     {
@@ -43,7 +44,8 @@ public sealed class SupervisorState(TimeProvider time)
                 _lastRecoveryError,
                 activeTaskIds,
                 _capacity,
-                _projectLoads.ToArray());
+                _projectLoads.ToArray(),
+                _lease);
         }
     }
 
@@ -137,6 +139,19 @@ public sealed class SupervisorState(TimeProvider time)
     }
 
     /// <summary>
+    /// Records the durable supervisor-lease projection. The worker and API read the same snapshot,
+    /// so a passive instance is visible as passive instead of looking like an idle scheduler.
+    /// </summary>
+    public void SetLease(SupervisorLeaseSnapshot lease)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        lock (_gate)
+        {
+            _lease = lease;
+        }
+    }
+
+    /// <summary>
     /// Records the per-project builder-slot plan from the last scheduling decision. A human sees
     /// which project holds which share, and a project with fewer active pipelines than its share is
     /// waiting for the next free slot.
@@ -223,7 +238,8 @@ public sealed record SupervisorSnapshot(
     string? LastRecoveryError = null,
     IReadOnlyList<Guid>? ActiveTaskIds = null,
     int Capacity = 1,
-    IReadOnlyList<SupervisorProjectShare>? ProjectLoads = null)
+    IReadOnlyList<SupervisorProjectShare>? ProjectLoads = null,
+    SupervisorLeaseSnapshot? Lease = null)
 {
     /// <summary>
     /// Every in-flight task. A snapshot built by older test code with only

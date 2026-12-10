@@ -1015,6 +1015,142 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Merge_WithTheRecordedIntegrationTip_MergesTheVerifiedTipAndTheReviewedWork()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var reviewed = await service.CommitAllAsync(handle, "feat: reviewed work");
+
+        repo.WriteFile("main-only.txt", "main\n");
+        var mainCommit = repo.Commit("test: main change");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+
+        var integration = await service.IntegrateDefaultBranchAsync(
+            project,
+            handle,
+            reviewed,
+            WorktreeIntegrationStrategy.Ours);
+        Assert.True(integration.Succeeded, integration.Detail);
+        Assert.NotNull(integration.CommitSha);
+        Assert.NotEqual(reviewed, integration.CommitSha);
+
+        // The run branch is on the recorded integration tip and the reviewed commit is still an
+        // ancestor, so the verified tip is the merge subject.
+        var merge = await service.MergeIntoDefaultBranchAsync(
+            project,
+            handle.Branch,
+            reviewed,
+            integrationCommitSha: integration.CommitSha);
+
+        Assert.Equal(WorktreeMergeKind.Merged, merge.Kind);
+        Assert.True(File.Exists(Path.Combine(repo.Path, "reviewed.txt")));
+        Assert.True(File.Exists(Path.Combine(repo.Path, "main-only.txt")));
+        Assert.Equal(
+            integration.CommitSha,
+            repo.RunGit("rev-parse", "HEAD^2").StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task Merge_WhenTheRecordedIntegrationIsAlreadyMerged_IsAlreadyMerged()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var reviewed = await service.CommitAllAsync(handle, "feat: reviewed work");
+
+        repo.WriteFile("main-only.txt", "main\n");
+        var mainCommit = repo.Commit("test: main change");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+
+        var integration = await service.IntegrateDefaultBranchAsync(
+            project,
+            handle,
+            reviewed,
+            WorktreeIntegrationStrategy.Ours);
+        Assert.True(integration.Succeeded, integration.Detail);
+        Assert.NotNull(integration.CommitSha);
+
+        var first = await service.MergeIntoDefaultBranchAsync(
+            project,
+            handle.Branch,
+            integration.CommitSha);
+        Assert.Equal(WorktreeMergeKind.Merged, first.Kind);
+
+        var second = await service.MergeIntoDefaultBranchAsync(
+            project,
+            handle.Branch,
+            reviewed,
+            integrationCommitSha: integration.CommitSha);
+
+        Assert.Equal(WorktreeMergeKind.AlreadyMerged, second.Kind);
+        Assert.Equal(first.CommitSha, second.CommitSha);
+        Assert.Equal(first.CommitSha, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task Merge_WhenTheRecordedIntegrationDoesNotMatchTheBranchTip_IsStillStale()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var reviewed = await service.CommitAllAsync(handle, "feat: reviewed work");
+
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "unrelated.txt"), "unrelated\n");
+        var moved = await service.CommitAllAsync(handle, "chore: unrelated branch move");
+        Assert.NotEqual(reviewed, moved);
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        var stale = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(
+                project,
+                handle.Branch,
+                reviewed,
+                integrationCommitSha: mainHead));
+
+        Assert.Equal(WorktreeFailureReason.StaleCommit, stale.Reason);
+        Assert.False(File.Exists(Path.Combine(repo.Path, "unrelated.txt")));
+        AssertMainCheckoutClean(repo);
+    }
+
+    [Fact]
+    public async Task Merge_WhenTheRecordedIntegrationDoesNotContainTheReviewedCommit_IsStillStale()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var reviewed = await service.CommitAllAsync(handle, "feat: reviewed work");
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        // Move the run branch onto the base commit, which does not contain the reviewed work, and
+        // present that exact tip as the recorded integration.
+        await service.ResetToCommitAsync(handle, mainHead);
+
+        var stale = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(
+                project,
+                handle.Branch,
+                reviewed,
+                integrationCommitSha: mainHead));
+
+        Assert.Equal(WorktreeFailureReason.StaleCommit, stale.Reason);
+        Assert.False(File.Exists(Path.Combine(repo.Path, "reviewed.txt")));
+        AssertMainCheckoutClean(repo);
+    }
+
+    [Fact]
     public async Task Merge_RefusesMainAndMasterInsteadOfAutoMergingAReleaseBranch()
     {
         using var repo = new ToyRepoFixture();

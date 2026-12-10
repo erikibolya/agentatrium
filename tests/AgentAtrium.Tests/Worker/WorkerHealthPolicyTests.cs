@@ -25,23 +25,76 @@ public sealed class WorkerHealthPolicyTests
     }
 
     [Fact]
-    public void Classify_DerivesTheStaleWindowFromTheReportedHeartbeatInterval()
+    public void Classify_DerivesBothWindowsFromTheReportedHeartbeatInterval()
     {
         // A worker configured to beat every 120 seconds is healthy at 150 seconds: it has not
-        // missed a beat yet, so the default 90-second warning window must not call it stale.
+        // missed a beat yet, so neither the default 90-second warning window nor the fixed
+        // 180-second presence window may call it offline.
         Assert.Equal(
             WorkerHealthState.Online,
             WorkerHealthPolicy.Classify(Now.AddSeconds(-150), Now, revoked: false, heartbeatSeconds: 120));
+        Assert.Equal(
+            WorkerHealthState.Online,
+            WorkerHealthPolicy.Classify(Now.AddSeconds(-181), Now, revoked: false, heartbeatSeconds: 120));
 
-        // It still goes offline once the fixed presence window passes.
+        // It goes offline only after three full intervals (360 seconds).
+        Assert.Equal(
+            WorkerHealthState.Online,
+            WorkerHealthPolicy.Classify(Now.AddSeconds(-360), Now, revoked: false, heartbeatSeconds: 120));
         Assert.Equal(
             WorkerHealthState.Offline,
-            WorkerHealthPolicy.Classify(Now.AddSeconds(-181), Now, revoked: false, heartbeatSeconds: 120));
+            WorkerHealthPolicy.Classify(Now.AddSeconds(-361), Now, revoked: false, heartbeatSeconds: 120));
 
         // The default 30-second heartbeat keeps the documented 90-second warning window.
         Assert.Equal(TimeSpan.FromSeconds(90), WorkerHealthPolicy.StaleAfterFor(30));
         Assert.Equal(TimeSpan.FromSeconds(90), WorkerHealthPolicy.StaleAfterFor(null));
         Assert.Equal(TimeSpan.FromSeconds(360), WorkerHealthPolicy.StaleAfterFor(120));
+        Assert.Equal(TimeSpan.FromSeconds(360), WorkerHealthPolicy.OnlineWindowFor(120));
+    }
+
+    [Fact]
+    public void Classify_SlowWorkerStaysOnlineUntilThreeIntervalsHavePassed()
+    {
+        // The finding's example: a healthy 300-second worker must not be called offline at 200 s.
+        Assert.Equal(
+            WorkerHealthState.Online,
+            WorkerHealthPolicy.Classify(Now.AddSeconds(-200), Now, revoked: false, heartbeatSeconds: 300));
+        Assert.Equal(
+            WorkerHealthState.Online,
+            WorkerHealthPolicy.Classify(Now.AddSeconds(-900), Now, revoked: false, heartbeatSeconds: 300));
+        Assert.Equal(
+            WorkerHealthState.Offline,
+            WorkerHealthPolicy.Classify(Now.AddSeconds(-901), Now, revoked: false, heartbeatSeconds: 300));
+        Assert.Equal(TimeSpan.FromSeconds(900), WorkerHealthPolicy.OnlineWindowFor(300));
+    }
+
+    [Fact]
+    public void Classify_LegacyWorkerWithoutAnIntervalKeepsTheDefaultWindow()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(180), WorkerHealthPolicy.OnlineWindowFor(null));
+        Assert.Equal(TimeSpan.FromSeconds(180), WorkerHealthPolicy.OnlineWindowFor(0));
+        Assert.Equal(
+            WorkerHealthState.Stale,
+            WorkerHealthPolicy.Classify(Now.AddSeconds(-180), Now, revoked: false));
+        Assert.Equal(
+            WorkerHealthState.Offline,
+            WorkerHealthPolicy.Classify(Now.AddSeconds(-181), Now, revoked: false));
+    }
+
+    [Theory]
+    [InlineData(5000, 3600, 10800)]
+    [InlineData(int.MaxValue, 3600, 10800)]
+    [InlineData(-30, null, 180)]
+    public void OnlineWindow_EnforcesTheMaximumHeartbeatInterval(
+        int reportedSeconds,
+        int? expectedEffective,
+        int expectedWindowSeconds)
+    {
+        Assert.Equal(expectedEffective, WorkerTokens.EffectiveHeartbeatSeconds(reportedSeconds));
+        Assert.Equal(expectedWindowSeconds, WorkerTokens.OnlineSecondsFor(reportedSeconds));
+        Assert.Equal(
+            TimeSpan.FromSeconds(expectedWindowSeconds),
+            WorkerHealthPolicy.OnlineWindowFor(reportedSeconds));
     }
 
     [Fact]

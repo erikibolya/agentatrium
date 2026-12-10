@@ -104,6 +104,48 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task StartAndStop_RecordTheSuppliedActorOnTheBoostAndEveryLifecycleEvent()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now);
+        var service = NewService(clock);
+        var actor = Guid.NewGuid().ToString("N");
+
+        var started = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 1, 30),
+            actor);
+        Assert.True(started.Succeeded, started.Error);
+        Assert.Equal(actor, started.Boost!.CreatedBy);
+
+        var stopped = await service.StopAsync(graph.Project.Id, started.Boost.Id, actor);
+        Assert.True(stopped.Succeeded);
+        Assert.Equal(actor, stopped.Boosts.Single().CreatedBy);
+
+        await using var db = Database.CreateDbContext();
+        var boost = await db.TemporaryBoosts.AsNoTracking()
+            .SingleAsync(row => row.Id == started.Boost.Id);
+        Assert.Equal(actor, boost.CreatedBy);
+
+        // The lifecycle is unchanged; only the actor now comes from the trusted caller.
+        var events = await db.TemporaryBoostEvents.AsNoTracking()
+            .Where(row => row.BoostId == boost.Id)
+            .ToListAsync();
+        Assert.Equal(4, events.Count);
+        Assert.All(events, row => Assert.Equal(actor, row.Actor));
+        Assert.Equal(
+            new[]
+            {
+                TemporaryBoostEventTypes.Cleaned,
+                TemporaryBoostEventTypes.Created,
+                TemporaryBoostEventTypes.Started,
+                TemporaryBoostEventTypes.Stopped
+            },
+            events.Select(row => row.Type).OrderBy(type => type, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
     public async Task RoleCapacity_CountsTemporaryExternalistsButKeepsThePermanentRoleCountSeparate()
     {
         var now = DateTimeOffset.UtcNow;
@@ -565,6 +607,47 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
         Assert.Equal(
             1,
             await db.TemporaryBoostEvents.CountAsync(row => row.Type == TemporaryBoostEventTypes.Capped));
+    }
+
+    [Fact]
+    public async Task WorkerLaneCapacity_UsesASlowHeartbeatWorkerThatIsStillOnline()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now);
+        await using (var db = Database.CreateDbContext())
+        {
+            // The slow worker is the newest but its 200-second-old heartbeat is inside its derived
+            // 900-second window. The higher-capacity worker is truly offline. Without the derived
+            // window the service skipped the online worker and used the offline one's eight lanes.
+            db.Workers.AddRange(
+                new WorkerNode
+                {
+                    Name = "slow-online-" + Guid.NewGuid().ToString("N"),
+                    TokenHash = Guid.NewGuid().ToString("N"),
+                    OpenCodeLaneCapacity = 3,
+                    HeartbeatSeconds = 300,
+                    LastSeenAt = now.AddSeconds(-200),
+                    CreatedAt = now.AddHours(-1)
+                },
+                new WorkerNode
+                {
+                    Name = "offline-" + Guid.NewGuid().ToString("N"),
+                    TokenHash = Guid.NewGuid().ToString("N"),
+                    OpenCodeLaneCapacity = 8,
+                    LastSeenAt = now.AddHours(-2),
+                    CreatedAt = now.AddHours(-2)
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var service = NewService(clock);
+
+        var preview = await service.PreviewAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 8, 30));
+
+        Assert.Equal(3, preview.WorkerLaneCapacity);
     }
 
     [Fact]

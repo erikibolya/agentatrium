@@ -52,6 +52,8 @@ public sealed class ReviewGate(
     internal const int ErrorCap = 2000;
     internal const int VerifyExcerptCap = 2000;
 
+    private readonly ReviewAttemptStore _attempts = new(factory, options, time);
+
     public Task<ReviewGateResult> ReviewAsync(
         RunOutcome outcome,
         TaskClaim claim,
@@ -93,6 +95,15 @@ public sealed class ReviewGate(
         {
             if (!ShouldRetryInfrastructureFailure(context, existing))
             {
+                // The approval is the terminal evidence for this run. An attempt that crashed
+                // between the approval insert and its own completion is closed here so it cannot
+                // keep the run's active reviewer slot.
+                var payload = ReviewJson.Deserialize<ReviewApprovalPayload>(existing.PayloadJson);
+                await CloseActiveAttemptsQuietlyAsync(
+                    context.Run.Id,
+                    payload is { Verdict: ReviewVerdict.Error }
+                        ? ReviewAttemptStatus.Failed
+                        : ReviewAttemptStatus.Completed);
                 return MapExisting(existing);
             }
 
@@ -123,7 +134,7 @@ public sealed class ReviewGate(
         {
             return await RecordErrorAsync(
                 context,
-                "ReviewerModelInvalid",
+                ReviewErrorCodes.ReviewerModelInvalid,
                 $"The reviewer role '{reviewerRole.Name}' has an invalid model: {modelError}",
                 sessionId: null,
                 directory: null,
@@ -186,109 +197,291 @@ public sealed class ReviewGate(
                 cancellationToken);
         }
 
-        // Copy the builder's ignored visual evidence before the reviewer session. A capture failure
-        // is never allowed to invalidate an otherwise valid review; it becomes a visible notice.
-        string? evidenceWarning = null;
+        // The durable attempt is claimed before any session is created or any expensive evidence
+        // is captured. The unique active-claim index is the fence against a second app process;
+        // an expired claim is taken over in place so its recorded session can be resumed.
+        var claim = await _attempts.TryClaimAsync(context.Run, cancellationToken);
+        if (!claim.Acquired)
+        {
+            logger.LogInformation(
+                "Another reviewer attempt owns run {RunId} for task {TaskId}; no second session was created.",
+                context.Run.Id,
+                context.Task.Id);
+            return ReviewGateResult.InProgress(
+                $"Another reviewer attempt currently owns run {context.Run.Id}; no second session was created.");
+        }
+
+        if (claim.CanResume)
+        {
+            return await ResumeReviewerAsync(
+                context,
+                handle,
+                reviewerRole,
+                claim,
+                cancellationToken);
+        }
+
+        return await StartReviewerAsync(
+            context,
+            handle,
+            reviewerRole,
+            model!,
+            claim,
+            headBefore,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Starts the reviewer session for a fresh durable attempt. The session id is persisted before
+    /// the prompt, so a crash at any later point leaves enough evidence to resume or interrupt the
+    /// session instead of creating a duplicate.
+    /// </summary>
+    private async Task<ReviewGateResult> StartReviewerAsync(
+        GateContext context,
+        WorktreeHandle handle,
+        Role reviewerRole,
+        OpenCodeModelRef model,
+        ReviewAttemptClaim claim,
+        string headBefore,
+        CancellationToken cancellationToken)
+    {
+        var owned = claim;
         try
         {
-            var capture = await evidence.CaptureAsync(context.Run, CancellationToken.None);
-            evidenceWarning = capture.Warning;
+            // Copy the builder's ignored visual evidence before the reviewer session. A capture
+            // failure is never allowed to invalidate an otherwise valid review; it becomes a
+            // visible notice.
+            string? evidenceWarning = null;
+            try
+            {
+                var capture = await evidence.CaptureAsync(context.Run, CancellationToken.None);
+                evidenceWarning = capture.Warning;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                evidenceWarning = "The run's visual evidence could not be captured: " + ex.Message;
+                logger.LogWarning(ex, "Visual evidence for run {RunId} could not be captured.", context.Run.Id);
+            }
+
+            var prompt = await RenderPromptAsync(context, cancellationToken);
+            var title = "Review: " + context.Task.Title;
+
+            // Evidence capture and prompt rendering can be slow. Confirm the claim (and renew the
+            // lease) immediately before creating the session so a takeover during that work cannot
+            // let two processes create a reviewer.
+            if (!await TryKeepClaimAsync(claim))
+            {
+                return ReviewGateResult.ClaimLost(
+                    $"The reviewer claim for run {context.Run.Id} was lost before the session was created.");
+            }
+
+            OpenCodeCreatedSession created;
+            try
+            {
+                created = await WithLeaseRenewalAsync(
+                    claim,
+                    openCode.CreateSessionAsync(
+                        handle.Path,
+                        title,
+                        OpenCodeSessionKind.Review,
+                        cancellationToken),
+                    cancellationToken);
+            }
+            catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+            {
+                return await RecordAttemptErrorAsync(
+                    context,
+                    ReviewErrorCodes.InfrastructureFailed,
+                    "The worker or OpenCode lane could not create the reviewer session: " + ex.Message,
+                    sessionId: null,
+                    directory: null,
+                    cost: 0m,
+                    tokens: 0,
+                    rawOutput: null,
+                    claim,
+                    cancellationToken);
+            }
+            catch (OpenCodeException ex)
+            {
+                return await RecordAttemptErrorAsync(
+                    context,
+                    "ReviewSessionFailed",
+                    "OpenCode could not create the reviewer session: " + ex.Message,
+                    sessionId: null,
+                    directory: null,
+                    cost: 0m,
+                    tokens: 0,
+                    rawOutput: null,
+                    claim,
+                    cancellationToken);
+            }
+
+            if (!WorktreePathComparer.AreEquivalent(handle.Path, created.Directory))
+            {
+                await InterruptQuietlyAsync(created.Id);
+                return await RecordAttemptErrorAsync(
+                    context,
+                    "ReviewSessionDirectory",
+                    $"OpenCode created reviewer session '{created.Id}' in '{created.Directory}' instead of the worktree '{handle.Path}'.",
+                    sessionId: created.Id,
+                    directory: created.Directory,
+                    cost: 0m,
+                    tokens: 0,
+                    rawOutput: null,
+                    claim,
+                    cancellationToken);
+            }
+
+            if (!await _attempts.AttachSessionAsync(
+                    claim,
+                    created.Id,
+                    created.Directory,
+                    cancellationToken))
+            {
+                // Another process took the claim while the session was created. Interrupt the
+                // orphan this caller produced; the new owner owns the durable attempt.
+                await InterruptQuietlyAsync(created.Id);
+                return ReviewGateResult.ClaimLost(
+                    $"The reviewer claim for run {context.Run.Id} was lost before the session was recorded.");
+            }
+
+            owned = claim with { SessionId = created.Id, Directory = created.Directory };
+
+            try
+            {
+                await WithLeaseRenewalAsync(
+                    owned,
+                    openCode.SetAgentAsync(created.Id, reviewerRole.AgentName, model, cancellationToken),
+                    cancellationToken);
+                await WithLeaseRenewalAsync(
+                    owned,
+                    openCode.PromptAsync(created.Id, prompt, cancellationToken),
+                    cancellationToken);
+            }
+            catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+            {
+                await InterruptQuietlyAsync(created.Id);
+                return await RecordAttemptErrorAsync(
+                    context,
+                    ReviewErrorCodes.InfrastructureFailed,
+                    "The worker or OpenCode lane could not start the reviewer prompt: " + ex.Message,
+                    sessionId: created.Id,
+                    directory: created.Directory,
+                    cost: 0m,
+                    tokens: 0,
+                    rawOutput: null,
+                    owned,
+                    cancellationToken);
+            }
+            catch (OpenCodeException ex)
+            {
+                await InterruptQuietlyAsync(created.Id);
+                return await RecordAttemptErrorAsync(
+                    context,
+                    "ReviewPromptFailed",
+                    "OpenCode could not start the reviewer prompt: " + ex.Message,
+                    sessionId: created.Id,
+                    directory: created.Directory,
+                    cost: 0m,
+                    tokens: 0,
+                    rawOutput: null,
+                    owned,
+                    cancellationToken);
+            }
+
+            return await WaitAndCollectAsync(
+                context,
+                handle,
+                reviewerRole,
+                owned,
+                created.Id,
+                created.Directory,
+                headBefore,
+                evidenceWarning,
+                resumed: false,
+                cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
         {
-            evidenceWarning = "The run's visual evidence could not be captured: " + ex.Message;
-            logger.LogWarning(ex, "Visual evidence for run {RunId} could not be captured.", context.Run.Id);
+            // A graceful shutdown must not leave an idle-forever attempt behind: interrupt the
+            // session when there is one and close the claim so the next tick starts fresh.
+            if (owned.SessionId is { } sessionId)
+            {
+                await InterruptQuietlyAsync(sessionId);
+            }
+
+            await CompleteAttemptQuietlyAsync(owned, ReviewAttemptStatus.Interrupted);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Resumes the recorded reviewer session after a crash or a reclaimed lease. The prompt was
+    /// already sent by the previous owner, so this waits for the same session, collects its
+    /// evidence and writes the one approval the claim allows.
+    /// </summary>
+    private async Task<ReviewGateResult> ResumeReviewerAsync(
+        GateContext context,
+        WorktreeHandle handle,
+        Role reviewerRole,
+        ReviewAttemptClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var sessionId = claim.SessionId!;
+        var directory = string.IsNullOrWhiteSpace(claim.Directory) ? handle.Path : claim.Directory;
+
+        logger.LogInformation(
+            "Resuming durable reviewer session {SessionId} for run {RunId} task {TaskId} attempt {Attempt}.",
+            sessionId,
+            context.Run.Id,
+            context.Task.Id,
+            claim.Attempt);
+
+        if (!await TryKeepClaimAsync(claim))
+        {
+            return ReviewGateResult.ClaimLost(
+                $"The durable reviewer claim for run {context.Run.Id} was lost before the session could be resumed.");
         }
 
-        var prompt = await RenderPromptAsync(context, cancellationToken);
-        var title = "Review: " + context.Task.Title;
-
-        OpenCodeCreatedSession created;
         try
         {
-            created = await openCode.CreateSessionAsync(
-                handle.Path,
-                title,
-                OpenCodeSessionKind.Review,
-                cancellationToken);
-        }
-        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
-        {
-            return await RecordErrorAsync(
+            return await WaitAndCollectAsync(
                 context,
-                ReviewErrorCodes.InfrastructureFailed,
-                "The worker or OpenCode lane could not create the reviewer session: " + ex.Message,
-                sessionId: null,
-                directory: null,
-                cost: 0m,
-                tokens: 0,
-                rawOutput: null,
+                handle,
+                reviewerRole,
+                claim,
+                sessionId,
+                directory,
+                headBefore: context.Run.CommitSha!,
+                evidenceWarning: null,
+                resumed: true,
                 cancellationToken);
         }
-        catch (OpenCodeException ex)
+        catch (OperationCanceledException)
         {
-            return await RecordErrorAsync(
-                context,
-                "ReviewSessionFailed",
-                "OpenCode could not create the reviewer session: " + ex.Message,
-                sessionId: null,
-                directory: null,
-                cost: 0m,
-                tokens: 0,
-                rawOutput: null,
-                cancellationToken);
+            await InterruptQuietlyAsync(sessionId);
+            await CompleteAttemptQuietlyAsync(claim, ReviewAttemptStatus.Interrupted);
+            throw;
         }
+    }
 
-        if (!WorktreePathComparer.AreEquivalent(handle.Path, created.Directory))
-        {
-            await InterruptQuietlyAsync(created.Id);
-            return await RecordErrorAsync(
-                context,
-                "ReviewSessionDirectory",
-                $"OpenCode created reviewer session '{created.Id}' in '{created.Directory}' instead of the worktree '{handle.Path}'.",
-                sessionId: created.Id,
-                directory: created.Directory,
-                cost: 0m,
-                tokens: 0,
-                rawOutput: null,
-                cancellationToken);
-        }
-
-        try
-        {
-            await openCode.SetAgentAsync(created.Id, reviewerRole.AgentName, model, cancellationToken);
-            await openCode.PromptAsync(created.Id, prompt, cancellationToken);
-        }
-        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
-        {
-            await InterruptQuietlyAsync(created.Id);
-            return await RecordErrorAsync(
-                context,
-                ReviewErrorCodes.InfrastructureFailed,
-                "The worker or OpenCode lane could not start the reviewer prompt: " + ex.Message,
-                sessionId: created.Id,
-                directory: created.Directory,
-                cost: 0m,
-                tokens: 0,
-                rawOutput: null,
-                cancellationToken);
-        }
-        catch (OpenCodeException ex)
-        {
-            await InterruptQuietlyAsync(created.Id);
-            return await RecordErrorAsync(
-                context,
-                "ReviewPromptFailed",
-                "OpenCode could not start the reviewer prompt: " + ex.Message,
-                sessionId: created.Id,
-                directory: created.Directory,
-                cost: 0m,
-                tokens: 0,
-                rawOutput: null,
-                cancellationToken);
-        }
-
-        var timeout = TimeSpan.FromSeconds(options.Value.ReviewTimeoutSeconds);
+    /// <summary>
+    /// Waits for the reviewer session, verifies that it did not change the worktree and persists
+    /// one verdict or typed error under the durable claim. The lease is renewed during long calls.
+    /// </summary>
+    private async Task<ReviewGateResult> WaitAndCollectAsync(
+        GateContext context,
+        WorktreeHandle handle,
+        Role reviewerRole,
+        ReviewAttemptClaim claim,
+        string sessionId,
+        string directory,
+        string headBefore,
+        string? evidenceWarning,
+        bool resumed,
+        CancellationToken cancellationToken)
+    {
+        var timeout = TimeSpan.FromSeconds(Math.Max(1, options.Value.ReviewTimeoutSeconds));
         using var waitTimeout = new CancellationTokenSource(timeout);
         using var waitToken = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
@@ -299,9 +492,12 @@ public sealed class ReviewGate(
 
         try
         {
-            await openCode.WaitAsync(
-                created.Id,
-                time.GetUtcNow() + timeout + TimeSpan.FromMinutes(5),
+            await WithLeaseRenewalAsync(
+                claim,
+                openCode.WaitAsync(
+                    sessionId,
+                    time.GetUtcNow() + timeout + TimeSpan.FromMinutes(5),
+                    waitToken.Token),
                 waitToken.Token);
         }
         catch (OpenCodeTimeoutException)
@@ -315,7 +511,8 @@ public sealed class ReviewGate(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await InterruptQuietlyAsync(created.Id);
+            await InterruptQuietlyAsync(sessionId);
+            await CompleteAttemptQuietlyAsync(claim, ReviewAttemptStatus.Interrupted);
             throw;
         }
         catch (OpenCodeException ex)
@@ -325,18 +522,21 @@ public sealed class ReviewGate(
 
         if (timedOut || waitFailure is not null)
         {
-            await InterruptQuietlyAsync(created.Id);
-            return await RecordErrorAsync(
+            await InterruptQuietlyAsync(sessionId);
+            return await RecordAttemptErrorAsync(
                 context,
                 timedOut ? ReviewErrorCodes.Timeout : ReviewErrorCodes.OpenCodeFailed,
                 timedOut
                     ? $"The reviewer did not become idle within {options.Value.ReviewTimeoutSeconds} seconds."
-                    : "OpenCode stopped responding while the reviewer was running: " + waitFailure!.Message,
-                sessionId: created.Id,
-                directory: created.Directory,
+                    : resumed
+                        ? "The durable reviewer session could not be resumed: " + waitFailure!.Message
+                        : "OpenCode stopped responding while the reviewer was running: " + waitFailure!.Message,
+                sessionId,
+                directory,
                 cost: 0m,
                 tokens: 0,
                 rawOutput: null,
+                claim,
                 cancellationToken);
         }
 
@@ -344,35 +544,45 @@ public sealed class ReviewGate(
         OpenCodeStats? stats;
         try
         {
-            messages = await openCode.GetMessagesAsync(created.Id, cancellationToken);
-            stats = await openCode.GetStatsAsync(created.Id, cancellationToken);
+            messages = await WithLeaseRenewalAsync(
+                claim,
+                openCode.GetMessagesAsync(sessionId, cancellationToken),
+                cancellationToken);
+            stats = await WithLeaseRenewalAsync(
+                claim,
+                openCode.GetStatsAsync(sessionId, cancellationToken),
+                cancellationToken);
         }
         catch (OpenCodeException ex)
         {
-            return await RecordErrorAsync(
+            return await RecordAttemptErrorAsync(
                 context,
                 ReviewErrorCodes.EvidenceFailed,
-                "The reviewer result could not be collected: " + ex.Message,
-                sessionId: created.Id,
-                directory: created.Directory,
+                resumed
+                    ? "The resumed reviewer result could not be collected: " + ex.Message
+                    : "The reviewer result could not be collected: " + ex.Message,
+                sessionId,
+                directory,
                 cost: 0m,
                 tokens: 0,
                 rawOutput: null,
+                claim,
                 cancellationToken);
         }
 
         var openCodeFailure = DescribeOpenCodeFailure(messages, stats);
         if (openCodeFailure is not null)
         {
-            return await RecordErrorAsync(
+            return await RecordAttemptErrorAsync(
                 context,
                 "ReviewOpenCodeFailed",
                 openCodeFailure,
-                sessionId: created.Id,
-                directory: created.Directory,
+                sessionId,
+                directory,
                 cost: stats?.Cost ?? 0m,
                 tokens: stats?.Tokens ?? 0,
                 rawOutput: Cap(messages?.Summary, RawOutputCap),
+                claim,
                 cancellationToken);
         }
 
@@ -385,44 +595,47 @@ public sealed class ReviewGate(
             if (dirtyAfter ||
                 !string.Equals(headAfter, headBefore, StringComparison.OrdinalIgnoreCase))
             {
-                return await RecordErrorAsync(
+                return await RecordAttemptErrorAsync(
                     context,
                     "ReviewerModifiedWorktree",
                     "The reviewer changed the worktree or its HEAD; the verdict is not trusted and no approval was recorded.",
-                    sessionId: created.Id,
-                    directory: created.Directory,
+                    sessionId,
+                    directory,
                     cost: stats?.Cost ?? 0m,
                     tokens: stats?.Tokens ?? 0,
                     rawOutput: Cap(messages?.Summary, RawOutputCap),
+                    claim,
                     cancellationToken);
             }
         }
         catch (WorktreeException ex)
         {
-            return await RecordErrorAsync(
+            return await RecordAttemptErrorAsync(
                 context,
                 "WorktreeUnavailable",
                 "The worktree could not be checked after the reviewer ran: " + ex.Message,
-                sessionId: created.Id,
-                directory: created.Directory,
+                sessionId,
+                directory,
                 cost: stats?.Cost ?? 0m,
                 tokens: stats?.Tokens ?? 0,
                 rawOutput: Cap(messages?.Summary, RawOutputCap),
+                claim,
                 cancellationToken);
         }
 
         var parsed = ReviewVerdictParser.Parse(messages?.Summary);
         if (!parsed.Succeeded)
         {
-            return await RecordErrorAsync(
+            return await RecordAttemptErrorAsync(
                 context,
                 parsed.ErrorCode ?? "MalformedVerdict",
                 parsed.Error ?? "The reviewer output was not a valid verdict.",
-                sessionId: created.Id,
-                directory: created.Directory,
+                sessionId,
+                directory,
                 cost: stats?.Cost ?? 0m,
                 tokens: stats?.Tokens ?? 0,
                 rawOutput: Cap(messages?.Summary, RawOutputCap),
+                claim,
                 cancellationToken);
         }
 
@@ -442,8 +655,8 @@ public sealed class ReviewGate(
                 RoleName = reviewerRole.Name,
                 AgentName = reviewerRole.AgentName,
                 Model = reviewerRole.Model,
-                SessionId = created.Id,
-                Directory = created.Directory,
+                SessionId = sessionId,
+                Directory = directory,
                 ReadOnly = true
             },
             CommitSha = context.Run.CommitSha,
@@ -462,6 +675,14 @@ public sealed class ReviewGate(
             Tokens = stats?.Tokens ?? 0
         };
 
+        // Final ownership check before any durable evidence: a process whose lease was taken over
+        // must not write a second verdict for the same run.
+        if (!await TryKeepClaimAsync(claim))
+        {
+            return ReviewGateResult.ClaimLost(
+                $"The durable reviewer claim for run {context.Run.Id} was lost before the verdict was persisted.");
+        }
+
         var approval = new Approval
         {
             RunId = context.Run.Id,
@@ -474,12 +695,20 @@ public sealed class ReviewGate(
             DecidedAt = now
         };
 
+        await PersistReviewCostAsync(
+            context.Run.Id,
+            sessionId,
+            payload.CostUsd,
+            payload.Tokens,
+            CancellationToken.None);
+
         await using (var db = await factory.CreateDbContextAsync(CancellationToken.None))
         {
             db.Approvals.Add(approval);
             await db.SaveChangesAsync(CancellationToken.None);
         }
 
+        await CompleteAttemptQuietlyAsync(claim, ReviewAttemptStatus.Completed);
         await EmitCompletedAsync(context, approval.Id, payload, cancellationToken);
 
         logger.LogInformation(
@@ -497,6 +726,123 @@ public sealed class ReviewGate(
             null,
             null,
             verdict.Summary);
+    }
+
+    /// <summary>
+    /// Runs one OpenCode call while periodically renewing the reviewer lease. A review that waits
+    /// longer than the lease must keep the claim, otherwise a second process could resume the same
+    /// session while the first is still collecting its verdict.
+    /// </summary>
+    private async Task<T> WithLeaseRenewalAsync<T>(
+        ReviewAttemptClaim claim,
+        Task<T> operation,
+        CancellationToken cancellationToken)
+    {
+        while (!operation.IsCompleted && !cancellationToken.IsCancellationRequested)
+        {
+            var delay = Task.Delay(RenewInterval, cancellationToken);
+            var completed = await Task.WhenAny(operation, delay);
+            if (completed == operation || cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            await TryExtendQuietlyAsync(claim);
+        }
+
+        return await operation;
+    }
+
+    private async Task WithLeaseRenewalAsync(
+        ReviewAttemptClaim claim,
+        Task operation,
+        CancellationToken cancellationToken)
+    {
+        while (!operation.IsCompleted && !cancellationToken.IsCancellationRequested)
+        {
+            var delay = Task.Delay(RenewInterval, cancellationToken);
+            var completed = await Task.WhenAny(operation, delay);
+            if (completed == operation || cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            await TryExtendQuietlyAsync(claim);
+        }
+
+        await operation;
+    }
+
+    private TimeSpan RenewInterval => TimeSpan.FromSeconds(
+        Math.Clamp(options.Value.ReviewAttemptLeaseSeconds / 2, 2, 30));
+
+    private async Task TryExtendQuietlyAsync(ReviewAttemptClaim claim)
+    {
+        try
+        {
+            await _attempts.TryExtendAsync(claim, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(
+                ex,
+                "The reviewer lease for run attempt {AttemptId} could not be renewed.",
+                claim.Id);
+        }
+    }
+
+    private async Task<bool> TryKeepClaimAsync(ReviewAttemptClaim claim)
+    {
+        try
+        {
+            return await _attempts.TryExtendAsync(claim, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(
+                ex,
+                "The reviewer claim for run attempt {AttemptId} could not be confirmed.",
+                claim.Id);
+            return false;
+        }
+    }
+
+    private async Task CompleteAttemptQuietlyAsync(
+        ReviewAttemptClaim claim,
+        ReviewAttemptStatus status)
+    {
+        try
+        {
+            await _attempts.CompleteAsync(claim, status, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The attempt row is bookkeeping, not evidence. A failed close leaves the completed
+            // attempt active; the next gate pass repairs it from the approval row.
+            logger.LogWarning(
+                ex,
+                "The reviewer attempt {AttemptId} (attempt {AttemptNumber}) could not be closed as {Status}.",
+                claim.Id,
+                claim.Attempt,
+                status);
+        }
+    }
+
+    private async Task CloseActiveAttemptsQuietlyAsync(
+        Guid runId,
+        ReviewAttemptStatus status)
+    {
+        try
+        {
+            await _attempts.CloseActiveForRunAsync(runId, status, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(
+                ex,
+                "Stale reviewer attempts for run {RunId} could not be closed.",
+                runId);
+        }
     }
 
     private async Task<GateContext?> LoadContextAsync(
@@ -580,30 +926,36 @@ public sealed class ReviewGate(
     {
         if (string.IsNullOrWhiteSpace(context.Run.WorktreePath))
         {
-            return ("WorktreeMissing", "The run has no retained worktree to review.");
+            return (
+                ReviewErrorCodes.WorktreeMissing,
+                "The run has no retained worktree to review.");
         }
 
         if (string.IsNullOrWhiteSpace(context.Run.BranchName))
         {
-            return ("BranchMissing", "The run has no branch to review or merge.");
+            return (
+                ReviewErrorCodes.BranchMissing,
+                "The run has no branch to review or merge.");
         }
 
         if (string.IsNullOrWhiteSpace(context.Run.CommitSha))
         {
-            return ("CommitMissing", "The run has no commit to review.");
+            return (
+                ReviewErrorCodes.CommitMissing,
+                "The run has no commit to review.");
         }
 
         if (context.ReviewerRole is null)
         {
             return (
-                "ReviewerRoleMissing",
+                ReviewErrorCodes.ReviewerRoleMissing,
                 $"No role named '{context.ReviewerRoleName}' exists; the reviewer session was not started.");
         }
 
         if (string.IsNullOrWhiteSpace(context.ReviewerRole.AgentName))
         {
             return (
-                "ReviewerRoleInvalid",
+                ReviewErrorCodes.ReviewerRoleInvalid,
                 $"The reviewer role '{context.ReviewerRole.Name}' has no AgentName; OpenCode cannot select a reviewer.");
         }
 
@@ -640,7 +992,7 @@ public sealed class ReviewGate(
                 ReviewGateOutcome.Error,
                 existing.Id,
                 null,
-                "MalformedApprovalPayload",
+                ReviewErrorCodes.MalformedApprovalPayload,
                 "An existing review approval could not be parsed; no second reviewer session was started.",
                 null);
         }
@@ -667,7 +1019,7 @@ public sealed class ReviewGate(
             payload.Summary);
     }
 
-    private async Task<ReviewGateResult> RecordErrorAsync(
+    private Task<ReviewGateResult> RecordErrorAsync(
         GateContext context,
         string code,
         string message,
@@ -676,10 +1028,70 @@ public sealed class ReviewGate(
         decimal cost,
         long tokens,
         string? rawOutput,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        RecordErrorCoreAsync(
+            context,
+            code,
+            message,
+            sessionId,
+            directory,
+            cost,
+            tokens,
+            rawOutput,
+            cancellationToken,
+            claim: null);
+
+    private Task<ReviewGateResult> RecordAttemptErrorAsync(
+        GateContext context,
+        string code,
+        string message,
+        string? sessionId,
+        string? directory,
+        decimal cost,
+        long tokens,
+        string? rawOutput,
+        ReviewAttemptClaim claim,
+        CancellationToken cancellationToken) =>
+        RecordErrorCoreAsync(
+            context,
+            code,
+            message,
+            sessionId,
+            directory,
+            cost,
+            tokens,
+            rawOutput,
+            cancellationToken,
+            claim);
+
+    private async Task<ReviewGateResult> RecordErrorCoreAsync(
+        GateContext context,
+        string code,
+        string message,
+        string? sessionId,
+        string? directory,
+        decimal cost,
+        long tokens,
+        string? rawOutput,
+        CancellationToken cancellationToken,
+        ReviewAttemptClaim? claim)
     {
         var now = time.GetUtcNow();
         var cappedMessage = Cap(message, ErrorCap) ?? "The reviewer failed without a message.";
+
+        // A process that lost the durable claim must not write a second error/approval row.
+        if (claim is not null && !await TryKeepClaimAsync(claim))
+        {
+            return ReviewGateResult.ClaimLost(
+                $"The durable reviewer claim for run {context.Run.Id} was lost before the review error could be persisted.");
+        }
+
+        await PersistReviewCostQuietlyAsync(
+            context.Run.Id,
+            sessionId,
+            cost,
+            tokens,
+            CancellationToken.None);
 
         var payload = new ReviewApprovalPayload
         {
@@ -741,6 +1153,11 @@ public sealed class ReviewGate(
                 context.Run.Id,
                 context.Task.Id);
 
+            if (claim is not null)
+            {
+                await CompleteAttemptQuietlyAsync(claim, ReviewAttemptStatus.Failed);
+            }
+
             return new ReviewGateResult(
                 ReviewGateOutcome.Error,
                 null,
@@ -748,6 +1165,11 @@ public sealed class ReviewGate(
                 code,
                 cappedMessage,
                 null);
+        }
+
+        if (claim is not null)
+        {
+            await CompleteAttemptQuietlyAsync(claim, ReviewAttemptStatus.Failed);
         }
 
         await EmitCompletedAsync(context, approval.Id, payload, cancellationToken);
@@ -766,6 +1188,69 @@ public sealed class ReviewGate(
             code,
             cappedMessage,
             null);
+    }
+
+    /// <summary>
+    /// Records one reviewer session's cost on the run and in the per-session ledger. The ledger's
+    /// unique <c>(RunId, SessionId)</c> key makes repeated writes for the same session no-ops, while
+    /// distinct reviewer attempts (for example an infrastructure retry) accumulate. The approval
+    /// payload keeps its own cost evidence; this write is what the budget gates read.
+    /// </summary>
+    private async Task PersistReviewCostAsync(
+        Guid runId,
+        string? sessionId,
+        decimal costUsd,
+        long tokens,
+        CancellationToken cancellationToken)
+    {
+        if (costUsd <= 0m || string.IsNullOrWhiteSpace(sessionId))
+        {
+            return;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var entryId = Guid.NewGuid();
+        var createdAt = time.GetUtcNow();
+
+        // One statement, so the ledger insert and the run total cannot disagree. ON CONFLICT makes
+        // a repeat for the same reviewer session add nothing; the guarded UPDATE adds the inserted
+        // cost exactly once.
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            WITH inserted AS (
+                INSERT INTO "RunReviewCosts" ("Id", "RunId", "SessionId", "CostUsd", "Tokens", "CreatedAt")
+                VALUES ({entryId}, {runId}, {sessionId}, {costUsd}, {tokens}, {createdAt})
+                ON CONFLICT ("RunId", "SessionId") DO NOTHING
+                RETURNING "CostUsd"
+            )
+            UPDATE "Runs"
+            SET "ReviewCostUsd" = "ReviewCostUsd" + COALESCE((SELECT "CostUsd" FROM inserted), 0)
+            WHERE "Id" = {runId};
+            """,
+            cancellationToken);
+    }
+
+    private async Task PersistReviewCostQuietlyAsync(
+        Guid runId,
+        string? sessionId,
+        decimal costUsd,
+        long tokens,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await PersistReviewCostAsync(runId, sessionId, costUsd, tokens, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The approval row is the reviewer evidence and must still be written when the cost
+            // ledger write fails; the failure is visible in the log instead of hidden.
+            logger.LogError(
+                ex,
+                "The reviewer cost for run {RunId} session {SessionId} could not be persisted.",
+                runId,
+                sessionId);
+        }
     }
 
     private async Task EmitCompletedAsync(

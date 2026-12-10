@@ -23,6 +23,8 @@ public static class StopReasonDisplay
         TaskStopReason.SessionDirectory => UiText.Status.StopSessionDirectory,
         TaskStopReason.ReviewMergeFailed => UiText.Status.StopReviewMergeFailed,
         TaskStopReason.ReviewCheckoutNotReady => UiText.Status.StopReviewCheckoutNotReady,
+        TaskStopReason.ReviewerConfigFailed => UiText.Status.StopReviewerConfigFailed,
+        TaskStopReason.AutonomySessionEnded => UiText.Status.StopAutonomySessionEnded,
         TaskStopReason.None => UiText.Status.StopNone,
         _ => UiText.Status.StopOther
     };
