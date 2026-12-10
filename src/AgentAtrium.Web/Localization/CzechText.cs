@@ -504,6 +504,26 @@ public sealed class CzechTaskText : TaskText
     public override string WaitingAt => "Zahájeno {0}; běh čeká na schválení — uplynulo {1} (běh #{2})";
     public override string WorkedFrom => "Odpracováno {0} od {1} do {2} (běh #{3})";
     public override string EndedNoTime => "Běh #{0} skončil, ale čas ukončení nebyl zaznamenán";
+    public override string RunNow => "Spustit teď";
+    public override string RunNowTitle => "Spustit tento úkol teď";
+    public override string RunNowHint => "Supervizor stále přebírá práci přes trvalou frontu. Spustit teď jen posune úkol na první místo a probudí worker; neobchází brief, rozpočet, revizi ani stavový automat.";
+    public override string RunNowFreeCapacity => "Použít volnou kapacitu pro {0}";
+    public override string RunNowBoost => "Navýšit externistu pro tento úkol";
+    public override string RunNowApproveBrief => "Schválit brief a spustit";
+    public override string RunNowResolve => "Nejprve vyřešit";
+    public override string RunNowRecommended => "Doporučeno: volný agent role {0} je k dispozici.";
+    public override string RunNowBusy => "Úkol už běží nebo je v revizi; Spustit teď nespustí duplicitní běh.";
+    public override string RunNowTerminal => "Úkol je hotový nebo zrušený a nelze ho znovu spustit.";
+    public override string RunNowBlocked => "Úkol je blokovaný; před dalším spuštěním ho vyřešte.";
+    public override string RunNowBriefRequired => "Před spuštěním tohoto úkolu schvalte designový brief.";
+    public override string RunNowNeedsBoost => "Pro roli {0} není volný agent ani volný slot builderu. Navýšete externistu nebo počkejte na slot.";
+    public override string RunNowQueued => "Úkol je na začátku fronty; supervizor ho hned převezme.";
+    public override string RunNowBoosted => "Pro tento úkol byl spuštěn dočasný externista.";
+    public override string RunNowUnavailable => "Spustit teď není pro tento úkol dostupné.";
+    public override string RunNowNoRole => "Úkol nemá roli, takže k němu nelze přiřadit agenta.";
+    public override string RunNowWaitingForEarlier => "Úkol čeká na závislost nebo na dřívější úkol ve stejném pracovním rozsahu.";
+    public override string RunNowExhausted => "Úkolu došly pokusy agenta; místo spuštění ho vyřešte.";
+    public override string RunNowError => "Spustit teď se nepodařilo.";
 }
 
 public sealed class CzechDesignText : DesignText

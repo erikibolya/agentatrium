@@ -223,6 +223,7 @@ builder.Services.AddHttpClient(AgentAtrium.Web.Api.DesignLivePreviewApi.HttpClie
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
+builder.Services.AddScoped<ITaskRunNowService, TaskRunNowService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();
 builder.Services.AddScoped<ITaskRecoveryService>(services =>
     services.GetRequiredService<TaskRecoveryCoordinator>());
