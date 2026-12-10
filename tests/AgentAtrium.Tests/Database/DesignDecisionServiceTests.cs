@@ -117,6 +117,30 @@ public sealed class DesignDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task DS04_ApprovalWakesTheSupervisorForTheNewImplementationTask()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await SeedReviewStudyAsync(repo, withParent: false);
+        var signal = new SupervisorSignal(TimeProvider.System);
+        var supervisorEvents = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var changed = 0;
+        supervisorEvents.Changed += () => Interlocked.Increment(ref changed);
+        var service = NewService(events: null, worktrees: null, signal: signal, supervisorEvents: supervisorEvents);
+
+        var approved = await service.ApproveVariantAsync(
+            scenario.ProjectId,
+            scenario.StudyId,
+            scenario.VariantId,
+            actorAccountId: scenario.Actor);
+
+        Assert.True(approved.Succeeded, approved.Message);
+        Assert.True(
+            await signal.WaitAsync(TimeSpan.FromSeconds(1)),
+            "Approving a variant creates a Ready implementation task and must wake the supervisor.");
+        Assert.True(Volatile.Read(ref changed) > 0, "The board must be notified after the approval.");
+    }
+
+    [Fact]
     public async Task DS06_ImplementationStartsFromTheDesignCommitAsASiblingOfTheDesignTask()
     {
         using var repo = new ToyRepoFixture();
@@ -226,14 +250,18 @@ public sealed class DesignDecisionServiceTests(PostgresFixture fixture) : Databa
 
     private DesignDecisionService NewService(
         RunEventStore? events,
-        IWorktreeService? worktrees = null) =>
+        IWorktreeService? worktrees = null,
+        SupervisorSignal? signal = null,
+        SupervisorEvents? supervisorEvents = null) =>
         new(
             Database.CreateFactory(),
             TimeProvider.System,
             worktrees ?? new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
             events,
             access: null,
-            logger: null);
+            logger: null,
+            signal: signal,
+            supervisorEvents: supervisorEvents);
 
     private async Task<IReadOnlyList<string>> LoadEventTypesAsync(Guid runId)
     {

@@ -4,6 +4,7 @@ using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -62,7 +63,9 @@ public sealed class DesignDecisionService(
     IRunEventSink? events = null,
     IProjectAccess? access = null,
     ILogger<DesignDecisionService>? logger = null,
-    IKnowledgeService? knowledge = null) : IDesignDecisionService
+    IKnowledgeService? knowledge = null,
+    SupervisorSignal? signal = null,
+    SupervisorEvents? supervisorEvents = null) : IDesignDecisionService
 {
     public const string ApprovedEventType = "design.approved";
     public const string ImplementationCreatedEventType = "design.implementation_created";
@@ -268,6 +271,12 @@ public sealed class DesignDecisionService(
             }
         }
 
+        // The implementation task is Ready in the committed transaction. Wake the supervisor and
+        // the board now so a busy pool with a free slot claims it without waiting for an unrelated
+        // in-flight pipeline, and the office/board stop showing the pre-approval state.
+        signal?.Signal();
+        supervisorEvents?.NotifyChanged();
+
         await PruneDesignWorktreeAsync(study, designRun, cancellationToken);
         await EmitDecisionEventsAsync(study, variant, implementationTask, designRun, cancellationToken);
         await ProposeKnowledgeAsync(study, variant, contentHash, designRun, cancellationToken);
@@ -355,6 +364,9 @@ public sealed class DesignDecisionService(
         });
 
         await db.SaveChangesAsync(cancellationToken);
+
+        // A rejection does not create work, but it changes what the board must show.
+        supervisorEvents?.NotifyChanged();
 
         return DesignDecisionResult.Ok(ToView(study), study.ImplementationTaskId);
     }

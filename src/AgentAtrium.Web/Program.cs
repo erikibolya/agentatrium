@@ -208,7 +208,9 @@ builder.Services.AddScoped<IDesignService>(services => new DesignService(
     services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<AtriumDbContext>>(),
     services.GetRequiredService<TimeProvider>(),
     services.GetService<IProjectAccess>(),
-    services.GetRequiredService<IDesignDecisionService>()));
+    services.GetRequiredService<IDesignDecisionService>(),
+    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorSignal>(),
+    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorEvents>()));
 builder.Services.AddScoped<DesignPreviewService>();
 builder.Services.AddScoped<IDesignPreviewService>(services => services.GetRequiredService<DesignPreviewService>());
 builder.Services.AddScoped<IDesignMetricsService, DesignMetricsService>();
