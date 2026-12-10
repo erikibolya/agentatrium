@@ -233,8 +233,8 @@ public sealed class TaskCardViewRenderingTests
         Assert.Contains("data-testid=\"row-goal-badge\"", goalHtml);
         Assert.Contains("Goal 1/2", goalHtml);
         Assert.Contains("data-task-status=\"Running\"", goalHtml);
-        Assert.Contains("data-display-status=\"Delegated\"", goalHtml);
-        Assert.Contains(">Delegated<", goalHtml);
+        Assert.Contains("data-display-status=\"Running\"", goalHtml);
+        Assert.Contains(">Working<", goalHtml);
 
         var child = BuildTask(null) with { ParentTaskId = TaskId, ParentTitle = "Vrchní menu" };
         var childHtml = WebUtility.HtmlDecode(await RenderRowAsync(child));

@@ -191,7 +191,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
-    public async Task Execute_OrchestratorCrashBeforeDelegation_RecoveryRequeuesAndTheReplayedPlanCompletesTheGoal()
+    public async Task Execute_OrchestratorCrashBeforeDelegation_RecoveryRequeuesAndTheReplayedPlanIsAppliedWithOpenChildren()
     {
         using var repo = new ToyRepoFixture();
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
@@ -312,7 +312,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(WorkItemStatus.Running, replayClaim.Task.Status);
 
         // The replayed orchestrator produces the same plan, and the lifecycle now applies it. The
-        // goal becomes Done with two children instead of failing the reviewer with CommitMissing.
+        // goal keeps its new Ready children, so it stays Backlog until the last child is closed
+        // instead of failing the reviewer with CommitMissing.
         var replay = await executor.ExecuteAsync(replayClaim, timeout.Token);
         Assert.True(replay.Succeeded, replay.Feedback);
         Assert.True(replay.CompletesTask);
@@ -327,8 +328,9 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         await using (var db = Database.CreateDbContext())
         {
             var goal = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
-            Assert.Equal(WorkItemStatus.Done, goal.Status);
-            Assert.NotNull(goal.CompletedAt);
+            // Delegated children are Ready, so the goal is open until the last child is Done.
+            Assert.Equal(WorkItemStatus.Backlog, goal.Status);
+            Assert.Null(goal.CompletedAt);
             Assert.Null(goal.StopReason);
 
             var children = await db.TaskItems
