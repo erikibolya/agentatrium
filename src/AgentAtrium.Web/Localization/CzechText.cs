@@ -37,6 +37,7 @@ public sealed class CzechText : EnglishText
     public override ErrorsText Errors { get; } = new CzechErrorsText();
     public override StatusText Status { get; } = new CzechStatusText();
     public override RoleText Roles { get; } = new CzechRoleText();
+    public override KnowledgeText Knowledge { get; } = new CzechKnowledgeText();
     public override MessagesText Messages { get; } = new CzechMessagesText();
     public override FailureText Failure { get; } = new CzechFailureText();
     public override RemediationChatText RemediationChat { get; } = new CzechRemediationChatText();
@@ -362,6 +363,7 @@ public sealed class CzechNavText : NavText
     public override string Office => "Kancelář";
     public override string Designs => "Designy";
     public override string Runs => "Běhy";
+    public override string Knowledge => "Znalosti";
     public override string Projects => "Projekty";
     public override string Settings => "Nastavení";
     public override string Workers => "Workeři";
@@ -1841,6 +1843,55 @@ public sealed class CzechRoleText : RoleText
     public override string Designer => "Designér";
     public override string Reviewer => "Recenzent";
     public override string QA => "QA";
+}
+
+public sealed class CzechKnowledgeText : KnowledgeText
+{
+    public override string PageTitle => "Znalosti";
+    public override string Kicker => "Patro 01 / Znalosti";
+    public override string Heading => "Směrnice znalostí";
+    public override string Subtitle => "Směrnice projektu a rolí, které se vkládají do každého běhu. Tyto dokumenty spravuje důvěryhodný auto-kurátor Orchestrátoru; člověk je může upravit nebo vypnout.";
+    public override string TabProject => "Projekt";
+    public override string Active => "Aktivní";
+    public override string Author => "Autor";
+    public override string Updated => "Aktualizováno";
+    public override string Source => "Zdroj";
+    public override string SourceAutoCurator => "Auto-kurátor Orchestrátoru";
+    public override string SourceHuman => "Úprava člověkem";
+    public override string Citations => "Citace";
+    public override string CitationCount => "Použito v {0} bězích";
+    public override string StableKey => "Klíč";
+    public override string ApprovedBy => "Schválil";
+    public override string ReviewAfter => "Revize po";
+    public override string Stale => "Revize po termínu";
+    public override string Edit => "Upravit směrnici";
+    public override string Disable => "Vypnout";
+    public override string DisableHint => "Vypnutím se směrnice přestane vkládat do dalšího promptu. Řádek a jeho citace zůstávají jako historie.";
+    public override string EditTitle => "Název";
+    public override string EditBody => "Tělo";
+    public override string EditHint => "Pouze krátké odrážky: nejvýše 12 odrážek a 4 KB. Tělo s tajemstvím bude odmítnuto.";
+    public override string Save => "Uložit směrnici";
+    public override string Saving => "Ukládám…";
+    public override string Cancel => "Zrušit";
+    public override string Saved => "Směrnice uložena. Další běh použije nový text.";
+    public override string SaveFailed => "Směrnici se nepodařilo uložit.";
+    public override string SecretRefused => "Směrnice obsahuje možná tajemství, a proto nebyla uložena.";
+    public override string Disabled => "Směrnice vypnuta. Další prompt ji už nevloží.";
+    public override string DisableFailed => "Směrnici se nepodařilo vypnout.";
+    public override string LoadFailed => "Směrnice znalostí se nepodařilo načíst.";
+    public override string NotFound => "Tento projekt nemá stránku znalostí, nebo ji nemůžete číst.";
+    public override string Forbidden => "Pro tento projekt nemáte oprávnění měnit směrnice znalostí.";
+    public override string ReadOnlyArchived => "Tento projekt je archivovaný. Směrnice znalostí jsou pouze historie ke čtení.";
+    public override string RoleNotConfigured => "Tento projekt nemá v knihovně rolí roli {0}, takže zatím neexistuje směrnice role.";
+    public override string EmptyTitle => "Zatím žádná aktivní směrnice";
+    public override string EmptyHint => "Důvěryhodný auto-kurátor Orchestrátoru tento dokument zapíše po dokončení úkolu nebo po odmítnutí běhu recenzentem. Nikdy nezapisuje libovolné klíče ani neomezený text.";
+    public override string RecentRevisions => "Nedávné revize";
+    public override string NoRevisions => "Zatím nejsou zaznamenány žádné revize.";
+    public override string Proposals => "Navržené znalosti";
+    public override string ProposalsHint => "Lekce navržené programátory a recenzenty zde čekají na člověka. Do promptu se nevkládají.";
+    public override string NoProposals => "Žádné navržené znalosti nečekají.";
+    public override string OpenFromSettings => "Otevřít znalosti";
+    public override string ProposalsCount => "Čeká {0}";
 }
 
 public sealed class CzechMessagesText : MessagesText

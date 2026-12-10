@@ -41,6 +41,14 @@ npm run build --prefix web
 - The board and the office read the same snapshot. Never let the office invent state.
 - The outer loop must be deterministic. Do not implement "keep going" as a prompt.
 - One git worktree per task run. Never let two coding agents share a checkout.
+- Knowledge is shared, project- and role-scoped state, not agent-private memory. Agents and MCP
+  clients may only propose; a human activates, with one deliberate exception: the trusted
+  **Orchestrator auto-curator** may maintain the four stable guideline documents
+  (`project-guidelines`, `role-guidelines-programmer`, `role-guidelines-reviewer`,
+  `role-guidelines-orchestrator`). It writes active documents only through its dedicated trusted
+  path, with caps, secret scanning, stable-key supersede history and audit. Never let any other
+  agent approve, reject, edit active knowledge or auto-activate a general proposal. See
+  `docs/KNOWLEDGE.md` §6.4.
 
 ## Testing rules
 
@@ -48,6 +56,8 @@ npm run build --prefix web
 - No bug fix without a test that reproduces the bug on the old code.
 - UI tests assert rendered text, classes or geometry, not just "the handler ran".
 - Keep `docs/TESTING.md` up to date.
+- Knowledge changes must prove project isolation and that a Proposed row never reaches an active
+  read or an agent prompt.
 - Run `dotnet build` and `dotnet test` before reporting done.
 
 ## Workflow
@@ -74,4 +84,6 @@ npm run build --prefix web
 - `docs/DEVELOPMENT_LOOP.md` — roles, task cards, review verdicts.
 - `docs/SPEC.md` — product behaviour and milestones.
 - `docs/ARCHITECTURE.md` — components and decisions.
+- `docs/KNOWLEDGE.md` — project/role knowledge, approval, caps, citations, extraction and config.
+- `docs/MCP.md` — the MCP surface, including the knowledge proposal tool contract.
 - `docs/TESTING.md` — test inventory and policy.

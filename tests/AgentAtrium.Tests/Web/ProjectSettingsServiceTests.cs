@@ -439,6 +439,8 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"settings-agent\"", html);
         Assert.Contains("Test Agent", html);
         Assert.Contains("Role library", html);
+        Assert.Contains("data-testid=\"settings-knowledge-link\"", html);
+        Assert.Contains($"/knowledge/{seed.Graph.Project.Id}", html);
         Assert.Contains("data-testid=\"settings-metrics-save\"", html);
         Assert.Contains("Evidence thresholds", html);
         Assert.Contains("No hire needed", html);

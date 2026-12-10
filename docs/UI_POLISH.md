@@ -114,6 +114,7 @@ brand, `AppNavigation`, project switcher, GitHub link and account block, fixed a
 - Board → `/`
 - Office → `/office` (renders `Home` with `InitialView="office"`)
 - Runs → `/runs`
+- Knowledge → `/knowledge` (with `?project=` when a project is selected)
 
 The active item uses a cyan tint and `aria-current="page"`. On the Home page, Board and Office keep
 their real href but prevent the default navigation and switch in place, replacing the history entry

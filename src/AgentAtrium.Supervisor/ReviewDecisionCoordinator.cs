@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
@@ -100,7 +101,8 @@ public sealed class ReviewDecisionCoordinator(
     TimeProvider time,
     ILogger<ReviewDecisionCoordinator> logger,
     IGoalStatusReconciler? goalStatus = null,
-    ProjectCheckoutMutationGate? checkoutGate = null) : IReviewDecisionCoordinator
+    ProjectCheckoutMutationGate? checkoutGate = null,
+    IKnowledgeAutoCurator? knowledgeAutoCurator = null) : IReviewDecisionCoordinator
 {
     private readonly IGoalStatusReconciler _goalStatus =
         goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
@@ -1317,7 +1319,47 @@ public sealed class ReviewDecisionCoordinator(
                 ? "The run was approved, merged and pruned."
                 : "The run was approved and merged, but the worktree prune failed: " + prune.Error;
 
+        await CurateCompletedTaskQuietlyAsync(task, project, run);
+
         return ReviewDecisionOutcome.Success(message, applied: true);
+    }
+
+    /// <summary>
+    /// Runs the trusted Orchestrator auto-curator after a task reaches Done. The decision is
+    /// already committed; a curation failure is logged and never changes the decision, the merge,
+    /// the prune or the task status.
+    /// </summary>
+    private async Task CurateCompletedTaskQuietlyAsync(TaskItem task, Project project, Run run)
+    {
+        if (knowledgeAutoCurator is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledgeAutoCurator.CurateAsync(
+                new KnowledgeAutoCurationRequest
+                {
+                    ProjectId = project.Id,
+                    TaskId = task.Id,
+                    RunId = run.Id,
+                    RoleId = task.RoleId,
+                    TaskTitle = task.Title,
+                    AcceptanceCriteria = task.AcceptanceCriteria,
+                    RunSummary = run.Summary,
+                    Trigger = KnowledgeAutoCurationTrigger.TaskCompleted
+                },
+                CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                exception,
+                "Orchestrator auto-curation for completed task {TaskId} run {RunId} failed; the review decision is unchanged.",
+                task.Id,
+                run.Id);
+        }
     }
 
     /// <summary>

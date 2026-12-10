@@ -128,6 +128,7 @@ web/                           Tailwind input + PixiJS office
 docs/
   SPEC.md                      product and behaviour specification
   ARCHITECTURE.md              system design and decisions
+  KNOWLEDGE.md                 project/role knowledge, approval, caps, citations and config
   SUPERVISOR_LOOP.md           authoritative claim→run→verify→review loop, states, budgets and gates
   TEAMS.md                     project teams, team-scoped roles and the read-only AI role assistant
   CHECKOUT_SYNC.md             review preflight, shared-checkout sync/auto-sync repair and no-progress recovery
