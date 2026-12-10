@@ -80,7 +80,8 @@ public sealed class RunExecutor(
     BudgetReservationStore? budgets = null,
     IDesignRunService? designRuns = null,
     IDesignHandoffService? designHandoff = null,
-    IKnowledgeProposalExtractor? knowledgeExtractor = null) : IRunExecutor
+    IKnowledgeProposalExtractor? knowledgeExtractor = null,
+    IKnowledgeAutoCurator? knowledgeAutoCurator = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
@@ -805,6 +806,44 @@ public sealed class RunExecutor(
     }
 
     /// <summary>
+    /// Runs the trusted Orchestrator auto-curator after a goal closes without a code review. The
+    /// helper is deliberately quiet: knowledge is evidence, so a malformed proposal, a secret, a
+    /// database error or a missing project never changes the goal or the run outcome.
+    /// </summary>
+    private async Task CurateGoalKnowledgeQuietlyAsync(TaskClaim claim, Run run, string summary)
+    {
+        if (knowledgeAutoCurator is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledgeAutoCurator.CurateAsync(
+                new KnowledgeAutoCurationRequest
+                {
+                    ProjectId = claim.Task.ProjectId,
+                    TaskId = claim.TaskId,
+                    RunId = run.Id,
+                    RoleId = claim.Task.RoleId,
+                    TaskTitle = claim.Task.Title,
+                    AcceptanceCriteria = claim.Task.AcceptanceCriteria,
+                    RunSummary = summary,
+                    Trigger = KnowledgeAutoCurationTrigger.GoalCompleted
+                },
+                CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                exception,
+                "Orchestrator auto-curation for completed goal {TaskId} run {RunId} failed; the goal is unchanged.",
+                claim.TaskId,
+                run.Id);
+        }
+    }
+
+    /// <summary>
     /// The orchestrator path: no worktree, no diff, no verify and no reviewer. The agent reads the
     /// goal in the project checkout and returns a JSON plan; the lifecycle persists the children
     /// and completes the goal in one lease-guarded transaction.
@@ -1139,6 +1178,14 @@ public sealed class RunExecutor(
             claim.TaskId,
             plan.Disposition,
             plan.Tasks.Count);
+
+        if (plan.Disposition == DelegationDisposition.AlreadyDone)
+        {
+            // A goal the orchestrator closed without work is complete here. A delegated goal is
+            // completed later by the child-task lifecycle; task completion triggers the same
+            // curator from the review decision path.
+            await CurateGoalKnowledgeQuietlyAsync(claim, run, summary);
+        }
 
         return new RunOutcome
         {

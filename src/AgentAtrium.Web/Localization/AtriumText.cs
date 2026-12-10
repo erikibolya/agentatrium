@@ -37,6 +37,7 @@ public abstract class AtriumText
     public abstract ErrorsText Errors { get; }
     public abstract StatusText Status { get; }
     public abstract RoleText Roles { get; }
+    public abstract KnowledgeText Knowledge { get; }
     public abstract MessagesText Messages { get; }
     public abstract FailureText Failure { get; }
     public abstract RemediationChatText RemediationChat { get; }
@@ -79,6 +80,7 @@ public static class UiText
     public static ErrorsText Errors => Current.Errors;
     public static StatusText Status => Current.Status;
     public static RoleText Roles => Current.Roles;
+    public static KnowledgeText Knowledge => Current.Knowledge;
     public static MessagesText Messages => Current.Messages;
     public static FailureText Failure => Current.Failure;
     public static RemediationChatText RemediationChat => Current.RemediationChat;
@@ -158,6 +160,7 @@ public class NavText
     public virtual string Office => "Office";
     public virtual string Designs => "Designs";
     public virtual string Runs => "Runs";
+    public virtual string Knowledge => "Knowledge";
     public virtual string Projects => "Projects";
     public virtual string Settings => "Settings";
     public virtual string Workers => "Workers";
@@ -1573,6 +1576,8 @@ public class StatusText
     public virtual string StopReviewCheckoutNotReady => "Checkout not ready";
     public virtual string StopReviewerConfigFailed => "Reviewer configuration blocked";
     public virtual string StopAutonomySessionEnded => "Autonomy session ended";
+    public virtual string StopReviewFeedbackSplit => "Reviewer feedback stalled - split";
+    public virtual string StopReviewFeedbackStalled => "Reviewer feedback stalled";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";
@@ -1662,6 +1667,56 @@ public class RoleText
     public virtual string Designer => "Designer";
     public virtual string Reviewer => "Reviewer";
     public virtual string QA => "QA";
+}
+
+/// <summary>Copy for the human knowledge page and its navigation entry.</summary>
+public class KnowledgeText
+{
+    public virtual string PageTitle => "Knowledge";
+    public virtual string Kicker => "Floor 01 / Knowledge";
+    public virtual string Heading => "Knowledge guidelines";
+    public virtual string Subtitle => "Project and role guidance injected into every run. The trusted Orchestrator auto-curator maintains these documents; a human can edit or disable them.";
+    public virtual string TabProject => "Project";
+    public virtual string Active => "Active";
+    public virtual string Author => "Author";
+    public virtual string Updated => "Updated";
+    public virtual string Source => "Source";
+    public virtual string SourceAutoCurator => "Orchestrator auto-curator";
+    public virtual string SourceHuman => "Human edit";
+    public virtual string Citations => "Citations";
+    public virtual string CitationCount => "Used in {0} run(s)";
+    public virtual string StableKey => "Key";
+    public virtual string ApprovedBy => "Approved by";
+    public virtual string ReviewAfter => "Review after";
+    public virtual string Stale => "Review due";
+    public virtual string Edit => "Edit guideline";
+    public virtual string Disable => "Disable";
+    public virtual string DisableHint => "Disabling removes the guideline from the next prompt. The row and its citations stay as history.";
+    public virtual string EditTitle => "Title";
+    public virtual string EditBody => "Body";
+    public virtual string EditHint => "Short bullets only: at most 12 bullets and 4 KB. A secret-bearing body is refused.";
+    public virtual string Save => "Save guideline";
+    public virtual string Saving => "Saving…";
+    public virtual string Cancel => "Cancel";
+    public virtual string Saved => "Guideline saved. The next run uses the new text.";
+    public virtual string SaveFailed => "The guideline could not be saved.";
+    public virtual string SecretRefused => "The guideline contains a possible secret and was not saved.";
+    public virtual string Disabled => "Guideline disabled. The next prompt no longer injects it.";
+    public virtual string DisableFailed => "The guideline could not be disabled.";
+    public virtual string LoadFailed => "Knowledge guidelines could not be loaded.";
+    public virtual string NotFound => "This project has no knowledge page, or you cannot read it.";
+    public virtual string Forbidden => "You do not have permission to change knowledge guidelines for this project.";
+    public virtual string ReadOnlyArchived => "This project is archived. Knowledge guidelines are read-only history.";
+    public virtual string RoleNotConfigured => "This project has no {0} role in its role library, so there is no role guideline yet.";
+    public virtual string EmptyTitle => "No active guideline yet";
+    public virtual string EmptyHint => "The trusted Orchestrator auto-curator writes this document after a task completes or a reviewer rejects a run. It never writes arbitrary keys or unbounded text.";
+    public virtual string RecentRevisions => "Recent revisions";
+    public virtual string NoRevisions => "No revisions recorded yet.";
+    public virtual string Proposals => "Proposed knowledge";
+    public virtual string ProposalsHint => "Lessons proposed by builders and reviewers wait here for a human. They are not injected.";
+    public virtual string NoProposals => "No proposed knowledge is waiting.";
+    public virtual string OpenFromSettings => "Open knowledge";
+    public virtual string ProposalsCount => "{0} waiting";
 }
 
 public class MessagesText
@@ -1836,6 +1891,8 @@ public class FailureText
     public virtual string SummaryVerifyFailedNoExit => "The run failed at verify without a recorded exit code, so the check did not pass.";
     public virtual string SummaryReviewRejected => "The reviewer rejected the run: {0}";
     public virtual string SummaryReviewError => "The reviewer could not produce a verdict, so the review gate never passed.";
+    public virtual string SummaryReviewFeedbackSplit => "The reviewer kept returning the same feedback, so the task was split into smaller child work.";
+    public virtual string SummaryReviewFeedbackStalled => "The reviewer kept returning the same feedback, and the task could not be split safely, so the supervisor stopped.";
     public virtual string SummaryBranchNotReady => "The merge checkout is not ready: {0}";
     public virtual string SummaryMergeFailed => "The approved branch could not be merged into {0}.";
     public virtual string SummaryWorktreeFailed => "The run worktree could not be created or reused.";
@@ -1864,6 +1921,8 @@ public class FailureText
     public virtual string EvidenceReviewerFeedback => "Reviewer feedback: {0}";
     public virtual string EvidenceReviewerSummary => "Reviewer summary: {0}";
     public virtual string EvidenceReviewerFindings => "Reviewer findings: {0}";
+    public virtual string EvidenceReviewFeedbackSignature => "Reviewer feedback signature {0} · repeated {1}× · {2} distinct";
+    public virtual string EvidenceReviewSplitReason => "Split reason: {0}";
     public virtual string EvidenceDecisionError => "Review decision error: {0}";
     public virtual string EvidenceBranch => "Run branch {0} · project default {1}";
     public virtual string EvidenceWorktree => "Worktree: {0}";
@@ -1905,6 +1964,7 @@ public class FailureText
     public virtual string ActionFixConfiguration => "Fix the role, prompt or verify command, then retry.";
     public virtual string ActionInspect => "Inspect the run evidence before retrying.";
     public virtual string ActionRetry => "Retry the task when the cause is addressed.";
+    public virtual string ActionReviewChildren => "Review the child tasks created for the split; the original branch is kept for reference.";
 
     public virtual string ResolveDialogTitle => "Resolve blocked task";
     public virtual string ResolveDialogHint => "The orchestrator already stopped automatic work on this task. Choose the remaining human action; nothing runs until you confirm.";
@@ -1921,6 +1981,20 @@ public class FailureText
     public virtual string ResolveBranchValue => "{0} · default {1}";
     public virtual string ResolveLatestRunValue => "{0} · attempt {1}";
     public virtual string ResolveWhatHappened => "What happened";
+    public virtual string ResolveReviewFeedbackTitle => "Reviewer feedback across attempts";
+    public virtual string ResolveReviewFeedbackSignature => "Signature {0} · repeated {1}× across {2} distinct signature(s)";
+    public virtual string ResolveReviewFeedbackExplanation => "The supervisor hashes the reviewer verdict, typed error, summary, feedback and blocker/major findings. A new signature means the feedback changed; the same signature means the builder is stuck on the same requirement.";
+    public virtual string ResolveReviewFeedbackStalled => "The same reviewer feedback repeated beyond the configured limit, so the task was stopped instead of retried blindly.";
+    public virtual string ResolveSplitTitle => "Split into smaller tasks";
+    public virtual string ResolveSplitReviewer => "The reviewer kept requiring: {0}";
+    public virtual string ResolveSplitGoal => "The Orchestrator remediation goal is '{0}' ({1}).";
+    public virtual string ResolveSplitChildren => "Child tasks: {0}";
+    public virtual string ResolveSplitNoChildren => "The Orchestrator goal is still planning; its child tasks will appear here.";
+    public virtual string ResolveSplitOriginalWork => "The original branch {0} and its worktree are kept for reference.";
+    public virtual string ResolveSplitReason => "Split reason: {0}";
+    public virtual string ResolveSplitReasonSameSignature => "the reviewer repeated the same feedback";
+    public virtual string ResolveSplitReasonMultipleBlockers => "the reviewer reported several independent blockers";
+    public virtual string ResolveSplitReasonDistinctLimit => "the reviewer kept finding new work";
     public virtual string ResolveHistoryMergeFailed => "The reviewer approved the code, but the automatic merge into {0} could not produce a passing build. The orchestrator stopped after {1} of {2} agent attempts instead of forcing the merge. This usually means {0} changed the same files, or the branch needs a merge that keeps both changes.";
     public virtual string ResolveHistoryBranch => "The task branch or its checkout could not be prepared for review, so the orchestrator stopped after {0} of {1} attempts. It cannot safely rebuild the branch without a human decision.";
     public virtual string ResolveHistoryVerify => "The project verify command failed, so the orchestrator stopped after {0} of {1} agent attempts. It will not retry the same code by itself.";
@@ -1929,6 +2003,8 @@ public class FailureText
     public virtual string ResolveHistoryBudget => "A task, project or daily budget is exhausted. Retrying without raising the limit would keep spending, so the orchestrator stopped.";
     public virtual string ResolveHistoryInfrastructure => "The worker or OpenCode lane failed before the agent could finish. The orchestrator stopped; check the lane before asking for another run.";
     public virtual string ResolveHistoryReview => "The reviewer rejected the run and the task reached its attempt limit. The orchestrator stopped after {0} of {1} attempts; the next run must answer the reviewer's findings.";
+    public virtual string ResolveHistoryReviewSplit => "The reviewer kept returning the same feedback after {0} of {1} attempts. The supervisor stopped this task and created a smaller Orchestrator goal; its child tasks carry the work.";
+    public virtual string ResolveHistoryReviewStalled => "The reviewer kept returning the same feedback after {0} of {1} attempts, and the task could not be split safely. The supervisor stopped instead of retrying blindly.";
     public virtual string ResolveHistoryTimeout => "The run timed out and the orchestrator stopped after {0} of {1} attempts. It will not retry the same oversized step by itself.";
     public virtual string ResolveHistoryCancelled => "The run was cancelled before it finished. The orchestrator stopped and left the task for a human decision.";
     public virtual string ResolveHistoryUnknown => "The records do not name a single cause, so the orchestrator stopped instead of guessing. Inspect the technical details or talk it through before choosing a retry.";
@@ -1940,9 +2016,25 @@ public class FailureText
     public virtual string ResolveCardHistoryBudget => "Not repairable automatically: a budget limit is exhausted.";
     public virtual string ResolveCardHistoryInfrastructure => "Automatic retry stopped: the worker or OpenCode lane failed.";
     public virtual string ResolveCardHistoryReview => "The reviewer rejected it at the attempt limit; a human decision is needed.";
+    public virtual string ResolveCardHistoryReviewSplit => "The reviewer kept returning the same feedback; the task was split into child work.";
+    public virtual string ResolveCardHistoryReviewStalled => "The reviewer kept returning the same feedback and the split was not possible; a human decision is needed.";
     public virtual string ResolveCardHistoryTimeout => "Automatic retry stopped after {0} of {1} attempts.";
     public virtual string ResolveCardHistoryCancelled => "The run was cancelled; a human decision is needed.";
     public virtual string ResolveCardHistoryUnknown => "A human decision is needed; the records do not name a cause.";
+    public virtual string ResolveNarrativeGoal => "The task was: {0}";
+    public virtual string ResolveNarrativeTried => "It was tried {0} of {1} times; the last run is {2} (attempt {3}).";
+    public virtual string ResolveNarrativeWorktreeBranch => "The task checkout is on branch '{0}', but the task needs '{1}'; the supervisor will not reuse or discard it because it may contain another task's work.";
+    public virtual string ResolveNarrativeWorktreeGeneric => "The task checkout could not be prepared, so the agent never started. The supervisor stopped instead of risking another branch's work.";
+    public virtual string ResolveNarrativeMerge => "The reviewer approved it, but merging into '{0}' did not produce a passing build after {1} automatic attempt(s).";
+    public virtual string ResolveNarrativeVerify => "The project verify command failed with exit code {0}.";
+    public virtual string ResolveNarrativeVerifyNoExit => "The project verify command failed.";
+    public virtual string ResolveNarrativeReview => "The reviewer rejected the latest attempt. The main blockers were: {0}";
+    public virtual string ResolveNarrativeReviewNoBlockers => "The reviewer rejected the latest attempt without naming a specific blocker.";
+    public virtual string ResolveNarrativeUnknown => "The supervisor stopped with an unclassified failure; the technical details hold the raw evidence.";
+    public virtual string ResolveNarrativeNoGoal => "The task has no title.";
+    public virtual string ResolveTaskGoal => "Task goal";
+    public virtual string ResolveInstructionsTitle => "Technical task instructions";
+    public virtual string ResolveInstructionsHint => "The original description and acceptance criteria, kept for reference. The plain-language summary above is the short version.";
     public virtual string ResolveChoose => "Choose a resolution";
     public virtual string ResolveChooseHint => "The selected action is applied only after Resolve.";
     public virtual string ResolveRecommended => "Recommended";

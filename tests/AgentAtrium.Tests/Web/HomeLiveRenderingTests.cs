@@ -2674,7 +2674,7 @@ public sealed class HomeLiveRenderingTests
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"needs-attention-summary\"", html);
-        Assert.Contains("The run failed its verify command (exit 1)", rendered);
+        Assert.Contains("The project verify command failed with exit code 1", rendered);
         Assert.Contains("data-testid=\"needs-attention-history\"", html);
         Assert.Contains("Automatic retry stopped after 3 of 3 attempts", rendered);
 

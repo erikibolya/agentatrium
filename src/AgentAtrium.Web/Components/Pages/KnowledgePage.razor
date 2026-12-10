@@ -1,0 +1,500 @@
+@page "/knowledge"
+@page "/knowledge/{ProjectId:guid}"
+@using AgentAtrium.Core.Knowledge
+@inject IProjectDirectory Directory
+@inject IKnowledgePageService PageService
+@inject IKnowledgeService KnowledgeService
+@inject IServiceProvider Services
+@inject ILogger<KnowledgePage> Logger
+
+<PageTitle>@UiText.Knowledge.PageTitle</PageTitle>
+
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="knowledge-page">
+    <AppHeader Current="knowledge" ProjectId="@_projectId" />
+
+    <main class="mx-auto w-full max-w-[1500px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
+        @if (_notFound)
+        {
+            <section data-testid="knowledge-not-found" class="rounded-3xl border border-amber-300/25 bg-amber-300/[0.06] p-6">
+                <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-amber-200/80">@UiText.Knowledge.PageTitle</p>
+                <h1 class="mt-2 text-2xl font-semibold text-white">@UiText.Knowledge.NotFound</h1>
+                <a href="/" class="mt-4 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">@UiText.Common.Back</a>
+            </section>
+        }
+        else if (_view is null)
+        {
+            <section data-testid="knowledge-loading" class="rounded-3xl border border-[#334155] bg-[#111827] p-6">
+                <p class="text-sm text-[#94a3b8]">@UiText.Knowledge.LoadFailed</p>
+            </section>
+        }
+        else
+        {
+            <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6">
+                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.Knowledge.Kicker</p>
+                <div class="mt-2 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                    <div>
+                        <h1 class="text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@UiText.Knowledge.Heading</h1>
+                        <p class="mt-2 max-w-3xl text-[14px] leading-6 text-[#94a3b8]">@UiText.Knowledge.Subtitle</p>
+                    </div>
+                    <div class="flex shrink-0 flex-wrap items-center gap-2">
+                        <span data-testid="knowledge-project-name" class="rounded-full border border-[#334155] bg-[#172033] px-3 py-1.5 text-[11px] text-[#cbd5e1]">@_view.ProjectName</span>
+                        @if (_view.IsArchived)
+                        {
+                            <span data-testid="knowledge-archived" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#fde68a]">@UiText.Projects.Archived</span>
+                        }
+                    </div>
+                </div>
+            </section>
+
+            @if (_view.IsArchived)
+            {
+                <p data-testid="knowledge-read-only" role="status" class="mt-4 rounded-2xl border border-amber-300/20 bg-amber-300/[0.06] px-4 py-3 text-[12px] text-amber-100">@UiText.Knowledge.ReadOnlyArchived</p>
+            }
+            else if (_forbidden)
+            {
+                <p data-testid="knowledge-forbidden" role="status" class="mt-4 rounded-2xl border border-amber-300/20 bg-amber-300/[0.06] px-4 py-3 text-[12px] text-amber-100">@UiText.Knowledge.Forbidden</p>
+            }
+
+            @if (_message is not null)
+            {
+                <p data-testid="knowledge-message" role="status" aria-live="polite" class="mt-4 rounded-2xl border border-[#34d399]/20 bg-[#34d399]/10 px-4 py-3 text-[12px] text-[#a7f3d0]">@_message</p>
+            }
+            @if (_error is not null)
+            {
+                <p data-testid="knowledge-error" role="alert" class="mt-4 rounded-2xl border border-[#f87171]/25 bg-[#f87171]/10 px-4 py-3 text-[12px] text-[#fecaca]">@_error</p>
+            }
+
+            <nav data-testid="knowledge-tabs" aria-label="@UiText.Knowledge.Heading" class="mt-4 flex flex-wrap items-center gap-1 rounded-2xl border border-[#334155] bg-[#0f172a] p-1">
+                @foreach (var section in _view.Sections)
+                {
+                    <button type="button"
+                            data-testid="knowledge-tab-@section.SectionId"
+                            aria-current="@(_section == section.SectionId ? "page" : null)"
+                            class="@TabClass(_section == section.SectionId)"
+                            @onclick="() => SelectSection(section.SectionId)">
+                        @SectionLabel(section)
+                    </button>
+                }
+            </nav>
+
+            @if (SelectedSectionView is { } selected)
+            {
+                <section data-testid="knowledge-section"
+                         data-section="@selected.SectionId"
+                         data-role-id="@selected.RoleId"
+                         class="mt-4 rounded-2xl border border-[#334155] bg-[#172033] p-4 lg:p-5">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                        <div class="min-w-0">
+                            <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#64748b]">@SectionLabel(selected)</p>
+                            <h2 class="mt-1 truncate text-[18px] font-semibold text-white">@(selected.Active?.Title ?? UiText.Knowledge.EmptyTitle)</h2>
+                            <p class="mt-1 font-mono text-[10px] text-[#64748b]">@UiText.Knowledge.StableKey: @selected.StableKey</p>
+                        </div>
+                        @if (selected.Active is { } active)
+                        {
+                            <span data-testid="knowledge-active-badge" class="rounded-full border border-[#34d399]/30 bg-[#34d399]/10 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#a7f3d0]">@UiText.Knowledge.Active</span>
+                            @if (active.IsStale)
+                            {
+                                <span data-testid="knowledge-stale-badge" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#fde68a]">@UiText.Knowledge.Stale</span>
+                            }
+                        }
+                    </div>
+
+                    @if (selected.Active is not { } guideline)
+                    {
+                        <div data-testid="knowledge-empty" class="mt-4 rounded-2xl border border-dashed border-[#334155] bg-[#0f172a]/60 p-5">
+                            <p class="text-[14px] font-semibold text-white">@UiText.Knowledge.EmptyTitle</p>
+                            <p class="mt-2 max-w-3xl text-[12px] leading-5 text-[#94a3b8]">@UiText.Knowledge.EmptyHint</p>
+                            @if (selected.RoleId is null && !string.Equals(selected.SectionId, "project", StringComparison.Ordinal))
+                            {
+                                <p class="mt-2 text-[12px] leading-5 text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Knowledge.RoleNotConfigured, UiText.Roles.Display(selected.RoleName))</p>
+                            }
+                        </div>
+                    }
+                    else if (_editingDocumentId == guideline.Id)
+                    {
+                        <form class="mt-4 space-y-3" @onsubmit="SaveEditAsync" @onsubmit:preventDefault>
+                            <label class="block">
+                                <span class="mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.EditTitle</span>
+                                <input data-testid="knowledge-edit-title" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_editTitle" />
+                            </label>
+                            <label class="block">
+                                <span class="mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.EditBody</span>
+                                <textarea data-testid="knowledge-edit-body" class="min-h-56 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 font-mono text-[12px] leading-6 text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_editBody"></textarea>
+                            </label>
+                            <p class="text-[11px] leading-5 text-[#94a3b8]">@UiText.Knowledge.EditHint</p>
+                            <div class="flex flex-wrap gap-2">
+                                <button type="submit" data-testid="knowledge-save" class="@PrimaryButtonClass" disabled="@_busy">@(_busy ? UiText.Knowledge.Saving : UiText.Knowledge.Save)</button>
+                                <button type="button" data-testid="knowledge-cancel" class="@NeutralButtonClass" @onclick="CancelEdit">@UiText.Knowledge.Cancel</button>
+                            </div>
+                        </form>
+                    }
+                    else
+                    {
+                        <pre data-testid="knowledge-guideline-body" class="mt-4 whitespace-pre-wrap break-words rounded-2xl border border-[#243044] bg-[#0b1120]/70 p-4 font-sans text-[13px] leading-6 text-[#cbd5e1]">@guideline.Body</pre>
+                        <dl class="mt-4 grid gap-3 text-[11px] text-[#94a3b8] sm:grid-cols-2 lg:grid-cols-4">
+                            <div>
+                                <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.Author</dt>
+                                <dd data-testid="knowledge-author" class="mt-1 text-[#e2e8f0]">@guideline.CreatedBy</dd>
+                            </div>
+                            <div>
+                                <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.ApprovedBy</dt>
+                                <dd data-testid="knowledge-approved-by" class="mt-1 text-[#e2e8f0]">@guideline.ApprovedBy</dd>
+                            </div>
+                            <div>
+                                <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.Updated</dt>
+                                <dd data-testid="knowledge-updated" class="mt-1 text-[#e2e8f0]">@FormatTime(guideline.UpdatedAt)</dd>
+                            </div>
+                            <div>
+                                <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.Citations</dt>
+                                <dd data-testid="knowledge-citations" class="mt-1 text-[#e2e8f0]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Knowledge.CitationCount, selected.CitationCount)</dd>
+                            </div>
+                            <div class="sm:col-span-2">
+                                <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.Source</dt>
+                                <dd data-testid="knowledge-source" class="mt-1 text-[#e2e8f0]">@SourceLabel(guideline)</dd>
+                            </div>
+                            @if (guideline.ReviewAfter is { } reviewAfter)
+                            {
+                                <div>
+                                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.ReviewAfter</dt>
+                                    <dd class="mt-1 text-[#e2e8f0]">@FormatTime(reviewAfter)</dd>
+                                </div>
+                            }
+                        </dl>
+
+                        @if (_canEdit)
+                        {
+                            <div class="mt-4 flex flex-wrap gap-2">
+                                <button type="button" data-testid="knowledge-edit" class="@PrimaryButtonClass" @onclick="() => BeginEdit(guideline)">@UiText.Knowledge.Edit</button>
+                                <button type="button" data-testid="knowledge-disable" class="@DangerButtonClass" disabled="@_busy" @onclick="() => DisableGuidelineAsync(guideline.Id)">@UiText.Knowledge.Disable</button>
+                            </div>
+                            <p class="mt-2 text-[10px] leading-4 text-[#64748b]">@UiText.Knowledge.DisableHint</p>
+                        }
+                    }
+
+                    <div class="mt-5 border-t border-[#243044] pt-4">
+                        <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-[#64748b]">@UiText.Knowledge.RecentRevisions</p>
+                        @if (selected.Revisions.Count == 0)
+                        {
+                            <p class="mt-2 text-[11px] text-[#64748b]">@UiText.Knowledge.NoRevisions</p>
+                        }
+                        else
+                        {
+                            <ul data-testid="knowledge-revisions" class="mt-2 space-y-1">
+                                @foreach (var revision in selected.Revisions)
+                                {
+                                    <li class="flex flex-wrap items-center gap-2 rounded-lg border border-[#243044] bg-[#0f172a]/50 px-2.5 py-1.5 text-[11px] text-[#cbd5e1]">
+                                        <span class="font-mono text-[10px] text-[#64748b]">@FormatTime(revision.CreatedAt)</span>
+                                        <span class="min-w-0 flex-1 truncate">@revision.Title</span>
+                                        <span class="rounded-full border border-[#334155] px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#94a3b8]">@revision.Status</span>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                </section>
+            }
+
+            <section data-testid="knowledge-proposals" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-4 lg:p-5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-[#64748b]">@UiText.Knowledge.Proposals</p>
+                        <p class="mt-1 text-[11px] leading-5 text-[#94a3b8]">@UiText.Knowledge.ProposalsHint</p>
+                    </div>
+                    <span class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2.5 py-1 font-mono text-[10px] text-[#fde68a]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Knowledge.ProposalsCount, _view.Proposals.Count)</span>
+                </div>
+                @if (_view.Proposals.Count == 0)
+                {
+                    <p class="mt-3 text-[11px] text-[#64748b]">@UiText.Knowledge.NoProposals</p>
+                }
+                else
+                {
+                    <ul class="mt-3 space-y-2">
+                        @foreach (var proposal in _view.Proposals.Take(8))
+                        {
+                            <li data-testid="knowledge-proposal" class="rounded-xl border border-[#243044] bg-[#0f172a]/60 px-3 py-2">
+                                <p class="text-[13px] font-medium text-[#e2e8f0]">@proposal.Title</p>
+                                <p class="mt-1 font-mono text-[10px] text-[#64748b]">@proposal.Scope · @proposal.CreatedBy · @FormatTime(proposal.CreatedAt)</p>
+                            </li>
+                        }
+                    </ul>
+                }
+            </section>
+        }
+    </main>
+</div>
+
+@code {
+    private const string PrimaryButtonClass = "inline-flex items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15 disabled:cursor-not-allowed disabled:opacity-40";
+    private const string NeutralButtonClass = "inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white";
+    private const string DangerButtonClass = "inline-flex items-center gap-2 rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3.5 py-2 text-[12px] font-semibold text-[#fecaca] transition hover:border-[#f87171]/70 hover:bg-[#f87171]/15 disabled:cursor-not-allowed disabled:opacity-40";
+
+    [Parameter] public Guid? ProjectId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "project")]
+    public Guid? ProjectQuery { get; set; }
+
+    private KnowledgePageView? _view;
+    private Guid? _projectId;
+    private string _section = "project";
+    private string? _message;
+    private string? _error;
+    private bool _notFound;
+    private bool _forbidden;
+    private bool _canEdit;
+    private bool _busy;
+    private Guid? _editingDocumentId;
+    private string _editTitle = string.Empty;
+    private string _editBody = string.Empty;
+
+    /// <summary>The rendered read model, exposed to interaction tests.</summary>
+    public KnowledgePageView? CurrentView => _view;
+
+    /// <summary>The selected section id: project, programmer, reviewer or orchestrator.</summary>
+    public string SelectedSection => _section;
+
+    /// <summary>Test seam for the edit form title.</summary>
+    public string EditTitleDraft
+    {
+        get => _editTitle;
+        set => _editTitle = value;
+    }
+
+    /// <summary>Test seam for the edit form body.</summary>
+    public string EditBodyDraft
+    {
+        get => _editBody;
+        set => _editBody = value;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await LoadAsync();
+    }
+
+    /// <summary>Re-reads the project and its active guideline documents.</summary>
+    public async Task LoadAsync()
+    {
+        _notFound = false;
+        _forbidden = false;
+        _view = null;
+        _canEdit = false;
+
+        var projectId = ProjectId ?? ProjectQuery;
+        if (projectId is null || projectId == Guid.Empty)
+        {
+            try
+            {
+                var projects = await Directory.ListAsync();
+                projectId = projects.FirstOrDefault()?.Id;
+            }
+            catch (Exception exception)
+            {
+                Logger.LogWarning(exception, "The default project for the knowledge page could not be read.");
+                _notFound = true;
+                return;
+            }
+        }
+
+        if (projectId is null)
+        {
+            _notFound = true;
+            return;
+        }
+
+        _projectId = projectId;
+        try
+        {
+            var view = await PageService.GetAsync(projectId.Value);
+            if (view is null)
+            {
+                _notFound = true;
+                return;
+            }
+
+            _view = view;
+            if (_view.Sections.All(section => !string.Equals(section.SectionId, _section, StringComparison.Ordinal)))
+            {
+                _section = _view.Sections.FirstOrDefault()?.SectionId ?? "project";
+            }
+
+            _canEdit = !view.IsArchived;
+            var access = Services.GetService<IProjectAccess>();
+            if (access is not null)
+            {
+                var decision = await access.CheckAsync(projectId.Value, ProjectCapability.SubmitTask);
+                if (!decision.Allowed)
+                {
+                    _canEdit = false;
+                    _forbidden = !view.IsArchived;
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "The knowledge page could not be read for project {ProjectId}.", projectId);
+            _error = UiText.Knowledge.LoadFailed;
+        }
+    }
+
+    /// <summary>The selected section from the latest read model.</summary>
+    public KnowledgeGuidelineSectionView? SelectedSectionView =>
+        _view?.Sections.FirstOrDefault(section => string.Equals(section.SectionId, _section, StringComparison.Ordinal));
+
+    /// <summary>Selects a tab. Kept public so the renderer test can exercise the real handler.</summary>
+    public void SelectSection(string sectionId)
+    {
+        if (string.IsNullOrWhiteSpace(sectionId))
+        {
+            return;
+        }
+
+        _section = sectionId;
+        _editingDocumentId = null;
+        _error = null;
+    }
+
+    /// <summary>Starts editing the active guideline in the current section.</summary>
+    public void BeginEdit(KnowledgeDocumentView document)
+    {
+        if (!_canEdit)
+        {
+            return;
+        }
+
+        _editingDocumentId = document.Id;
+        _editTitle = document.Title;
+        _editBody = document.Body;
+        _message = null;
+        _error = null;
+    }
+
+    /// <summary>Cancels the edit form without writing.</summary>
+    public void CancelEdit()
+    {
+        _editingDocumentId = null;
+        _editTitle = string.Empty;
+        _editBody = string.Empty;
+        _error = null;
+    }
+
+    /// <summary>
+    /// Saves the human edit through the document service. The actor is the human constant; an agent
+    /// never reaches this page's write path.
+    /// </summary>
+    public async Task SaveEditAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (!_canEdit)
+        {
+            _error = UiText.Knowledge.Forbidden;
+            return;
+        }
+
+        if (_projectId is not { } projectId || _editingDocumentId is not { } documentId)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await KnowledgeService.UpdateAsync(
+                projectId,
+                documentId,
+                new KnowledgeUpdateInput(_editTitle, _editBody, KnowledgeActors.Human));
+            if (!result.Succeeded)
+            {
+                _error = result.Error == KnowledgeError.SecretDetected
+                    ? UiText.Knowledge.SecretRefused
+                    : UiText.Knowledge.SaveFailed + " " + result.Message;
+                return;
+            }
+
+            _editingDocumentId = null;
+            await LoadAsync();
+            _message = UiText.Knowledge.Saved;
+            StateHasChanged();
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "The knowledge guideline {DocumentId} could not be saved.", documentId);
+            _error = UiText.Knowledge.SaveFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>Disables the active guideline through the human-only document path.</summary>
+    public async Task DisableGuidelineAsync(Guid documentId)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (!_canEdit)
+        {
+            _error = UiText.Knowledge.Forbidden;
+            return;
+        }
+
+        if (_projectId is not { } projectId)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await KnowledgeService.DisableAsync(
+                projectId,
+                documentId,
+                KnowledgeActors.Human);
+            if (!result.Succeeded)
+            {
+                _error = UiText.Knowledge.DisableFailed + " " + result.Message;
+                return;
+            }
+
+            await LoadAsync();
+            _message = UiText.Knowledge.Disabled;
+            StateHasChanged();
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "The knowledge guideline {DocumentId} could not be disabled.", documentId);
+            _error = UiText.Knowledge.DisableFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string SectionLabel(KnowledgeGuidelineSectionView section) =>
+        string.Equals(section.SectionId, "project", StringComparison.Ordinal)
+            ? UiText.Knowledge.TabProject
+            : UiText.Roles.Display(section.RoleName);
+
+    private static string SourceLabel(KnowledgeDocumentView document) =>
+        string.Equals(document.CreatedBy, KnowledgeActors.Orchestrator, StringComparison.Ordinal)
+            ? UiText.Knowledge.SourceAutoCurator
+            : UiText.Knowledge.SourceHuman;
+
+    private static string FormatTime(DateTimeOffset value) =>
+        value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string TabClass(bool active) => active
+        ? "inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-[12px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition"
+        : "inline-flex items-center justify-center rounded-lg px-3 py-2 text-[12px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white";
+}

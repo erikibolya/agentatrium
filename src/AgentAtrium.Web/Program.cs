@@ -202,6 +202,8 @@ builder.Services.AddSingleton<AgentAtrium.Supervisor.IAutoBoostScheduler>(
     services => services.GetRequiredService<TemporaryBoostAutoScheduler>());
 builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
+builder.Services.AddScoped<KnowledgePageService>();
+builder.Services.AddScoped<IKnowledgePageService>(services => services.GetRequiredService<KnowledgePageService>());
 builder.Services.AddScoped<DesignDecisionService>();
 builder.Services.AddScoped<IDesignDecisionService>(services => services.GetRequiredService<DesignDecisionService>());
 builder.Services.AddScoped<IDesignService>(services => new DesignService(

@@ -64,7 +64,9 @@
         var path = new Uri(Navigation.Uri).AbsolutePath;
         var target = path.StartsWith("/settings", StringComparison.OrdinalIgnoreCase)
             ? $"/settings/{projectId}"
-            : $"{path}?project={projectId}";
+            : path.StartsWith("/knowledge", StringComparison.OrdinalIgnoreCase)
+                ? $"/knowledge/{projectId}"
+                : $"{path}?project={projectId}";
 
         Navigation.NavigateTo(target);
     }

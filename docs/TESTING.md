@@ -261,6 +261,7 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | The Needs Attention card and the resolve dialog show the context, the supervisor's attempt history and only the remaining human actions; the raw diagnostics stay collapsed and confirmation persists guidance | `HomeLiveRenderingTests.Home_BlockedTask_ShowsThePlainSummaryAndWhatTheOrchestratorTried` / `HomeLiveRenderingTests.Home_ResolveAction_OpensTheDialogWithContextAndSendsCustomGuidance` / `ResolveBlockedTaskDialogRenderingTests.Dialog_MergeFailure_ShowsContextTheAutomaticHistoryAndRemainingHumanActions` / `ResolveBlockedTaskDialogRenderingTests.Dialog_OptionsMatchTheFailureClassification` / `ResolveBlockedTaskDialogRenderingTests.Dialog_WithoutExplanation_UsesTheHonestFallbackAndGenericHumanOptions` / `ResolveBlockedTaskDialogRenderingTests.Dialog_SelectingAnOption_OnlyTheSelectedResolutionIsSent` / `ResolveBlockedTaskDialogRenderingTests.Dialog_CustomGuidance_IsSentWithTheRetry` / `TaskRetryServiceTests.RetryBlocked_StoresHumanGuidanceForTheNextAttemptAndTheRetryEvent` / `TaskRetryServiceTests.RetryBlocked_WithoutGuidance_LeavesTheDescriptionUnchanged` | ✅ |
 | A blocked task can be cancelled from the resolve dialog without deleting its branch/worktree; the decision is a conflict when the task is no longer blocked and never double-transitions | `TaskRetryServiceTests.CancelBlocked_MovesTheTaskToCancelledKeepsTheAuditAndEmitsTheActor` / `TaskRetryServiceTests.CancelBlocked_RefusesATaskThatIsNotBlockedAndLeavesItUntouched` / `TaskRetryServiceTests.CancelBlocked_Twice_IsAConflictInsteadOfADoubleTransition` / `TaskRetryServiceTests.CancelBlocked_ForAMissingTask_ReturnsARealError` / `HomeLiveRenderingTests.Home_ResolveCancel_CancelsTheTaskAndDoesNotRetryIt` / `HomeLiveRenderingTests.Home_ResolveCancelFailure_ReportsTheRealErrorAndKeepsTheTask` | ✅ |
 | Only a manager sees the resolve action and dialog; the card still explains the stop honestly | `HomeLiveRenderingTests.Home_ResolveForANonManager_DoesNotRenderTheDialogOrAction` | ✅ |
+| The Resolve narrative states the task goal, attempts and the actual cause in plain language; a worktree branch mismatch names both branches without paths, and the full technical instructions stay collapsed | `ResolveBlockedTaskDialogRenderingTests.Dialog_MergeFailure_ShowsContextTheAutomaticHistoryAndRemainingHumanActions` / `Dialog_WorktreeFailure_ExplainsTheBranchMismatchWithoutPaths` / `HomeLiveRenderingTests.Home_BlockedTask_ShowsThePlainSummaryAndWhatTheOrchestratorTried` | ✅ |
 | Retry guidance is persisted, sanitized, marked pending, injected into the next prompt and audited; the board explains the pending/applied state | `TaskRetryServiceTests.RetryBlocked_WithGuidance_PersistsSanitizedNoteActorAndPendingState` / `HumanGuidanceTests` / `RetryGuidanceBoardTests` / `TaskPromptRendererTests` / `OrchestratorPromptRendererTests` | ✅ |
 | The worker ticks on the poll interval and marks itself stopped on cancellation | `SupervisorWorkerTests.ExecuteAsync_TicksOnThePollIntervalAndMarksStoppedOnCancellation` | ✅ |
 | The supervisor schedules every Running project and skips a stopped one | `SupervisorWorkerTests.TickAsync_SchedulesEveryRunningProjectAndSkipsStoppedOnes` | ✅ |
@@ -890,6 +891,16 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Post-exit child containment (background child outlives the shell) | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_DefaultKillsIt` / `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` / `RunAsync_UnixShell_IsASessionAndProcessGroupLeader` | ✅ |
 | Human reject of reviewer-approved work returns to Ready with feedback | `ReviewDecisionServiceTests.Reject_ReturnsToReadyWithFeedbackKeepsTheWorktreeAndTheNextPromptCarriesIt` | ✅ |
 | Reviewer reject auto-retries without a human decision | `ReviewDecisionServiceTests.ReviewerReject_IsAutoRetriedWithoutHumanFeedbackAndKeepsReviewerEvidence` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerReject_AutoRetriesTheTask` | ✅ |
+| The reviewer feedback signature ignores finding order, timestamps/ids and minor/nit noise, and changes on a blocker message or typed error | `ReviewFeedbackPolicyTests.Signature_IsStableAcrossFindingOrderAndIgnoresMinorAndNitFindings` / `Signature_ChangesWhenABlockerMessageOrTheTypedErrorChanges` | ✅ |
+| The pure policy retries a new signature, splits a repeated one beyond the limit, splits multiple independent blockers, caps distinct feedback and blocks changed feedback at the hard budget | `ReviewFeedbackPolicyTests.Decide_NewSignatureUnderTheLimitsRetries` / `Decide_RepeatedSignatureBeyondTheLimitSplits` / `Decide_MultipleIndependentBlockersSplitsBeforeAnyRetry` / `Decide_DistinctSignatureCapSplitsOversizedFeedbackChurn` / `Decide_ChangedFeedbackWithNoAgentBudgetBlocks` / `Decide_ZeroSameSignatureLimitSplitsOnTheFirstOccurrence` | ✅ |
+| The same reviewer feedback twice stops the blind retry and creates exactly one Ready Orchestrator goal with the original task, acceptance criteria, branch/worktree, findings and signature; the original is blocked and keeps its worktree | `ReviewFeedbackSplitTests.SameFeedbackTwice_SplitsIntoOneOrchestratorGoalAndStopsTheOriginal` | ✅ |
+| Changed reviewer feedback still retries with the existing backoff and stores the new signature/repeat/distinct counters | `ReviewFeedbackSplitTests.ChangedFeedback_RetriesWithTheNewSignatureInsteadOfSplitting` | ✅ |
+| A stalled reviewer loop without an Orchestrator blocks with `ReviewFeedbackStalled`, creates no goal and does not loop on a second policy tick | `ReviewFeedbackSplitTests.SameFeedbackWithoutAnOrchestrator_BlocksWithTheTypedStalledReasonAndDoesNotLoop` | ✅ |
+| An invalid Orchestrator plan on the split goal blocks it with `ReviewFeedbackStalled`, creates no children and leaves the original split evidence | `ReviewFeedbackSplitTests.OrchestratorPlanFailure_OnTheSplitGoal_BlocksWithTheStalledReasonAndCreatesNoChildren` | ✅ |
+| A split goal at the configured depth limit blocks instead of creating an infinite chain | `ReviewFeedbackSplitTests.SplitGoalAtTheDepthLimit_BlocksInsteadOfCreatingAnInfiniteChain` | ✅ |
+| Two blocker findings on distinct files split on the first feedback without spending a retry | `ReviewFeedbackSplitTests.TwoIndependentBlockers_SplitOnTheFirstFeedbackWithoutARetry` | ✅ |
+| The split goal's existing delegation creates `Ready` children with `ParentTaskId=goal` and emits `task.split` with the child ids | `ReviewFeedbackSplitTests.SplitGoalDelegation_CreatesReadyChildrenAndTheSplitChildrenEvent` | ✅ |
+| The Resolve read model returns the split signature/repeat, goal and child progress and the dialog renders the reviewer requirement, goal, children and retained original branch | `TaskFailureExplanationServiceTests.ReviewFeedbackSplit_ReturnsTheSignatureGoalAndChildProgress` / `ResolveBlockedTaskDialogRenderingTests.Dialog_SplitByReviewerFeedback_ShowsTheSignatureRepeatCountAndChildren` | ✅ |
 | Reviewer error auto-retries with the typed error in the next prompt | `ReviewDecisionServiceTests.ReviewerError_IsAutoRetriedWithTheTypedErrorInTheNextPrompt` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerError_AutoRetriesTheTask` | ✅ |
 | An unreadable stored review approval blocks with `MalformedApprovalPayload` and leaves `Review` on the first tick; a malformed verdict still retries; the deterministic candidate order keeps a healthy review selectable | `ReviewDecisionServiceTests.UnreadableReviewApproval_BlocksTheTaskWithTheTypedCodeInsteadOfConflictForever` / `MalformedReviewerVerdict_RemainsRetryableAfterTheUnreadablePayloadFix` / `ReviewGateTests.ExecuteReviewOnce_CorruptReviewApproval_BlocksForAHumanAndDoesNotRetryForever` / `SupervisorLoopTests.ExecuteReviewOnce_WithACorruptPayloadAndAHealthyReview_SelectsTheHealthyReviewFirst` | ✅ |
 | Reviewer-approved work is the only human-decidable state | `ReviewDecisionServiceTests.HumanDecision_CannotApproveOrRejectAReviewerRejectedRun` / `ReviewPanelRenderingTests.ReviewerReject_HidesTheHumanControlsAndExplainsTheAutomaticRetry` | ✅ |
@@ -1802,6 +1813,19 @@ Independently verified acceptance coverage for the knowledge store. These tests 
 `DatabaseHarness`, `TemporaryDatabase`, the real service and API host, a fake embedding HTTP
 handler and `HtmlRenderer`; they do not reuse the implementation's unit tests.
 
+Test layers used by the knowledge slice:
+
+| Layer | Harness | Tests |
+|---|---|---|
+| Real EF service + PostgreSQL | `DatabaseTestBase`, `PostgresFixture`, real DI-free service construction | `KnowledgeServiceTests`, `KnowledgeCurationServiceTests`, `KnowledgeProposalExtractorTests`, `KnowledgeAutoCuratorTests` |
+| Supervisor integration | Real `RunExecutor`, `ReviewGate`, `ReviewDecisionCoordinator` and prompt renderers against PostgreSQL | `RunExecutorKnowledgeIntegrationTests`, `ReviewDecisionServiceTests.Approve_MovesTaskToDone_AndPublishesOrchestratorAutoGuidelines` |
+| Migration and schema | `TemporaryDatabase` + `MigrateAsync`; `SchemaCatalog` and the EF model snapshot | `KnowledgeMigrationTests`, `KnowledgeSchemaTests` |
+| Authenticated HTTP host | `AtriumWebFactory`, cookie login and the real endpoints | `KnowledgeApiTests`, `KnowledgeCurationApiTests` |
+| MCP transport | Real Streamable HTTP endpoint and `ModelContextProtocol.Client`; reflection over the catalog | `McpServerTests`, `McpCatalogTests` |
+| Razor rendering | `HtmlRenderer` with the real read model and PostgreSQL | `KnowledgeRunDetailRenderingTests` |
+| Razor interaction | `ComponentTestRenderer` with the real page service and PostgreSQL | `KnowledgePageRenderingTests` |
+| Design integration | Real design service/render path; rendered design page | `DesignLivePreviewTests.DS18_*`, `DesignStudioUiTests.DS18_*` |
+
 | Behaviour | Test(s) | Status |
 |---|---|---|
 | Two agents of the same role in one project receive the same role guideline; another role does not | `KnowledgeServiceTests.RoleGuideline_IsSharedByTwoAgentsOfTheSameRole` | ✅ |
@@ -1819,6 +1843,16 @@ handler and `HtmlRenderer`; they do not reuse the implementation's unit tests.
 | A brand-new database applies the `AddKnowledge` migration and persists knowledge documents and citations with every column | `KnowledgeMigrationTests.FreshDatabase_AppliesTheKnowledgeMigrationAndPersistsBothTables` | ✅ |
 | A run without citations renders no knowledge section | `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | ✅ |
 | An anonymous knowledge API caller returns 401; a member without `CanReview` cannot approve | `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | ✅ |
+| A human can disable an active guideline through the real HTTP route; the row becomes `Archived` and an anonymous caller is refused | `KnowledgeApiTests.HumanCanDisableAnActiveGuideline_AndAnonymousCallsAreRefused` | ✅ |
+| The trusted auto-curator publishes active project and role guidelines on task completion, merges a later reviewer rejection into the same stable-key documents, and supersedes the previous active row with both links | `KnowledgeAutoCuratorTests.Curate_CompletesAndRejects_WritesScopedGuidelinesAndSupersedesHistory` | ✅ |
+| Auto-curated project and programmer documents reach the builder prompt; the project document reaches the reviewer/orchestrator prompts; the role document is absent from another role; the citations identify the exact active rows | Same test | ✅ |
+| Only the four stable keys are accepted; an unknown key, a secret-bearing bullet, an oversized proposal and a role/key mismatch are skipped without a row or an exception | `KnowledgeAutoCuratorTests.Publish_RejectsUnknownKeysSecretsOversizeAndMalformedRoleIds` | ✅ |
+| Auto-curation is project- and role-isolated; a general Proposed document never enters the prompt | `KnowledgeAutoCuratorTests.Curate_IsProjectAndRoleIsolated_AndProposedRowsNeverEnterThePrompt` | ✅ |
+| The existing document path still refuses an agent edit, disable and approval; a human can edit the active auto guideline and disable it so it leaves the next prompt, and the next auto-curation pass does not recreate the disabled key | `KnowledgeAutoCuratorTests.ExistingHumanDocumentPath_RefusesAgents_AndHumanCanEditAndDisableAutoGuidelines` | ✅ |
+| A reviewer rejection triggers the trusted auto-curator through the real review gate, writes only the document lane, and leaves the curation ledger empty | `RunExecutorKnowledgeIntegrationTests.ReviewGate_RejectedVerdict_PublishesActiveOrchestratorGuidelines` | ✅ |
+| A task that reaches Done after an approved review triggers the trusted auto-curator through the real review decision coordinator | `ReviewDecisionServiceTests.Approve_MovesTaskToDone_AndPublishesOrchestratorAutoGuidelines` | ✅ |
+| The knowledge page renders project/programmer/reviewer/orchestrator tabs, filters role documents, shows author/time/source/citation count/history, and hides a foreign project's guideline | `KnowledgePageRenderingTests.Page_RendersProjectAndRoleGuidelines_WithRoleFilteringAndCitations`, `KnowledgePageRenderingTests.Page_IsProjectIsolated_AndDoesNotRenderTheForeignGuideline` | ✅ |
+| A human edit through the page persists and changes the next prompt; disabling through the page persists `Archived` and removes the guideline from the next prompt | `KnowledgePageRenderingTests.Page_HumanEditAndDisable_PersistAndChangeTheNextPrompt` | ✅ |
 
 ## 10. Knowledge domain and curation
 
@@ -1850,8 +1884,9 @@ it before returning or mutating anything.
 
 The curation HTTP API is exercised through the real authenticated web host; the MCP proposal is
 exercised through the real Streamable HTTP transport; the extractor runs against the real EF
-curation service on PostgreSQL. Proposed rows are checked in the database and through every
-active/injection read.
+curation service on PostgreSQL. Proposed rows are checked in the database and through every active
+curation read. The injection spine is a separate lane (`docs/KNOWLEDGE.md` §3), so these tests do
+not claim that a curation approval reaches a prompt.
 
 | Feature | Test | Status |
 |---|---|---|
@@ -1862,9 +1897,45 @@ active/injection read.
 | The MCP catalog exposes `knowledge.propose` with the documented schema, and only that tool is non-read-only | `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist` / `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` | ✅ |
 | A `knowledge.propose` call persists exactly one Proposed row with author `agent:mcp`; `knowledge.list`, `knowledge.search` and `knowledge.get` never return it | `McpServerTests.KnowledgePropose_IsTheOnlyWrite_AndAlwaysPersistsProposed` | ✅ |
 | A successful run summary, reviewer findings, an incident fix and a docs change produce one deduped proposal per finding, each linked to the source task/run and classified into the task's role | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation` | ✅ |
-| A re-run over the same task/run proposes nothing new; every extracted row stays Proposed and no active/injection read returns it | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation` | ✅ |
+| A re-run over the same task/run proposes nothing new; every extracted row stays Proposed and no active curation read returns it | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation` | ✅ |
 | Extraction never classifies a proposal into another project or another role, even when the source text mentions it | `KnowledgeProposalExtractorTests.Extraction_ClassifiesProposalsOnlyIntoTheRunsOwnProject` | ✅ |
 | Extraction is disabled by configuration and writes nothing when off | `KnowledgeProposalExtractorTests.DisabledExtractor_WritesNothing` | ✅ |
+
+### 10.2 Knowledge decision → test map
+
+This map traces the decisions in `docs/KNOWLEDGE.md` to the tests above and names the layer that
+would fail if the decision regressed.
+
+| Decision (KNOWLEDGE.md) | Test(s) | Layer |
+|---|---|---|
+| Project and role scopes; role knowledge is per project + role and shared by agents of that role | `KnowledgeServiceTests.RoleGuideline_IsSharedByTwoAgentsOfTheSameRole`, `KnowledgeCurationServiceTests.SameTitleRoleEntries_ForDifferentRoles_BothBecomeActive` | Real service + PostgreSQL |
+| Project knowledge reaches builder, reviewer and orchestrator prompts | `KnowledgeServiceTests.ProjectKnowledge_ReachesBuilderReviewerAndOrchestratorPrompts`, `RunExecutorKnowledgeIntegrationTests.*` | Service; supervisor |
+| Agent-private memory is out of scope by design | No test: there is no store, endpoint or option to assert | — |
+| Data model, versions and audit rows are written per action and scoped | `KnowledgeCurationServiceTests.Propose_PersistsProposedAndActiveLookupsExcludeIt`, `KnowledgeCurationServiceTests.EditActiveEntry_AppendsVersionAndUpdatesAuditFields`, `KnowledgeSchemaTests.*` | Service; schema |
+| Dedupe and revision proposals | `KnowledgeCurationServiceTests.NearDuplicateTitle_ReturnsRevisionProposal_AndApprovalSupersedesTheOriginal`, `KnowledgeCurationServiceTests.IdenticalProposal_IsIdempotent_ButChangedContentCreatesRevisionProposal`, `KnowledgeCurationServiceTests.RoleEntry_RequiresRoleId_AndIsUniquePerProjectAndRole` | Service + database fences |
+| Hybrid approval matrix; agents never activate | `KnowledgeCurationServiceTests.RoleApproval_ReviewerCapableMemberSucceeds_NonReviewerIsRefused`, `KnowledgeCurationServiceTests.ProjectApproval_RequiresAdminOrOwner_AndRefusesAuthorSelfApproval`, `KnowledgeServiceTests.ProposedKnowledge_IsInactiveUntilHumanApproval_AndAgentsCannotActivateIt`, `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | Service; HTTP |
+| 4 KiB/8 KiB caps, ordering and explicit truncation marker | `KnowledgeServiceTests.Caps_AreEnforcedPerScopeAndTotal_WithStableOrderingAndExplicitMarker` | Service |
+| Citations are copied evidence and render on the run detail | `KnowledgeServiceTests.Citations_ArePersistedOnceAndReadBackInOrder`, `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations`, `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | Service + Razor rendering |
+| Embeddings are optional; disabled/unreachable degrades to full-text | `KnowledgeServiceTests.ActiveEditAndActivation_Reembed_AndProviderFailureFallsBackToFullText` | Service + fake HTTP provider |
+| Extraction is deterministic, bounded, source-linked and never activates | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation`, `KnowledgeProposalExtractorTests.Extraction_ClassifiesProposalsOnlyIntoTheRunsOwnProject`, `KnowledgeProposalExtractorTests.DisabledExtractor_WritesNothing` | Real extractor + service |
+| Project isolation on reads, writes and prompts | `KnowledgeServiceTests.CrossProject_ReadsWritesAndPromptInjection_AreRefused`, `KnowledgeCurationServiceTests.ProjectA_CannotReadWriteOrListProjectBEntries`, `KnowledgeCurationApiTests.MemberOfProjectA_GetsNoRowOrAuthorizationErrorForProjectBOnEveryEndpoint` | Service; HTTP |
+| Secret scanning and Markdown sanitization | `KnowledgeServiceTests.SecretBearingBodies_AreRejectedOnProposeAndEdit`, `KnowledgeCurationServiceTests.BodyWithTokenOrPrivateUrl_IsRejected`, `KnowledgeCurationServiceTests.Propose_SanitizesMarkdownBeforeStorage` | Service |
+| MCP exposes active-only reads and one Proposed-only write | `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist`, `McpServerTests.KnowledgePropose_IsTheOnlyWrite_AndAlwaysPersistsProposed` | Reflection; real MCP transport |
+| Design approval proposes a document that only a human can activate | `DesignLivePreviewTests.DS18_ApprovalProposesKnowledgeThatOnlyAHumanCanActivate`, `DesignStudioUiTests.DS18_KnowledgeNoticeIsShownOnlyWhenTheProposalExistsAndReflectsItsStatus` | Service; rendered UI |
+| Non-goals (private memory, global knowledge, auto-activation, delete, attachments, vector DB) | No tests: no store, endpoint or option exists; the negative approval tests cover auto-activation | — |
+
+Coverage gaps that this documentation pass does **not** hide:
+
+- `HttpEmbeddingProvider` is exercised only through the OpenAI-compatible
+  `{ "data": [ { "embedding": [...] } ] }` shape (`FakeEmbeddingHandler`). The Ollama
+  `{ "embedding": [...] }` and batched `{ "embeddings": [[...]] }` branches have no dedicated
+  test.
+- The option defaults (`Knowledge:*`) are not asserted by a test; they are the `KnowledgeOptions`,
+  `KnowledgeEmbeddingOptions` and `KnowledgeExtractionOptions` initializers.
+- The two-lane boundary is a known gap, not a tested feature: no test asserts that a curation
+  approval reaches a prompt, because it does not.
+- The document lane scans the body but not the title for secrets; the curation lane scans the
+  title, body and tags.
 
 ## 11. Independent temporary-boost runtime verification (2026-12-10)
 
