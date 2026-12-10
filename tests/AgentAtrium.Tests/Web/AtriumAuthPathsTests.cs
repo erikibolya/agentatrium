@@ -27,6 +27,7 @@ public sealed class AtriumAuthPathsTests
     [InlineData("/auth/login", true)]
     [InlineData("/auth/logout", true)]
     [InlineData("/api/health", true)]
+    [InlineData("/api/health/ready", true)]
     [InlineData("/api/loop/00000000-0000-0000-0000-000000000000", false)]
     [InlineData("/app.css", true)]
     [InlineData("/_framework/blazor.web.js", true)]

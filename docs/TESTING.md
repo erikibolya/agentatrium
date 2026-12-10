@@ -1717,6 +1717,10 @@ only the cookie.
 | Anonymous pages redirect and anonymous APIs return 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
 | Every app route, including `/office/` and trailing-slash variants, redirects an anonymous client | `AuthWebTests.AnonymousRequests_ToEveryAppRouteIncludingTrailingSlash_AreRedirected` | ✅ |
 | Every `/api` and `/auth` endpoint is cookie-protected except the auth forms, health and the two machine surfaces that verify their own credential | `AuthWebTests.EveryApiEndpoint_IsCookieProtectedExceptTheAuthFormsAndMachineSurfaces` | ✅ |
+| Readiness reports the migrated schema anonymously while the liveness probe stays static | `HealthReadinessTests.Ready_ReportsCurrentSchemaWithoutAuthentication` / `HealthReadinessTests.Liveness_StaysStaticAndReadyIsASeparateProbe` | ✅ |
+| Pending migrations make readiness fail until the schema is migrated | `DatabaseReadinessProbeTests.PendingMigrations_ReportNotReady_UntilTheSchemaIsMigrated` | ✅ |
+| A migration failure stops startup instead of being logged and ignored | `DatabaseInitializerTests.StartAsync_MigrationFailure_IsNotSwallowed` | ✅ |
+| The anonymous path allowlist admits `/api/health/ready` | `AtriumAuthPathsTests.Allowlist_AllowsOnlyAuthHealthMachineRoutesAndStaticFiles` | ✅ |
 | The checkout inspection/repair API (`/api/projects/{id}/checkout`, `/sync`) rejects an anonymous caller with 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
 | Office and framework static files still load anonymously without a directory prefix rule | `AuthWebTests.AnonymousRequests_CanStillLoadOfficeAndFrameworkAssets` | ✅ |
 | Every page endpoint requires authorization; only `/login` and `/register` are anonymous | `AuthWebTests.EveryPageEndpoint_RequiresAuthorizationExceptTheTwoAuthPages` | ✅ |
