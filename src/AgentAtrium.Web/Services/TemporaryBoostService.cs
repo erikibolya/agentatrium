@@ -144,6 +144,7 @@ public sealed class TemporaryBoostService(
             var boost = new TemporaryBoost
             {
                 ProjectId = projectId,
+                TeamId = preview.TeamId,
                 Mode = request.Mode,
                 Status = TemporaryBoostStatus.Active,
                 RequestedAgents = preview.RequestedAgents,
@@ -975,6 +976,48 @@ public sealed class TemporaryBoostService(
             .MaxAsync(cancellationToken) ?? -1) + 1;
 
     /// <summary>
+    /// Resolves the one team a boost staffs. An explicit request must name a live team of the
+    /// project; an omitted team falls back to the project's default team, then to its oldest active
+    /// team. A hand-built project with no team row keeps a null team instead of inventing one.
+    /// </summary>
+    private static async Task<(Guid? TeamId, string? Error)> ResolveBoostTeamAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        Guid? requestedTeamId,
+        CancellationToken cancellationToken)
+    {
+        if (requestedTeamId is { } explicitTeamId)
+        {
+            var team = await db.Teams
+                .AsNoTracking()
+                .SingleOrDefaultAsync(
+                    row => row.Id == explicitTeamId && row.ProjectId == projectId,
+                    cancellationToken);
+            if (team is null)
+            {
+                return (null, "The selected team does not exist in this project.");
+            }
+
+            if (team.ArchivedAt is not null)
+            {
+                return (null, "The selected team is archived and cannot be boosted.");
+            }
+
+            return (team.Id, null);
+        }
+
+        var fallback = await db.Teams
+            .AsNoTracking()
+            .Where(row => row.ProjectId == projectId && row.ArchivedAt == null)
+            .OrderByDescending(row => row.IsDefault)
+            .ThenBy(row => row.CreatedAt)
+            .ThenBy(row => row.Id)
+            .Select(row => (Guid?)row.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        return (fallback, null);
+    }
+
+    /// <summary>
     /// Creates ordinary temporary <see cref="AgentInstance"/> rows for a boost. The caller owns the
     /// transaction and the capacity decision; this helper only names and seats the externalists.
     /// </summary>
@@ -997,6 +1040,7 @@ public sealed class TemporaryBoostService(
                 db.Agents.Add(new AgentInstance
                 {
                     ProjectId = projectId,
+                    TeamId = boost.TeamId,
                     RoleId = rolePlan.RoleId,
                     DisplayName = $"Externist {desk + 1}",
                     Initials = $"EX{desk + 1}",
@@ -1059,6 +1103,16 @@ public sealed class TemporaryBoostService(
             return TemporaryBoostPreviewResult.Failed("The project is missing or archived.");
         }
 
+        // The boost belongs to one team. An explicit request is validated; otherwise the project's
+        // default team (or its oldest active team) is chosen, exactly as the team picker defaults.
+        var teamResolution = await ResolveBoostTeamAsync(db, project.Id, request.TeamId, cancellationToken);
+        if (teamResolution.Error is not null)
+        {
+            return TemporaryBoostPreviewResult.Failed(teamResolution.Error);
+        }
+
+        var boostTeamId = teamResolution.TeamId;
+
         if (request.Mode != TemporaryBoostMode.Auto && request.Roles.Count == 0)
         {
             return TemporaryBoostPreviewResult.Failed("Choose at least one role.");
@@ -1110,6 +1164,14 @@ public sealed class TemporaryBoostService(
                     return TemporaryBoostPreviewResult.Failed("The selected role does not exist.");
                 }
 
+                if (boostTeamId is { } roleTeamScope
+                    && role.TeamId is { } roleTeam
+                    && roleTeam != roleTeamScope)
+                {
+                    return TemporaryBoostPreviewResult.Failed(
+                        "The selected role belongs to another team and cannot staff this boost.");
+                }
+
                 requestedRoles.Add(new TemporaryBoostRoleAllocation(role.Id, role.Name, requestedRole.Count));
             }
 
@@ -1135,13 +1197,15 @@ public sealed class TemporaryBoostService(
         var permanent = await db.Agents.CountAsync(
             agent => agent.ProjectId == projectId
                 && agent.TemporaryBoostId == null
-                && agent.TemporaryUntil == null,
+                && agent.TemporaryUntil == null
+                && (boostTeamId == null || agent.TeamId == boostTeamId),
             cancellationToken);
         var activeTemporaryInProject = await db.Agents.CountAsync(
             agent => agent.ProjectId == projectId
                 && agent.TemporaryBoostId != null
                 && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
-                && agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active,
+                && agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active
+                && (boostTeamId == null || agent.TeamId == boostTeamId),
             cancellationToken);
         var totalPermanent = await db.Agents.CountAsync(
             agent => agent.Project.ArchivedAt == null
@@ -1219,7 +1283,8 @@ public sealed class TemporaryBoostService(
             EstimatedCostUsd: estimate.CostUsd,
             Warning: plan.Warning,
             Ceiling: request.Mode == TemporaryBoostMode.Auto ? request.Ceiling : null,
-            WaitingTasks: requested);
+            WaitingTasks: requested,
+            TeamId: boostTeamId);
     }
 
     /// <summary>
@@ -1622,7 +1687,8 @@ public sealed class TemporaryBoostService(
             boost.StoppedAt,
             boost.Warning,
             boost.IsActive(now),
-            boost.CreatedBy);
+            boost.CreatedBy,
+            boost.TeamId);
 
     private sealed record TemporaryBoostTaskSet(IReadOnlyList<Guid> TaskIds, string? Error);
 
@@ -1686,30 +1752,39 @@ public sealed record TemporaryBoostStartRequest(
     int DurationMinutes = 30,
     IReadOnlyList<Guid>? TaskIds = null,
     bool SnapshotClaimableTasks = true,
-    int? Ceiling = null)
+    int? Ceiling = null,
+    Guid? TeamId = null)
 {
-    public static TemporaryBoostStartRequest Auto(int minutes, int ceiling) =>
+    public static TemporaryBoostStartRequest Auto(int minutes, int ceiling, Guid? teamId = null) =>
         new(
             TemporaryBoostMode.Auto,
             [],
             minutes,
-            Ceiling: ceiling);
+            Ceiling: ceiling,
+            TeamId: teamId);
 
     public static TemporaryBoostStartRequest Duration(
         Guid roleId,
         int count,
-        int minutes) =>
-        new(TemporaryBoostMode.Duration, [new TemporaryBoostRoleRequest(roleId, count)], minutes);
+        int minutes,
+        Guid? teamId = null) =>
+        new(
+            TemporaryBoostMode.Duration,
+            [new TemporaryBoostRoleRequest(roleId, count)],
+            minutes,
+            TeamId: teamId);
 
     public static TemporaryBoostStartRequest TaskSet(
         Guid roleId,
         int count,
-        IReadOnlyList<Guid>? taskIds = null) =>
+        IReadOnlyList<Guid>? taskIds = null,
+        Guid? teamId = null) =>
         new(
             TemporaryBoostMode.TaskSet,
             [new TemporaryBoostRoleRequest(roleId, count)],
             TaskIds: taskIds,
-            SnapshotClaimableTasks: taskIds is null or { Count: 0 });
+            SnapshotClaimableTasks: taskIds is null or { Count: 0 },
+            TeamId: teamId);
 }
 
 /// <summary>The transparent result of a preview or estimate.</summary>
@@ -1736,7 +1811,8 @@ public sealed record TemporaryBoostPreviewResult(
     decimal EstimatedCostUsd,
     string? Warning,
     int? Ceiling = null,
-    int WaitingTasks = 0)
+    int WaitingTasks = 0,
+    Guid? TeamId = null)
 {
     /// <summary>
     /// An explicit boost must grant at least one externalist. An auto boost may start empty: the
@@ -1789,7 +1865,8 @@ public sealed record TemporaryBoostView(
     DateTimeOffset? StoppedAt,
     string? Warning,
     bool IsActive,
-    string CreatedBy);
+    string CreatedBy,
+    Guid? TeamId = null);
 
 public sealed record TemporaryBoostStartResult(
     TemporaryBoostView? Boost,

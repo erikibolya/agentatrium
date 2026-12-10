@@ -760,8 +760,16 @@ public sealed partial class TeamSettingsService(
         }
 
         var teamsById = teams.ToDictionary(team => team.Id);
+        var now = time.GetUtcNow();
+        // The active roster predicate shared with the dashboard: a permanent agent plus a live
+        // temporary externalist whose owning boost is still active. A retained externalist (expired
+        // boundary or inactive boost) is history, and never inflates the team capacity badge.
         var agentCounts = await db.Agents.AsNoTracking()
-            .Where(row => row.ProjectId == projectId && row.TeamId != null)
+            .Where(row => row.ProjectId == projectId
+                && row.TeamId != null
+                && (row.TemporaryUntil == null || row.TemporaryUntil > now)
+                && (row.TemporaryBoostId == null
+                    || row.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
             .GroupBy(row => row.TeamId!.Value)
             .Select(group => new { TeamId = group.Key, Count = group.Count() })
             .ToDictionaryAsync(row => row.TeamId, row => row.Count, cancellationToken: cancellationToken);
