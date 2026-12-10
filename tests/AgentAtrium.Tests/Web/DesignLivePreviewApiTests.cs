@@ -144,6 +144,13 @@ public sealed class DesignLivePreviewApiTests(PostgresFixture fixture) : IAsyncL
             DesignPreviewStatus.Stopped,
             (DesignPreviewStatus)stoppedJson.RootElement.GetProperty("status").GetInt32());
 
+        // A stopped session is closed: neither the root URL nor a relative asset answers anymore.
+        Assert.Equal(HttpStatusCode.NotFound, (await adminClient.GetAsync(url)).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await adminClient.GetAsync(
+                $"/api/designs/{seeded.StudyId}/live-preview/{sessionId}/app.css")).StatusCode);
+
         // Stop is idempotent and the status endpoint reports the persisted history.
         Assert.Equal(
             HttpStatusCode.OK,
