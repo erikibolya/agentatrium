@@ -61,16 +61,27 @@ public sealed class KnowledgePromptInjectionTests(PostgresFixture fixture) : Dat
     {
         var graph = await SeedAsync();
         var service = KnowledgeTestSupport.CreateService(Database.CreateFactory());
-        await KnowledgeTestSupport.ProposeAndApproveAsync(
+
+        // Two active guidelines with disjoint vocabularies, one matching each task. A task-aware
+        // order or selection would swap them, so this proves the role block ignores task relevance.
+        var alphaId = await KnowledgeTestSupport.ProposeAndApproveAsync(
             service,
             graph.ProjectId,
             KnowledgeScope.Role,
             graph.BuilderRoleId,
-            "Builder role guideline",
-            "Always run the repository test suite before reporting done.");
+            "Alpha role guideline",
+            "The builder checks the alpha deploy ledger before reporting done.",
+            tags: ["alpha"]);
+        var betaId = await KnowledgeTestSupport.ProposeAndApproveAsync(
+            service,
+            graph.ProjectId,
+            KnowledgeScope.Role,
+            graph.BuilderRoleId,
+            "Beta role guideline",
+            "The builder reconciles the beta payroll journal before reporting done.",
+            tags: ["beta"]);
 
-        // Builder A and Builder B share one role. Their tasks share no terms with the guideline,
-        // so a task-relevance filter would drop it for at least one of them.
+        // Builder A and Builder B share one role.
         await using (var db = Database.CreateDbContext())
         {
             var roles = await db.Agents
@@ -84,25 +95,80 @@ public sealed class KnowledgePromptInjectionTests(PostgresFixture fixture) : Dat
         var taskA = new KnowledgePromptRequest(
             graph.ProjectId,
             graph.BuilderRoleId,
-            "Deploy the gate",
-            "Wire the deployment gate into the release path.",
-            "The deployment gate rejects a missing digest.",
+            "Alpha deploy remediation",
+            "Verify the alpha deploy ledger against the release path.",
+            "The alpha ledger is balanced.",
             "Builder");
         var taskB = new KnowledgePromptRequest(
             graph.ProjectId,
             graph.BuilderRoleId,
-            "Payroll reconciliation",
-            "Reconcile payroll batches for the quarter.",
-            "Every batch reconciles to zero.",
+            "Beta payroll run",
+            "Reconcile the beta payroll journal for the quarter.",
+            "Every beta journal reconciles to zero.",
             "Builder");
 
         var first = await service.BuildPromptContextAsync(taskA);
         var second = await service.BuildPromptContextAsync(taskB);
 
         Assert.Equal(first.RoleSection, second.RoleSection);
-        Assert.Contains("Builder role guideline", first.RoleSection);
-        Assert.Contains("Builder role guideline", second.RoleSection);
-        Assert.DoesNotContain("Builder role guideline", first.ProjectSection);
+        Assert.Contains("Alpha role guideline", first.RoleSection);
+        Assert.Contains("Beta role guideline", first.RoleSection);
+        Assert.Contains("Alpha role guideline", second.RoleSection);
+        Assert.Contains("Beta role guideline", second.RoleSection);
+        Assert.DoesNotContain("Alpha role guideline", first.ProjectSection);
+
+        // Deterministic order independent of the task: pinned first, then the id tie-break.
+        var alphaIndex = first.RoleSection.IndexOf("Alpha role guideline", StringComparison.Ordinal);
+        var betaIndex = first.RoleSection.IndexOf("Beta role guideline", StringComparison.Ordinal);
+        if (alphaId.CompareTo(betaId) < 0)
+        {
+            Assert.True(alphaIndex < betaIndex, "Role entries must be ordered by id, not task relevance.");
+        }
+        else
+        {
+            Assert.True(betaIndex < alphaIndex, "Role entries must be ordered by id, not task relevance.");
+        }
+    }
+
+    [Fact]
+    public async Task RoleBlock_OverTheCap_IsByteIdenticalForTasksWithDisjointTerms()
+    {
+        var graph = await SeedAsync();
+        var service = KnowledgeTestSupport.CreateService(Database.CreateFactory());
+        for (var index = 0; index < 6; index++)
+        {
+            await KnowledgeTestSupport.ProposeAndApproveAsync(
+                service,
+                graph.ProjectId,
+                KnowledgeScope.Role,
+                graph.BuilderRoleId,
+                $"Role guideline {index}",
+                $"ROLE-{index} " + KnowledgeTestSupport.Repeat((char)('a' + index), 1200),
+                tags: [$"term{index}"]);
+        }
+
+        // Each task matches a different single guideline. Task-aware ordering would move a different
+        // entry to the top and change which entries survive the cap.
+        var first = await service.BuildPromptContextAsync(
+            new KnowledgePromptRequest(
+                graph.ProjectId,
+                graph.BuilderRoleId,
+                "term0 focus",
+                "Only term0 matters here.",
+                "The term0 check passes.",
+                "Builder"));
+        var second = await service.BuildPromptContextAsync(
+            new KnowledgePromptRequest(
+                graph.ProjectId,
+                graph.BuilderRoleId,
+                "term5 focus",
+                "Only term5 matters here.",
+                "The term5 check passes.",
+                "Builder"));
+
+        Assert.Equal(first.RoleSection, second.RoleSection);
+        Assert.True(Encoding.UTF8.GetByteCount(first.RoleSection) <= KnowledgeCaps.PerScopeBytes);
+        Assert.Contains(KnowledgeCaps.TruncationMarker, first.RoleSection);
     }
 
     [Fact]

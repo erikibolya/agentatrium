@@ -96,17 +96,24 @@ public sealed partial class KnowledgeService(
         var citations = new List<KnowledgePromptCitation>();
         var truncated = false;
 
-        // Pinned entries always win; relevance is the task-aware score; the id is the stable
-        // final tie-break, so the same persisted state renders the same prompt bytes.
-        var ordered = selected
+        // Role knowledge belongs to the role, not to one task: it is ordered by pinned then id only,
+        // so two agents holding the same role receive byte-identical role blocks regardless of their
+        // task text. Task relevance must never reorder it or change which entries survive the cap.
+        // Project knowledge is task-aware: pinned first, then relevance, then the id tie-break, so
+        // the same persisted state always renders the same prompt bytes.
+        var roleDocuments = selected
+            .Where(item => item.Document.Scope == KnowledgeScope.Role)
+            .OrderByDescending(item => item.Document.Pinned)
+            .ThenBy(item => item.Document.Id)
+            .Select(item => item.Document)
+            .ToList();
+        var projectDocuments = selected
+            .Where(item => item.Document.Scope == KnowledgeScope.Project)
             .OrderByDescending(item => item.Document.Pinned)
             .ThenByDescending(item => item.Score)
             .ThenBy(item => item.Document.Id)
             .Select(item => item.Document)
             .ToList();
-
-        var roleDocuments = ordered.Where(document => document.Scope == KnowledgeScope.Role).ToList();
-        var projectDocuments = ordered.Where(document => document.Scope == KnowledgeScope.Project).ToList();
 
         var roleSection = BuildSection(
             KnowledgeCaps.RoleHeading,

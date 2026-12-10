@@ -1806,6 +1806,7 @@ handler and `HtmlRenderer`; they do not reuse the implementation's unit tests.
 | Two agents of the same role in one project receive the same role guideline; another role does not | `KnowledgeServiceTests.RoleGuideline_IsSharedByTwoAgentsOfTheSameRole` | ✅ |
 | Project knowledge reaches the builder, reviewer and orchestrator prompts through the real renderers | `KnowledgeServiceTests.ProjectKnowledge_ReachesBuilderReviewerAndOrchestratorPrompts` | ✅ |
 | The real executor loads the approved role and project knowledge into the persisted builder prompt and records both citations for the run | `RunExecutorKnowledgeIntegrationTests.Execute_BuilderPromptCarriesApprovedKnowledgeAndPersistsCitations` | ✅ |
+| The real executor loads project plus Orchestrator role knowledge into the persisted orchestration prompt and records both citations | `RunExecutorKnowledgeIntegrationTests.Execute_OrchestratorPromptCarriesProjectAndOrchestratorKnowledgeAndPersistsCitations` | ✅ |
 | The real review gate loads project knowledge and the reviewer role guideline into the reviewer prompt and persists the reviewer citation | `RunExecutorKnowledgeIntegrationTests.ReviewGate_PromptCarriesProjectKnowledgeAndReviewerRoleGuideline` | ✅ |
 | A citation persistence failure does not remove the reviewer knowledge already loaded into the prompt | `RunExecutorKnowledgeIntegrationTests.ReviewGate_CitationPersistenceFailure_KeepsKnowledgeInThePrompt` | ✅ |
 | Caps hold at 4 KB per scope and 8 KB total, ordering is stable across builds, and an explicit truncation marker is present | `KnowledgeServiceTests.Caps_AreEnforcedPerScopeAndTotal_WithStableOrderingAndExplicitMarker` | ✅ |
@@ -1820,7 +1821,7 @@ handler and `HtmlRenderer`; they do not reuse the implementation's unit tests.
 | A run without citations renders no knowledge section | `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | ✅ |
 | An anonymous knowledge API caller returns 401; a member without `CanReview` cannot approve | `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | ✅ |
 | Project knowledge reaches builder, reviewer and orchestrator prompts as structured per-scope sections, always after the acceptance criteria and before the next hard contract | `KnowledgePromptInjectionTests.ProjectKnowledge_ReachesBuilderReviewerAndOrchestratorPromptsInStructuredSections` | ✅ |
-| Two agents of the same role receive a byte-identical role block even when their tasks share no terms with the guideline | `KnowledgePromptInjectionTests.TwoAgentsOfTheSameRole_ReceiveTheIdenticalRoleBlock` | ✅ |
+| Two agents of the same role receive a byte-identical role block with two or more active guidelines, disjoint task terms and the over-cap case, because role order is pinned then id only | `KnowledgePromptInjectionTests.TwoAgentsOfTheSameRole_ReceiveTheIdenticalRoleBlock` and `KnowledgePromptInjectionTests.RoleBlock_OverTheCap_IsByteIdenticalForTasksWithDisjointTerms` | ✅ |
 | An active role guideline is rendered for an unrelated task and is only removed by the cap, always with the truncation marker | `KnowledgePromptInjectionTests.ActiveRoleGuideline_IsRenderedEvenWhenTheTaskSharesNoTerms` | ✅ |
 | A multi-line stored title is collapsed to one line and cannot open its own prompt heading | `KnowledgePromptInjectionTests.MultilineTitle_CannotInjectASectionHeading` | ✅ |
 | Common stopwords never make an unrelated document task-relevant | `KnowledgePromptInjectionTests.Stopwords_DoNotMakeAnUnrelatedDocumentTaskRelevant` | ✅ |
@@ -1831,7 +1832,7 @@ handler and `HtmlRenderer`; they do not reuse the implementation's unit tests.
 | A malicious knowledge body cannot change the acceptance criteria or hard constraints text | `KnowledgePromptInjectionTests.MaliciousKnowledge_CannotChangeAcceptanceCriteriaOrHardConstraints` | ✅ |
 | Empty structured knowledge renders the same bytes as no knowledge for all three prompts | `KnowledgePromptInjectionTests.EmptyStructuredKnowledge_RendersTheSameBytesAsNoKnowledge` and the existing exact prompt tests | ✅ |
 | A knowledge read failure leaves the run successful and the prompt without a knowledge section | `RunExecutorKnowledgeIntegrationTests.Execute_KnowledgeReadFailure_StillRunsWithThePromptIntact` | ✅ |
-| Injected entry ids, scopes and titles are persisted and exposed by the run read model, and the run detail page renders them | `KnowledgePromptInjectionTests.RunReadModel_ExposesInjectedEntryIdsScopesAndTitles` and `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations` | ✅ |
+| Injected entry ids, scopes and titles are persisted and exposed by the run read model, and the run detail page renders the scope badge, title, short document id and excerpt | `KnowledgePromptInjectionTests.RunReadModel_ExposesInjectedEntryIdsScopesAndTitles` and `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations` | ✅ |
 
 ## 10. Knowledge domain and curation
 

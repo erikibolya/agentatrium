@@ -89,6 +89,62 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
     }
 
     [Fact]
+    public async Task Execute_OrchestratorPromptCarriesProjectAndOrchestratorKnowledgeAndPersistsCitations()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.AssistantReply = """
+            {"disposition":"work","summary":"Delegate the deployment gate.","tasks":[{"role":"Programmer","title":"Implement the deployment gate","description":"Write verified.marker so the toy verify command passes.","acceptanceCriteria":"The verify command exits zero.","priority":1,"maxAttempts":3}]}
+            """;
+
+        var seeded = await SeedOrchestrationRunAsync(repo);
+        var knowledge = KnowledgeTestSupport.CreateService(Database.CreateFactory());
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            knowledge,
+            seeded.ProjectId,
+            KnowledgeScope.Role,
+            seeded.OrchestratorRoleId,
+            "Orchestrator role guideline",
+            "The orchestrator must delegate to one specialist role.");
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            knowledge,
+            seeded.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Orchestrator project knowledge",
+            "The project deploys only through the Holly gate.");
+
+        using var client = server.CreateClient();
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        var executor = CreateExecutor(client, knowledge);
+        var claim = await ClaimAsync(seeded.ProjectId);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunId);
+            Assert.Contains("You are the Orchestrator", run.PromptText, StringComparison.Ordinal);
+            Assert.Contains(KnowledgeCaps.Guard, run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("Orchestrator role guideline", run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("Orchestrator project knowledge", run.PromptText, StringComparison.Ordinal);
+
+            var citations = await db.KnowledgeCitations
+                .AsNoTracking()
+                .Where(citation => citation.RunId == outcome.RunId)
+                .ToListAsync();
+            Assert.Equal(2, citations.Count);
+            Assert.Contains(citations, citation => citation.Scope == KnowledgeScope.Role &&
+                citation.Title == "Orchestrator role guideline");
+            Assert.Contains(citations, citation => citation.Scope == KnowledgeScope.Project &&
+                citation.Title == "Orchestrator project knowledge");
+        }
+    }
+
+    [Fact]
     public async Task ReviewGate_PromptCarriesProjectKnowledgeAndReviewerRoleGuideline()
     {
         using var repo = new ToyRepoFixture();
@@ -311,6 +367,74 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
         Assert.Contains("## Hard constraints", run.PromptText, StringComparison.Ordinal);
     }
 
+    private async Task<OrchestrationSeededRun> SeedOrchestrationRunAsync(ToyRepoFixture repo)
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var orchestratorRole = new Role
+        {
+            Name = "Orchestrator",
+            AgentName = "orchestrator",
+            Model = "fake/fake-model",
+            SystemPrompt = "You plan the work.",
+            PermissionsJson = "{}"
+        };
+        var programmerRole = new Role
+        {
+            Name = "Programmer",
+            AgentName = "build",
+            Model = "fake/fake-model",
+            SystemPrompt = "You write code.",
+            PermissionsJson = "{}"
+        };
+        var project = new Project
+        {
+            Name = "knowledge-orchestration-" + suffix,
+            RepoPath = repo.Path,
+            DefaultBranch = ToyRepoFixture.BaseBranch,
+            VerifyCommand = repo.WorktreeVerifyCommandLine,
+            CreatedAt = now
+        };
+        var orchestratorAgent = new AgentInstance
+        {
+            Project = project,
+            Role = orchestratorRole,
+            DisplayName = "Knowledge Orchestrator",
+            Initials = "KO",
+            Color = "#ffffff",
+            DeskIndex = 0
+        };
+        var programmerAgent = new AgentInstance
+        {
+            Project = project,
+            Role = programmerRole,
+            DisplayName = "Knowledge Programmer",
+            Initials = "KP",
+            Color = "#eeeeee",
+            DeskIndex = 1
+        };
+        var task = new TaskItem
+        {
+            Project = project,
+            Role = orchestratorRole,
+            Title = "Plan the deployment gate",
+            Description = "Decompose the deployment gate into specialist work.",
+            AcceptanceCriteria = "The plan delegates to one specialist role.",
+            Status = WorkItemStatus.Ready,
+            Attempts = 0,
+            AgentAttempts = 0,
+            MaxAttempts = 3,
+            CreatedAt = now,
+            AvailableAt = now.AddMinutes(-1)
+        };
+
+        await using var db = Database.CreateDbContext();
+        db.AddRange(orchestratorRole, programmerRole, project, orchestratorAgent, programmerAgent, task);
+        await db.SaveChangesAsync();
+
+        return new OrchestrationSeededRun(project.Id, orchestratorRole.Id, task.Id);
+    }
+
     private async Task<SeededRun> SeedRunAsync(ToyRepoFixture repo)
     {
         var suffix = Guid.NewGuid().ToString("N");
@@ -406,6 +530,8 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
     }
 
     private sealed record SeededRun(Guid ProjectId, Guid RoleId, Guid TaskId);
+
+    private sealed record OrchestrationSeededRun(Guid ProjectId, Guid OrchestratorRoleId, Guid TaskId);
 
     /// <summary>Delegates reads to a real store but fails citation persistence, like a broken run evidence table.</summary>
     private sealed class CitationFailingKnowledgeService(IKnowledgeService inner) : IKnowledgeService
