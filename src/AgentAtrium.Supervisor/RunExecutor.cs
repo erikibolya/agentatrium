@@ -79,7 +79,8 @@ public sealed class RunExecutor(
     IKnowledgeService? knowledge = null,
     BudgetReservationStore? budgets = null,
     IDesignRunService? designRuns = null,
-    IDesignHandoffService? designHandoff = null) : IRunExecutor
+    IDesignHandoffService? designHandoff = null,
+    IKnowledgeProposalExtractor? knowledgeExtractor = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
@@ -760,7 +761,47 @@ public sealed class RunExecutor(
             commitSha,
             handle.Path);
 
+        await ExtractKnowledgeQuietlyAsync(claim, terminal.Run);
+
         return RunOutcome.FromRun(terminal.Run);
+    }
+
+    /// <summary>
+    /// Derives proposed knowledge from a successful run. It runs after the success transaction and
+    /// the run.succeeded event, never changes the run or task row, and a failure is logged instead
+    /// of turning a successful run into a failure.
+    /// </summary>
+    private async Task ExtractKnowledgeQuietlyAsync(TaskClaim claim, Run run)
+    {
+        if (knowledgeExtractor is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledgeExtractor.ExtractAsync(
+                new KnowledgeExtractionRequest
+                {
+                    ProjectId = claim.Task.ProjectId,
+                    TaskId = claim.TaskId,
+                    RunId = run.Id,
+                    RoleId = claim.Task.RoleId,
+                    TaskTitle = claim.Task.Title,
+                    RunSummary = run.Summary,
+                    DiffStat = run.DiffStat,
+                    Phase = KnowledgeExtractionPhase.RunSucceeded
+                },
+                CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                exception,
+                "Post-run knowledge extraction for run {RunId} task {TaskId} failed; the successful run is unchanged.",
+                run.Id,
+                claim.TaskId);
+        }
     }
 
     /// <summary>
