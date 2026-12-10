@@ -217,6 +217,74 @@ public sealed class WorkerCommandService(
     }
 
     /// <summary>
+    /// Runs <paramref name="body"/> in a transaction that holds a transaction-scoped advisory lock
+    /// keyed by the worker. Every bridge enqueue for that worker takes the same lock, so a
+    /// read-then-insert of the caller cannot interleave with another command: either the other
+    /// command commits first and the caller sees it, or the caller commits first and the other
+    /// enqueue sees its row. Different workers never block each other. The platform-triggered update
+    /// uses this so its idle check and the <c>worker.update</c> insert are one critical section.
+    /// </summary>
+    public async Task<TResult> GuardedAsync<TResult>(
+        Guid workerId,
+        Func<AtriumDbContext, DateTimeOffset, CancellationToken, Task<TResult>> body,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+
+        await using var strategySource = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategySource.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(
+            async ct =>
+            {
+                await using var db = await factory.CreateDbContextAsync(ct);
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    SELECT pg_advisory_xact_lock(
+                        hashtextextended('atrium.worker-command:' || {workerId.ToString("D")}, 0))
+                    """,
+                    ct);
+
+                var result = await body(db, time.GetUtcNow(), ct);
+                await transaction.CommitAsync(CancellationToken.None);
+                return result;
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Persists one Pending <c>worker.update</c> command inside the caller's
+    /// <see cref="GuardedAsync"/> body. The caller has already run the idle checks against the same
+    /// context, so the checks and this insert are one serialized critical section. The command is
+    /// not awaited: the detached applier may take minutes to publish, stop and restart the worker.
+    /// </summary>
+    public static Guid EnqueueUpdate(
+        AtriumDbContext db,
+        Guid workerId,
+        string? expectedCommit,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        var commandId = Guid.CreateVersion7();
+        db.WorkerCommands.Add(new WorkerCommand
+        {
+            Id = commandId,
+            WorkerId = workerId,
+            Kind = WorkerCommandKinds.WorkerUpdate,
+            PayloadJson = JsonSerializer.Serialize(
+                new WorkerUpdatePayload(ExpectedCommit: expectedCommit),
+                JsonOptions),
+            Status = WorkerCommandStatus.Pending,
+            CreatedAt = now,
+            ExpiresAt = now + WorkerCommandTimeouts.ForCommand(
+                WorkerCommandKinds.WorkerUpdate,
+                "{}")
+        });
+        return commandId;
+    }
+
+    /// <summary>
     /// Persists one Pending command and returns its id and absolute deadline. Both enqueue paths
     /// share this so the lane cap, the offline check and the update-in-progress guard can never be
     /// skipped by one of them.
@@ -231,80 +299,126 @@ public sealed class WorkerCommandService(
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         ArgumentNullException.ThrowIfNull(payload);
 
-        var commandId = Guid.CreateVersion7();
         var payloadJson = JsonSerializer.Serialize(payload, JsonOptions);
         var lane = WorkerCommandLanes.Resolve(kind, payloadJson);
         var gate = PendingGate(workerId, kind, lane);
         await gate.WaitAsync(cancellationToken);
         try
         {
-            await using var db = await factory.CreateDbContextAsync(cancellationToken);
-            var worker = await db.Workers
-                .AsNoTracking()
-                .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
-            if (worker is null || worker.RevokedAt is not null)
-            {
-                throw new WorkerUnavailableException("The assigned worker does not exist or is revoked.");
-            }
-
-            var now = time.GetUtcNow();
-            if (worker.LastSeenAt is not { } seen ||
-                now - seen > WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds))
-            {
-                throw new WorkerUnavailableException(
-                    $"The assigned worker '{worker.Name}' is offline.");
-            }
-
-            var expiresAt = now + (timeout ?? WorkerCommandTimeouts.ForCommand(kind, payloadJson));
-
-            // The update restarts the worker. Once it is queued, every other bridge command is
-            // refused until it finishes: the idle check at request time would otherwise be undone
-            // by a reviewer or chat session enqueued during the publish.
-            if (kind != WorkerCommandKinds.WorkerUpdate)
-            {
-                var updating = await db.WorkerCommands
-                    .AsNoTracking()
-                    .AnyAsync(
-                        command => command.WorkerId == workerId &&
-                            command.Kind == WorkerCommandKinds.WorkerUpdate &&
-                            (command.Status == WorkerCommandStatus.Pending ||
-                             command.Status == WorkerCommandStatus.Running),
-                        cancellationToken);
-                if (updating)
-                {
-                    throw new WorkerUpdateInProgressException(
-                        $"Worker '{worker.Name}' is updating itself; '{kind}' waits for the update to finish.");
-                }
-            }
-
-            if (kind == WorkerCommandKinds.OpenCodeLive)
-            {
-                // The live read is a recurring poll; prune its completed receipts before this one
-                // is queued so a board left open all day cannot grow the command table forever.
-                await PruneLiveCommandsAsync(db, workerId, now, cancellationToken);
-            }
-
-            await EnforcePendingCapAsync(db, workerId, kind, lane, now, cancellationToken);
-
-            db.WorkerCommands.Add(new WorkerCommand
-            {
-                Id = commandId,
-                WorkerId = workerId,
-                Kind = kind,
-                PayloadJson = payloadJson,
-                Status = WorkerCommandStatus.Pending,
-                CreatedAt = now,
-                ExpiresAt = expiresAt
-            });
-            await db.SaveChangesAsync(cancellationToken);
-
-            return (commandId, expiresAt);
+            // The pending cap is per (worker, kind, lane) and the update guard is per worker. Both
+            // decisions and the insert run under the worker's advisory lock, so a command enqueued
+            // while the platform requests an update can never slip between the two checks.
+            return await GuardedAsync(
+                workerId,
+                (db, now, ct) => QueueWithinGuardAsync(
+                    db,
+                    workerId,
+                    kind,
+                    payloadJson,
+                    timeout,
+                    now,
+                    ct),
+                cancellationToken);
         }
         finally
         {
             gate.Release();
         }
     }
+
+    private async Task<(Guid CommandId, DateTimeOffset ExpiresAt)> QueueWithinGuardAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        string kind,
+        string payloadJson,
+        TimeSpan? timeout,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var commandId = Guid.CreateVersion7();
+        var worker = await db.Workers
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
+        if (worker is null || worker.RevokedAt is not null)
+        {
+            throw new WorkerUnavailableException("The assigned worker does not exist or is revoked.");
+        }
+
+        if (worker.LastSeenAt is not { } seen ||
+            now - seen > WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds))
+        {
+            throw new WorkerUnavailableException(
+                $"The assigned worker '{worker.Name}' is offline.");
+        }
+
+        var expiresAt = now + (timeout ?? WorkerCommandTimeouts.ForCommand(kind, payloadJson));
+
+        // The update restarts the worker. Once it is queued, every other bridge command is
+        // refused until it finishes and the worker heartbeats again: the idle check at request
+        // time would otherwise be undone by a reviewer or chat session enqueued during the
+        // publish, and the restart would kill a session that passed the check a moment earlier.
+        if (kind != WorkerCommandKinds.WorkerUpdate &&
+            await IsWorkerUpdatingAsync(db, worker, now, cancellationToken))
+        {
+            throw new WorkerUpdateInProgressException(
+                $"Worker '{worker.Name}' is updating itself; '{kind}' waits for the update to finish.");
+        }
+
+        if (kind == WorkerCommandKinds.OpenCodeLive)
+        {
+            // The live read is a recurring poll; prune its completed receipts before this one
+            // is queued so a board left open all day cannot grow the command table forever.
+            await PruneLiveCommandsAsync(db, workerId, now, cancellationToken);
+        }
+
+        var lane = WorkerCommandLanes.Resolve(kind, payloadJson);
+        await EnforcePendingCapAsync(db, workerId, kind, lane, now, cancellationToken);
+
+        db.WorkerCommands.Add(new WorkerCommand
+        {
+            Id = commandId,
+            WorkerId = workerId,
+            Kind = kind,
+            PayloadJson = payloadJson,
+            Status = WorkerCommandStatus.Pending,
+            CreatedAt = now,
+            ExpiresAt = expiresAt
+        });
+        await db.SaveChangesAsync(cancellationToken);
+
+        return (commandId, expiresAt);
+    }
+
+    /// <summary>
+    /// True while a <c>worker.update</c> makes the worker unavailable for other bridge work. A
+    /// Pending or Running update is in progress. A Completed update still guards the worker until a
+    /// heartbeat arrives after that completion: the command is completed as soon as the detached
+    /// applier is started, and only the next heartbeat proves the new process is up. The
+    /// <see cref="WorkerCommandTimeouts.UpdateGuardWindow"/> bound releases a worker that never
+    /// comes back.
+    /// </summary>
+    public static async Task<bool> IsWorkerUpdatingAsync(
+        AtriumDbContext db,
+        WorkerNode worker,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var guardCutoff = now - WorkerCommandTimeouts.UpdateGuardWindow;
+        return await db.WorkerCommands
+            .AsNoTracking()
+            .AnyAsync(
+                command => command.WorkerId == worker.Id &&
+                    command.Kind == WorkerCommandKinds.WorkerUpdate &&
+                    (command.Status == WorkerCommandStatus.Pending ||
+                     command.Status == WorkerCommandStatus.Running ||
+                     (command.Status == WorkerCommandStatus.Completed &&
+                      command.CompletedAt != null &&
+                      command.CompletedAt >= guardCutoff &&
+                      (worker.LastSeenAt == null ||
+                       worker.LastSeenAt <= command.CompletedAt))),
+                cancellationToken);
+    }
+
 
     /// <summary>Claims the next pending command for a worker, or returns null.</summary>
     public Task<WorkerCommandView?> NextAsync(

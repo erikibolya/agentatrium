@@ -86,6 +86,14 @@ public static class WorkerCommandTimeouts
     public static readonly TimeSpan CommandLease = TimeSpan.FromMinutes(10);
 
     /// <summary>
+    /// How long a worker stays unavailable for new bridge work after a <c>worker.update</c> was
+    /// scheduled. The worker completes the command as soon as the detached applier is started, so
+    /// the row alone cannot prove the process restarted: the guard lasts until the worker sends a
+    /// heartbeat after that completion, and this window bounds a worker that never comes back.
+    /// </summary>
+    public static readonly TimeSpan UpdateGuardWindow = TimeSpan.FromMinutes(15);
+
+    /// <summary>
     /// The default and minimum silence before a worker's pending and running commands count as
     /// abandoned. A worker that reports a heartbeat interval gets the derived
     /// <see cref="WorkerHealthPolicy.OnlineWindowFor"/> instead; this value remains the floor and

@@ -190,7 +190,9 @@ or scheduled script:
   command, `ReviewerSessionActive` for an OpenCode command marked `reviewer: true`,
   `UpdateAlreadyQueued`, `WorkerOffline`, `WorkerRevoked`, `WorkerNotFound`, or `UpdateUnsupported`
   when the worker did not advertise the capability. The checked task claim is the same worker
-  resolution the queue uses (agent override, else the project default).
+  resolution the queue uses (agent override, else the project default). `UpdateAlreadyQueued` also
+  covers a scheduled update whose restart the worker has not yet confirmed with a heartbeat, so a
+  second attempt cannot start a second applier beside the first.
 - `UpdateAlreadyQueued` is also enforced in the database: a partial unique index allows at most one
   `Pending`/`Running` `worker.update` row per worker, so two concurrent requests cannot both queue a
   restart. The losing request gets the same typed refusal instead of a database error.
@@ -233,6 +235,22 @@ running, and `WorkerCommandService.EnqueueAsync` refuses every other bridge comm
 `WorkerUpdateInProgressException`. The idle decision at enqueue time therefore cannot be undone by
 a claimed task, a run, reviewer or chat session started during the build. The server still owns the
 idle gate: do not rely on a local trigger to decide when it is safe to restart.
+
+The idle check and the insert are one critical section. `WorkerUpdateService` runs both inside
+`WorkerCommandService.GuardedAsync`, a PostgreSQL transaction-scoped advisory lock keyed by the
+worker; every bridge enqueue takes the same lock. A prompt or reviewer command therefore either
+commits before the idle check (which then refuses the update with `RunsActive`) or arrives after the
+`worker.update` row (and is refused with `WorkerUpdateInProgressException`). It can never land in
+the gap between the check and the insert. The partial unique index remains the cross-instance
+backstop for two simultaneous update requests.
+
+The guard also outlives the command. The worker completes `worker.update` as soon as the detached
+applier is started, minutes before the applier stops the old process and the new build heartbeats.
+Until a heartbeat arrives after that completion, the worker stays unavailable for new bridge work
+and the claim predicate keeps refusing tasks; a command enqueued in that window could otherwise be
+claimed by the process the applier is about to stop. The guard ends at the first heartbeat after the
+completion, or after `WorkerCommandTimeouts.UpdateGuardWindow` (15 minutes) when the worker never
+comes back, so a worker that fails to restart cannot block the board indefinitely.
 
 When a deadline expires the worker cancels the executor's linked token, waits a short grace period
 (5 seconds by default) and abandons an executor that ignores cancellation. It then posts

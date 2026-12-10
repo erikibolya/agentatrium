@@ -12,8 +12,13 @@ namespace AgentAtrium.Web.Services;
 /// a typed refusal. The worker publishes to a staging directory beside its install before it is
 /// stopped, so a failed build never takes the machine down.
 /// </summary>
+/// <remarks>
+/// The idle check and the insert run inside <see cref="WorkerCommandService.GuardedAsync"/>, the
+/// same per-worker critical section every bridge enqueue takes. Without it a prompt or reviewer
+/// session could be inserted between the reads below and the update insert, and the restart would
+/// kill a session that passed the idle check a moment earlier.
+/// </remarks>
 public sealed class WorkerUpdateService(
-    IDbContextFactory<AtriumDbContext> factory,
     WorkerCommandService commands,
     TimeProvider time,
     IPlatformBuildIdentity? buildIdentity = null)
@@ -31,8 +36,31 @@ public sealed class WorkerUpdateService(
     {
         var expectedCommit = (buildIdentity ?? PlatformBuildIdentity.Instance).Commit;
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var now = time.GetUtcNow();
+        try
+        {
+            return await commands.GuardedAsync(
+                workerId,
+                (db, now, token) => DecideAsync(db, workerId, expectedCommit, now, token),
+                cancellationToken);
+        }
+        catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+        {
+            // Two requests can pass the pre-check together. The partial unique index on an active
+            // worker.update command is the real guard; the loser answers with the same typed
+            // refusal as the serial path instead of surfacing a database error.
+            return WorkerUpdateDecision.Refuse(
+                WorkerUpdateRefusal.UpdateAlreadyQueued,
+                $"An update command is already pending for worker '{workerId}'.");
+        }
+    }
+
+    private async Task<WorkerUpdateDecision> DecideAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        string? expectedCommit,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
         var worker = await db.Workers
             .AsNoTracking()
             .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
@@ -51,7 +79,7 @@ public sealed class WorkerUpdateService(
         }
 
         if (worker.LastSeenAt is not { } lastSeen ||
-            now - lastSeen > WorkerHealthPolicy.OnlineWindow)
+            now - lastSeen > WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds))
         {
             return WorkerUpdateDecision.Refuse(
                 WorkerUpdateRefusal.WorkerOffline,
@@ -65,19 +93,13 @@ public sealed class WorkerUpdateService(
                 $"Worker '{worker.Name}' does not advertise the worker.update capability. It cannot resolve its own AgentAtrium checkout and needs one manual update.");
         }
 
-        var queued = await db.WorkerCommands
-            .AsNoTracking()
-            .AnyAsync(
-                command => command.WorkerId == workerId &&
-                    command.Kind == WorkerCommandKinds.WorkerUpdate &&
-                    (command.Status == WorkerCommandStatus.Pending ||
-                     command.Status == WorkerCommandStatus.Running),
-                cancellationToken);
-        if (queued)
+        if (await WorkerCommandService.IsWorkerUpdatingAsync(db, worker, now, cancellationToken))
         {
+            // Also covers a scheduled update whose restart the worker has not confirmed yet: a second
+            // attempt could start a second applier while the first is still swapping the install.
             return WorkerUpdateDecision.Refuse(
                 WorkerUpdateRefusal.UpdateAlreadyQueued,
-                $"An update command is already pending for worker '{worker.Name}'.");
+                $"Worker '{worker.Name}' is already updating or has not confirmed its restart with a heartbeat yet.");
         }
 
         var activeRuns = await db.Runs
@@ -134,20 +156,13 @@ public sealed class WorkerUpdateService(
 
         // The worker resolves its own AgentAtrium checkout, so the platform never guesses from a
         // project repository. A non-AgentAtrium target repo is therefore not a valid update source.
-        Guid commandId;
+        var commandId = WorkerCommandService.EnqueueUpdate(db, workerId, expectedCommit, now);
         try
         {
-            commandId = await commands.EnqueueAsync(
-                workerId,
-                WorkerCommandKinds.WorkerUpdate,
-                new WorkerUpdatePayload(ExpectedCommit: expectedCommit),
-                cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateException ex) when (IsUniqueViolation(ex))
         {
-            // Two requests can pass the pre-check together. The partial unique index on an active
-            // worker.update command is the real guard; the loser answers with the same typed
-            // refusal as the serial path instead of surfacing a database error.
             return WorkerUpdateDecision.Refuse(
                 WorkerUpdateRefusal.UpdateAlreadyQueued,
                 $"An update command is already pending for worker '{worker.Name}'.");

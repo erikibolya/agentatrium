@@ -60,7 +60,7 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
 
         var audits = new PlatformMaintenanceAuditStore(factory);
         var commands = new WorkerCommandService(factory, clock, audits);
-        var updates = new WorkerUpdateService(factory, commands, clock, identity);
+        var updates = new WorkerUpdateService(commands, clock, identity);
 
         var services = new ServiceCollection();
         services.AddLogging();

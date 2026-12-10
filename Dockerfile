@@ -32,9 +32,6 @@ COPY . .
 RUN dotnet publish src/AgentAtrium.Web/AgentAtrium.Web.csproj \
         -c Release \
         -o /app/publish \
-RUN dotnet publish src/AgentAtrium.Web/AgentAtrium.Web.csproj \
-        -c Release \
-        -o /app/publish \
         /p:UseAppHost=false \
         ${SOURCE_COMMIT:+/p:SourceRevisionId=$SOURCE_COMMIT}
 RUN dotnet publish src/AgentAtrium.DesignRenderer/AgentAtrium.DesignRenderer.csproj \
