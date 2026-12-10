@@ -337,9 +337,12 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         var html = renderer.GetHtml(page.ComponentId);
         Assert.Equal(2, CountOccurrences(html, "data-testid=\"team-card\""));
         Assert.Contains("Marketing", html);
+        var marketing = page.Component.Teams.Single(team => team.Name == "Marketing");
+        var marketingCard = TeamCardHtml(html, marketing.Id);
+        Assert.Contains(UiText.Team.AgentCount(0), marketingCard);
+        Assert.Contains(UiText.Team.RoleCount(0), marketingCard);
         AssertDirtyDrafts(html);
 
-        var marketing = page.Component.Teams.Single(team => team.Name == "Marketing");
         page.Component.SetMoveTargetForTest(seed.Agent.Id, marketing.Id);
         await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
             page.ComponentId,
@@ -357,6 +360,8 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         Assert.Equal(2, CountOccurrences(html, "data-testid=\"team-card\""));
         Assert.Contains("data-agent-id=\"" + seed.Agent.Id + "\"", html);
         Assert.Contains("data-team-id=\"" + marketing.Id + "\"", html);
+        Assert.Contains(UiText.Team.AgentCount(0), TeamCardHtml(html, seed.DefaultTeam.Id));
+        Assert.Contains(UiText.Team.AgentCount(1), TeamCardHtml(html, marketing.Id));
         AssertDirtyDrafts(html);
     }
 
@@ -499,6 +504,55 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         AssertDirtyDrafts(html);
     }
 
+    [Fact]
+    public async Task RenderedSettings_HireKeepsEveryDirtyDraftAndRefreshesTeamCounts()
+    {
+        var seed = await SeedAsync();
+        await using var provider = CreateProvider(new FakeJSRuntime());
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<ProjectSettings>(Parameters(seed.Project.Id));
+        await BoundedWait.UntilAsync(
+            () => page.Component.TeamsLoaded && page.Component.RolesLoaded,
+            "the initial team and role reads");
+        await page.Component.RefreshUiAsync();
+
+        SetDirtyDrafts(page, seed);
+        await page.Component.RefreshUiAsync();
+
+        page.Component.NewAgentDraft.DisplayName = "Nova";
+        page.Component.NewAgentDraft.Initials = "NV";
+        page.Component.NewAgentDraft.RoleId = seed.DeveloperRole.Id;
+        page.Component.NewAgentDraft.TeamId = seed.DefaultTeam.Id;
+        page.Component.NewAgentDraft.DeskIndex = 1;
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            page.ComponentId,
+            "data-testid",
+            "settings-add-agent-form",
+            "onsubmit",
+            EventArgs.Empty));
+
+        await BoundedWait.UntilAsync(
+            () => page.Component.Teams.Any(team => team.Id == seed.DefaultTeam.Id && team.AgentCount == 2),
+            "the hired agent on the default team card");
+        await page.Component.RefreshUiAsync();
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Equal(2, CountOccurrences(html, "data-testid=\"team-agent\""));
+        var defaultCard = TeamCardHtml(html, seed.DefaultTeam.Id);
+        Assert.Contains(UiText.Team.AgentCount(2), defaultCard);
+        Assert.Contains("Nova", defaultCard);
+        Assert.Contains(UiText.Settings.AgentAdded, html);
+        AssertDirtyDrafts(html);
+
+        await using var db = Database.CreateDbContext();
+        var persisted = await db.Agents.AsNoTracking()
+            .SingleAsync(agent => agent.ProjectId == seed.Project.Id && agent.DisplayName == "Nova");
+        Assert.Equal(seed.DeveloperRole.Id, persisted.RoleId);
+        Assert.Equal(seed.DefaultTeam.Id, persisted.TeamId);
+        Assert.Equal(1, persisted.DeskIndex);
+    }
+
     private static void SetDirtyDrafts(RenderedComponent<ProjectSettings> page, SeededTeamSettings seed)
     {
         page.Component.ProjectDraft.Name = "Draft project name";
@@ -518,6 +572,17 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         Assert.Contains("Draft shared prompt", html);
         Assert.Contains("data-testid=\"settings-metrics-sample\"", html);
         Assert.Contains("value=\"37\"", html);
+    }
+
+    /// <summary>The rendered markup of one team card, so counts are asserted on that card only.</summary>
+    private static string TeamCardHtml(string html, Guid teamId)
+    {
+        var marker = "data-team-id=\"" + teamId + "\"";
+        var start = html.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"The team card for {teamId} was not rendered.");
+        var end = html.IndexOf("</article>", start, StringComparison.Ordinal);
+        Assert.True(end > start, $"The team card for {teamId} was not closed.");
+        return html[start..end];
     }
 
     private static ParameterView Parameters(Guid projectId) =>

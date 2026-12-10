@@ -273,7 +273,7 @@
                         <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Settings.AddAnAgent</span>
                         <span class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2 py-1 text-[11px] font-semibold text-[#7dd3fc]">@UiText.Settings.AddAgent</span>
                     </summary>
-                    <form class="border-t border-[#334155] p-3" @onsubmit="AddAgentAsync" @onsubmit:preventDefault>
+                    <form data-testid="settings-add-agent-form" class="border-t border-[#334155] p-3" @onsubmit="AddAgentAsync" @onsubmit:preventDefault>
                     <div class="grid gap-3 md:grid-cols-12">
                         <label class="md:col-span-3">
                             <span class="@LabelClass">@UiText.Settings.DisplayName</span>
