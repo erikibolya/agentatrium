@@ -1,0 +1,45 @@
+@using System.Globalization
+@using AgentAtrium.Web.Localization
+@inject IServiceProvider Services
+
+@if (ProjectId is { } projectId)
+{
+    <a href="@($"/knowledge/{projectId}")"
+       data-testid="board-knowledge-button"
+       aria-label="@UiText.Knowledge.BoardButtonAria"
+       title="@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.BoardProposalCount, _pending)"
+       class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-semibold text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">
+        <span aria-hidden="true">◇</span> @UiText.Knowledge.BoardButton
+        @if (_pending > 0)
+        {
+            <span data-testid="board-knowledge-proposal-count"
+                  class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] text-[#fde68a]">@_pending</span>
+        }
+    </a>
+}
+
+@code {
+    [Parameter] public Guid? ProjectId { get; set; }
+
+    private int _pending;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _pending = 0;
+        if (ProjectId is not { } projectId ||
+            Services.GetService(typeof(KnowledgeQueryService)) is not KnowledgeQueryService query)
+        {
+            return;
+        }
+
+        try
+        {
+            _pending = await query.GetPendingCountAsync(projectId);
+        }
+        catch (Exception)
+        {
+            // A failed count never blocks the board; the link keeps working without the badge.
+            _pending = 0;
+        }
+    }
+}

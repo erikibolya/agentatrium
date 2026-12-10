@@ -1,0 +1,62 @@
+@using System.Globalization
+@using AgentAtrium.Web.Localization
+@using AgentAtrium.Web.Models
+
+@* Approved versions are immutable. A historical version is read-only and reachable with
+   ?version=N; the current row carries the badge and no link. *@
+<section data-testid="knowledge-entry-history" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Knowledge.VersionHistory</h2>
+        <span class="font-mono text-[11px] text-[#64748b]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.VersionNumber, CurrentVersion)</span>
+    </div>
+    <p class="mt-2 text-[12px] leading-5 text-[#64748b]">@UiText.Knowledge.VersionHistoryHint</p>
+
+    @if (Versions.Count == 0)
+    {
+        <p class="mt-3 text-[13px] text-[#94a3b8]">@UiText.Knowledge.EmptyVersions</p>
+    }
+    else
+    {
+        <ol data-testid="knowledge-version-list" class="mt-4 space-y-2">
+            @foreach (var version in Versions)
+            {
+                var current = version.Version == CurrentVersion;
+                <li data-testid="knowledge-version-row"
+                    data-version="@version.Version"
+                    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#243044] bg-[#172033] px-3 py-2 @(current ? "border-l-4 border-l-[#38bdf8]" : "border-l-4 border-l-transparent")">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="font-mono text-[11px] uppercase tracking-[0.12em] text-[#7dd3fc]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.CitationVersion, version.Version)</span>
+                            @if (current)
+                            {
+                                <span data-testid="knowledge-version-current" class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#7dd3fc]">@UiText.Knowledge.VersionCurrentBadge</span>
+                            }
+                            <span class="text-[12px] text-[#cbd5e1]">@version.Title</span>
+                        </div>
+                        <p class="mt-1 text-[11px] text-[#64748b]">
+                            @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.VersionApprovedAt, KnowledgeDisplay.Timestamp(version.CreatedAt), version.Author)
+                            · @version.Kind
+                        </p>
+                    </div>
+                    @if (!current)
+                    {
+                        <a data-testid="knowledge-version-view"
+                           data-version="@version.Version"
+                           href="@($"/knowledge/{ProjectId}/entries/{EntryId}?version={version.Version}")"
+                           class="inline-flex items-center rounded-xl border border-[#334155] bg-[#172033] px-3 py-1.5 text-[11px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">@UiText.Knowledge.VersionView</a>
+                    }
+                </li>
+            }
+        </ol>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+
+    [Parameter, EditorRequired] public Guid EntryId { get; set; }
+
+    [Parameter] public int CurrentVersion { get; set; }
+
+    [Parameter] public IReadOnlyList<KnowledgeVersionView> Versions { get; set; } = [];
+}

@@ -1,0 +1,435 @@
+@page "/knowledge"
+@page "/knowledge/{ProjectId:guid}"
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Components.Knowledge
+@using AgentAtrium.Web.Localization
+@using AgentAtrium.Web.Models
+@inject KnowledgeQueryService QueryService
+@inject KnowledgeCurationUiService Curation
+@inject NavigationManager Navigation
+@inject ILogger<ProjectKnowledge> Logger
+
+<PageTitle>@UiText.Knowledge.ProjectPageTitle</PageTitle>
+
+<div data-testid="knowledge-page" class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+    <AppHeader Current="knowledge" ProjectId="@(_project?.Id ?? ProjectId)" />
+
+    <main class="mx-auto w-full max-w-[1500px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
+        @if (_loading)
+        {
+            <section data-testid="knowledge-loading" aria-busy="true" class="rounded-2xl border border-[#334155] bg-[#111827] p-5">
+                <p class="sr-only">@UiText.Knowledge.Loading</p>
+                @for (var index = 0; index < 4; index++)
+                {
+                    <div aria-hidden="true" class="mb-2 h-20 animate-pulse rounded-2xl bg-[#1e293b]"></div>
+                }
+            </section>
+        }
+        else if (_project is null)
+        {
+            <section data-testid="knowledge-not-found" class="rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-6">
+                <p class="text-[14px] text-[#fecaca]">@UiText.Knowledge.NoProject</p>
+                <a href="/projects" class="mt-4 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] text-[#cbd5e1] hover:text-white">@UiText.Knowledge.BackToProject</a>
+            </section>
+        }
+        else if (_access is { CanRead: false })
+        {
+            @if (_access.DeniedCode == "knowledge.project_not_found")
+            {
+                <section data-testid="knowledge-not-found" class="rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-6">
+                    <p class="text-[14px] text-[#fecaca]">@UiText.Knowledge.ProjectNotFound</p>
+                    <a href="/projects" class="mt-4 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] text-[#cbd5e1] hover:text-white">@UiText.Knowledge.BackToProject</a>
+                </section>
+            }
+            else
+            {
+                <section data-testid="knowledge-forbidden" class="rounded-2xl border border-[#fbbf24]/30 bg-[#fbbf24]/[0.06] p-6">
+                    <p class="text-[14px] text-[#fde68a]">@UiText.Knowledge.Forbidden</p>
+                </section>
+            }
+        }
+        else
+        {
+            <KnowledgeNav ProjectId="@_project.Id" Section="project" PendingCount="@_result.Stats.Pending" RoleId="@_query.RoleId" />
+
+            <header class="mt-4 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                <div class="min-w-0">
+                    <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.Knowledge.Floor</p>
+                    <h1 data-testid="knowledge-title" tabindex="-1" class="mt-2 text-[26px] font-semibold tracking-tight text-white outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]/70 lg:text-[32px]">@UiText.Knowledge.ProjectHeading</h1>
+                    <p data-testid="knowledge-project-context" class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">
+                        @_project.Name <span class="text-[#64748b]">·</span> @UiText.Knowledge.ProjectSubtitle
+                    </p>
+                </div>
+                <div class="flex shrink-0 flex-wrap items-center gap-2">
+                    <a data-testid="knowledge-open-inbox"
+                       href="@($"/knowledge/{_project.Id}/proposals")"
+                       class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">
+                        @UiText.Knowledge.OpenInbox
+                        @if (_result.Stats.Pending > 0)
+                        {
+                            <span class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#fde68a]">@_result.Stats.Pending</span>
+                        }
+                    </a>
+                    @if (_access.CanCreate)
+                    {
+                        <button type="button"
+                                data-testid="knowledge-new-entry"
+                                class="inline-flex items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
+                                @onclick="OpenEditorAsync">@UiText.Knowledge.NewEntry</button>
+                    }
+                </div>
+            </header>
+
+            @if (_project.IsArchived)
+            {
+                <section data-testid="knowledge-project-archived-banner" class="mt-4 rounded-2xl border border-[#fbbf24]/30 bg-[#fbbf24]/[0.06] p-4 text-[12px] leading-5 text-[#fde68a]">
+                    <p class="font-semibold">@UiText.Knowledge.ProjectArchived</p>
+                    <a href="@($"/settings/{_project.Id}")" class="mt-1 inline-block underline underline-offset-2">@UiText.Nav.Settings</a>
+                </section>
+            }
+
+            @if (_error is not null)
+            {
+                <section data-testid="knowledge-error" role="alert" class="mt-4 rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-4 text-[12px] text-[#fecaca]">
+                    <p>@_error</p>
+                    <button type="button" data-testid="knowledge-retry" class="mt-2 rounded-xl border border-[#f87171]/40 px-3 py-1.5 text-[11px] text-[#fecaca] hover:bg-[#f87171]/10" @onclick="ReloadAsync">@UiText.Knowledge.Retry</button>
+                </section>
+            }
+
+            <section class="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <a data-testid="knowledge-stat-approved" aria-label="@UiText.Knowledge.StatApproved" href="@BuildHref(status: "approved")" class="@StatClass">
+                    <span class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">@UiText.Knowledge.StatApproved</span>
+                    <span class="mt-2 block text-[24px] font-semibold text-white">@_result.Stats.Approved</span>
+                </a>
+                <a data-testid="knowledge-stat-review-due" aria-label="@UiText.Knowledge.StatReviewDue" href="@BuildHref(status: "review-due")" class="@StatClass">
+                    <span class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">@UiText.Knowledge.StatReviewDue</span>
+                    <span class="mt-2 block text-[24px] font-semibold text-[#fde68a]">@_result.Stats.ReviewDue</span>
+                </a>
+                <a data-testid="knowledge-stat-pinned" aria-label="@UiText.Knowledge.StatPinned" href="@BuildHref(sort: "default")" class="@StatClass">
+                    <span class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">@UiText.Knowledge.StatPinned</span>
+                    <span class="mt-2 block text-[24px] font-semibold text-[#7dd3fc]">@_result.Stats.Pinned</span>
+                </a>
+                <a data-testid="knowledge-stat-proposals" aria-label="@UiText.Knowledge.StatProposals" href="@($"/knowledge/{_project.Id}/proposals")" class="@StatClass">
+                    <span class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">@UiText.Knowledge.StatProposals</span>
+                    <span class="mt-2 block text-[24px] font-semibold text-[#fde68a]">@_result.Stats.Pending</span>
+                    <span class="mt-1 block text-[11px] text-[#64748b]">@UiText.Knowledge.StatProposalsHint</span>
+                </a>
+            </section>
+
+            <KnowledgeFilters ProjectId="@_project.Id"
+                             BasePath="@($"/knowledge/{_project.Id}")"
+                             Query="@_query"
+                             Roles="@_roles"
+                             ResultCount="@_result.Total"
+                             ShowScope="true"
+                             ShowRole="true" />
+
+            @if (_result.Items.Count == 0)
+            {
+                <section data-testid="@EmptyTestId" class="mt-4 rounded-2xl border border-dashed border-[#334155] bg-[#111827] p-8 text-center">
+                    <p class="text-[14px] text-[#cbd5e1]">@EmptyMessage</p>
+                    @if (EmptyTestId == "knowledge-empty" && _access.CanCreate)
+                    {
+                        <button type="button" data-testid="knowledge-new-entry" class="mt-4 inline-flex items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc]" @onclick="OpenEditorAsync">@UiText.Knowledge.NewEntry</button>
+                    }
+                    else if (EmptyTestId != "knowledge-empty")
+                    {
+                        <a href="@($"/knowledge/{_project.Id}")" class="mt-4 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] text-[#cbd5e1] hover:text-white">@UiText.Knowledge.ClearFilters</a>
+                    }
+                </section>
+            }
+            else
+            {
+                <div data-testid="knowledge-list" class="mt-4 space-y-2">
+                    @foreach (var entry in _result.Items)
+                    {
+                        <KnowledgeCard Entry="@entry" />
+                    }
+                </div>
+
+                <nav data-testid="knowledge-pagination" aria-label="@UiText.Knowledge.PageOf" class="mt-4 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <span data-testid="knowledge-page-current" aria-live="polite" class="text-center font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8] sm:text-left">
+                        @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.PageOf, _result.Page, _result.PageCount)
+                    </span>
+                    <span class="flex gap-2">
+                        <button type="button" data-testid="knowledge-page-prev" disabled="@(_result.Page <= 1)" class="@PagerClass" @onclick="() => GoToPageAsync(_result.Page - 1)">@UiText.Knowledge.Previous</button>
+                        <button type="button" data-testid="knowledge-page-next" disabled="@(_result.Page >= _result.PageCount)" class="@PagerClass" @onclick="() => GoToPageAsync(_result.Page + 1)">@UiText.Knowledge.Next</button>
+                    </span>
+                </nav>
+            }
+
+            <KnowledgeEditorDialog Open="@_editorOpen"
+                                   ProjectId="@(_project.Id)"
+                                   Mode="new"
+                                   Roles="@_roles"
+                                   Tasks="@_tasks"
+                                   Runs="@_runs"
+                                   InitialScope="@KnowledgeScope.Project"
+                                   InitialSourceKind="@KnowledgeSourceKind.Manual"
+                                   CanApprove="@_access.CanDecide"
+                                   Busy="@_editorBusy"
+                                   Error="@_editorError"
+                                   OnSubmit="SubmitAsync"
+                                   OnSaveAndApprove="SaveAndApproveAsync"
+                                   OnClose="CloseEditor" />
+        }
+    </main>
+</div>
+
+@code {
+    [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>The primary navigation carries the selected project as <c>?project=</c>.</summary>
+    [Parameter, SupplyParameterFromQuery(Name = "project")] public Guid? ProjectQuery { get; set; }
+
+    [Parameter, SupplyParameterFromQuery(Name = "q")] public string? Q { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "status")] public string? Status { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "scope")] public string? Scope { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "role")] public Guid? Role { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "sort")] public string? Sort { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "page")] public int? Page { get; set; }
+
+    /// <summary>Turns the editor on for a rendering or interaction test without a click.</summary>
+    [Parameter] public bool OpenEditorOnLoad { get; set; }
+
+    private KnowledgeProject? _project;
+    private KnowledgeAccess? _access;
+    private KnowledgeListResult _result = KnowledgeListResult.Empty(new KnowledgeStats(0, 0, 0, 0));
+    private IReadOnlyList<KnowledgeRoleOption> _roles = [];
+    private IReadOnlyList<KnowledgeTaskOption> _tasks = [];
+    private IReadOnlyList<KnowledgeRunOption> _runs = [];
+    private KnowledgeQuery _query = new();
+    private bool _loading = true;
+    private string? _error;
+    private bool _editorOpen;
+    private bool _editorBusy;
+    private string? _editorError;
+
+    private const string StatClass =
+        "block rounded-2xl border border-[#334155] bg-[#172033] p-4 transition hover:border-[#38bdf8]/50 focus-visible:ring-2 focus-visible:ring-[#38bdf8]/70";
+
+    private const string PagerClass =
+        "inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto";
+
+    private string EmptyTestId => _query.Status switch
+    {
+        "archived" => "knowledge-empty-archived",
+        "review-due" => "knowledge-empty-review-due",
+        _ => _query.HasFilters ? "knowledge-empty-filtered" : "knowledge-empty"
+    };
+
+    private string EmptyMessage => _query.Status switch
+    {
+        "archived" => UiText.Knowledge.EmptyArchived,
+        "review-due" => UiText.Knowledge.EmptyReviewDue,
+        _ => _query.HasFilters ? UiText.Knowledge.EmptyFiltered : UiText.Knowledge.EmptyProject
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _query = new KnowledgeQuery(Q, Status, Scope, Role, Sort, Page ?? 1).Normalize(inbox: false);
+        await ReloadAsync();
+        if (OpenEditorOnLoad)
+        {
+            await OpenEditorAsync();
+        }
+    }
+
+    public async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            _project = await QueryService.GetProjectAsync(ProjectId ?? ProjectQuery);
+            if (_project is null)
+            {
+                _access = KnowledgeAccess.Denied("knowledge.project_not_found");
+            }
+            else
+            {
+                _access = await Curation.GetAccessAsync(_project.Id);
+                if (_access.CanRead)
+                {
+                    _roles = await QueryService.GetRolesAsync(_project.Id);
+                    _result = await QueryService.ListEntriesAsync(_project.Id, _query);
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Project knowledge could not be read.");
+            _error = UiText.Knowledge.LoadFailed;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task OpenEditorAsync()
+    {
+        if (_project is null || _access is not { CanCreate: true })
+        {
+            return;
+        }
+
+        _editorError = null;
+        _tasks = await QueryService.GetTasksAsync(_project.Id);
+        _runs = [];
+        foreach (var task in _tasks)
+        {
+            _runs = _runs.Concat(await QueryService.GetRunsAsync(_project.Id, task.Id)).ToArray();
+        }
+
+        _editorOpen = true;
+    }
+
+    private void CloseEditor()
+    {
+        _editorOpen = false;
+        _editorBusy = false;
+        _editorError = null;
+    }
+
+    private async Task SubmitAsync(KnowledgeEditorRequest request)
+    {
+        if (_project is null)
+        {
+            return;
+        }
+
+        _editorBusy = true;
+        _editorError = null;
+        try
+        {
+            var result = await Curation.ProposeAsync(
+                _project.Id,
+                request.Scope,
+                request.RoleId,
+                request.Title,
+                request.Body,
+                request.Tags,
+                request.SourceKind,
+                request.SourceTaskId,
+                request.SourceRunId,
+                request.ReviewAfter);
+            CloseEditor();
+            Navigation.NavigateTo($"/knowledge/{_project.Id}/proposals/{result.Entry.Id}");
+        }
+        catch (Exception exception)
+        {
+            _editorError = KnowledgeErrorText(exception);
+        }
+        finally
+        {
+            _editorBusy = false;
+        }
+    }
+
+    private async Task SaveAndApproveAsync(KnowledgeEditorRequest request)
+    {
+        if (_project is null)
+        {
+            return;
+        }
+
+        _editorBusy = true;
+        _editorError = null;
+        try
+        {
+            var entry = await Curation.SaveAndApproveAsync(
+                _project.Id,
+                request.Scope,
+                request.RoleId,
+                request.Title,
+                request.Body,
+                request.Tags,
+                request.SourceKind,
+                request.SourceTaskId,
+                request.SourceRunId,
+                request.ReviewAfter);
+            CloseEditor();
+            Navigation.NavigateTo($"/knowledge/{_project.Id}/entries/{entry.Id}");
+        }
+        catch (Exception exception)
+        {
+            _editorError = KnowledgeErrorText(exception);
+        }
+        finally
+        {
+            _editorBusy = false;
+        }
+    }
+
+    private static string KnowledgeErrorText(Exception exception) => exception switch
+    {
+        AgentAtrium.Core.Knowledge.KnowledgeAccessDeniedException => UiText.Knowledge.Forbidden,
+        AgentAtrium.Core.Knowledge.KnowledgeConflictException => UiText.Knowledge.ConflictReload,
+        AgentAtrium.Core.Knowledge.KnowledgeNotFoundException => UiText.Knowledge.ProjectNotFound,
+        AgentAtrium.Core.Knowledge.KnowledgeValidationException => UiText.Knowledge.SaveFailed,
+        _ => UiText.Knowledge.SaveFailed
+    };
+
+    private string BuildHref(string? status = null, string? sort = null)
+    {
+        if (_project is null)
+        {
+            return "/knowledge";
+        }
+
+        var parts = new List<string>();
+        if (status is not null)
+        {
+            parts.Add("status=" + status);
+        }
+
+        if (sort is not null)
+        {
+            parts.Add("sort=" + sort);
+        }
+
+        return parts.Count == 0
+            ? $"/knowledge/{_project.Id}"
+            : $"/knowledge/{_project.Id}?{string.Join('&', parts)}";
+    }
+
+    private Task GoToPageAsync(int page)
+    {
+        if (_project is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var parts = new List<string>();
+        if (!string.IsNullOrEmpty(_query.Search))
+        {
+            parts.Add("q=" + Uri.EscapeDataString(_query.Search));
+        }
+
+        if (_query.Status != "approved")
+        {
+            parts.Add("status=" + Uri.EscapeDataString(_query.Status));
+        }
+
+        if (_query.Scope != "all")
+        {
+            parts.Add("scope=" + Uri.EscapeDataString(_query.Scope));
+        }
+
+        if (_query.RoleId is { } role)
+        {
+            parts.Add("role=" + role);
+        }
+
+        if (_query.Sort != "default")
+        {
+            parts.Add("sort=" + Uri.EscapeDataString(_query.Sort));
+        }
+
+        parts.Add("page=" + page);
+        Navigation.NavigateTo($"/knowledge/{_project.Id}?{string.Join('&', parts)}");
+        return Task.CompletedTask;
+    }
+}

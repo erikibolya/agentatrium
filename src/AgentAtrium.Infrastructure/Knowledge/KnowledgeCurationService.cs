@@ -41,16 +41,19 @@ public sealed class KnowledgeCurationService(
         await EnsureProjectWriteAccessAsync(db, request.ProjectId, actor, cancellationToken);
         await EnsureRoleExistsAsync(db, request.Scope, request.RoleId, cancellationToken);
 
-        var duplicate = await FindDuplicateAsync(
-            db,
-            request.ProjectId,
-            request.Scope,
-            request.RoleId,
-            normalizedTitle,
-            excludeEntryId: null,
-            cancellationToken);
+        var duplicate = request.RevisionOfEntryId is { } revisionOfId
+            ? await LoadRevisionTargetAsync(db, request, revisionOfId, cancellationToken)
+            : await FindDuplicateAsync(
+                db,
+                request.ProjectId,
+                request.Scope,
+                request.RoleId,
+                normalizedTitle,
+                excludeEntryId: null,
+                cancellationToken);
 
-        if (duplicate is not null &&
+        if (request.RevisionOfEntryId is null &&
+            duplicate is not null &&
             duplicate.Status == KnowledgeStatus.Proposed &&
             string.Equals(duplicate.NormalizedTitle, normalizedTitle, StringComparison.Ordinal) &&
             string.Equals(duplicate.ContentHash, contentHash, StringComparison.Ordinal))
@@ -129,8 +132,9 @@ public sealed class KnowledgeCurationService(
         }
 
         // Role scope is unique by project and role, not by title: editing the pending revision of
-        // the role's one entry is allowed. Project scope keeps title dedupe on every edit.
-        if (entry.Scope == KnowledgeScope.Project)
+        // the role's one entry is allowed. An edit proposal keeps the entry identity its approval
+        // will supersede, so it is not checked against the live row's title either.
+        if (entry.Scope == KnowledgeScope.Project && entry.RevisionOfEntryId is null)
         {
             var duplicate = await FindDuplicateAsync(
                 db,
@@ -353,8 +357,76 @@ public sealed class KnowledgeCurationService(
         return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
     }
 
-    public async Task<KnowledgeEntry> SupersedeAsync(
+    public async Task<KnowledgeEntry> RestoreAsync(
         Guid projectId,
+        Guid entryId,
+        KnowledgeActor actor,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var now = timeProvider.GetUtcNow();
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var entry = await LoadEntryAsync(db, projectId, entryId, cancellationToken);
+        await EnsureProjectWriteAccessAsync(db, projectId, actor, cancellationToken);
+
+        if (entry.Status == KnowledgeStatus.Active)
+        {
+            return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
+        }
+
+        if (entry.Status != KnowledgeStatus.Archived || entry.ApprovedAt is null)
+        {
+            throw new KnowledgeConflictException(
+                "Only an archived approved entry can be restored.");
+        }
+
+        entry.Status = KnowledgeStatus.Active;
+        entry.UpdatedAt = now;
+        entry.Version += 1;
+        AppendVersion(db, entry, KnowledgeVersionKind.Restored, actor.Name, now);
+        AppendAudit(db, entry, KnowledgeAuditAction.Restored, actor, now);
+
+        await db.SaveChangesAsync(cancellationToken);
+        return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
+    }
+
+    public async Task<KnowledgeEntry> ConfirmReviewAsync(
+        Guid projectId,
+        Guid entryId,
+        DateTimeOffset? reviewAfter,
+        string? note,
+        KnowledgeActor actor,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var now = timeProvider.GetUtcNow();
+
+        if (reviewAfter is { } due && due < new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero))
+        {
+            throw new KnowledgeValidationException(
+                "The next review date must be today or later.");
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var entry = await LoadEntryAsync(db, projectId, entryId, cancellationToken);
+        await EnsureProjectWriteAccessAsync(db, projectId, actor, cancellationToken);
+
+        if (entry.Status != KnowledgeStatus.Active)
+        {
+            throw new KnowledgeConflictException(
+                "Only an approved entry can be reviewed.");
+        }
+
+        entry.ReviewAfter = reviewAfter;
+        entry.UpdatedAt = now;
+        AppendAudit(db, entry, KnowledgeAuditAction.ReviewConfirmed, actor, now, TruncateDetail(note));
+
+        await db.SaveChangesAsync(cancellationToken);
+        return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
+    }
+
+    public async Task<KnowledgeEntry> SupersedeAsync(        Guid projectId,
         Guid entryId,
         Guid replacementEntryId,
         KnowledgeActor actor,
@@ -582,6 +654,35 @@ public sealed class KnowledgeCurationService(
                      "UpdatedAt" DESC
             LIMIT {limit}
             """).ToListAsync(cancellationToken);
+    }
+
+    private static async Task<KnowledgeEntry?> LoadRevisionTargetAsync(
+        AtriumDbContext db,
+        KnowledgeProposeRequest request,
+        Guid revisionOfId,
+        CancellationToken cancellationToken)
+    {
+        var target = await db.KnowledgeEntries
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                entry => entry.Id == revisionOfId && entry.ProjectId == request.ProjectId,
+                cancellationToken)
+            ?? throw new KnowledgeNotFoundException(
+                $"Knowledge entry {revisionOfId} was not found in project {request.ProjectId}.");
+
+        if (target.Status != KnowledgeStatus.Active)
+        {
+            throw new KnowledgeConflictException(
+                "An edit proposal can only target an approved entry.");
+        }
+
+        if (target.Scope != request.Scope || target.RoleId != request.RoleId)
+        {
+            throw new KnowledgeValidationException(
+                "An edit proposal must keep the entry scope and role.");
+        }
+
+        return target;
     }
 
     private async Task<KnowledgeEntry?> FindDuplicateAsync(

@@ -24,7 +24,7 @@
         else if (_view is null)
         {
             <section data-testid="knowledge-loading" class="rounded-3xl border border-[#334155] bg-[#111827] p-6">
-                <p class="text-sm text-[#94a3b8]">@UiText.Knowledge.LoadFailed</p>
+                <p class="text-sm text-[#94a3b8]">@UiText.Knowledge.LegacyLoadFailed</p>
             </section>
         }
         else
@@ -52,7 +52,7 @@
             }
             else if (_forbidden)
             {
-                <p data-testid="knowledge-forbidden" role="status" class="mt-4 rounded-2xl border border-amber-300/20 bg-amber-300/[0.06] px-4 py-3 text-[12px] text-amber-100">@UiText.Knowledge.Forbidden</p>
+                <p data-testid="knowledge-forbidden" role="status" class="mt-4 rounded-2xl border border-amber-300/20 bg-amber-300/[0.06] px-4 py-3 text-[12px] text-amber-100">@UiText.Knowledge.LegacyForbidden</p>
             }
 
             @if (_message is not null)
@@ -137,7 +137,7 @@
                                 <dd data-testid="knowledge-author" class="mt-1 text-[#e2e8f0]">@guideline.CreatedBy</dd>
                             </div>
                             <div>
-                                <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.ApprovedBy</dt>
+                                <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Knowledge.LegacyApprovedByLabel</dt>
                                 <dd data-testid="knowledge-approved-by" class="mt-1 text-[#e2e8f0]">@guideline.ApprovedBy</dd>
                             </div>
                             <div>
@@ -332,7 +332,7 @@
         catch (Exception exception)
         {
             Logger.LogError(exception, "The knowledge page could not be read for project {ProjectId}.", projectId);
-            _error = UiText.Knowledge.LoadFailed;
+            _error = UiText.Knowledge.LegacyLoadFailed;
         }
     }
 
@@ -390,7 +390,7 @@
 
         if (!_canEdit)
         {
-            _error = UiText.Knowledge.Forbidden;
+            _error = UiText.Knowledge.LegacyForbidden;
             return;
         }
 
@@ -412,7 +412,7 @@
             {
                 _error = result.Error == KnowledgeError.SecretDetected
                     ? UiText.Knowledge.SecretRefused
-                    : UiText.Knowledge.SaveFailed + " " + result.Message;
+                    : UiText.Knowledge.LegacySaveFailed + " " + result.Message;
                 return;
             }
 
@@ -424,7 +424,7 @@
         catch (Exception exception)
         {
             Logger.LogError(exception, "The knowledge guideline {DocumentId} could not be saved.", documentId);
-            _error = UiText.Knowledge.SaveFailed;
+            _error = UiText.Knowledge.LegacySaveFailed;
         }
         finally
         {
@@ -442,7 +442,7 @@
 
         if (!_canEdit)
         {
-            _error = UiText.Knowledge.Forbidden;
+            _error = UiText.Knowledge.LegacyForbidden;
             return;
         }
 

@@ -2212,6 +2212,338 @@ public sealed class CzechTeamText : TeamText
 
 public sealed class CzechKnowledgeText : KnowledgeText
 {
+    public override string ProjectPageTitle => "AgentAtrium — Znalosti projektu";
+    public override string RolePageTitle => "AgentAtrium — Znalosti role";
+    public override string InboxPageTitle => "AgentAtrium — Schránka návrhů";
+    public override string EntryPageTitle => "AgentAtrium — Záznam znalostí";
+    public override string ProposalPageTitle => "AgentAtrium — Návrh znalostí";
+    public override string ProjectHeading => "Znalosti projektu";
+    public override string RoleHeading => "Znalosti role";
+    public override string InboxHeading => "Schránka návrhů";
+    public override string ProjectSubtitle =>
+        "Kurátorovaná doporučení vkládaná do každého běhu v tomto projektu. Používají se jen schválené záznamy.";
+    public override string RoleSubtitle =>
+        "Doporučení vkládaná jen agentům s vybranou rolí.";
+    public override string InboxSubtitle =>
+        "Nové záznamy a úpravy čekající na rozhodnutí. Rozhodnutí nezmění živý záznam, dokud není schváleno.";
+    public override string Floor => "Podlaží 01 / Znalosti";
+    public override string ProjectContext => "Projekt";
+    public override string RoleKnowledgeFor => "Znalosti role: {0}";
+    public override string NavAria => "Sekce znalostí";
+    public override string NavProject => "Znalosti projektu";
+    public override string NavRoles => "Znalosti role";
+    public override string NavInbox => "Schránka návrhů";
+    public override string BackToProject => "Zpět na znalosti projektu";
+    public override string BackToInbox => "Zpět do schránky návrhů";
+
+    public override string NewEntry => "Nový záznam";
+    public override string NewRoleEntry => "Nový záznam role";
+    public override string OpenInbox => "Schránka návrhů";
+    public override string SubmitProposal => "Odeslat k revizi";
+    public override string SaveAndApprove => "Uložit a schválit";
+    public override string ProposeEdit => "Navrhnout úpravu";
+    public override string EditProposal => "Upravit návrh";
+    public override string Approve => "Schválit";
+    public override string Reject => "Odmítnout";
+    public override string Withdraw => "Stáhnout";
+    public override string Pin => "Připnout";
+    public override string Unpin => "Odepnout";
+    public override string ConfirmReview => "Potvrdit revizi";
+    public override string Archive => "Archivovat";
+    public override string Restore => "Obnovit";
+    public override string Supersede => "Nahradit";
+    public override string Review => "Zkontrolovat";
+    public override string OpenEntry => "Otevřít záznam";
+    public override string OpenSource => "Otevřít zdroj";
+    public override string ClearFilters => "Zrušit filtry";
+    public override string Retry => "Zkusit znovu";
+    public override string BackToCurrent => "Zpět na aktuální verzi";
+    public override string UpdateProposal => "Aktualizovat návrh";
+    public override string CreateNewProposal => "Vytvořit nový návrh";
+
+    public override string StatusApproved => "Schváleno";
+    public override string StatusReviewDue => "K revizi";
+    public override string StatusArchived => "Archivováno";
+    public override string StatusSuperseded => "Nahrazeno";
+    public override string StatusPinned => "Připnuto";
+    public override string StatusPending => "Čeká na revizi";
+    public override string StatusRejected => "Odmítnuto";
+    public override string StatusWithdrawn => "Staženo";
+    public override string StatusStale => "Zastaralé";
+    public override string StatusNew => "Nový záznam";
+    public override string StatusEdit => "Úprava";
+    public override string ActorHuman => "Člověk";
+    public override string ActorAgent => "Agent";
+
+    public override string SearchPlaceholder => "Hledat v názvu, textu, štítcích nebo zdroji";
+    public override string SearchAria => "Hledat znalosti";
+    public override string ClearSearch => "Vymazat hledání";
+    public override string FilterStatus => "Stav";
+    public override string FilterScope => "Rozsah";
+    public override string FilterRole => "Role";
+    public override string FilterSort => "Řadit";
+    public override string FilterAll => "Vše";
+    public override string FilterClear => "Zrušit";
+    public override string Filters => "Filtry";
+    public override string ShowFilters => "Zobrazit filtry";
+    public override string HideFilters => "Skrýt filtry";
+    public override string SortDefault => "Připnuté, pak k revizi, pak nejnovější";
+    public override string SortReviewDue => "Nejprve k revizi";
+    public override string SortUpdated => "Nedávno upravené";
+    public override string SortTitle => "Název A–Z";
+    public override string SortOldest => "Nejstarší první";
+    public override string SortNewest => "Nejnovější první";
+    public override string ResultsCount => "Výsledky: {0}";
+    public override string PageOf => "Strana {0} z {1}";
+    public override string Previous => "Předchozí";
+    public override string Next => "Další";
+    public override string RoleSelectorAria => "Vyberte roli";
+    public override string RoleAgentCount => "Agentů: {0}";
+    public override string StatApproved => "Schváleno";
+    public override string StatReviewDue => "K revizi";
+    public override string StatPinned => "Připnuto";
+    public override string StatPending => "Čekající";
+    public override string StatProposals => "Čeká na revizi";
+    public override string StatProposalsHint => "Návrhy projektu i role";
+    public override string StatNew => "Nové záznamy";
+    public override string StatEdits => "Úpravy";
+    public override string StatStale => "Zastaralé";
+
+    public override string EmptyProject =>
+        "Zatím žádné znalosti projektu. Přidejte první záznam, aby každý běh začínal se stejným kontextem.";
+    public override string EmptyRole => "Pro roli {0} zatím nejsou žádné znalosti.";
+    public override string EmptyFiltered => "Žádné záznamy neodpovídají filtrům.";
+    public override string EmptyArchived => "Žádné archivované záznamy.";
+    public override string EmptyReviewDue => "Nic k revizi.";
+    public override string EmptyInbox => "Žádné návrhy nečekají na rozhodnutí.";
+    public override string EmptyInboxFiltered => "Žádné návrhy neodpovídají filtrům.";
+    public override string EmptyVersions => "Zatím žádné schválené verze.";
+    public override string EmptySource => "Zdroj není zaznamenán.";
+    public override string EmptyCitations => "Do tohoto běhu nebyly vloženy žádné uložené znalosti.";
+    public override string CitationNotRecorded => "Citace pro tento běh nebyly zaznamenány.";
+    public override string EmptyHistory => "Nejsou zaznamenány žádné návrhy.";
+    public override string LoadFailed => "Znalosti se nepodařilo načíst.";
+    public override string LoadFailedDb => "Znalosti se nepodařilo načíst z databáze.";
+    public override string EntryNotFound =>
+        "Tento záznam znalostí neexistuje nebo k němu nemáte přístup.";
+    public override string ProposalNotFound =>
+        "Tento návrh neexistuje nebo k němu nemáte přístup.";
+    public override string RoleNotFound => "Tato role v projektu neexistuje.";
+    public override string ProjectNotFound =>
+        "Tento projekt neexistuje nebo k němu nemáte přístup.";
+    public override string SaveFailed => "Návrh se nepodařilo uložit.";
+    public override string DecisionFailed => "Rozhodnutí se nepodařilo uložit.";
+    public override string ActionFailed => "Akci se nepodařilo dokončit.";
+    public override string ConflictReload => "Někdo jiný změnil tento záznam. Načtěte stránku znovu a zkuste to.";
+    public override string StaleProposal =>
+        "Tento záznam se změnil po napsání návrhu. Před rozhodnutím návrh aktualizujte.";
+    public override string Forbidden => "K této akci nemáte oprávnění.";
+    public override string AdminOnly => "Tuto akci může provést jen administrátor.";
+    public override string ReviewerOnly => "O návrzích může rozhodnout jen recenzent nebo administrátor.";
+    public override string AgentNoDecision
+ => "Agenti nemohou schvalovat ani odmítat návrhy znalostí.";
+    public override string RefreshFailed => "Obnovení selhalo. Zobrazuji poslední platný výsledek.";
+    public override string CitationLoadFailed => "Vložené znalosti se nepodařilo načíst.";
+    public override string CitationRetry => "Znovu načtěte běh a zkuste to znovu.";
+    public override string ProjectArchived =>
+        "Tento projekt je archivovaný. Znalosti jsou až do obnovení projektu jen pro čtení.";
+    public override string NoProject =>
+        "Zatím není uložen žádný projekt. Znalosti jsou dostupné po vytvoření prvního projektu.";
+    public override string AccessDenied => "K tomuto projektu nemáte přístup.";
+
+    public override string EntryEyebrow => "Záznam znalostí";
+    public override string Scope => "Rozsah";
+    public override string ScopeProject => "Projekt";
+    public override string ScopeRole => "Role";
+    public override string Version => "Verze";
+    public override string VersionNumber => "Verze {0}";
+    public override string CurrentVersion => "Aktuální verze";
+    public override string ViewingVersion => "Prohlížíte verzi {0} z {1}. Toto není živá verze.";
+    public override string Body => "Text";
+    public override string MissingBody => "Tato verze nemá text.";
+    public override string Source => "Zdroj";
+    public override string SourceKind => "Druh zdroje";
+    public override string SourceManual => "Ručně";
+    public override string SourceTask => "Úkol";
+    public override string SourceRun => "Běh";
+    public override string SourceTaskLink => "Úkol: {0}";
+    public override string SourceRunLink => "Běh: {0}";
+    public override string SourceTaskMissing => "Zdrojový úkol už neexistuje.";
+    public override string SourceRunMissing => "Zdrojový běh už neexistuje.";
+    public override string Tags => "Štítky";
+    public override string NoTags => "Bez štítků.";
+    public override string ReviewAfter => "Revize po";
+    public override string ReviewDueBanner =>
+        "Revize je splatná {0}. Potvrďte, že záznam je stále správný, nebo navrhněte úpravu.";
+    public override string ReviewDueShort => "K revizi {0}";
+    public override string ReviewNoDate => "Revize není naplánována.";
+    public override string ReviewConfirmed => "Revize potvrzena. Další revize: {0}.";
+    public override string ReviewConfirmedNoDate => "Revize potvrzena. Další revize není naplánována.";
+    public override string ConfirmReviewTitle => "Potvrďte, že záznam je stále správný";
+    public override string ConfirmReviewBody =>
+        "Tímto se zaznamená lidská revize v aktuálním čase. Nastavte datum další revize, nebo jej nechte prázdné.";
+    public override string NextReviewDate => "Datum další revize (nepovinné)";
+    public override string ReviewNote => "Poznámka k revizi (nepovinné)";
+    public override string Confirm => "Potvrdit";
+    public override string VersionHistory => "Historie verzí";
+    public override string VersionHistoryHint =>
+        "Schválené verze jsou neměnné. Každé rozhodnutí si zachovává autora a čas.";
+    public override string VersionApprovedAt => "Schváleno {0}, {1}";
+    public override string VersionView => "Zobrazit verzi";
+    public override string VersionCurrentBadge => "Aktuální";
+    public override string ProposalHistory => "Historie návrhů";
+    public override string ProposalHistoryHint => "Odeslané a rozhodnuté návrhy tohoto záznamu.";
+    public override string SubmittedAt => "Odesláno {0}, {1}";
+    public override string DecidedAt => "Rozhodnuto {0}, {1}";
+    public override string DecisionNote => "Poznámka k rozhodnutí";
+    public override string SupersededBy => "Nahrazeno záznamem {0}";
+    public override string Supersedes => "Nahrazuje {0}";
+    public override string ArchivedAt => "Archivováno {0}, {1}";
+    public override string PinnedAt => "Připnuto {0}, {1}";
+    public override string CreatedAt => "Vytvořeno {0}";
+    public override string UpdatedAt => "Upraveno {0}";
+    public override string CreatedBy => "Vytvořil {0}";
+    public override string ApprovedBy => "Schválil {0}";
+    public override string CreatedLabel => "Vytvořeno";
+    public override string ApprovedLabel => "Schválil";
+
+    public override string EditorNewTitle => "Nový záznam znalostí";
+    public override string EditorEditTitle => "Upravit záznam znalostí";
+    public override string EditorProposalTitle => "Navrhnout úpravu";
+    public override string TitleLabel => "Název";
+    public override string TitlePlaceholder => "Krátké a konkrétní doporučení";
+    public override string BodyLabel => "Text (Markdown)";
+    public override string BodyHint =>
+        "Pouze Markdown. Surové HTML, obrázky a vložený obsah se nevykreslují.";
+    public override string WriteTab => "Psát";
+    public override string PreviewTab => "Náhled";
+    public override string PreviewEmpty => "Zatím není co zobrazit.";
+    public override string ScopeHint =>
+        "Znalosti projektu se vkládají do každého běhu. Znalosti role se vkládají jen agentům s vybranou rolí.";
+    public override string ScopeImmutable =>
+        "Rozsah a roli nelze po schválení změnit. Vytvořte nový záznam a tento nahraďte.";
+    public override string RoleHint =>
+        "Znalosti role sdílí každý agent s touto rolí v tomto projektu.";
+    public override string TagsHint => "Nejvýše 10 štítků. Malá písmena, čísla a pomlčky.";
+    public override string AddTag => "Přidat štítek";
+    public override string RemoveTag => "Odebrat štítek {0}";
+    public override string TagPlaceholder => "např. nasazení";
+    public override string SourceHint =>
+        "Odkud tyto znalosti pocházejí. Zdroj zůstane na záznamu propojený.";
+    public override string SelectTask => "Vyberte úkol";
+    public override string SelectRun => "Vyberte běh";
+    public override string NoTasks => "Tento projekt nemá žádné úkoly.";
+    public override string NoTaskMatches => "Žádné úkoly neodpovídají.";
+    public override string NoRuns => "Tento úkol nemá žádné běhy.";
+    public override string TaskFilterPlaceholder => "Hledat úkoly";
+    public override string ReviewAfterHint =>
+        "Datum revize připomíná člověku, aby záznam znovu zkontroloval. Stav se tím automaticky nemění.";
+    public override string Review90 => "90 dní";
+    public override string ReviewYear => "1 rok";
+    public override string ReviewNone => "Bez revize";
+    public override string ValidationTitle => "Název je povinný a může mít nejvýše 120 znaků.";
+    public override string ValidationBody => "Text je povinný a může mít nejvýše 20 000 znaků.";
+    public override string ValidationTags =>
+        "Použijte nejvýše 10 štítků o délce 1–32 znaků: malá písmena, čísla nebo pomlčky.";
+    public override string ValidationTask => "Vyberte úkol pro zdroj typu úkol.";
+    public override string ValidationRun => "Vyberte běh pro zdroj typu běh.";
+    public override string ValidationReviewAfter => "Datum revize musí být dnešní nebo pozdější.";
+    public override string ValidationRole => "Vyberte roli pro znalosti role.";
+    public override string UnsavedTitle => "Zahodit změny?";
+    public override string UnsavedBody => "Tento záznam má neuložené změny.";
+    public override string UnsavedReasonBody => "Důvod odmítnutí nebyl uložen.";
+    public override string Discard => "Zahodit";
+    public override string KeepEditing => "Pokračovat v úpravách";
+
+    public override string ProposalNewTitle => "Návrh nového záznamu";
+    public override string ProposalEditTitle => "Návrh úpravy záznamu {0}";
+    public override string ProposalEyebrow => "Návrh znalostí";
+    public override string ProposedBy => "Navrhl {0}";
+    public override string CurrentContent => "Aktuální";
+    public override string ProposedContent => "Navržené";
+    public override string MetadataChanges => "Změny metadat";
+    public override string NoMetadataChanges => "Žádné změny metadat.";
+    public override string ProposalStaleBanner =>
+        "Tento záznam se změnil po napsání návrhu. Návrh nelze schválit, dokud nebude aktualizován.";
+    public override string ProposalDecidedApproved => "Tento návrh byl schválen. Záznam je živý.";
+    public override string ProposalDecidedRejected => "Tento návrh byl odmítnut. Živý záznam se nezměnil.";
+    public override string ProposalDecidedWithdrawn => "Tento návrh byl stažen. Živý záznam se nezměnil.";
+    public override string ApproveProposalTitle => "Schválit návrh";
+    public override string ApproveProposalBody =>
+        "Tím se použije navržený obsah a vytvoří se verze {0}.";
+    public override string RejectProposalTitle => "Odmítnout návrh";
+    public override string RejectProposalBody => "Návrh zůstane v historii. Živý záznam se nezmění.";
+    public override string RejectReason => "Důvod odmítnutí";
+    public override string RejectReasonHint => "3–500 znaků. Navrhovatel tento důvod uvidí.";
+    public override string RejectReasonRequired => "Zadejte důvod o délce 3–500 znaků.";
+    public override string WithdrawProposalTitle => "Stáhnout návrh";
+    public override string WithdrawProposalBody =>
+        "Návrh nebude zkontrolován. Můžete odeslat nový.";
+    public override string UpdateProposalTitle => "Aktualizovat návrh";
+    public override string UpdateProposalBody =>
+        "Aktuální návrh bude nahrazen novým návrhem vycházejícím z aktuálního záznamu.";
+
+    public override string ArchiveTitle => "Archivovat záznam znalostí";
+    public override string ArchiveBody =>
+        "Záznam se přestane vkládat do nových běhů. Existující citace a historie zůstanou čitelné. Administrátor jej může obnovit.";
+    public override string ArchiveConfirmLabel => "Pro potvrzení napište název záznamu: {0}";
+    public override string ArchiveConfirm => "Archivovat záznam";
+    public override string ArchiveDone => "Záznam byl archivován.";
+    public override string RestoreTitle => "Obnovit záznam znalostí";
+    public override string RestoreBody => "Záznam bude znovu živý a bude se vkládat do nových běhů.";
+    public override string RestoreConfirm => "Obnovit záznam";
+    public override string RestoreDone => "Záznam byl obnoven.";
+    public override string SupersedeTitle => "Nahradit záznam znalostí";
+    public override string SupersedeBody =>
+        "Vyberte schválený záznam, který tento nahradí. Starý záznam se přestane vkládat, ale zůstane v historii.";
+    public override string Successor => "Nástupnický záznam";
+    public override string NoSuccessor =>
+        "V tomto rozsahu není žádný schválený záznam. Nejprve schvalte náhradu.";
+    public override string SupersedeReason => "Důvod (nepovinné)";
+    public override string SupersedeConfirmLabel => "Pro potvrzení napište název záznamu: {0}";
+    public override string SupersedeConfirm => "Nahradit záznam";
+    public override string SupersedeDone => "Záznam byl nahrazen.";
+    public override string ArchivedBanner =>
+        "Archivováno {0}, {1}. Tento záznam se nevkládá do nových běhů.";
+    public override string SupersededBanner =>
+        "Nahrazeno záznamem {0} dne {1}. Historické citace stále ukazují sem.";
+
+    public override string CitationsHeading => "Znalosti použité v tomto běhu";
+    public override string CitationsHint =>
+        "Citace jsou snímky. Pozdější úprava nebo archivace tento běh nepřepíše.";
+    public override string CitationsCount => "Citace: {0}";
+    public override string CitationMarker => "Citace {0}";
+    public override string CitationVersion => "v{0}";
+    public override string CitationStale => "Revize byla splatná {0}";
+    public override string CitationSuperseded => "Od tohoto běhu nahrazeno záznamem {0}";
+    public override string CitationArchived => "Od tohoto běhu archivováno";
+    public override string CitationChanged => "Záznam se od tohoto běhu změnil";
+    public override string SettingsRoleLink => "Znalosti";
+    public override string SettingsRoleLinkAria => "Otevřít znalosti role {0}";
+    public override string SettingsRoleCount => "Schváleno: {0}";
+    public override string SettingsRolePending => "Čeká: {0}";
+    public override string BoardButton => "Znalosti";
+    public override string BoardButtonAria => "Otevřít znalosti projektu";
+    public override string BoardProposalCount => "Návrhy: {0}";
+    public override string TaskKnowledgeHeading => "Znalosti z tohoto úkolu";
+    public override string TaskKnowledgeCount => "Záznamy: {0}";
+    public override string TaskKnowledgeEmpty => "Z tohoto úkolu zatím nebyly zaznamenány žádné znalosti.";
+    public override string TaskKnowledgePropose => "Navrhnout znalost";
+
+    public override string ProposalSubmitted => "Návrh byl odeslán k revizi.";
+    public override string EntryApproved => "Záznam byl schválen.";
+    public override string ProposalRejected => "Návrh byl odmítnut.";
+    public override string ProposalWithdrawn => "Návrh byl stažen.";
+    public override string EntryPinned => "Záznam byl připnut.";
+    public override string EntryUnpinned => "Záznam byl odepnut.";
+    public override string EditProposed => "Úprava byla odeslána k revizi.";
+    public override string VersionApplied => "Verze {0} je nyní živá.";
+    public override string Loading => "Načítání znalostí…";
+    public override string LoadingInbox => "Načítání návrhů…";
+    public override string LoadingEntry => "Načítání záznamu…";
+    public override string LoadingCitations => "Načítání vložených znalostí…";
+    public override string SearchShortcut => "Stiskněte / pro hledání";
+
     public override string PageTitle => "Znalosti";
     public override string Kicker => "Patro 01 / Znalosti";
     public override string Heading => "Směrnice znalostí";
@@ -2220,14 +2552,12 @@ public sealed class CzechKnowledgeText : KnowledgeText
     public override string Active => "Aktivní";
     public override string Author => "Autor";
     public override string Updated => "Aktualizováno";
-    public override string Source => "Zdroj";
     public override string SourceAutoCurator => "Auto-kurátor Orchestrátoru";
     public override string SourceHuman => "Úprava člověkem";
     public override string Citations => "Citace";
     public override string CitationCount => "Použito v {0} bězích";
     public override string StableKey => "Klíč";
-    public override string ApprovedBy => "Schválil";
-    public override string ReviewAfter => "Revize po";
+    public override string LegacyApprovedByLabel => "Schválil";
     public override string Stale => "Revize po termínu";
     public override string Edit => "Upravit směrnici";
     public override string Disable => "Vypnout";
@@ -2239,13 +2569,13 @@ public sealed class CzechKnowledgeText : KnowledgeText
     public override string Saving => "Ukládám…";
     public override string Cancel => "Zrušit";
     public override string Saved => "Směrnice uložena. Další běh použije nový text.";
-    public override string SaveFailed => "Směrnici se nepodařilo uložit.";
+    public override string LegacySaveFailed => "Směrnici se nepodařilo uložit.";
     public override string SecretRefused => "Směrnice obsahuje možná tajemství, a proto nebyla uložena.";
     public override string Disabled => "Směrnice vypnuta. Další prompt ji už nevloží.";
     public override string DisableFailed => "Směrnici se nepodařilo vypnout.";
-    public override string LoadFailed => "Směrnice znalostí se nepodařilo načíst.";
+    public override string LegacyLoadFailed => "Směrnice znalostí se nepodařilo načíst.";
     public override string NotFound => "Tento projekt nemá stránku znalostí, nebo ji nemůžete číst.";
-    public override string Forbidden => "Pro tento projekt nemáte oprávnění měnit směrnice znalostí.";
+    public override string LegacyForbidden => "Pro tento projekt nemáte oprávnění měnit směrnice znalostí.";
     public override string ReadOnlyArchived => "Tento projekt je archivovaný. Směrnice znalostí jsou pouze historie ke čtení.";
     public override string RoleNotConfigured => "Tento projekt nemá v knihovně rolí roli {0}, takže zatím neexistuje směrnice role.";
     public override string EmptyTitle => "Zatím žádná aktivní směrnice";
@@ -2258,6 +2588,7 @@ public sealed class CzechKnowledgeText : KnowledgeText
     public override string OpenFromSettings => "Otevřít znalosti";
     public override string ProposalsCount => "Čeká {0}";
 }
+
 
 public sealed class CzechMessagesText : MessagesText
 {

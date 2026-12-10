@@ -481,7 +481,13 @@ public sealed class RunQueryService(
                 citation.Scope,
                 citation.Title,
                 citation.Excerpt,
-                citation.CreatedAt))
+                citation.CreatedAt,
+                citation.Document.Status,
+                citation.Document.ReviewAfter,
+                citation.Document.SupersededByDocumentId,
+                null,
+                null,
+                citation.Document.UpdatedAt > citation.CreatedAt))
             .ToListAsync(cancellationToken);
 
         return new RunDetail(

@@ -1,0 +1,307 @@
+@using System.Globalization
+@using AgentAtrium.Web.Localization
+@using AgentAtrium.Web.Models
+@inject NavigationManager Navigation
+
+@* Server-side filtering: every control writes the URL and reloads the page data from the service.
+   Nothing is filtered in the browser, so the count and pagination describe the whole set. *@
+<section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-4">
+    <div class="flex flex-col gap-3 lg:flex-row lg:items-end">
+        <label class="block min-w-0 flex-1">
+            <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.SearchAria</span>
+            <span class="relative mt-1 block">
+                <input type="search"
+                       data-testid="@SearchTestId"
+                       maxlength="200"
+                       value="@_search"
+                       placeholder="@UiText.Knowledge.SearchPlaceholder"
+                       aria-label="@UiText.Knowledge.SearchAria"
+                       class="w-full rounded-xl border border-[#334155] bg-[#0f172a] px-3 py-2 pr-9 text-[13px] text-[#e2e8f0] placeholder:text-[#64748b] focus:border-[#38bdf8]/60 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/40"
+                       @oninput="OnSearchInput"
+                       @onkeydown="OnSearchKeyDown" />
+                @if (!string.IsNullOrEmpty(_search))
+                {
+                    <button type="button"
+                            data-testid="@ClearSearchTestId"
+                            aria-label="@UiText.Knowledge.ClearSearch"
+                            class="absolute right-1 top-1 rounded-lg px-2 py-1 text-[13px] text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white"
+                            @onclick="ClearSearchAsync">×</button>
+                }
+            </span>
+        </label>
+
+        <button type="button"
+                data-testid="@ToggleTestId"
+                aria-expanded="@(_filtersOpen ? "true" : "false")"
+                aria-controls="@FilterPanelId"
+                class="inline-flex items-center gap-2 self-start rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white md:hidden"
+                @onclick="() => _filtersOpen = !_filtersOpen">
+            @(_filtersOpen ? UiText.Knowledge.HideFilters : UiText.Knowledge.ShowFilters)
+        </button>
+
+        <div id="@FilterPanelId" class="@(_filtersOpen ? "flex" : "hidden") flex-wrap items-end gap-3 md:flex">
+            <label class="block">
+                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.FilterStatus</span>
+                <select data-testid="@StatusTestId" aria-label="@UiText.Knowledge.FilterStatus" class="@SelectClass" @onchange="OnStatusChanged">
+                    @foreach (var (value, label) in StatusOptions)
+                    {
+                        <option value="@value" selected="@(_status == value)">@label</option>
+                    }
+                </select>
+            </label>
+
+            @if (ShowScope)
+            {
+                <label class="block">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.FilterScope</span>
+                    <select data-testid="@ScopeTestId" aria-label="@UiText.Knowledge.FilterScope" class="@SelectClass" @onchange="OnScopeChanged">
+                        <option value="all" selected="@(_scope == "all")">@UiText.Knowledge.FilterAll</option>
+                        <option value="project" selected="@(_scope == "project")">@UiText.Knowledge.ScopeProject</option>
+                        <option value="role" selected="@(_scope == "role")">@UiText.Knowledge.ScopeRole</option>
+                    </select>
+                </label>
+
+                @if (ShowRole && _scope != "project")
+                {
+                    <label class="block">
+                        <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.FilterRole</span>
+                        <select data-testid="@RoleTestId" aria-label="@UiText.Knowledge.FilterRole" class="@SelectClass" @onchange="OnRoleChanged">
+                            <option value="" selected="@(_roleId is null)">@UiText.Knowledge.FilterAll</option>
+                            @foreach (var role in Roles)
+                            {
+                                <option value="@role.Id" selected="@(_roleId == role.Id)">@role.DisplayName</option>
+                            }
+                        </select>
+                    </label>
+                }
+            }
+
+            <label class="block">
+                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.FilterSort</span>
+                <select data-testid="@SortTestId" aria-label="@UiText.Knowledge.FilterSort" class="@SelectClass" @onchange="OnSortChanged">
+                    @foreach (var (value, label) in SortOptions)
+                    {
+                        <option value="@value" selected="@(_sort == value)">@label</option>
+                    }
+                </select>
+            </label>
+
+            @if (HasNonDefaultFilters)
+            {
+                <a data-testid="@ResetTestId"
+                   href="@BasePath"
+                   class="inline-flex items-center rounded-xl border border-transparent px-2 py-2 text-[11px] font-medium text-[#94a3b8] transition hover:border-[#334155] hover:bg-[#1e293b] hover:text-white">@UiText.Knowledge.ClearFilters</a>
+            }
+        </div>
+    </div>
+
+    <p data-testid="@ResultCountTestId"
+       aria-live="polite"
+       class="mt-3 font-mono text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.ResultsCount, ResultCount)</p>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+
+    [Parameter, EditorRequired] public string BasePath { get; set; } = "/";
+
+    [Parameter, EditorRequired] public KnowledgeQuery Query { get; set; } = new();
+
+    [Parameter] public bool Inbox { get; set; }
+
+    [Parameter] public bool ShowScope { get; set; } = true;
+
+    [Parameter] public bool ShowRole { get; set; } = true;
+
+    [Parameter] public IReadOnlyList<KnowledgeRoleOption> Roles { get; set; } = [];
+
+    [Parameter] public int ResultCount { get; set; }
+
+    private string _search = string.Empty;
+    private string _status = "approved";
+    private string _scope = "all";
+    private string _sort = "default";
+    private Guid? _roleId;
+    private bool _filtersOpen;
+    private CancellationTokenSource? _searchCts;
+
+    private string Prefix => Inbox ? "knowledge-inbox" : "knowledge";
+    private string SearchTestId => Prefix + "-search";
+    private string ClearSearchTestId => Prefix + "-search-clear";
+    private string StatusTestId => Prefix + "-filter-status";
+    private string ScopeTestId => Prefix + "-filter-scope";
+    private string RoleTestId => Prefix + "-filter-role";
+    private string SortTestId => Prefix + "-filter-sort";
+    private string ResetTestId => Prefix + "-filter-reset";
+    private string ToggleTestId => Prefix + "-filter-toggle";
+    private string ResultCountTestId => Prefix + "-result-count";
+    private string FilterPanelId => Prefix + "-filters";
+
+    private string SelectClass =>
+        "mt-1 rounded-xl border border-[#334155] bg-[#0f172a] px-3 py-2 text-[12px] text-[#e2e8f0] focus:border-[#38bdf8]/60 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/40";
+
+    private bool HasNonDefaultFilters =>
+        !string.IsNullOrEmpty(_search) ||
+        _status != DefaultStatus ||
+        _scope != "all" ||
+        _roleId is not null ||
+        _sort != DefaultSort;
+
+    private string DefaultStatus => Inbox ? "pending" : "approved";
+
+    private string DefaultSort => Inbox ? "oldest" : "default";
+
+    private (string Value, string Label)[] StatusOptions => Inbox
+        ?
+        [
+            ("pending", UiText.Knowledge.StatPending),
+            ("approved", UiText.Knowledge.StatusApproved),
+            ("rejected", UiText.Knowledge.StatusRejected),
+            ("withdrawn", UiText.Knowledge.StatusWithdrawn),
+            ("all", UiText.Knowledge.FilterAll)
+        ]
+        :
+        [
+            ("all", UiText.Knowledge.FilterAll),
+            ("approved", UiText.Knowledge.StatusApproved),
+            ("review-due", UiText.Knowledge.StatusReviewDue),
+            ("archived", UiText.Knowledge.StatusArchived),
+            ("superseded", UiText.Knowledge.StatusSuperseded)
+        ];
+
+    private (string Value, string Label)[] SortOptions => Inbox
+        ?
+        [
+            ("oldest", UiText.Knowledge.SortOldest),
+            ("newest", UiText.Knowledge.SortNewest),
+            ("review-due", UiText.Knowledge.SortReviewDue)
+        ]
+        :
+        [
+            ("default", UiText.Knowledge.SortDefault),
+            ("review-due", UiText.Knowledge.SortReviewDue),
+            ("updated", UiText.Knowledge.SortUpdated),
+            ("title", UiText.Knowledge.SortTitle)
+        ];
+
+    protected override void OnParametersSet()
+    {
+        _search = Query.Search ?? string.Empty;
+        _status = string.IsNullOrWhiteSpace(Query.Status) ? DefaultStatus : Query.Status;
+        _scope = string.IsNullOrWhiteSpace(Query.Scope) ? "all" : Query.Scope;
+        _sort = string.IsNullOrWhiteSpace(Query.Sort) ? DefaultSort : Query.Sort;
+        _roleId = Query.RoleId;
+    }
+
+    private async Task OnSearchInput(ChangeEventArgs args)
+    {
+        _search = args.Value?.ToString() ?? string.Empty;
+        _searchCts?.Cancel();
+        _searchCts = new CancellationTokenSource();
+        var token = _searchCts.Token;
+        try
+        {
+            await Task.Delay(250, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (!token.IsCancellationRequested)
+        {
+            Navigate();
+        }
+    }
+
+    private void OnSearchKeyDown(KeyboardEventArgs args)
+    {
+        if (string.Equals(args.Key, "Enter", StringComparison.Ordinal))
+        {
+            _searchCts?.Cancel();
+            Navigate();
+        }
+        else if (string.Equals(args.Key, "Escape", StringComparison.Ordinal))
+        {
+            _search = string.Empty;
+            Navigate();
+        }
+    }
+
+    private Task ClearSearchAsync()
+    {
+        _search = string.Empty;
+        Navigate();
+        return Task.CompletedTask;
+    }
+
+    private Task OnStatusChanged(ChangeEventArgs args)
+    {
+        _status = args.Value?.ToString() ?? DefaultStatus;
+        Navigate();
+        return Task.CompletedTask;
+    }
+
+    private Task OnScopeChanged(ChangeEventArgs args)
+    {
+        _scope = args.Value?.ToString() ?? "all";
+        if (_scope == "project")
+        {
+            _roleId = null;
+        }
+
+        Navigate();
+        return Task.CompletedTask;
+    }
+
+    private Task OnRoleChanged(ChangeEventArgs args)
+    {
+        _roleId = Guid.TryParse(args.Value?.ToString(), out var roleId) ? roleId : null;
+        if (_roleId is not null && _scope == "all")
+        {
+            _scope = "role";
+        }
+
+        Navigate();
+        return Task.CompletedTask;
+    }
+
+    private Task OnSortChanged(ChangeEventArgs args)
+    {
+        _sort = args.Value?.ToString() ?? DefaultSort;
+        Navigate();
+        return Task.CompletedTask;
+    }
+
+    private void Navigate()
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrEmpty(_search))
+        {
+            parts.Add("q=" + Uri.EscapeDataString(_search));
+        }
+
+        if (_status != DefaultStatus)
+        {
+            parts.Add("status=" + Uri.EscapeDataString(_status));
+        }
+
+        if (ShowScope && _scope != "all")
+        {
+            parts.Add("scope=" + Uri.EscapeDataString(_scope));
+        }
+
+        if (ShowScope && ShowRole && _scope == "role" && _roleId is { } role)
+        {
+            parts.Add("role=" + role);
+        }
+
+        if (_sort != DefaultSort)
+        {
+            parts.Add("sort=" + Uri.EscapeDataString(_sort));
+        }
+
+        var url = parts.Count == 0 ? BasePath : BasePath + "?" + string.Join('&', parts);
+        Navigation.NavigateTo(url);
+    }
+}

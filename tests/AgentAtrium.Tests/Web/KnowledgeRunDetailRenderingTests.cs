@@ -63,15 +63,18 @@ public sealed class KnowledgeRunDetailRenderingTests(PostgresFixture fixture) : 
             new Dictionary<string, object?> { ["Id"] = graph.RunId });
         var rendered = WebUtility.HtmlDecode(html);
 
-        Assert.Contains("data-testid=\"run-knowledge-citations\"", html);
-        Assert.Contains("Knowledge citations", rendered);
+        Assert.Contains("data-testid=\"run-knowledge\"", html);
+        Assert.Contains("Knowledge used in this run", rendered);
+        Assert.Contains("Citations: 2", rendered);
         Assert.Contains("Rendered role guideline", rendered);
         Assert.Contains("Rendered project knowledge", rendered);
-        Assert.Contains("Role guideline", rendered);
-        Assert.Contains("Project knowledge", rendered);
+        Assert.Contains("Role", rendered);
+        Assert.Contains("Project", rendered);
         Assert.Contains("run-the-suite", rendered);
         Assert.Contains("deploy-through-the-gate", rendered);
         Assert.Contains("data-testid=\"run-knowledge-citation\"", html);
+        Assert.Contains("data-marker=\"K1\"", html);
+        Assert.Contains("data-marker=\"K2\"", html);
         Assert.Equal(2, CountOccurrences(html, "data-testid=\"run-knowledge-citation\""));
 
         // The persisted document id is part of the visible evidence, not just the read model.
@@ -95,8 +98,8 @@ public sealed class KnowledgeRunDetailRenderingTests(PostgresFixture fixture) : 
             new RecordingNavigationManager(),
             new Dictionary<string, object?> { ["Id"] = graph.RunId });
 
-        Assert.DoesNotContain("data-testid=\"run-knowledge-citations\"", html);
-        Assert.DoesNotContain("Knowledge citations", WebUtility.HtmlDecode(html));
+        Assert.DoesNotContain("data-testid=\"run-knowledge\"", html);
+        Assert.DoesNotContain("Knowledge used in this run", WebUtility.HtmlDecode(html));
     }
 
     private async Task<string> RenderAsync<TComponent>(

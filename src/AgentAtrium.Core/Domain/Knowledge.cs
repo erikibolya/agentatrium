@@ -47,7 +47,8 @@ public enum KnowledgeVersionKind
     Rejected = 3,
     Archived = 4,
     Superseded = 5,
-    RevisionProposed = 6
+    RevisionProposed = 6,
+    Restored = 7
 }
 
 /// <summary>Every state-changing action is recorded in an immutable audit row.</summary>
@@ -61,7 +62,9 @@ public enum KnowledgeAuditAction
     Unpinned = 5,
     Archived = 6,
     Superseded = 7,
-    RevisionProposed = 8
+    RevisionProposed = 8,
+    Restored = 9,
+    ReviewConfirmed = 10
 }
 
 public static class KnowledgeLimits

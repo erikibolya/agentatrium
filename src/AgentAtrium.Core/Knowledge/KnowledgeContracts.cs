@@ -186,7 +186,20 @@ public sealed record KnowledgeCitationView(
     KnowledgeScope Scope,
     string Title,
     string Excerpt,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    KnowledgeStatus? DocumentStatus = null,
+    DateTimeOffset? ReviewAfter = null,
+    Guid? SupersededByDocumentId = null,
+    Guid? SourceTaskId = null,
+    Guid? SourceRunId = null,
+    bool Changed = false)
+{
+    public bool IsStale => ReviewAfter is { } due && due <= DateTimeOffset.UtcNow;
+
+    public bool IsSuperseded => DocumentStatus == KnowledgeStatus.Superseded;
+
+    public bool IsArchived => DocumentStatus == KnowledgeStatus.Archived;
+}
 
 /// <summary>A scored search hit. The mode names whether embeddings or full-text produced it.</summary>
 public sealed record KnowledgeSearchHit(Guid DocumentId, string Title, double Score);

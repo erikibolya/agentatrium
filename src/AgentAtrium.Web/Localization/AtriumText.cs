@@ -2126,9 +2126,348 @@ public class TeamText
         count == 1 ? "1 retained temporary agent" : $"{count} retained temporary agents";
 }
 
-/// <summary>Copy for the human knowledge page and its navigation entry.</summary>
+/// <summary>
+/// Project and role knowledge curation: the list pages, the proposal inbox, entry and proposal
+/// detail, the editor, the curation dialogs and the run citation block.
+/// </summary>
 public class KnowledgeText
 {
+    public virtual string ProjectPageTitle => "AgentAtrium — Project knowledge";
+    public virtual string RolePageTitle => "AgentAtrium — Role knowledge";
+    public virtual string InboxPageTitle => "AgentAtrium — Proposal inbox";
+    public virtual string EntryPageTitle => "AgentAtrium — Knowledge entry";
+    public virtual string ProposalPageTitle => "AgentAtrium — Knowledge proposal";
+    public virtual string ProjectHeading => "Project knowledge";
+    public virtual string RoleHeading => "Role knowledge";
+    public virtual string InboxHeading => "Proposal inbox";
+    public virtual string ProjectSubtitle =>
+        "Curated guidance injected into every run in this project. Only approved entries are used.";
+    public virtual string RoleSubtitle =>
+        "Guidance injected only for agents with the selected role.";
+    public virtual string InboxSubtitle =>
+        "New entries and edits waiting for a decision. A decision never changes the live entry until it is approved.";
+    public virtual string Floor => "Floor 01 / Knowledge";
+    public virtual string ProjectContext => "Project";
+    public virtual string RoleKnowledgeFor => "Role knowledge: {0}";
+    public virtual string NavAria => "Knowledge sections";
+    public virtual string NavProject => "Project knowledge";
+    public virtual string NavRoles => "Role knowledge";
+    public virtual string NavInbox => "Proposal inbox";
+    public virtual string BackToProject => "Back to project knowledge";
+    public virtual string BackToInbox => "Back to proposal inbox";
+
+    public virtual string NewEntry => "New entry";
+    public virtual string NewRoleEntry => "New role entry";
+    public virtual string OpenInbox => "Proposal inbox";
+    public virtual string SubmitProposal => "Submit for review";
+    public virtual string SaveAndApprove => "Save and approve";
+    public virtual string ProposeEdit => "Propose edit";
+    public virtual string EditProposal => "Edit proposal";
+    public virtual string Approve => "Approve";
+    public virtual string Reject => "Reject";
+    public virtual string Withdraw => "Withdraw";
+    public virtual string Pin => "Pin";
+    public virtual string Unpin => "Unpin";
+    public virtual string ConfirmReview => "Confirm review";
+    public virtual string Archive => "Archive";
+    public virtual string Restore => "Restore";
+    public virtual string Supersede => "Supersede";
+    public virtual string Review => "Review";
+    public virtual string OpenEntry => "Open entry";
+    public virtual string OpenSource => "Open source";
+    public virtual string ClearFilters => "Clear filters";
+    public virtual string Retry => "Retry";
+    public virtual string BackToCurrent => "Back to current version";
+    public virtual string UpdateProposal => "Update proposal";
+    public virtual string CreateNewProposal => "Create new proposal";
+
+    public virtual string StatusApproved => "Approved";
+    public virtual string StatusReviewDue => "Review due";
+    public virtual string StatusArchived => "Archived";
+    public virtual string StatusSuperseded => "Superseded";
+    public virtual string StatusPinned => "Pinned";
+    public virtual string StatusPending => "Waiting for review";
+    public virtual string StatusRejected => "Rejected";
+    public virtual string StatusWithdrawn => "Withdrawn";
+    public virtual string StatusStale => "Stale";
+    public virtual string StatusNew => "New entry";
+    public virtual string StatusEdit => "Edit";
+    public virtual string ActorHuman => "Human";
+    public virtual string ActorAgent => "Agent";
+
+    public virtual string SearchPlaceholder => "Search title, body, tags or source";
+    public virtual string SearchAria => "Search knowledge";
+    public virtual string ClearSearch => "Clear search";
+    public virtual string FilterStatus => "Status";
+    public virtual string FilterScope => "Scope";
+    public virtual string FilterRole => "Role";
+    public virtual string FilterSort => "Sort";
+    public virtual string FilterAll => "All";
+    public virtual string FilterClear => "Clear";
+    public virtual string Filters => "Filters";
+    public virtual string ShowFilters => "Show filters";
+    public virtual string HideFilters => "Hide filters";
+    public virtual string SortDefault => "Pinned, then review due, then newest";
+    public virtual string SortReviewDue => "Review due first";
+    public virtual string SortUpdated => "Recently updated";
+    public virtual string SortTitle => "Title A–Z";
+    public virtual string SortOldest => "Oldest first";
+    public virtual string SortNewest => "Newest first";
+    public virtual string ResultsCount => "Results: {0}";
+    public virtual string PageOf => "Page {0} of {1}";
+    public virtual string Previous => "Previous";
+    public virtual string Next => "Next";
+    public virtual string RoleSelectorAria => "Choose a role";
+    public virtual string RoleAgentCount => "Agents: {0}";
+    public virtual string StatApproved => "Approved";
+    public virtual string StatReviewDue => "Review due";
+    public virtual string StatPinned => "Pinned";
+    public virtual string StatPending => "Pending";
+    public virtual string StatProposals => "Waiting for review";
+    public virtual string StatProposalsHint => "Project and role proposals";
+    public virtual string StatNew => "New entries";
+    public virtual string StatEdits => "Edits";
+    public virtual string StatStale => "Stale";
+
+    public virtual string EmptyProject =>
+        "No project knowledge yet. Add the first entry so every run starts with the same context.";
+    public virtual string EmptyRole => "No role knowledge for {0} yet.";
+    public virtual string EmptyFiltered => "No entries match these filters.";
+    public virtual string EmptyArchived => "No archived entries.";
+    public virtual string EmptyReviewDue => "Nothing needs a review.";
+    public virtual string EmptyInbox => "No proposals are waiting for a decision.";
+    public virtual string EmptyInboxFiltered => "No proposals match these filters.";
+    public virtual string EmptyVersions => "No approved versions yet.";
+    public virtual string EmptySource => "No source recorded.";
+    public virtual string EmptyCitations => "No persisted knowledge was injected into this run.";
+    public virtual string CitationNotRecorded => "Citations were not recorded for this run.";
+    public virtual string EmptyHistory => "No proposals recorded.";
+    public virtual string LoadFailed => "Knowledge could not be read.";
+    public virtual string LoadFailedDb => "Knowledge could not be read from the database.";
+    public virtual string EntryNotFound =>
+        "This knowledge entry does not exist or you do not have access.";
+    public virtual string ProposalNotFound =>
+        "This proposal does not exist or you do not have access.";
+    public virtual string RoleNotFound => "This role does not exist in the project.";
+    public virtual string ProjectNotFound =>
+        "This project does not exist or you do not have access.";
+    public virtual string SaveFailed => "The proposal could not be saved.";
+    public virtual string DecisionFailed => "The decision could not be recorded.";
+    public virtual string ActionFailed => "The action could not be completed.";
+    public virtual string ConflictReload => "Someone else changed this entry. Reload and try again.";
+    public virtual string StaleProposal =>
+        "This entry changed after the proposal was written. Update the proposal before deciding.";
+    public virtual string Forbidden => "You do not have permission to do that.";
+    public virtual string AdminOnly => "Only an administrator can do that.";
+    public virtual string ReviewerOnly => "Only a reviewer or administrator can decide proposals.";
+    public virtual string AgentNoDecision => "Agents cannot approve or reject knowledge proposals.";
+    public virtual string RefreshFailed => "Refresh failed. Showing the last good result.";
+    public virtual string CitationLoadFailed => "Injected knowledge could not be read.";
+    public virtual string CitationRetry => "Reload this run to retry.";
+    public virtual string ProjectArchived =>
+        "This project is archived. Knowledge is read-only until the project is restored.";
+    public virtual string NoProject =>
+        "No project is persisted yet. Knowledge is available after the first project exists.";
+    public virtual string AccessDenied => "You do not have access to this project.";
+
+    public virtual string EntryEyebrow => "Knowledge entry";
+    public virtual string Scope => "Scope";
+    public virtual string ScopeProject => "Project";
+    public virtual string ScopeRole => "Role";
+    public virtual string Version => "Version";
+    public virtual string VersionNumber => "Version {0}";
+    public virtual string CurrentVersion => "Current version";
+    public virtual string ViewingVersion => "Viewing version {0} of {1}. This is not the live version.";
+    public virtual string Body => "Body";
+    public virtual string MissingBody => "This version has no body.";
+    public virtual string Source => "Source";
+    public virtual string SourceKind => "Source kind";
+    public virtual string SourceManual => "Manual";
+    public virtual string SourceTask => "Task";
+    public virtual string SourceRun => "Run";
+    public virtual string SourceTaskLink => "Task: {0}";
+    public virtual string SourceRunLink => "Run: {0}";
+    public virtual string SourceTaskMissing => "The source task no longer exists.";
+    public virtual string SourceRunMissing => "The source run no longer exists.";
+    public virtual string Tags => "Tags";
+    public virtual string NoTags => "No tags.";
+    public virtual string ReviewAfter => "Review after";
+    public virtual string ReviewDueBanner =>
+        "Review due on {0}. Confirm this entry is still accurate or propose an edit.";
+    public virtual string ReviewDueShort => "Review due {0}";
+    public virtual string ReviewNoDate => "No review scheduled.";
+    public virtual string ReviewConfirmed => "Review confirmed. Next review: {0}.";
+    public virtual string ReviewConfirmedNoDate => "Review confirmed. No next review scheduled.";
+    public virtual string ConfirmReviewTitle => "Confirm this entry is still accurate";
+    public virtual string ConfirmReviewBody =>
+        "This records a human review at the current time. Set the next review date or leave it empty.";
+    public virtual string NextReviewDate => "Next review date (optional)";
+    public virtual string ReviewNote => "Review note (optional)";
+    public virtual string Confirm => "Confirm";
+    public virtual string VersionHistory => "Version history";
+    public virtual string VersionHistoryHint =>
+        "Approved versions are immutable. Every decision keeps its author and time.";
+    public virtual string VersionApprovedAt => "Approved {0} by {1}";
+    public virtual string VersionView => "View version";
+    public virtual string VersionCurrentBadge => "Current";
+    public virtual string ProposalHistory => "Proposal history";
+    public virtual string ProposalHistoryHint => "Submitted and decided proposals for this entry.";
+    public virtual string SubmittedAt => "Submitted {0} by {1}";
+    public virtual string DecidedAt => "Decided {0} by {1}";
+    public virtual string DecisionNote => "Decision note";
+    public virtual string SupersededBy => "Superseded by {0}";
+    public virtual string Supersedes => "Supersedes {0}";
+    public virtual string ArchivedAt => "Archived {0} by {1}";
+    public virtual string PinnedAt => "Pinned {0} by {1}";
+    public virtual string CreatedAt => "Created {0}";
+    public virtual string UpdatedAt => "Updated {0}";
+    public virtual string CreatedBy => "Created by {0}";
+    public virtual string ApprovedBy => "Approved by {0}";
+    public virtual string CreatedLabel => "Created";
+    public virtual string ApprovedLabel => "Approved by";
+
+    public virtual string EditorNewTitle => "New knowledge entry";
+    public virtual string EditorEditTitle => "Edit knowledge entry";
+    public virtual string EditorProposalTitle => "Propose a change";
+    public virtual string TitleLabel => "Title";
+    public virtual string TitlePlaceholder => "Short, specific guidance";
+    public virtual string BodyLabel => "Body (Markdown)";
+    public virtual string BodyHint =>
+        "Markdown only. Raw HTML, images and embedded content are not rendered.";
+    public virtual string WriteTab => "Write";
+    public virtual string PreviewTab => "Preview";
+    public virtual string PreviewEmpty => "Nothing to preview yet.";
+    public virtual string ScopeHint =>
+        "Project entries are injected into every run. Role entries are injected only for agents with the selected role.";
+    public virtual string ScopeImmutable =>
+        "Scope and role cannot change after approval. Create a new entry and supersede this one.";
+    public virtual string RoleHint =>
+        "Role knowledge is shared by every agent with this role in this project.";
+    public virtual string TagsHint => "Up to 10 tags. Lowercase letters, numbers and hyphens.";
+    public virtual string AddTag => "Add tag";
+    public virtual string RemoveTag => "Remove tag {0}";
+    public virtual string TagPlaceholder => "e.g. deployment";
+    public virtual string SourceHint =>
+        "Where this knowledge came from. The source stays linked on the entry.";
+    public virtual string SelectTask => "Select a task";
+    public virtual string SelectRun => "Select a run";
+    public virtual string NoTasks => "This project has no tasks.";
+    public virtual string NoTaskMatches => "No tasks match.";
+    public virtual string NoRuns => "This task has no runs.";
+    public virtual string TaskFilterPlaceholder => "Search tasks";
+    public virtual string ReviewAfterHint =>
+        "A due date reminds a human to re-check the entry. It never changes the status automatically.";
+    public virtual string Review90 => "90 days";
+    public virtual string ReviewYear => "1 year";
+    public virtual string ReviewNone => "No review";
+    public virtual string ValidationTitle => "Title is required and must be at most 120 characters.";
+    public virtual string ValidationBody =>
+        "Body is required and must be at most 20,000 characters.";
+    public virtual string ValidationTags =>
+        "Use at most 10 tags of 1–32 lowercase letters, numbers or hyphens.";
+    public virtual string ValidationTask => "Choose a task for a task source.";
+    public virtual string ValidationRun => "Choose a run for a run source.";
+    public virtual string ValidationReviewAfter => "The review date must be today or later.";
+    public virtual string ValidationRole => "Choose a role for role knowledge.";
+    public virtual string UnsavedTitle => "Discard changes?";
+    public virtual string UnsavedBody => "This entry has unsaved changes.";
+    public virtual string UnsavedReasonBody => "The rejection reason has not been saved.";
+    public virtual string Discard => "Discard";
+    public virtual string KeepEditing => "Keep editing";
+
+    public virtual string ProposalNewTitle => "New entry proposal";
+    public virtual string ProposalEditTitle => "Edit proposal for {0}";
+    public virtual string ProposalEyebrow => "Knowledge proposal";
+    public virtual string ProposedBy => "Proposed by {0}";
+    public virtual string CurrentContent => "Current";
+    public virtual string ProposedContent => "Proposed";
+    public virtual string MetadataChanges => "Metadata changes";
+    public virtual string NoMetadataChanges => "No metadata changes.";
+    public virtual string ProposalStaleBanner =>
+        "This entry changed after the proposal was written. The proposal cannot be approved until it is updated.";
+    public virtual string ProposalDecidedApproved => "This proposal was approved. The entry is live.";
+    public virtual string ProposalDecidedRejected =>
+        "This proposal was rejected. The live entry did not change.";
+    public virtual string ProposalDecidedWithdrawn =>
+        "This proposal was withdrawn. The live entry did not change.";
+    public virtual string ApproveProposalTitle => "Approve proposal";
+    public virtual string ApproveProposalBody =>
+        "This applies the proposed content and creates version {0}.";
+    public virtual string RejectProposalTitle => "Reject proposal";
+    public virtual string RejectProposalBody =>
+        "The proposal stays in history. The live entry does not change.";
+    public virtual string RejectReason => "Reason for rejection";
+    public virtual string RejectReasonHint => "3–500 characters. The proposer sees this reason.";
+    public virtual string RejectReasonRequired => "Enter a reason of 3–500 characters.";
+    public virtual string WithdrawProposalTitle => "Withdraw proposal";
+    public virtual string WithdrawProposalBody =>
+        "The proposal will not be reviewed. You can submit a new one.";
+    public virtual string UpdateProposalTitle => "Update proposal";
+    public virtual string UpdateProposalBody =>
+        "The current proposal will be replaced by a new proposal based on the current entry.";
+
+    public virtual string ArchiveTitle => "Archive knowledge entry";
+    public virtual string ArchiveBody =>
+        "The entry stops being injected into new runs. Existing citations and history stay readable. An administrator can restore it.";
+    public virtual string ArchiveConfirmLabel => "Type the entry title to confirm: {0}";
+    public virtual string ArchiveConfirm => "Archive entry";
+    public virtual string ArchiveDone => "Entry archived.";
+    public virtual string RestoreTitle => "Restore knowledge entry";
+    public virtual string RestoreBody =>
+        "The entry becomes live again and is injected into new runs.";
+    public virtual string RestoreConfirm => "Restore entry";
+    public virtual string RestoreDone => "Entry restored.";
+    public virtual string SupersedeTitle => "Supersede knowledge entry";
+    public virtual string SupersedeBody =>
+        "Choose the approved entry that replaces this one. The old entry stops being injected but stays in history.";
+    public virtual string Successor => "Successor entry";
+    public virtual string NoSuccessor =>
+        "No approved entry is available in the same scope. Approve a replacement first.";
+    public virtual string SupersedeReason => "Reason (optional)";
+    public virtual string SupersedeConfirmLabel => "Type the entry title to confirm: {0}";
+    public virtual string SupersedeConfirm => "Supersede entry";
+    public virtual string SupersedeDone => "Entry superseded.";
+    public virtual string ArchivedBanner =>
+        "Archived {0} by {1}. This entry is not injected into new runs.";
+    public virtual string SupersededBanner =>
+        "Superseded by {0} on {1}. Historical citations still point here.";
+
+    public virtual string CitationsHeading => "Knowledge used in this run";
+    public virtual string CitationsHint =>
+        "Citations are snapshots. A later edit or archive does not rewrite this run.";
+    public virtual string CitationsCount => "Citations: {0}";
+    public virtual string CitationMarker => "Citation {0}";
+    public virtual string CitationVersion => "v{0}";
+    public virtual string CitationStale => "Review was due {0}";
+    public virtual string CitationSuperseded => "Superseded since this run by {0}";
+    public virtual string CitationArchived => "Archived since this run";
+    public virtual string CitationChanged => "Entry changed since this run";
+    public virtual string SettingsRoleLink => "Knowledge";
+    public virtual string SettingsRoleLinkAria => "Open knowledge for role {0}";
+    public virtual string SettingsRoleCount => "Approved: {0}";
+    public virtual string SettingsRolePending => "Waiting: {0}";
+    public virtual string BoardButton => "Knowledge";
+    public virtual string BoardButtonAria => "Open project knowledge";
+    public virtual string BoardProposalCount => "Proposals: {0}";
+    public virtual string TaskKnowledgeHeading => "Knowledge from this task";
+    public virtual string TaskKnowledgeCount => "Entries: {0}";
+    public virtual string TaskKnowledgeEmpty => "No knowledge has been recorded from this task.";
+    public virtual string TaskKnowledgePropose => "Propose knowledge";
+
+    public virtual string ProposalSubmitted => "Proposal submitted for review.";
+    public virtual string EntryApproved => "Entry approved.";
+    public virtual string ProposalRejected => "Proposal rejected.";
+    public virtual string ProposalWithdrawn => "Proposal withdrawn.";
+    public virtual string EntryPinned => "Entry pinned.";
+    public virtual string EntryUnpinned => "Entry unpinned.";
+    public virtual string EditProposed => "Edit submitted for review.";
+    public virtual string VersionApplied => "Version {0} is now live.";
+    public virtual string Loading => "Loading knowledge…";
+    public virtual string LoadingInbox => "Loading proposals…";
+    public virtual string LoadingEntry => "Loading entry…";
+    public virtual string LoadingCitations => "Loading injected knowledge…";
+    public virtual string SearchShortcut => "Press / to search";
+
     public virtual string PageTitle => "Knowledge";
     public virtual string Kicker => "Floor 01 / Knowledge";
     public virtual string Heading => "Knowledge guidelines";
@@ -2137,14 +2476,12 @@ public class KnowledgeText
     public virtual string Active => "Active";
     public virtual string Author => "Author";
     public virtual string Updated => "Updated";
-    public virtual string Source => "Source";
     public virtual string SourceAutoCurator => "Orchestrator auto-curator";
     public virtual string SourceHuman => "Human edit";
     public virtual string Citations => "Citations";
     public virtual string CitationCount => "Used in {0} run(s)";
     public virtual string StableKey => "Key";
-    public virtual string ApprovedBy => "Approved by";
-    public virtual string ReviewAfter => "Review after";
+    public virtual string LegacyApprovedByLabel => "Approved by";
     public virtual string Stale => "Review due";
     public virtual string Edit => "Edit guideline";
     public virtual string Disable => "Disable";
@@ -2156,13 +2493,13 @@ public class KnowledgeText
     public virtual string Saving => "Saving…";
     public virtual string Cancel => "Cancel";
     public virtual string Saved => "Guideline saved. The next run uses the new text.";
-    public virtual string SaveFailed => "The guideline could not be saved.";
+    public virtual string LegacySaveFailed => "The guideline could not be saved.";
     public virtual string SecretRefused => "The guideline contains a possible secret and was not saved.";
     public virtual string Disabled => "Guideline disabled. The next prompt no longer injects it.";
     public virtual string DisableFailed => "The guideline could not be disabled.";
-    public virtual string LoadFailed => "Knowledge guidelines could not be loaded.";
+    public virtual string LegacyLoadFailed => "Knowledge guidelines could not be loaded.";
     public virtual string NotFound => "This project has no knowledge page, or you cannot read it.";
-    public virtual string Forbidden => "You do not have permission to change knowledge guidelines for this project.";
+    public virtual string LegacyForbidden => "You do not have permission to change knowledge guidelines for this project.";
     public virtual string ReadOnlyArchived => "This project is archived. Knowledge guidelines are read-only history.";
     public virtual string RoleNotConfigured => "This project has no {0} role in its role library, so there is no role guideline yet.";
     public virtual string EmptyTitle => "No active guideline yet";
@@ -2175,6 +2512,7 @@ public class KnowledgeText
     public virtual string OpenFromSettings => "Open knowledge";
     public virtual string ProposalsCount => "{0} waiting";
 }
+
 
 public class MessagesText
 {

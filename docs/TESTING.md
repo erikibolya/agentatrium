@@ -2093,6 +2093,34 @@ Test layers used by the knowledge slice:
 | The knowledge page renders project/programmer/reviewer/orchestrator tabs, filters role documents, shows author/time/source/citation count/history, and hides a foreign project's guideline | `KnowledgePageRenderingTests.Page_RendersProjectAndRoleGuidelines_WithRoleFilteringAndCitations`, `KnowledgePageRenderingTests.Page_IsProjectIsolated_AndDoesNotRenderTheForeignGuideline` | ✅ |
 | A human edit through the page persists and changes the next prompt; disabling through the page persists `Archived` and removes the guideline from the next prompt | `KnowledgePageRenderingTests.Page_HumanEditAndDisable_PersistAndChangeTheNextPrompt` | ✅ |
 
+## 9a. Knowledge curation UI
+
+The curation pages are rendered through `HtmlRenderer` from persisted rows and the server-side
+access decision. Every visible mutation is re-checked in `KnowledgeCurationUiService`; the tests
+below assert both the rendered controls and the persisted state after the real service path.
+
+| Behaviour | Test(s) | Status |
+|---|---|---|
+| The project knowledge page renders the header, section nav, stats, filters, cards, default `approved` filter and card test ids | `KnowledgePageRenderingTests.ProjectKnowledge_RendersHeaderStatsFiltersCardsAndDefaultApprovedFilter` | ✅ |
+| Stale approved entries carry the `Review due` chip and `data-review-due="true"`; role entries show the role chip and `+N` tags | `KnowledgePageRenderingTests.ProjectKnowledge_RendersStaleAndRoleScopeMarkers` | ✅ |
+| An empty project renders the empty state with the first-entry action | `KnowledgePageRenderingTests.ProjectKnowledge_EmptyProjectRendersTheEmptyState` | ✅ |
+| An archived project renders the read-only banner and hides the create action | `KnowledgePageRenderingTests.ProjectKnowledge_ArchivedProjectHidesWritesAndShowsTheBanner` | ✅ |
+| The role page renders the role selector, role summary and only that role's entries; an unknown role renders the not-found panel | `KnowledgePageRenderingTests.RoleKnowledge_RendersTheSelectorAndOnlyThatRolesEntries` and `RoleKnowledge_UnknownRoleRendersTheNotFoundPanel` | ✅ |
+| The inbox renders pending cards with kind, proposer, status and stats; a reviewer sees Approve/Reject and a normal member sees Open only | `KnowledgePageRenderingTests.Inbox_RendersProposalCardAndReviewerActions` and `Inbox_MemberWithoutReviewSeesOpenOnly` | ✅ |
+| The entry detail renders sanitized Markdown, source links, metadata, proposal and version history; raw HTML is escaped and images are never rendered | `KnowledgePageRenderingTests.EntryDetail_RendersSanitizedMarkdownSourceVersionsAndReviewState` | ✅ |
+| Archive and supersede controls exist only for an administrator; a reviewer never sees the curation card | `KnowledgePageRenderingTests.EntryDetail_AdminSeesDestructiveCurationControls` and `EntryDetail_RendersSanitizedMarkdownSourceVersionsAndReviewState` | ✅ |
+| A historical `?version=N` view is read-only with a banner and a back-to-current link | `KnowledgePageRenderingTests.EntryDetail_HistoricalVersionIsReadOnly` | ✅ |
+| Archived and superseded entries render their banners; only an archived entry offers Restore | `KnowledgePageRenderingTests.EntryDetail_ArchivedAndSupersededBannersRender` | ✅ |
+| The proposal detail renders current/proposed panes, metadata changes, decision rail and the edit-proposal title | `KnowledgePageRenderingTests.ProposalPage_RendersEditPanesAndDecisionRail` | ✅ |
+| A normal member keeps the full proposal readable but the approve/reject triggers are absent and the reviewer-only note replaces them | `KnowledgePageRenderingTests.ProposalPage_MemberWithoutReviewCannotDecide` | ✅ |
+| Every page renders the spec's slate recipes (page frame, stat/card, chip, primary action, entry body and 340 px rail) and an entry card is a single anchor with no nested button or link | `KnowledgePageRenderingTests.KnowledgePages_RenderTheDesignClassesAndKeepCardsSingleAnchors` | ✅ |
+| The ProjectSettings role row links to role knowledge and the rendered href opens the role page | `KnowledgePageRenderingTests.ProjectSettings_RoleRowLinksToRoleKnowledge` | ✅ |
+| EN and CS render every new page from the catalog while the data-testids stay stable | `KnowledgePageRenderingTests.KnowledgePages_RenderEnglishCopyForEveryNewPage`, `KnowledgePages_RenderCzechCopyAndKeepTheTestIds`, `KnowledgeCatalogTests` | ✅ |
+| The run detail renders injected citations in marker order with the `run-knowledge` section and `run-knowledge-citation` rows | `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations` | ✅ |
+| Creating a proposal, approving it, pinning, confirming a review, proposing and approving an edit, archiving and restoring all persist and append audit rows | `KnowledgeCurationUiServiceTests.CreateEditApprovePinReviewArchiveAndRestore_PersistAndAreAudited_AndMemberCannotDecideOrArchive` | ✅ |
+| A member without `CanReview` is refused a decision; a reviewer can decide role knowledge but still cannot archive | `KnowledgeCurationUiServiceTests.MemberWithoutReviewCannotSeeProposalsAsDecidable_AndReviewerCanDecideRoleKnowledge` | ✅ |
+| The primary navigation includes Knowledge after Runs and keeps the selected project | `ShellLayoutRenderingTests.Header_HasTheSameDomAndGeometryOnBoardOfficeRunsAndRunDetail` | ✅ |
+
 ## 10. Knowledge domain and curation
 
 The knowledge slice is exercised by `KnowledgeSchemaTests` (fresh database migration and catalog
