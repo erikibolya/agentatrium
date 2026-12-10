@@ -757,6 +757,9 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Missing working directory throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingWorkingDirectory_ThrowsTypedException` | ✅ |
 | Missing shell throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingShell_ThrowsTypedException` | ✅ |
 | Non-cmd Windows shell throws a typed exception | `ProcessCommandRunnerTests.RunAsync_NonCmdWindowsShell_ThrowsTypedException` | ✅ Windows |
+| An orphaned test host inside a run worktree is selected for the sweep, while a host in a sibling path, another executable, a null path or the sweeper itself is not | `StaleTestHostSweeperTests.Selection_KillsOnlyTestHostsInsideTheGivenWorktree` / `StaleTestHostSweeperTests.Selection_MatchesTheX86HostNameAndNeverTheSweeperItself` / `StaleTestHostSweeperTests.NameAndRootChecks_AreBoundaryAware` | ✅ |
+| `command.run` sweeps the mapped worktree only when the request sets `SweepStaleTestHosts` | `StaleTestHostSweeperTests.CommandRun_SweepsTheMappedWorktreeOnlyWhenTheRequestAsksForIt` | ✅ |
+| The server asks the worker to sweep only for a run worktree; a project checkout command does not set the flag | `WorkerCommandRunnerTests.RunWorktreeCommand_AsksTheWorkerToSweepStaleTestHosts` / `WorkerCommandRunnerTests.ProjectCheckoutCommand_RunsOnTheProjectWorker` | ✅ Postgres |
 | Caller cancellation kills the live shell | `ProcessCommandRunnerTests.RunAsync_CallerCancellation_KillsLiveShellAndThrows` | ✅ |
 | Runner options use the documented defaults | `ProcessCommandRunnerTests.Options_UseContractDefaults` | ✅ |
 | Fake OpenCode server creates a session in the requested directory | `FakeOpenCodeServerTests.CreateSession_ReturnsRequestedDirectoryInDataEnvelope` | ✅ |
