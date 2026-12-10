@@ -7,7 +7,7 @@ namespace AgentAtrium.Web.Services;
 
 /// <summary>
 /// The production read-only agent. It uses the existing <see cref="IOpenCodeRunApi"/> router and the
-/// bounded chat lane, selects only the configured neutral agent and never calls git, a task, a
+/// role-assistant lane, selects only the configured neutral agent and never calls git, a task, a
 /// role write or a shell. Every transport failure becomes a typed seam failure so the service can
 /// return a stable code without leaking a raw OpenCode response.
 /// </summary>
@@ -23,6 +23,7 @@ public sealed class OpenCodeRolePromptAssistantAgent(
         string directory,
         string title,
         string agentName,
+        OpenCodeModelRef? model = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -43,15 +44,17 @@ public sealed class OpenCodeRolePromptAssistantAgent(
             var session = await openCode.CreateSessionAsync(
                 directory,
                 title,
-                OpenCodeSessionKind.Chat,
+                OpenCodeSessionKind.RoleAssistant,
                 cancellationToken);
-            await openCode.SetAgentAsync(session.Id, selectedAgent, model: null, cancellationToken);
+            await openCode.SetAgentAsync(session.Id, selectedAgent, model, cancellationToken);
             return session.Id;
         }
         catch (OpenCodeProtocolException ex) when (IsUnknownAgent(ex))
         {
+            // The agent file is installed system-wide; an unknown agent means the deployment has
+            // not installed it. This is the only place that maps to RoleMissing.
             throw new RolePromptAssistantAgentException(
-                RolePromptAssistantFailureCode.Disabled,
+                RolePromptAssistantFailureCode.RoleMissing,
                 "The role assistant agent is not installed.");
         }
         catch (OpenCodeTimeoutException)
@@ -106,11 +109,17 @@ public sealed class OpenCodeRolePromptAssistantAgent(
                 RolePromptAssistantFailureCode.Timeout,
                 "The role assistant timed out.");
         }
-        catch (OpenCodeProtocolException ex) when (IsUnknownAgent(ex))
+        catch (OpenCodeProtocolException ex)
         {
+            // Only agent selection can prove that the agent is missing. A 400/404 here is an
+            // expired or unaddressable session, so it stays a protocol error instead of being
+            // reported as an unavailable assistant.
+            logger.LogInformation(
+                "The role assistant session failed with OpenCode status {StatusCode}.",
+                (int?)ex.StatusCode ?? 0);
             throw new RolePromptAssistantAgentException(
-                RolePromptAssistantFailureCode.Disabled,
-                "The role assistant agent is not installed.");
+                RolePromptAssistantFailureCode.ProtocolError,
+                "The role assistant session failed.");
         }
         catch (OpenCodeException)
         {

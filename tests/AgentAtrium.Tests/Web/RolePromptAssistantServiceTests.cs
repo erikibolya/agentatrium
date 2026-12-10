@@ -1,5 +1,6 @@
 using System.Text;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Models;
@@ -53,13 +54,22 @@ public sealed class RolePromptAssistantServiceTests(PostgresFixture fixture) : D
         // The seam only saw the neutral agent, an existing scratch directory and the bounded prompt.
         Assert.Equal(1, agent.CreateCalls);
         Assert.Equal("atrium-role-assistant", agent.AgentName);
+        Assert.Equal("deepseek-flash", agent.Model?.Id);
+        Assert.Equal("deepseek", agent.Model?.ProviderId);
         Assert.True(agent.DirectoryExisted);
+        Assert.StartsWith(
+            Path.Combine(graph.Project.RepoPath, ".atrium", "role-assistant"),
+            agent.DirectoryPath,
+            StringComparison.Ordinal);
         Assert.Contains(graph.Project.Name, agent.LastPrompt);
         Assert.Contains("Shared library", agent.LastPrompt);
         Assert.Contains(graph.Role.Name, agent.LastPrompt);
         Assert.Contains("A role that owns releases.", agent.LastPrompt);
         Assert.Equal(1, agent.AskCalls);
         Assert.Equal(1, agent.StopCalls);
+
+        // The scratch directory is removed after the draft; nothing is left behind.
+        Assert.False(Directory.Exists(agent.DirectoryPath));
 
         // Nothing was written by the assistant.
         Assert.Equal(before, await CountRolesAsync());
@@ -105,6 +115,73 @@ public sealed class RolePromptAssistantServiceTests(PostgresFixture fixture) : D
         Assert.Equal("deny", permissions.RootElement.GetProperty("edit").GetString());
         Assert.Equal("ask", permissions.RootElement.GetProperty("shell").GetString());
         Assert.Equal("deny", permissions.RootElement.GetProperty("subagent").GetString());
+    }
+
+    [Fact]
+    public async Task DraftAsync_MissingOrUnsafeSharedRoleFailsBeforeAnySession()
+    {
+        var graph = await SeedAsync();
+        var agent = new FakeRoleAssistantAgent { Answer = ValidDraft };
+        var service = CreateService(agent);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Roles.Remove(await db.Roles.SingleAsync(row => row.Name == "Reviewer"));
+            await db.SaveChangesAsync();
+        }
+
+        var missing = await service.DraftAsync(graph.Project.Id, "A short brief.");
+        Assert.Equal(RolePromptAssistantFailureCode.RoleMissing, missing.Code);
+        Assert.Equal(0, agent.CreateCalls);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Roles.Add(new Role
+            {
+                Name = "Reviewer",
+                AgentName = "reviewer",
+                Model = "deepseek/deepseek-flash",
+                SystemPrompt = "Review one change.",
+                PermissionsJson = """{"edit":"allow"}"""
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var unsafeResult = await service.DraftAsync(graph.Project.Id, "A short brief.");
+        Assert.Equal(RolePromptAssistantFailureCode.RoleUnsafe, unsafeResult.Code);
+        Assert.Equal(0, agent.CreateCalls);
+    }
+
+    [Fact]
+    public async Task DraftAsync_InvalidModelOrCollidingAgentNameFailsBeforeAnySession()
+    {
+        var graph = await SeedAsync();
+        var agent = new FakeRoleAssistantAgent { Answer = ValidDraft };
+        var service = CreateService(agent);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var reviewer = await db.Roles.SingleAsync(row => row.Name == "Reviewer");
+            reviewer.Model = "not-a-model";
+            await db.SaveChangesAsync();
+        }
+
+        var model = await service.DraftAsync(graph.Project.Id, "A short brief.");
+        Assert.Equal(RolePromptAssistantFailureCode.ModelInvalid, model.Code);
+        Assert.Equal(0, agent.CreateCalls);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var reviewer = await db.Roles.SingleAsync(row => row.Name == "Reviewer");
+            reviewer.Model = "deepseek/deepseek-flash";
+            reviewer.AgentName = "atrium-role-assistant";
+            await db.SaveChangesAsync();
+        }
+
+        // The neutralisation guard rejects a configured agent name that any role already uses.
+        var colliding = await service.DraftAsync(graph.Project.Id, "A short brief.");
+        Assert.Equal(RolePromptAssistantFailureCode.RoleUnsafe, colliding.Code);
+        Assert.Equal(0, agent.CreateCalls);
     }
 
     [Fact]
@@ -419,7 +496,18 @@ public sealed class RolePromptAssistantServiceTests(PostgresFixture fixture) : D
     private async Task<TaskGraph> SeedAsync()
     {
         await using var db = Database.CreateDbContext();
-        return await TestData.SeedTaskGraphAsync(db);
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        db.Roles.Add(new Role
+        {
+            Name = "Reviewer",
+            AgentName = "reviewer",
+            Model = "deepseek/deepseek-flash",
+            SystemPrompt = "Review one change and report a verdict.",
+            PermissionsJson = """{"edit":"deny","shell":"deny","subagent":"deny"}"""
+        });
+        await db.SaveChangesAsync();
+        Directory.CreateDirectory(graph.Project.RepoPath);
+        return graph;
     }
 
     private async Task<int> CountRolesAsync()
@@ -440,6 +528,8 @@ public sealed class RolePromptAssistantServiceTests(PostgresFixture fixture) : D
         public int AskCalls { get; private set; }
         public int StopCalls { get; private set; }
         public string? AgentName { get; private set; }
+        public string? DirectoryPath { get; private set; }
+        public OpenCodeModelRef? Model { get; private set; }
         public string? LastPrompt { get; private set; }
         public bool DirectoryExisted { get; private set; }
         public TaskCompletionSource AskEntered { get; } =
@@ -449,10 +539,13 @@ public sealed class RolePromptAssistantServiceTests(PostgresFixture fixture) : D
             string directory,
             string title,
             string agentName,
+            OpenCodeModelRef? model = null,
             CancellationToken cancellationToken = default)
         {
             CreateCalls++;
             AgentName = agentName;
+            DirectoryPath = directory;
+            Model = model;
             DirectoryExisted = Directory.Exists(directory);
             return Task.FromResult("session-1");
         }

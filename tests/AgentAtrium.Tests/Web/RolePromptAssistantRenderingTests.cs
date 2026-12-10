@@ -214,6 +214,65 @@ public sealed class RolePromptAssistantRenderingTests(PostgresFixture fixture) :
         Assert.Contains("value=\"Release manager\"", preview);
     }
 
+    [Fact]
+    public async Task Dialog_UsesTheConfiguredBriefCapInsteadOfAHardcodedOne()
+    {
+        var graph = await SeedAsync();
+        await using var provider = CreateProvider(
+            new FakeRoleAssistantService(),
+            new RolePromptAssistantOptions { MaxBriefChars = 750 });
+        await using var renderer = new ComponentTestRenderer(provider);
+        var rendered = await renderer.RenderAsync<ProjectSettings>(Parameters(graph.Project.Id));
+
+        await renderer.DispatchEventAsync(
+            rendered.ComponentId,
+            "data-testid",
+            "role-ai-draft",
+            "onclick",
+            new MouseEventArgs());
+
+        var html = WebUtility.HtmlDecode(renderer.GetHtml(rendered.ComponentId));
+        Assert.Contains("maxlength=\"750\"", html);
+        Assert.Contains("/ 750", html);
+        Assert.Contains("At most 750 characters", html);
+    }
+
+    [Fact]
+    public async Task Dialog_ReopeningClearsThePreviousBrief()
+    {
+        var graph = await SeedAsync();
+        await using var provider = CreateProvider(new FakeRoleAssistantService());
+        await using var renderer = new ComponentTestRenderer(provider);
+        var rendered = await renderer.RenderAsync<ProjectSettings>(Parameters(graph.Project.Id));
+        var component = rendered.Component;
+
+        await renderer.DispatchEventAsync(
+            rendered.ComponentId,
+            "data-testid",
+            "role-ai-draft",
+            "onclick",
+            new MouseEventArgs());
+        component.RoleAssistantBriefDraft = "An old brief that must not carry over.";
+
+        await renderer.DispatchEventAsync(
+            rendered.ComponentId,
+            "data-testid",
+            "role-ai-cancel",
+            "onclick",
+            new MouseEventArgs());
+        await renderer.DispatchEventAsync(
+            rendered.ComponentId,
+            "data-testid",
+            "role-ai-draft",
+            "onclick",
+            new MouseEventArgs());
+
+        Assert.Equal(string.Empty, component.RoleAssistantBriefDraft);
+        var html = WebUtility.HtmlDecode(renderer.GetHtml(rendered.ComponentId));
+        Assert.DoesNotContain("An old brief", html);
+        Assert.Contains("data-testid=\"role-ai-dialog\"", html);
+    }
+
     private async Task<TaskGraph> SeedAsync()
     {
         await using var db = Database.CreateDbContext();
@@ -232,7 +291,9 @@ public sealed class RolePromptAssistantRenderingTests(PostgresFixture fixture) :
             ["ProjectId"] = projectId
         });
 
-    private ServiceProvider CreateProvider(IRolePromptAssistantService assistant)
+    private ServiceProvider CreateProvider(
+        IRolePromptAssistantService assistant,
+        RolePromptAssistantOptions? assistantOptions = null)
     {
         var factory = Database.CreateFactory();
         var services = new ServiceCollection();
@@ -240,6 +301,8 @@ public sealed class RolePromptAssistantRenderingTests(PostgresFixture fixture) :
         services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton(new SupervisorSignal(TimeProvider.System));
+        services.AddSingleton<IOptions<RolePromptAssistantOptions>>(
+            Options.Create(assistantOptions ?? new RolePromptAssistantOptions()));
         services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
         services.AddSingleton<IOptions<SupervisorOptions>>(Options.Create(new SupervisorOptions
         {

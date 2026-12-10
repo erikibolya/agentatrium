@@ -8,28 +8,48 @@ namespace AgentAtrium.Tests.Web;
 
 /// <summary>
 /// The production read-only seam against a fake <see cref="IOpenCodeRunApi"/>. It proves the agent
-/// creates only a chat session, selects only the configured neutral agent, sends no model, and
-/// maps every transport failure to the typed assistant code without leaking a raw response.
+/// creates only a role-assistant session, selects only the configured neutral agent with the
+/// resolved shared role's model, and maps every transport failure to the typed assistant code
+/// without leaking a raw response.
 /// </summary>
 public sealed class RolePromptAssistantAgentTests
 {
     [Fact]
-    public async Task CreateSessionAsync_UsesTheChatLaneAndTheConfiguredNeutralAgent()
+    public async Task CreateSessionAsync_UsesTheRoleAssistantLaneAndTheConfiguredNeutralAgent()
     {
         var api = new FakeOpenCodeRunApi();
         var agent = CreateAgent(api);
+        var model = new OpenCodeModelRef("deepseek-flash", "deepseek");
 
         var sessionId = await agent.CreateSessionAsync(
-            "/tmp/atrium-role-assistant/abc",
+            "/workspace/.atrium/role-assistant/abc",
             "Atrium role draft",
-            "atrium-role-assistant");
+            "atrium-role-assistant",
+            model);
 
         Assert.Equal("session-1", sessionId);
-        Assert.Equal(OpenCodeSessionKind.Chat, api.SessionKind);
-        Assert.Equal("/tmp/atrium-role-assistant/abc", api.Directory);
+        Assert.Equal(OpenCodeSessionKind.RoleAssistant, api.SessionKind);
+        Assert.Equal("/workspace/.atrium/role-assistant/abc", api.Directory);
         Assert.Equal("Atrium role draft", api.Title);
         Assert.Equal("atrium-role-assistant", api.Agent);
-        Assert.Null(api.Model);
+        Assert.Equal(model, api.Model);
+    }
+
+    [Fact]
+    public async Task AskAsync_ExpiredSessionIsAProtocolErrorNotAnUnavailableAssistant()
+    {
+        var api = new FakeOpenCodeRunApi
+        {
+            WaitException = new OpenCodeProtocolException(
+                "expired session",
+                HttpStatusCode.NotFound)
+        };
+        var agent = CreateAgent(api);
+
+        var exception = await Assert.ThrowsAsync<RolePromptAssistantAgentException>(
+            () => agent.AskAsync("session-1", "the built prompt"));
+
+        Assert.Equal(RolePromptAssistantFailureCode.ProtocolError, exception.Code);
     }
 
     [Fact]
@@ -101,7 +121,7 @@ public sealed class RolePromptAssistantAgentTests
     }
 
     [Fact]
-    public async Task CreateSessionAsync_UnknownAgentBecomesUnavailableWithoutASession()
+    public async Task CreateSessionAsync_UnknownAgentBecomesRoleMissingWithoutASession()
     {
         var api = new FakeOpenCodeRunApi
         {
@@ -112,9 +132,9 @@ public sealed class RolePromptAssistantAgentTests
         var agent = CreateAgent(api);
 
         var exception = await Assert.ThrowsAsync<RolePromptAssistantAgentException>(
-            () => agent.CreateSessionAsync("/tmp/scratch", "title", "atrium-role-assistant"));
+            () => agent.CreateSessionAsync("/workspace/.atrium/role-assistant/abc", "title", "atrium-role-assistant"));
 
-        Assert.Equal(RolePromptAssistantFailureCode.Disabled, exception.Code);
+        Assert.Equal(RolePromptAssistantFailureCode.RoleMissing, exception.Code);
     }
 
     private static OpenCodeRolePromptAssistantAgent CreateAgent(FakeOpenCodeRunApi api) =>

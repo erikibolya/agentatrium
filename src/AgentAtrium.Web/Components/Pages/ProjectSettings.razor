@@ -3,11 +3,13 @@
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Components.Projects
 @using AgentAtrium.Web.Models
+@using Microsoft.Extensions.Options
 @inject ProjectSettingsService Settings
 @inject IProjectDirectory Directory
 @inject NavigationManager Navigation
 @inject IMetricsService Metrics
 @inject IServiceProvider Services
+@inject IOptions<RolePromptAssistantOptions> RoleAssistantSettings
 @inject ILogger<ProjectSettings> Logger
 
 <PageTitle>@UiText.Settings.PageTitle</PageTitle>
@@ -391,6 +393,8 @@
                         <button type="button"
                                 data-testid="role-ai-draft"
                                 class="@SmallButtonClass"
+                                disabled="@(!_canUseRoleAssistant)"
+                                title="@(!_canUseRoleAssistant ? UiText.RoleAssistant.AdminOnly : null)"
                                 @onclick="OpenRoleAssistant">
                             @UiText.Settings.DraftWithAi
                         </button>
@@ -812,7 +816,7 @@
     }
 
     /// <summary>Stable maximum the assistant brief field renders and the service enforces.</summary>
-    public const int RoleAssistantMaxBrief = 1000;
+    private int RoleAssistantMaxBrief => RoleAssistantSettings.Value.ClampedBriefChars;
 
     /// <summary>Test/automation seam for the metrics threshold form.</summary>
     public MetricsSettingsUpdate MetricsDraft => _metrics;
@@ -827,6 +831,7 @@
     private bool _roleAiOpen;
     private bool _roleAiBusy;
     private bool _roleAiUnavailable;
+    private bool _canUseRoleAssistant = true;
     private string _roleAiBrief = string.Empty;
     private string? _roleAiError;
     private string? _roleAiErrorCode;
@@ -889,10 +894,12 @@
     public async Task LoadAsync()
     {
         _forbidden = false;
+        _canUseRoleAssistant = true;
         if (Services.GetService<IProjectAccess>() is { } access &&
             !await access.IsAdminAsync())
         {
             _forbidden = true;
+            _canUseRoleAssistant = false;
             _settings = null;
             _members.Clear();
             return;
@@ -1301,6 +1308,7 @@
     public void OpenRoleAssistant()
     {
         _roleAiOpen = true;
+        _roleAiBrief = string.Empty;
         _roleAiError = null;
         _roleAiErrorCode = null;
         _roleAiUnavailable = false;
@@ -1350,7 +1358,10 @@
             _roleAiErrorCode = code.ToString();
             _roleAiError = RoleAssistantErrorText(code);
             _roleAiUnavailable = code is RolePromptAssistantFailureCode.Disabled
-                or RolePromptAssistantFailureCode.AdminOnly;
+                or RolePromptAssistantFailureCode.AdminOnly
+                or RolePromptAssistantFailureCode.RoleMissing
+                or RolePromptAssistantFailureCode.RoleUnsafe
+                or RolePromptAssistantFailureCode.ModelInvalid;
         }
         catch (Exception ex)
         {
@@ -1407,6 +1418,9 @@
     {
         RolePromptAssistantFailureCode.AdminOnly => UiText.RoleAssistant.AdminOnly,
         RolePromptAssistantFailureCode.Disabled => UiText.RoleAssistant.Disabled,
+        RolePromptAssistantFailureCode.RoleMissing => UiText.RoleAssistant.RoleMissing,
+        RolePromptAssistantFailureCode.RoleUnsafe => UiText.RoleAssistant.RoleUnsafe,
+        RolePromptAssistantFailureCode.ModelInvalid => UiText.RoleAssistant.ModelInvalid,
         RolePromptAssistantFailureCode.BriefRequired => UiText.RoleAssistant.BriefRequired,
         RolePromptAssistantFailureCode.BriefTooLong => UiText.RoleAssistant.BriefTooLong,
         RolePromptAssistantFailureCode.Busy => UiText.RoleAssistant.Busy,

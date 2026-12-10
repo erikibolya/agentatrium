@@ -2182,6 +2182,9 @@ public class RoleAssistantText
     public virtual string BriefTooLong => "The brief is too long. Shorten it and try again.";
     public virtual string Busy => "Another role draft is already running. Wait for it to finish, then try again.";
     public virtual string Disabled => "The role assistant is switched off.";
+    public virtual string RoleMissing => "The configured role assistant role is missing or its agent is not installed. Nothing was saved.";
+    public virtual string RoleUnsafe => "The configured role assistant role is not read-only. Nothing was saved.";
+    public virtual string ModelInvalid => "The configured role assistant role has an invalid model. Nothing was saved.";
     public virtual string Timeout => "The role assistant did not answer before the deadline. Nothing was saved.";
     public virtual string Cancelled => "The draft was cancelled. Nothing was saved.";
     public virtual string ProtocolError => "The role assistant could not be reached. Nothing was saved.";

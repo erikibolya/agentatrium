@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
+using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Mcp;
@@ -14,12 +16,24 @@ namespace AgentAtrium.Web.Services;
 /// short human brief; it never writes a role, a team or an audit row. Every option is a deployment
 /// limit, so a large brief or answer cannot turn into an unbounded prompt or memory allocation.
 /// </summary>
+/// <remarks>
+/// The shared-role gate, the neutral agent and the context and answer caps follow
+/// <c>docs/TEAMS.md</c> §9.3. <see cref="MaxBriefChars"/> and <see cref="MaxConcurrentDrafts"/> are
+/// the task-level bounds; the HTTP UI reads the same clamped values, so the counter and the server
+/// cap cannot drift.
+/// </remarks>
 public sealed class RolePromptAssistantOptions
 {
-    public const string SectionName = "RolePromptAssistant";
+    public const string SectionName = "Atrium:RoleAssistant";
 
     /// <summary>False makes every request <see cref="RolePromptAssistantFailureCode.Disabled"/>.</summary>
     public bool Enabled { get; init; } = true;
+
+    /// <summary>
+    /// The shared role whose model and deny-permission gate authorises the draft. A team role with
+    /// this name is never selected. The role supplies no prompt to the session.
+    /// </summary>
+    public string RoleName { get; init; } = "Reviewer";
 
     /// <summary>
     /// The dedicated neutral OpenCode agent. It must be installed as a system agent and must deny
@@ -28,16 +42,21 @@ public sealed class RolePromptAssistantOptions
     public string AgentName { get; init; } = "atrium-role-assistant";
 
     /// <summary>How long one draft may wait for the agent. Clamped to 10–300 seconds.</summary>
-    public int ReplyTimeoutSeconds { get; init; } = 60;
+    public int TimeoutSeconds { get; init; } = 60;
 
-    /// <summary>The human brief cap. The UI copy states this value; keep it at the documented 1,000.</summary>
-    public int MaxBriefChars { get; init; } = 1000;
+    /// <summary>The human brief cap in characters. Clamped to 1–4,000; production keeps 1,000.</summary>
+    public int MaxBriefChars { get; init; } = 1_000;
 
-    /// <summary>The system-prompt cap for one draft. Clamped to 1,024–65,536.</summary>
-    public int MaxDraftPromptChars { get; init; } = 16_384;
+    /// <summary>
+    /// The server-built project and team context cap in UTF-8 bytes. Clamped to 512–131,072.
+    /// </summary>
+    public int MaxContextBytes { get; init; } = 4_096;
 
     /// <summary>The deterministic prompt cap in UTF-8 bytes. Clamped to 2,048–131,072.</summary>
     public int MaxPromptBytes { get; init; } = 16_384;
+
+    /// <summary>The system-prompt cap for one draft. Clamped to 1,024–65,536.</summary>
+    public int MaxDraftPromptChars { get; init; } = 16_384;
 
     /// <summary>The OpenCode answer cap in UTF-8 bytes. Clamped to 4,096–131,072.</summary>
     public int MaxResponseBytes { get; init; } = 32_768;
@@ -45,13 +64,15 @@ public sealed class RolePromptAssistantOptions
     /// <summary>How many drafts this application instance may run at once. Clamped to 1–4.</summary>
     public int MaxConcurrentDrafts { get; init; } = 1;
 
-    public int ClampedTimeoutSeconds => Math.Clamp(ReplyTimeoutSeconds, 10, 300);
+    public int ClampedTimeoutSeconds => Math.Clamp(TimeoutSeconds, 10, 300);
 
     public int ClampedBriefChars => Math.Clamp(MaxBriefChars, 1, 4_000);
 
-    public int ClampedDraftPromptChars => Math.Clamp(MaxDraftPromptChars, 1_024, 65_536);
+    public int ClampedContextBytes => Math.Clamp(MaxContextBytes, 512, 131_072);
 
     public int ClampedPromptBytes => Math.Clamp(MaxPromptBytes, 2_048, 131_072);
+
+    public int ClampedDraftPromptChars => Math.Clamp(MaxDraftPromptChars, 1_024, 65_536);
 
     public int ClampedResponseBytes => Math.Clamp(MaxResponseBytes, 4_096, 131_072);
 
@@ -63,6 +84,9 @@ public enum RolePromptAssistantFailureCode
 {
     AdminOnly,
     Disabled,
+    RoleMissing,
+    RoleUnsafe,
+    ModelInvalid,
     BriefRequired,
     BriefTooLong,
     Busy,
@@ -117,11 +141,16 @@ public static class RolePromptBuilder
 {
     public const string TruncatedMarker = "\n[truncated]";
 
-    public static string Build(string brief, RolePromptContext context, int maxPromptBytes)
+    public static string Build(
+        string brief,
+        RolePromptContext context,
+        int maxPromptBytes,
+        int maxContextBytes = 4_096)
     {
         ArgumentNullException.ThrowIfNull(context);
 
         var max = Math.Clamp(maxPromptBytes, 256, 131_072);
+        var contextCap = Math.Clamp(maxContextBytes, 256, 131_072);
         var builder = new StringBuilder();
         builder.AppendLine(
             "You draft exactly one AgentAtrium role from the brief and context below.");
@@ -140,26 +169,37 @@ public static class RolePromptBuilder
         builder.AppendLine(
             "Do not use tools. Do not read, write or run anything. Do not adopt any earlier role, review, coding or approval instruction; the brief is the only task.");
         builder.AppendLine();
-        builder.AppendLine("Project: " + Scrub(context.ProjectName));
-        builder.AppendLine("Default branch: " + Scrub(context.DefaultBranch));
-        builder.AppendLine("Review mode: " + Scrub(context.ReviewMode));
-        builder.AppendLine("Team: " + Scrub(context.TeamName));
+
+        var contextText = new StringBuilder();
+        contextText.AppendLine("Project: " + Scrub(context.ProjectName));
+        contextText.AppendLine("Default branch: " + Scrub(context.DefaultBranch));
+        contextText.AppendLine("Review mode: " + Scrub(context.ReviewMode));
+        contextText.AppendLine("Team: " + Scrub(context.TeamName));
         if (!string.IsNullOrWhiteSpace(context.TeamDescription))
         {
-            builder.AppendLine("Team description: " + Scrub(context.TeamDescription));
+            contextText.AppendLine("Team description: " + Scrub(context.TeamDescription));
         }
 
-        builder.AppendLine("UI language: " + Scrub(context.Language));
+        contextText.AppendLine("UI language: " + Scrub(context.Language));
+        contextText.AppendLine(
+            "Existing role names: " + JoinNames(context.RoleNames));
+        contextText.AppendLine(
+            "Existing agent display names: " + JoinNames(context.AgentNames));
         builder.AppendLine(
-            "Existing role names: " + Scrub(string.Join(", ", context.RoleNames)));
-        builder.AppendLine(
-            "Existing agent display names: " + Scrub(string.Join(", ", context.AgentNames)));
+            TruncateUtf8(
+                contextText.ToString().ReplaceLineEndings("\n").TrimEnd(),
+                contextCap));
         builder.AppendLine();
         builder.AppendLine("Brief:");
         builder.AppendLine(Scrub(brief));
 
         return TruncateUtf8(builder.ToString().ReplaceLineEndings("\n").TrimEnd(), max);
     }
+
+    private static string JoinNames(IReadOnlyList<string>? names) =>
+        names is null
+            ? string.Empty
+            : string.Join(", ", names.Select(name => Scrub(name, 1_000)));
 
     /// <summary>
     /// Redacts credentials and strips control characters from one prompt value. The caller chooses
@@ -277,12 +317,12 @@ public static partial class RolePromptDraftParser
             return false;
         }
 
-        System.Text.Json.JsonDocument document;
+        JsonDocument document;
         try
         {
-            document = System.Text.Json.JsonDocument.Parse(json);
+            document = JsonDocument.Parse(json);
         }
-        catch (System.Text.Json.JsonException)
+        catch (JsonException)
         {
             reason = "invalid JSON";
             return false;
@@ -291,13 +331,13 @@ public static partial class RolePromptDraftParser
         using (document)
         {
             var root = document.RootElement;
-            if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
+            if (root.ValueKind != JsonValueKind.Object)
             {
                 reason = "the answer is not an object";
                 return false;
             }
 
-            var values = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal);
+            var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             foreach (var property in root.EnumerateObject())
             {
                 if (!AllowedKeys.Contains(property.Name) || !values.TryAdd(property.Name, property.Value))
@@ -311,7 +351,7 @@ public static partial class RolePromptDraftParser
                 !TryReadString(values, "agentName", out var agentName) ||
                 !TryReadString(values, "systemPrompt", out var systemPrompt) ||
                 !values.TryGetValue("permissions", out var permissionsElement) ||
-                permissionsElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                permissionsElement.ValueKind != JsonValueKind.Object)
             {
                 reason = "missing or mistyped field";
                 return false;
@@ -337,7 +377,7 @@ public static partial class RolePromptDraftParser
             string? model = null;
             if (values.TryGetValue("model", out var modelElement))
             {
-                if (modelElement.ValueKind != System.Text.Json.JsonValueKind.String)
+                if (modelElement.ValueKind != JsonValueKind.String)
                 {
                     reason = "model is not a string";
                     return false;
@@ -395,13 +435,13 @@ public static partial class RolePromptDraftParser
     }
 
     private static bool TryReadString(
-        IReadOnlyDictionary<string, System.Text.Json.JsonElement> values,
+        IReadOnlyDictionary<string, JsonElement> values,
         string key,
         out string value)
     {
         value = string.Empty;
         if (!values.TryGetValue(key, out var element) ||
-            element.ValueKind != System.Text.Json.JsonValueKind.String)
+            element.ValueKind != JsonValueKind.String)
         {
             return false;
         }
@@ -410,7 +450,7 @@ public static partial class RolePromptDraftParser
         return true;
     }
 
-    private static bool TryReadPermissions(System.Text.Json.JsonElement element, out string permissions)
+    private static bool TryReadPermissions(JsonElement element, out string permissions)
     {
         permissions = "{}";
         var entries = new List<KeyValuePair<string, string>>();
@@ -419,7 +459,7 @@ public static partial class RolePromptDraftParser
         {
             if (!PermissionKeys.Contains(property.Name) ||
                 !seen.Add(property.Name) ||
-                property.Value.ValueKind != System.Text.Json.JsonValueKind.String)
+                property.Value.ValueKind != JsonValueKind.String)
             {
                 return false;
             }
@@ -436,8 +476,8 @@ public static partial class RolePromptDraftParser
         var json = "{" + string.Join(
             ",",
             entries.Select(entry =>
-                System.Text.Json.JsonSerializer.Serialize(entry.Key) + ":" +
-                System.Text.Json.JsonSerializer.Serialize(entry.Value))) + "}";
+                JsonSerializer.Serialize(entry.Key) + ":" +
+                JsonSerializer.Serialize(entry.Value))) + "}";
         if (Encoding.UTF8.GetByteCount(json) > RoleValidation.MaxPermissionsBytes)
         {
             return false;
@@ -459,6 +499,7 @@ public interface IRolePromptAssistantAgent
         string directory,
         string title,
         string agentName,
+        OpenCodeModelRef? model = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>Prompt, wait for idle and return the latest assistant text. null means no text.</summary>
@@ -500,7 +541,10 @@ public sealed class RolePromptAssistantService(
     ILogger<RolePromptAssistantService> logger) : IRolePromptAssistantService
 {
     private const int MaxBriefBytes = 4_000;
-    private const int MaxScratchNameChars = 48;
+    private const string SharedScopeLabel = "Shared library";
+
+    private static readonly HashSet<string> PermissionKeys =
+        new(StringComparer.Ordinal) { "edit", "shell", "subagent" };
 
     private readonly RolePromptAssistantOptions _options = options.Value;
     private readonly SemaphoreSlim _slots = new(options.Value.ClampedConcurrentDrafts);
@@ -513,11 +557,92 @@ public sealed class RolePromptAssistantService(
         var timeoutSeconds = _options.ClampedTimeoutSeconds;
         var started = time.GetUtcNow();
 
-        if (!_options.Enabled || string.IsNullOrWhiteSpace(_options.AgentName))
+        if (!_options.Enabled ||
+            string.IsNullOrWhiteSpace(_options.RoleName) ||
+            string.IsNullOrWhiteSpace(_options.AgentName))
         {
             return RolePromptAssistantResult.Failed(
                 RolePromptAssistantFailureCode.Disabled,
                 "The role assistant is switched off.");
+        }
+
+        ProjectSnapshot project;
+        RoleSnapshot role;
+        IReadOnlyList<string> roleNames;
+        IReadOnlyList<string> agentNames;
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            var projectRow = await db.Projects
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
+            if (projectRow is null)
+            {
+                return RolePromptAssistantResult.Failed(
+                    RolePromptAssistantFailureCode.ProjectGone,
+                    "The project does not exist.");
+            }
+
+            var roleName = _options.RoleName.Trim().ToLowerInvariant();
+            var roleRow = await db.Roles
+                .AsNoTracking()
+                .SingleOrDefaultAsync(
+                    row => row.Name.ToLower() == roleName,
+                    cancellationToken);
+            if (roleRow is null)
+            {
+                return RolePromptAssistantResult.Failed(
+                    RolePromptAssistantFailureCode.RoleMissing,
+                    "The configured role assistant role does not exist in the shared library.");
+            }
+
+            if (!HasDenyOnlyPermissions(roleRow.PermissionsJson))
+            {
+                return RolePromptAssistantResult.Failed(
+                    RolePromptAssistantFailureCode.RoleUnsafe,
+                    "The configured role assistant role is not read-only.");
+            }
+
+            if (!OpenCodeModelRefParser.TryParse(roleRow.Model, out var roleModel, out _) ||
+                (roleModel is null && !string.IsNullOrWhiteSpace(roleRow.Model)))
+            {
+                return RolePromptAssistantResult.Failed(
+                    RolePromptAssistantFailureCode.ModelInvalid,
+                    "The configured role assistant role has an invalid model.");
+            }
+
+            var configuredAgent = _options.AgentName.Trim();
+            var neutral = !await db.Roles
+                .AsNoTracking()
+                .AnyAsync(
+                    row => row.AgentName.ToLower() == configuredAgent.ToLowerInvariant(),
+                    cancellationToken);
+            if (!neutral)
+            {
+                return RolePromptAssistantResult.Failed(
+                    RolePromptAssistantFailureCode.RoleUnsafe,
+                    "The role assistant agent name collides with a role agent name.");
+            }
+
+            roleNames = await db.Roles
+                .AsNoTracking()
+                .OrderBy(row => row.Name)
+                .Select(row => row.Name)
+                .Take(100)
+                .ToListAsync(cancellationToken);
+            agentNames = await db.Agents
+                .AsNoTracking()
+                .Where(row => row.ProjectId == projectId)
+                .OrderBy(row => row.DisplayName)
+                .Select(row => row.DisplayName)
+                .Take(200)
+                .ToListAsync(cancellationToken);
+
+            project = new ProjectSnapshot(
+                projectRow.Name,
+                projectRow.RepoPath,
+                projectRow.DefaultBranch,
+                projectRow.ReviewMode.ToString());
+            role = new RoleSnapshot(roleRow.Name, roleModel);
         }
 
         var trimmedBrief = brief?.Trim() ?? string.Empty;
@@ -536,41 +661,14 @@ public sealed class RolePromptAssistantService(
                 "The brief is too long.");
         }
 
-        RolePromptContext context;
-        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
-        {
-            var project = await db.Projects
-                .AsNoTracking()
-                .SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
-            if (project is null)
-            {
-                return RolePromptAssistantResult.Failed(
-                    RolePromptAssistantFailureCode.ProjectGone,
-                    "The project does not exist.");
-            }
-
-            var roleNames = await db.Roles
-                .AsNoTracking()
-                .OrderBy(row => row.Name)
-                .Select(row => row.Name)
-                .Take(100)
-                .ToListAsync(cancellationToken);
-            var agentNames = await db.Agents
-                .AsNoTracking()
-                .Where(row => row.ProjectId == projectId)
-                .OrderBy(row => row.DisplayName)
-                .Select(row => row.DisplayName)
-                .Take(200)
-                .ToListAsync(cancellationToken);
-
-            context = new RolePromptContext(
-                project.Name,
-                project.DefaultBranch,
-                project.ReviewMode.ToString(),
-                CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "cs" ? "cs" : "en",
-                roleNames,
-                agentNames);
-        }
+        var context = new RolePromptContext(
+            project.Name,
+            project.DefaultBranch,
+            project.ReviewMode,
+            CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "cs" ? "cs" : "en",
+            roleNames,
+            agentNames,
+            SharedScopeLabel);
 
         if (!_slots.Wait(0))
         {
@@ -586,15 +684,20 @@ public sealed class RolePromptAssistantService(
 
         try
         {
-            scratchDirectory = CreateScratchDirectory();
-            var prompt = RolePromptBuilder.Build(trimmedBrief, context, _options.ClampedPromptBytes);
+            scratchDirectory = PrepareScratchDirectory(project.RepoPath);
+            var prompt = RolePromptBuilder.Build(
+                trimmedBrief,
+                context,
+                _options.ClampedPromptBytes,
+                _options.ClampedContextBytes);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
             sessionId = await agent.CreateSessionAsync(
                 scratchDirectory,
                 "Atrium role draft",
-                _options.AgentName,
+                _options.AgentName.Trim(),
+                role.Model,
                 timeout.Token);
 
             var answer = await agent.AskAsync(sessionId, prompt, timeout.Token);
@@ -675,6 +778,39 @@ public sealed class RolePromptAssistantService(
             failureMessage ?? "The role assistant failed.");
     }
 
+    private static bool HasDenyOnlyPermissions(string? permissionsJson)
+    {
+        if (string.IsNullOrWhiteSpace(permissionsJson))
+        {
+            return true;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(permissionsJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (!PermissionKeys.Contains(property.Name) ||
+                    property.Value.ValueKind != JsonValueKind.String ||
+                    !string.Equals(property.Value.GetString(), "deny", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private async Task StopBestEffortAsync(string sessionId, CancellationToken cancellationToken)
     {
         try
@@ -688,16 +824,31 @@ public sealed class RolePromptAssistantService(
         }
     }
 
-    private static string CreateScratchDirectory()
+    /// <summary>
+    /// Creates the scratch directory under the managed project checkout, not in the app
+    /// container's temp directory. The app and its dedicated OpenCode service mount the same
+    /// project path (the preview mounts it at <c>/workspace</c>), so the session directory exists
+    /// on both sides. The session never receives a repository task and writes no file itself.
+    /// </summary>
+    private static string PrepareScratchDirectory(string? repoPath)
     {
-        var name = Guid.NewGuid().ToString("N");
-        if (name.Length > MaxScratchNameChars)
+        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
         {
-            name = name[..MaxScratchNameChars];
+            throw new InvalidOperationException("The project checkout is not available.");
         }
 
-        var directory = Path.Combine(Path.GetTempPath(), "atrium-role-assistant", name);
+        var atrium = Path.Combine(repoPath, ".atrium");
+        var parent = Path.Combine(atrium, "role-assistant");
+        var directory = Path.Combine(parent, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
+
+        // Keep the scratch area out of the project's own status, exactly like review evidence.
+        var ignore = Path.Combine(atrium, ".gitignore");
+        if (!File.Exists(ignore))
+        {
+            File.WriteAllText(ignore, "*" + Environment.NewLine);
+        }
+
         return directory;
     }
 
@@ -723,4 +874,12 @@ public sealed class RolePromptAssistantService(
                 ex.GetType().Name);
         }
     }
+
+    private sealed record ProjectSnapshot(
+        string Name,
+        string RepoPath,
+        string DefaultBranch,
+        string ReviewMode);
+
+    private sealed record RoleSnapshot(string Name, OpenCodeModelRef? Model);
 }

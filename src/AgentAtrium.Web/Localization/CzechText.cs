@@ -326,6 +326,9 @@ public sealed class CzechRoleAssistantText : RoleAssistantText
     public override string BriefTooLong => "Zadání je příliš dlouhé. Zkraťte ho a zkuste to znovu.";
     public override string Busy => "Už běží jiný návrh role. Počkejte na jeho dokončení a zkuste to znovu.";
     public override string Disabled => "Asistent role je vypnutý.";
+    public override string RoleMissing => "Nakonfigurovaná role asistenta chybí nebo její agent není nainstalovaný. Nic nebylo uloženo.";
+    public override string RoleUnsafe => "Nakonfigurovaná role asistenta není jen pro čtení. Nic nebylo uloženo.";
+    public override string ModelInvalid => "Nakonfigurovaná role asistenta má neplatný model. Nic nebylo uloženo.";
     public override string Timeout => "Asistent role neodpověděl do časového limitu. Nic nebylo uloženo.";
     public override string Cancelled => "Návrh byl zrušen. Nic nebylo uloženo.";
     public override string ProtocolError => "Asistenta role nešlo oslovit. Nic nebylo uloženo.";
