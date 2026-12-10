@@ -117,6 +117,72 @@ public sealed class DesignDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task ConcurrentApprovals_CreateOneImplementationTaskAndOneDecision()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await SeedReviewStudyAsync(repo, withParent: false);
+        var first = NewService(events: null, worktrees: null);
+        var second = NewService(events: null, worktrees: null);
+
+        var results = await Task.WhenAll(
+            first.ApproveVariantAsync(
+                scenario.ProjectId,
+                scenario.StudyId,
+                scenario.VariantId,
+                actorAccountId: scenario.Actor),
+            second.ApproveVariantAsync(
+                scenario.ProjectId,
+                scenario.StudyId,
+                scenario.VariantId,
+                actorAccountId: scenario.Actor));
+
+        Assert.All(results, result => Assert.True(result.Succeeded, result.Message));
+        var implementationTaskId = Assert.Single(
+            results.Select(result => result.ImplementationTaskId).Distinct());
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(1, await db.TaskItems.CountAsync(row => row.SourceDesignStudyId == scenario.StudyId));
+        Assert.Equal(1, await db.DesignDecisions.CountAsync(row => row.StudyId == scenario.StudyId));
+        var study = await db.DesignStudies.AsNoTracking().SingleAsync(row => row.Id == scenario.StudyId);
+        Assert.Equal(DesignStudyStatus.Approved, study.Status);
+        Assert.Equal(implementationTaskId, study.ImplementationTaskId);
+    }
+
+    [Fact]
+    public async Task ConcurrentApproveAndReject_LeaveOneConsistentDecision()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await SeedReviewStudyAsync(repo, withParent: false);
+        var approver = NewService(events: null, worktrees: null);
+        var rejecter = NewService(events: null, worktrees: null);
+
+        var approve = approver.ApproveVariantAsync(
+            scenario.ProjectId,
+            scenario.StudyId,
+            scenario.VariantId,
+            actorAccountId: scenario.Actor);
+        var reject = rejecter.RejectAsync(
+            scenario.ProjectId,
+            scenario.StudyId,
+            scenario.VariantId,
+            "Not the direction.",
+            scenario.Actor);
+
+        var results = await Task.WhenAll(approve, reject);
+        Assert.Equal(1, results.Count(result => result.Succeeded));
+
+        await using var db = Database.CreateDbContext();
+        var study = await db.DesignStudies.AsNoTracking().SingleAsync(row => row.Id == scenario.StudyId);
+        var decision = Assert.Single(await db.DesignDecisions.AsNoTracking()
+            .Where(row => row.StudyId == scenario.StudyId)
+            .ToListAsync());
+        Assert.Equal(
+            study.Status == DesignStudyStatus.Approved ? DesignDecisionKind.Approve : DesignDecisionKind.Reject,
+            decision.Decision);
+        Assert.Equal(study.ImplementationTaskId is not null, decision.Decision == DesignDecisionKind.Approve);
+    }
+
+    [Fact]
     public async Task DS04_ApprovalWakesTheSupervisorForTheNewImplementationTask()
     {
         using var repo = new ToyRepoFixture();
@@ -254,7 +320,9 @@ public sealed class DesignDecisionServiceTests(PostgresFixture fixture) : Databa
         SupervisorSignal? signal = null,
         SupervisorEvents? supervisorEvents = null) =>
         new(
-            Database.CreateFactory(),
+            // Production uses EnableRetryOnFailure; the approval must run through the execution
+            // strategy, not open a bare transaction.
+            Database.CreateRetryingFactory(),
             TimeProvider.System,
             worktrees ?? new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
             events,
