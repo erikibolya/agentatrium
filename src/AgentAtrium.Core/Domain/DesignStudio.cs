@@ -150,6 +150,72 @@ public sealed class DesignComment
 }
 
 /// <summary>
+/// The state of one on-demand live preview instance. The static HTML snapshot stays the default
+/// and the fallback; a live session is a short-lived, isolated instance of the design branch that
+/// is stopped by its TTL or by an explicit human action.
+/// </summary>
+public enum DesignPreviewStatus
+{
+    /// <summary>The host is creating the isolated container/instance.</summary>
+    Starting,
+
+    /// <summary>The signed URL serves the running instance.</summary>
+    Ready,
+
+    /// <summary>Starting failed; the studio falls back to the static snapshot.</summary>
+    Failed,
+
+    /// <summary>
+    /// A stop was attempted but the host did not confirm that the instance is gone. The row stays
+    /// active for the reaper, which retries the stop instead of leaking a running container.
+    /// </summary>
+    StopFailed,
+
+    /// <summary>Stopped by a human, by the TTL or by cleanup. The row stays as audit history.</summary>
+    Stopped
+}
+
+/// <summary>
+/// One live preview of a design variant. The row records only the hash of the access token, never
+/// the token or the signed URL: the URL is rebuilt from the session id, the expiry and the signing
+/// key when it is displayed. It also records the host instance id, the expiry and the last error.
+/// Only one session per study may be active; the filtered unique index is the durable fence.
+/// </summary>
+public sealed class DesignPreviewSession
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid StudyId { get; set; }
+    public DesignStudy Study { get; set; } = null!;
+
+    public Guid VariantId { get; set; }
+    public DesignVariant Variant { get; set; } = null!;
+
+    public DesignPreviewStatus Status { get; set; } = DesignPreviewStatus.Starting;
+
+    /// <summary>
+    /// SHA-256 of the access token. The raw token and the signed URL are never persisted; a
+    /// database copy cannot replay a preview. The URL is rebuilt from the id, expiry and key.
+    /// </summary>
+    public string? TokenHash { get; set; }
+
+    /// <summary>The container/instance id at the preview host, so cleanup can stop it.</summary>
+    public string? ContainerId { get; set; }
+
+    /// <summary>Loopback-only address the platform proxy forwards to; never exposed to a browser.</summary>
+    public string? InstanceUrl { get; set; }
+
+    public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? StoppedAt { get; set; }
+
+    /// <summary>Sanitized failure reason; never contains a connection string or token.</summary>
+    public string? LastError { get; set; }
+
+    /// <summary>The human who started the preview. A member can read but not start or stop it.</summary>
+    public Guid? StartedByAccountId { get; set; }
+}
+
+/// <summary>
 /// The audit row for a brief, revision, rejection or approval decision. Approval is written in the
 /// same transaction as the variant selection and the design task transition.
 /// </summary>

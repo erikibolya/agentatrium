@@ -670,6 +670,66 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("DesignDecisions");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.DesignPreviewSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContainerId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("InstanceUrl")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("StartedByAccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("StoppedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("StudyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("VariantId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StudyId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_design_preview_sessions_study_active")
+                        .HasFilter("\"Status\" IN ('Starting', 'Ready', 'StopFailed')");
+
+                    b.HasIndex("VariantId");
+
+                    b.HasIndex("StudyId", "StartedAt")
+                        .HasDatabaseName("ix_design_preview_sessions_study_started");
+
+                    b.ToTable("DesignPreviewSessions");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.DesignStudy", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2792,6 +2852,25 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Study");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.DesignPreviewSession", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.DesignStudy", "Study")
+                        .WithMany()
+                        .HasForeignKey("StudyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AgentAtrium.Core.Domain.DesignVariant", "Variant")
+                        .WithMany()
+                        .HasForeignKey("VariantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Study");
+
+                    b.Navigation("Variant");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.DesignStudy", b =>
