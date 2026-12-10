@@ -106,6 +106,13 @@ public static class ProjectLoopActors
     public const string Supervisor = "supervisor";
 
     /// <summary>
+    /// Written by the working-hours scheduler when it starts or resumes a loop inside a window and
+    /// when it pauses a loop at a window end. The schedule never uses this actor to override a
+    /// human or safety stop.
+    /// </summary>
+    public const string Scheduler = "scheduler";
+
+    /// <summary>
     /// Default actor recorded when a deployment drain does not name one. The drain still records
     /// the caller's actor (<c>ci-deploy</c>, <c>human</c>); the next app process resumes only loops
     /// carrying <see cref="LoopStopReason.PausedForDeploy"/>, so a human pause is never overridden.

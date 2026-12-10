@@ -313,6 +313,85 @@ public sealed class ProjectLoopStore
     }
 
     /// <summary>
+    /// Pauses a <see cref="LoopStatus.Running"/> loop because the project's working-hours schedule
+    /// reached the end of a window. The deadline is kept so the next window's resume can shift it
+    /// by the paused duration. Only new claims stop; in-flight runs and reviewers finish. The
+    /// reason is <see cref="LoopStopReason.PausedBySchedule"/> and the actor/time are recorded.
+    /// </summary>
+    public Task<ProjectLoopTransitionResult> PauseByScheduleAsync(
+        Guid projectId,
+        string actor,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        actor = ValidateActor(actor);
+
+        return ApplyAsync(
+            projectId,
+            [LoopStatus.Running],
+            async _ =>
+            {
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+                return await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "ProjectLoops"
+                    SET "Status" = {LoopStatus.Paused.ToString()},
+                        "StopReason" = {LoopStopReason.PausedBySchedule.ToString()},
+                        "StopDetail" = {"Outside working hours; in-flight runs and reviews finish before the loop resumes at the next window."},
+                        "UpdatedAt" = {now},
+                        "UpdatedBy" = {actor}
+                    WHERE "ProjectId" = {projectId}
+                      AND "Status" = {LoopStatus.Running.ToString()}
+                    """,
+                    cancellationToken);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Resumes a <see cref="LoopStatus.Paused"/> loop but only when its reason is
+    /// <see cref="LoopStopReason.PausedBySchedule"/>. A human pause, a deploy pause and every
+    /// safety stop are never overridden by the working-hours scheduler.
+    /// </summary>
+    public Task<ProjectLoopTransitionResult> ResumeByScheduleAsync(
+        Guid projectId,
+        string actor,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        actor = ValidateActor(actor);
+
+        return ApplyAsync(
+            projectId,
+            [LoopStatus.Paused],
+            async current =>
+            {
+                if (current.StopReason != LoopStopReason.PausedBySchedule)
+                {
+                    return 0;
+                }
+
+                var deadline = ResumeDeadline(current, now, _maxLoopDuration);
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+                return await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "ProjectLoops"
+                    SET "Status" = {LoopStatus.Running.ToString()},
+                        "DeadlineAt" = {deadline},
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL,
+                        "UpdatedAt" = {now},
+                        "UpdatedBy" = {actor}
+                    WHERE "ProjectId" = {projectId}
+                      AND "Status" = {LoopStatus.Paused.ToString()}
+                      AND "StopReason" = {LoopStopReason.PausedBySchedule.ToString()}
+                    """,
+                    cancellationToken);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
     /// Pauses a <see cref="LoopStatus.Running"/> loop for an app deployment. The reason is
     /// <see cref="LoopStopReason.PausedForDeploy"/> so a later process can tell this pause from a
     /// human pause and resume it after the new image is healthy.
