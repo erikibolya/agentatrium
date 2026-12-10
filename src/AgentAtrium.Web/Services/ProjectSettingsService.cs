@@ -54,6 +54,35 @@ public sealed class ProjectSettingsService(
 
     }
 
+    /// <summary>
+    /// Reads only the persisted roles and roster placement. Team writes refresh the cards from this
+    /// slice instead of re-reading and re-applying the whole settings form.
+    /// </summary>
+    public async Task<TeamRefreshView?> GetTeamRefreshAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var project = await db.Projects.AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
+        if (project is null)
+        {
+            return null;
+        }
+
+        var view = await BuildViewAsync(
+            db,
+            project,
+            supervisorOptions.Value.ReviewerRoleName,
+            cancellationToken);
+        return new TeamRefreshView(view.Roles, view.Agents);
+    }
+
     public async Task<ProjectSettingsResult> UpdateProjectAsync(
         Guid projectId,
         ProjectSettingsUpdate update,
