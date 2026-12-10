@@ -591,6 +591,7 @@ public sealed class WorkerCommandService(
                            WHEN c."Kind" = 'command.run' THEN 'CommandRun'
                            WHEN c."Kind" IN ('files.write', 'files.prepareEvidence', 'files.captureEvidence')
                                 THEN 'FileWrite'
+                           WHEN c."Kind" = 'design.render' THEN 'DesignRender'
                            ELSE 'Git'
                        END AS "Lane"
                 FROM "WorkerCommands" c

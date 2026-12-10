@@ -17,7 +17,13 @@ public enum OpenCodeSessionKind
     /// A task-scoped remediation chat. It uses its own bounded chat lane so a conversation cannot
     /// occupy the reserved reviewer lane or starve a builder waiting for a run slot.
     /// </summary>
-    Chat
+    Chat,
+
+    /// <summary>
+    /// The read-only AI role authoring assistant. It uses a dedicated bounded lane so a draft never
+    /// queues behind builders or a remediation chat.
+    /// </summary>
+    RoleAssistant
 }
 
 /// <summary>

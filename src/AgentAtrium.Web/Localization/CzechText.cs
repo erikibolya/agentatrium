@@ -42,6 +42,7 @@ public sealed class CzechText : EnglishText
     public override MessagesText Messages { get; } = new CzechMessagesText();
     public override FailureText Failure { get; } = new CzechFailureText();
     public override RemediationChatText RemediationChat { get; } = new CzechRemediationChatText();
+    public override RoleAssistantText RoleAssistant { get; } = new CzechRoleAssistantText();
     public override AdminText Admin { get; } = new CzechAdminText();
 }
 
@@ -290,6 +291,54 @@ public sealed class CzechRemediationChatText : RemediationChatText
         "Guard jen pro čtení nedokázal zkontrolovat checkout na workeru, takže výměna nebyla považována za bezpečnou a konverzace se zastavila. Žádná odpověď nebyla přijata; začněte novou konverzaci, až bude worker dosažitelný.";
     public override string Stopped => "Konverzaci ukončil člověk. Úkol se nezměnil.";
     public override string UnassignedRole => "Nepřiřazeno";
+}
+
+/// <summary>The Czech AI role authoring dialog.</summary>
+public sealed class CzechRoleAssistantText : RoleAssistantText
+{
+    public override string Title => "Navrhnout pomocí AI";
+    public override string Subtitle => "Jedna relace jen pro čtení · nic se neuloží, dokud nepotvrdíte";
+    public override string Brief => "Krátké zadání";
+    public override string BriefHint => "Popište roli jednou nebo dvěma větami. Nejvýše {0} znaků.";
+    public override string BriefCounter => "{0} / {1}";
+    public override string Context => "Kontext projektu a týmu";
+    public override string ContextProject => "Projekt: {0} · větev {1} · {2}";
+    public override string ContextTeam => "Tým: {0}";
+    public override string ContextLanguage => "Jazyk rozhraní: {0}";
+    public override string ContextRoles => "Existující role: {0}";
+    public override string ContextAgents => "Existující agenti: {0}";
+    public override string Generate => "Navrhnout roli";
+    public override string Generating => "Navrhuji…";
+    public override string Idle => "Napište krátké zadání a nechte navrhnout jednu roli. Asistent nemůže upravovat soubory, spouštět příkazy ani nic ukládat.";
+    public override string Preview => "Náhled návrhu";
+    public override string DisplayName => "Zobrazovaný název";
+    public override string AgentName => "Název agenta v OpenCode";
+    public override string Model => "Model (nepovinné)";
+    public override string Prompt => "Systémový prompt";
+    public override string Permissions => "Oprávnění JSON";
+    public override string Apply => "Použít tento návrh";
+    public override string Discard => "Zahodit";
+    public override string Cancel => "Zrušit";
+    public override string Applied => "Návrh je ve formuláři nové role. Zkontrolujte každé pole a pak roli vytvořte.";
+    public override string Error => "Asistent role nedokázal připravit návrh.";
+    public override string Unavailable => "Asistent role není dostupný.";
+    public override string ReadOnlyNotice => "Jen pro čtení a s omezeními. Zadání i kontext jsou redigované a návrh se neuloží, dokud nestisknete Vytvořit roli.";
+    public override string BriefRequired => "Zadejte krátké zadání.";
+    public override string BriefTooLong => "Zadání je příliš dlouhé. Zkraťte ho a zkuste to znovu.";
+    public override string Busy => "Už běží jiný návrh role. Počkejte na jeho dokončení a zkuste to znovu.";
+    public override string Disabled => "Asistent role je vypnutý.";
+    public override string RoleMissing => "Nakonfigurovaná role asistenta chybí nebo její agent není nainstalovaný. Nic nebylo uloženo.";
+    public override string RoleUnsafe => "Nakonfigurovaná role asistenta není jen pro čtení. Nic nebylo uloženo.";
+    public override string ModelInvalid => "Nakonfigurovaná role asistenta má neplatný model. Nic nebylo uloženo.";
+    public override string Timeout => "Asistent role neodpověděl do časového limitu. Nic nebylo uloženo.";
+    public override string Cancelled => "Návrh byl zrušen. Nic nebylo uloženo.";
+    public override string ProtocolError => "Asistenta role nešlo oslovit. Nic nebylo uloženo.";
+    public override string EmptyOutput => "Asistent role vrátil prázdnou odpověď. Nic nebylo uloženo.";
+    public override string OutputTooLarge => "Odpověď asistenta role byla příliš velká. Nic nebylo uloženo.";
+    public override string InvalidOutput => "Odpověď asistenta role nebyla platná role. Nic nebylo uloženo.";
+    public override string AdminOnly => "Role mohou navrhovat jen administrátoři.";
+    public override string ProjectGone => "Projekt neexistuje; nic nebylo uloženo.";
+    public override string TryAgain => "Zkusit znovu";
 }
 
 public sealed class CzechCommonText : CommonText
@@ -1503,6 +1552,18 @@ public sealed class CzechSettingsText : SettingsText
     public override string SystemPrompt => "Systémový prompt";
     public override string PermissionsJson => "Oprávnění JSON";
     public override string SaveRole => "Uložit roli";
+    public override string NewRole => "Nová role";
+    public override string DraftWithAi => "Navrhnout pomocí AI";
+    public override string NewRoleSubtitle => "Vytvořit znovupoužitelnou roli";
+    public override string NewRoleHint => "Asistent AI navrhne celou roli z krátkého zadání. Nic se neuloží, dokud pole nezkontrolujete a nestisknete Vytvořit roli.";
+    public override string CreateRole => "Vytvořit roli";
+    public override string RoleCreated => "Role vytvořena.";
+    public override string RoleName => "Název role";
+    public override string RoleNamePlaceholder => "Například Release manager";
+    public override string RoleNameRequired => "Název role je povinný.";
+    public override string RoleNameTooLong => "Název role může mít nejvýše {0} znaků.";
+    public override string RoleNameTaken => "Role s názvem '{0}' už existuje. Zvolte jiný název.";
+    public override string RolePromptTooLong => "Systémový prompt role může mít nejvýše {0} znaků.";
     public override string Lifecycle => "Životní cyklus";
     public override string DangerZone => "Nebezpečná zóna";
     public override string RestoreProject => "Obnovit projekt";

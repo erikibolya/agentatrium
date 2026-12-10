@@ -315,6 +315,8 @@ task titles so the orchestrator can detect work that is already Done or already 
 
 `ProjectSettingsService` (Web) is the read/write boundary for project configuration. It stores project name, repository, default branch, commands, budgets, `ReviewMode`, `ReviewerRoleName` and the agent roster in PostgreSQL. Project teams, the `TeamId` placement of agents/tasks/boosts and team-scoped roles extend this boundary and are specified in [`TEAMS.md`](TEAMS.md); this section remains authoritative for every field it already mentions. `AgentInstance.Model` is an optional per-project override; `RunExecutor` uses `agent.Model ?? role.Model`, so a project can point one agent at a different provider/model without changing the shared role. The same service adds, edits and removes agents (desk uniqueness, role existence, team membership and team-role compatibility, valid model references, no deletion of an agent with run history) and edits the role library (agent name, fallback model, prompt, permissions JSON); after the teams slice it also edits shared and team-scoped roles. The review gate resolves the project's reviewer role for the task's team first, then the shared role, then falls back to `Supervisor:ReviewerRoleName` in the same order (`docs/TEAMS.md` §6.5). The Blazor page `/settings` binds these forms directly; the service re-reads every write and never returns an optimistic value. `Settings` links are present in the board, runs, office and settings headers.
 
+The role library also exposes `CreateRoleAsync` and a read-only `DraftRoleAsync`. The AI draft is produced by `RolePromptAssistantService` (Web) through the narrow `IRolePromptAssistantAgent` seam, which can only create a session, ask and stop; the production `OpenCodeRolePromptAssistantAgent` uses the existing `IOpenCodeRunApi` router and the `RoleAssistant` session lane with the neutral `atrium-role-assistant` agent (edit, shell, subagent, webfetch and websearch denied). The configured shared `RoleName` (default `Reviewer`) supplies the model and the deny-permission gate; its prompt is never sent, and the agent name must differ from every role's agent name. The session directory is `<project.RepoPath>/.atrium/role-assistant/<uuid>`, inside the checkout the app and its dedicated OpenCode service share, not the app container's temp directory. The draft is validated with the same role rules as the manual editor (name, agent-name pattern, model reference, non-empty bounded prompt, strict permissions JSON), the brief and context are redacted with `McpRedaction`, and nothing is persisted until the human presses Create role. Operational configuration lives in the `Atrium:RoleAssistant` section: `Enabled` (default true), `RoleName` (default `Reviewer`), `AgentName` (default `atrium-role-assistant`), `TimeoutSeconds` (60, clamped 10–300), `MaxBriefChars` (1,000, clamped 1–4,000), `MaxContextBytes` (4,096), `MaxPromptBytes` (16,384), `MaxDraftPromptChars` (16,384), `MaxResponseBytes` (32,768) and `MaxConcurrentDrafts` (1, clamped 1–4). Every OpenCode runtime must install `deploy/opencode/agents/atrium-role-assistant.md` in the system agent directory (`/etc/opencode/agents/` on Linux, `%ProgramData%\opencode\agents\` on Windows) before the assistant is enabled; the preview compose mounts `deploy/opencode/agents` there read-only. The service logs only the typed code and duration, never the brief, context, prompt or raw answer.
+
 ### 3.13 Worker registry (M4.0)
 
 `WorkerRegistryService` (Web) and `WorkerNode` (PostgreSQL) add the control-plane half of the cluster fabric. A worker is a machine, not a human: it has a unique name, an optional machine/OS/version, a SHA-256 token hash, a JSON list of visible repositories, path mappings and `LastSeenAt`. The raw token is returned once by `POST /api/workers`; all worker-facing calls use `Authorization: Bearer`. A worker is online for 180 seconds after its last heartbeat. Revocation sets `RevokedAt` and the next heartbeat is 401. The `/workers` page creates/revokes tokens and shows the reported repositories; `AgentAtrium.Worker` is the Windows tray client. Every heartbeat carries the binary's `BuildCommit`; the app compares it with its own assembly build commit and exposes `WorkerBuildState.Current/Stale/Unknown` on the workers page and loop API. `POST /api/workers/{id}/update` queues the documented `worker.update` command only when the worker is idle and advertises the capability; the worker publishes into a staging workspace beside its install (same volume), and a detached copy of the staged build swaps/restarts it, keeping the old build until the new heartbeat confirms and restoring it on failure.
@@ -379,6 +381,29 @@ The general two lanes are **still not bridged**: an active curated entry is not 
 design approval and the auto-curator are the writes that can later reach a prompt. This boundary,
 the config keys, the retrieval rules and the known gaps are specified in
 [KNOWLEDGE.md](KNOWLEDGE.md).
+
+### 3.16 Design Studio render location
+
+Design Studio validates and renders a design run where its worktree lives. The shared
+`DesignRenderEngine` (Infrastructure) owns the ordered flow: allowed-path diff, adapter resolution,
+manifest/path validation, temporary render, security validation and the exact failure text. The
+server-local path (`Run.WorkerId == null`) reads the server worktree and calls the engine directly.
+A worker-owned run (`Run.WorkerId` set) must never open the server path: `DesignRunService` sends a
+typed `design.render` command with the project/study, server worktree path, adapter key, round,
+variant count, base ref/commit and run/task ids. The worker maps the path through its
+`WorkerPathMapper`, runs the same `DesignRenderEngine` against its local worktree, and returns the
+parsed manifest and each variant's name, rationale, component path, HTML, CSS, byte counts and
+SHA-256 hash. The result design rules stay in one place; the worker has no database or artifact
+store.
+
+The app remains the only artifact owner. It verifies the returned hash, persists the bytes through
+`IDesignArtifactStore`, writes the `DesignVariants` rows, moves the study to `Review` and emits
+`design.variants_ready`; preview, review and the approved-design handoff are unchanged. A worker
+validation/render failure keeps the worker's exact message, restores `BriefApproved` and fails
+through the normal run path; a transport/lease/timeout failure is an infrastructure failure that
+requeues the task without spending an agent attempt. The design prompt, brief gate, study status
+machine, artifact store and server-local sandbox are unchanged. `docs/WORKERS.md` covers the
+command lane, deadline and deployment order.
 
 ## 4. Key decisions
 

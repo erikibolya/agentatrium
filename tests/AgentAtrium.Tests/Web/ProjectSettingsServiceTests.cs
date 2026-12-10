@@ -319,6 +319,76 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task CreateRoleAsync_ValidatesTheNameAndModelAndPersistsTheConfirmedFields()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var duplicate = await service.CreateRoleAsync(
+            seed.Graph.Project.Id,
+            new RoleSettingsInput
+            {
+                Name = "reviewer",
+                AgentName = "reviewer-two",
+                SystemPrompt = "Read only.",
+                PermissionsJson = """{"edit":"deny"}"""
+            });
+        Assert.False(duplicate.Succeeded);
+        Assert.Contains("already exists", duplicate.Error, StringComparison.OrdinalIgnoreCase);
+
+        var longName = await service.CreateRoleAsync(
+            seed.Graph.Project.Id,
+            new RoleSettingsInput
+            {
+                Name = new string('n', 121),
+                AgentName = "too-long",
+                SystemPrompt = "Read only.",
+                PermissionsJson = """{"edit":"deny"}"""
+            });
+        Assert.False(longName.Succeeded);
+        Assert.Contains("120", longName.Error);
+
+        var badModel = await service.CreateRoleAsync(
+            seed.Graph.Project.Id,
+            new RoleSettingsInput
+            {
+                Name = "Release manager",
+                AgentName = "release-manager",
+                Model = "not-a-model-ref",
+                SystemPrompt = "Read only.",
+                PermissionsJson = """{"edit":"deny"}"""
+            });
+        Assert.False(badModel.Succeeded);
+
+        var created = await service.CreateRoleAsync(
+            seed.Graph.Project.Id,
+            new RoleSettingsInput
+            {
+                Name = " Release manager ",
+                AgentName = "release-manager",
+                Model = "fake/fake-model",
+                SystemPrompt = "Own release readiness.",
+                PermissionsJson = """{"edit":"deny","shell":"ask"}"""
+            });
+        Assert.True(created.Succeeded, created.Error);
+        Assert.Contains(created.Settings!.Roles, role => role.Name == "Release manager");
+
+        // A failed create wrote nothing; the one success wrote exactly one trimmed row.
+        await using var db = Database.CreateDbContext();
+        var rows = await db.Roles.AsNoTracking()
+            .Where(role => role.Name.ToLower() == "release manager" || role.Name == new string('n', 121))
+            .ToListAsync();
+        var row = Assert.Single(rows);
+        Assert.Equal("Release manager", row.Name);
+        Assert.Equal("release-manager", row.AgentName);
+        Assert.Equal("fake/fake-model", row.Model);
+        Assert.Equal("Own release readiness.", row.SystemPrompt);
+        using var permissions = System.Text.Json.JsonDocument.Parse(row.PermissionsJson);
+        Assert.Equal("deny", permissions.RootElement.GetProperty("edit").GetString());
+        Assert.Equal("ask", permissions.RootElement.GetProperty("shell").GetString());
+    }
+
+    [Fact]
     public async Task RemoveAgentAsync_RefusesAnAgentWithRunHistory()
     {
         var seed = await SeedAsync();
