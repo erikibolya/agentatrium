@@ -91,6 +91,7 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Done, Blocked and Cancelled release the next same-scope task | `TaskQueueTests.TryClaim_AfterAnEarlierSameScopeTaskIsReleased_ClaimsTheNextTask` / `TryClaim_AfterAnEarlierSameScopeTaskIsBlockedByTheQueue_ClaimsTheNextTask` | ✅ |
 | Tasks in different scopes remain claimable by two concurrent claimers | `TaskQueueTests.TryClaim_TasksInDifferentScopesAreClaimableByTwoConcurrentClaimers` | ✅ |
 | A task that exhausted its attempts is not claimed | `TaskQueueTests.TryClaim_DoesNotTakeATaskThatExhaustedItsAttempts` | ✅ |
+| A revoked or offline worker is not claimable; the same task is claimed once the worker is online again | `TaskQueueTests.TryClaim_RevokedOrOfflineWorker_IsNotClaimed` | ✅ |
 | Renewing a lease moves `LeaseUntil` for the current owner | `TaskQueueTests.Renew_ExtendsTheLeaseForTheCurrentOwner` | ✅ |
 | A stale owner cannot renew, release, requeue or block | `TaskQueueTests.StaleOwner_CannotRenewReleaseRequeueOrBlock` | ✅ |
 | A stale attempt with the same owner cannot mutate a newer claim | `TaskQueueTests.StaleAttempt_CannotMutateANewerClaimByTheSameOwner` | ✅ |
