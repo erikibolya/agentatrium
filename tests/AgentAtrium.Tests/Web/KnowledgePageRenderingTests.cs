@@ -60,7 +60,7 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"knowledge-tab-reviewer\"", html);
         Assert.Contains("data-testid=\"knowledge-tab-orchestrator\"", html);
         Assert.Contains("Project guidelines", html);
-        Assert.Contains("Render the knowledge page", html);
+        Assert.Contains("A reviewed task completed", html);
         Assert.Contains(KnowledgeActors.Orchestrator, html);
         Assert.Contains("Used in 1 run(s)", html);
         Assert.Contains("data-testid=\"knowledge-revisions\"", html);
@@ -201,7 +201,7 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
         var page = await renderer.RenderAsync<KnowledgePage>(Parameters(first.ProjectId));
         var html = WebUtility.HtmlDecode(renderer.GetHtml(page.ComponentId));
 
-        Assert.Contains("First project task", html);
+        Assert.Contains("A reviewed task completed", html);
         Assert.DoesNotContain("Foreign project guideline", html);
         Assert.DoesNotContain("Never leak this foreign body.", html);
     }

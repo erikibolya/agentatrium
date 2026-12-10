@@ -99,7 +99,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
                 .ToListAsync();
             Assert.Contains(active, document =>
                 document.Key == KnowledgeAutoCuratorKeys.ProjectGuidelines &&
-                document.Body.Contains("A reviewed change was committed.", StringComparison.Ordinal));
+                document.Body.Contains("A reviewed task completed", StringComparison.Ordinal));
             Assert.Contains(active, document =>
                 document.Key == KnowledgeAutoCuratorKeys.ProgrammerGuidelines &&
                 document.Body.Contains("Meet the acceptance criteria", StringComparison.Ordinal));

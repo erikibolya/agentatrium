@@ -41,6 +41,11 @@ public sealed partial class KnowledgeAutoCurator(
     private readonly KnowledgeAutoCurationOptions _options = options.Value;
     private readonly KnowledgeOptions _knowledgeOptions = knowledgeOptions.Value;
 
+    // The marker is not a bullet and is ignored by the prompt selector; it is the format fence
+    // that prevents a pre-v2 body (which copied model-authored sentences) from being carried into
+    // a new active document after this security fix.
+    private const string BodyFormatMarker = "<!-- auto-curation-format:2 -->";
+
     public async Task<KnowledgeAutoCurationResult> CurateAsync(
         KnowledgeAutoCurationRequest request,
         CancellationToken cancellationToken = default)
@@ -128,6 +133,12 @@ public sealed partial class KnowledgeAutoCurator(
         }
     }
 
+    /// <summary>
+    /// Publishes one proposal through the production execution strategy. The provider is configured
+    /// with <c>EnableRetryOnFailure</c>, so a user-initiated transaction must be opened inside the
+    /// strategy and every attempt must use a fresh context. Without this wrapper the whole
+    /// auto-curation path throws before it can commit in production while the tests stay green.
+    /// </summary>
     public async Task<KnowledgeAutoCurationResult> PublishAsync(
         Guid projectId,
         KnowledgeAutoCurationProposal proposal,
@@ -140,6 +151,18 @@ public sealed partial class KnowledgeAutoCurator(
             return KnowledgeAutoCurationResult.None;
         }
 
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(
+            async token => await PublishOnceAsync(projectId, proposal, token),
+            cancellationToken);
+    }
+
+    private async Task<KnowledgeAutoCurationResult> PublishOnceAsync(
+        Guid projectId,
+        KnowledgeAutoCurationProposal proposal,
+        CancellationToken cancellationToken)
+    {
         var publishedIds = new List<Guid>();
         var skippedKeys = new List<string>();
         var unchanged = 0;
@@ -383,74 +406,48 @@ public sealed partial class KnowledgeAutoCurator(
         return new KnowledgeAutoCurationProposal { Guidelines = proposal };
     }
 
+    /// <summary>
+    /// Builds the project document from structured, bounded facts only. Freeform task titles, run
+    /// summaries, reviewer feedback and finding messages are deliberately not copied into active
+    /// knowledge: that was a durable model-to-prompt instruction channel. The human/MCP proposal
+    /// lane keeps the richer text for a human decision.
+    /// </summary>
     private List<string> BuildProjectBullets(
         KnowledgeAutoCurationRequest request,
         IReadOnlyList<string> current)
     {
-        var task = NormalizeEvidence(request.TaskTitle, 140);
         var bullets = new List<string>();
-        var feedback = NormalizeEvidence(request.ReviewerFeedback, 280);
-        var summary = NormalizeEvidence(request.RunSummary, 280);
 
         switch (request.Trigger)
         {
             case KnowledgeAutoCurationTrigger.ReviewRejected:
-                if (feedback.Length > 0)
-                {
-                    Add(bullets, $"Review rejected \"{task}\": {feedback}");
-                }
-                else if (request.Findings.Count > 0)
-                {
-                    Add(bullets, $"Review rejected \"{task}\"; read the recorded findings before resubmitting.");
-                }
-
-                foreach (var finding in request.Findings.Take(Math.Max(0, _options.MaxFindings)))
-                {
-                    var message = NormalizeEvidence(finding.Message, 220);
-                    if (message.Length == 0)
-                    {
-                        continue;
-                    }
-
-                    var severity = NormalizeEvidence(finding.Severity, 24);
-                    var location = NormalizeEvidence(finding.Location, 120);
-                    Add(bullets, $"Review finding ({severity}) at {location}: {message}");
-                }
-
+                Add(bullets, "A review rejected work; read the recorded findings before resubmitting.");
+                AddFindingLocations(bullets, request.Findings.Take(Math.Max(0, _options.MaxFindings)));
                 break;
 
             case KnowledgeAutoCurationTrigger.TaskCompleted:
-            {
-                var evidence = FirstNonEmpty(feedback, summary);
-                Add(bullets, evidence.Length > 0
-                    ? $"Completed \"{task}\": {evidence}"
-                    : $"Completed \"{task}\" after review.");
+                Add(bullets, "A reviewed task completed; keep its acceptance criteria current.");
                 break;
-            }
 
             case KnowledgeAutoCurationTrigger.GoalCompleted:
-            {
-                var evidence = FirstNonEmpty(feedback, summary);
-                Add(bullets, evidence.Length > 0
-                    ? $"Goal completed \"{task}\": {evidence}"
-                    : $"Goal completed \"{task}\".");
+                Add(bullets, "A goal completed; keep its acceptance criteria current.");
                 break;
-            }
         }
 
         return Merge(current, bullets);
     }
 
+    /// <summary>
+    /// Builds the role document from the same structured facts. No task title or model-authored
+    /// sentence is copied, so a builder cannot write an instruction that is later injected into
+    /// another role's prompt.
+    /// </summary>
     private List<string> BuildRoleBullets(
         KnowledgeAutoCurationRequest request,
         Role role,
         string key,
         IReadOnlyList<string> current)
     {
-        var task = NormalizeEvidence(request.TaskTitle, 140);
-        var feedback = NormalizeEvidence(request.ReviewerFeedback, 280);
-        var summary = NormalizeEvidence(request.RunSummary, 260);
-        var acceptance = NormalizeEvidence(request.AcceptanceCriteria, 240);
         var isTaskRole = request.RoleId == role.Id;
         var bullets = new List<string>();
 
@@ -465,59 +462,96 @@ public sealed partial class KnowledgeAutoCurator(
 
             if (request.Trigger == KnowledgeAutoCurationTrigger.ReviewRejected)
             {
-                Add(bullets, feedback.Length > 0
-                    ? $"Address the reviewer feedback from \"{task}\" before resubmitting: {feedback}"
-                    : $"Address every reviewer finding from \"{task}\" before resubmitting.");
-
-                foreach (var finding in request.Findings.Take(Math.Min(3, Math.Max(0, _options.MaxFindings))))
-                {
-                    var message = NormalizeEvidence(finding.Message, 180);
-                    if (message.Length == 0)
-                    {
-                        continue;
-                    }
-
-                    Add(bullets, $"Fix {NormalizeEvidence(finding.Severity, 20)} finding at {NormalizeEvidence(finding.Location, 100)}: {message}");
-                }
+                Add(bullets, "Address every reviewer finding before resubmitting.");
+                AddFindingLocations(bullets, request.Findings.Take(Math.Min(3, Math.Max(0, _options.MaxFindings))));
             }
-            else if (request.Trigger == KnowledgeAutoCurationTrigger.TaskCompleted && acceptance.Length > 0)
+            else if (request.Trigger == KnowledgeAutoCurationTrigger.TaskCompleted)
             {
-                Add(bullets, $"Meet the acceptance criteria for \"{task}\": {acceptance}");
+                Add(bullets, "Meet the acceptance criteria before submitting.");
             }
         }
         else if (string.Equals(key, KnowledgeAutoCuratorKeys.ReviewerGuidelines, StringComparison.Ordinal))
         {
             if (request.Trigger == KnowledgeAutoCurationTrigger.ReviewRejected)
             {
-                Add(bullets, $"Review \"{task}\" against its acceptance criteria and cite a file:line for every blocker.");
-                if (feedback.Length > 0)
-                {
-                    Add(bullets, $"Previous rejection feedback: {feedback}");
-                }
+                Add(bullets, "Review against the acceptance criteria and cite a file:line for every blocker.");
             }
             else if (request.Trigger == KnowledgeAutoCurationTrigger.TaskCompleted)
             {
-                Add(bullets, $"Keep review evidence and the acceptance criteria current when a task completes (\"{task}\").");
+                Add(bullets, "Keep review evidence and the acceptance criteria current when a task completes.");
             }
         }
         else if (string.Equals(key, KnowledgeAutoCuratorKeys.OrchestratorGuidelines, StringComparison.Ordinal))
         {
             if (request.Trigger == KnowledgeAutoCurationTrigger.ReviewRejected)
             {
-                Add(bullets, feedback.Length > 0
-                    ? $"A rejected task needs a revised plan: {feedback}"
-                    : $"A rejected task needs a revised plan before it is delegated again (\"{task}\").");
+                Add(bullets, "A rejected task needs a revised plan before it is delegated again.");
             }
             else if (request.Trigger is KnowledgeAutoCurationTrigger.TaskCompleted
                      or KnowledgeAutoCurationTrigger.GoalCompleted)
             {
-                Add(bullets, summary.Length > 0
-                    ? $"Completed \"{task}\": {summary}"
-                    : $"Completed \"{task}\".");
+                Add(bullets, "A completed task keeps its acceptance criteria current.");
             }
         }
 
         return Merge(current, bullets);
+    }
+
+    private static void AddFindingLocations(
+        List<string> bullets,
+        IEnumerable<KnowledgeAutoCurationFinding> findings)
+    {
+        foreach (var finding in findings)
+        {
+            var severity = SeverityWord(finding.Severity);
+            var location = SafeLocation(finding.Location);
+            Add(bullets, location is null
+                ? $"A review found a {severity} finding."
+                : $"A review found a {severity} finding at {location}.");
+        }
+    }
+
+    /// <summary>Maps model-reported severity to one of five words; never stores the raw value.</summary>
+    private static string SeverityWord(string? value)
+    {
+        var text = (value ?? string.Empty).Trim();
+        if (text.Equals("blocker", StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("critical", StringComparison.OrdinalIgnoreCase))
+        {
+            return "blocker";
+        }
+
+        if (text.Equals("high", StringComparison.OrdinalIgnoreCase))
+        {
+            return "high";
+        }
+
+        if (text.Equals("medium", StringComparison.OrdinalIgnoreCase))
+        {
+            return "medium";
+        }
+
+        if (text.Equals("low", StringComparison.OrdinalIgnoreCase))
+        {
+            return "low";
+        }
+
+        return "unspecified";
+    }
+
+    /// <summary>
+    /// A file:line is the only free-text field kept from a finding. It must be a plain repository
+    /// path with an optional numeric line; anything that could carry an instruction is dropped.
+    /// </summary>
+    private static string? SafeLocation(string? value)
+    {
+        var text = (value ?? string.Empty).Trim();
+        if (text.Length is 0 or > 160)
+        {
+            return null;
+        }
+
+        return SafeLocationRegex().IsMatch(text) ? text : null;
     }
 
     private static IReadOnlyList<string> CurrentBullets(
@@ -525,8 +559,11 @@ public sealed partial class KnowledgeAutoCurator(
         string key)
     {
         if (!currentByKey.TryGetValue(key, out var document) ||
-            string.IsNullOrWhiteSpace(document.Body))
+            string.IsNullOrWhiteSpace(document.Body) ||
+            !document.Body.TrimStart().StartsWith(BodyFormatMarker, StringComparison.Ordinal))
         {
+            // An unmarked body predates the structured-facts format. It may contain freeform
+            // model text, so it is not carried forward; the next publish starts a clean document.
             return [];
         }
 
@@ -614,20 +651,6 @@ public sealed partial class KnowledgeAutoCurator(
         return text.Length <= maximum ? text : text[..maximum].TrimEnd();
     }
 
-    private static string NormalizeEvidence(string? value, int maximum)
-    {
-        var text = KnowledgeText.Clean(value)
-            .Replace('\n', ' ')
-            .Replace('\t', ' ');
-        text = WhitespaceRegex().Replace(text, " ").Trim();
-        if (text.Length == 0)
-        {
-            return string.Empty;
-        }
-
-        return text.Length <= maximum ? text : text[..maximum].TrimEnd();
-    }
-
     private static void Add(List<string> bullets, string? value)
     {
         if (!string.IsNullOrWhiteSpace(value))
@@ -636,11 +659,10 @@ public sealed partial class KnowledgeAutoCurator(
         }
     }
 
-    private static string FirstNonEmpty(params string[] values) =>
-        values.FirstOrDefault(value => value.Length > 0) ?? string.Empty;
-
     private static string BuildBody(IReadOnlyList<string> bullets) =>
-        string.Join('\n', bullets.Select(bullet => "- " + bullet));
+        string.Join(
+            '\n',
+            new[] { BodyFormatMarker }.Concat(bullets.Select(bullet => "- " + bullet)));
 
     private bool TryValidateShape(
         KnowledgeAutoCurationGuideline guideline,
@@ -712,4 +734,7 @@ public sealed partial class KnowledgeAutoCurator(
 
     [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
     private static partial Regex WhitespaceRegex();
+
+    [GeneratedRegex(@"^[A-Za-z0-9_./\\-]+(:\d{1,6})?$", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeLocationRegex();
 }
