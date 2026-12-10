@@ -42,6 +42,7 @@ public abstract class AtriumText
     public abstract MessagesText Messages { get; }
     public abstract FailureText Failure { get; }
     public abstract RemediationChatText RemediationChat { get; }
+    public abstract RoleAssistantText RoleAssistant { get; }
     public abstract AdminText Admin { get; }
 
     /// <summary>The catalog for a culture; anything unknown falls back to English.</summary>
@@ -86,6 +87,7 @@ public static class UiText
     public static MessagesText Messages => Current.Messages;
     public static FailureText Failure => Current.Failure;
     public static RemediationChatText RemediationChat => Current.RemediationChat;
+    public static RoleAssistantText RoleAssistant => Current.RoleAssistant;
     public static AdminText Admin => Current.Admin;
 }
 
@@ -1423,6 +1425,18 @@ public class SettingsText
     public virtual string SystemPrompt => "System prompt";
     public virtual string PermissionsJson => "Permissions JSON";
     public virtual string SaveRole => "Save role";
+    public virtual string NewRole => "New role";
+    public virtual string DraftWithAi => "Draft with AI";
+    public virtual string NewRoleSubtitle => "Create a reusable role";
+    public virtual string NewRoleHint => "The AI assistant drafts a complete role from a short brief. Nothing is saved until you review the fields and press Create role.";
+    public virtual string CreateRole => "Create role";
+    public virtual string RoleCreated => "Role created.";
+    public virtual string RoleName => "Role name";
+    public virtual string RoleNamePlaceholder => "For example Release manager";
+    public virtual string RoleNameRequired => "Role name is required.";
+    public virtual string RoleNameTooLong => "Role name must be at most {0} characters.";
+    public virtual string RoleNameTaken => "A role named '{0}' already exists. Pick another name.";
+    public virtual string RolePromptTooLong => "The role system prompt must be at most {0} characters.";
     public virtual string Lifecycle => "Lifecycle";
     public virtual string DangerZone => "Danger zone";
     public virtual string RestoreProject => "Restore project";
@@ -2287,6 +2301,59 @@ public class RemediationChatText
         "The read-only guard could not inspect the worker checkout, so the exchange was not trusted and this chat stopped. No answer was accepted; start a new conversation when the worker is reachable.";
     public virtual string Stopped => "Conversation stopped by the human. The task was not changed.";
     public virtual string UnassignedRole => "Unassigned";
+}
+
+/// <summary>The AI role authoring dialog: one brief, one draft, human confirmation always.</summary>
+public class RoleAssistantText
+{
+    public virtual string Title => "Draft with AI";
+    public virtual string Subtitle => "One read-only session · nothing is saved until you confirm";
+    public virtual string Brief => "Short brief";
+    public virtual string BriefHint => "Describe the role in a sentence or two. At most {0} characters.";
+    public virtual string BriefCounter => "{0} / {1}";
+    public virtual string Context => "Project and team context";
+    public virtual string ContextProject => "Project: {0} · branch {1} · {2}";
+    public virtual string ContextTeam => "Team: {0}";
+    public virtual string ContextLanguage => "UI language: {0}";
+    public virtual string ContextRoles => "Existing roles: {0}";
+    public virtual string ContextAgents => "Existing agents: {0}";
+    public virtual string Generate => "Draft role";
+    public virtual string Generating => "Drafting…";
+    public virtual string Idle => "Write a short brief, then draft one role. The assistant cannot edit files, run commands or save anything.";
+    public virtual string Preview => "Draft preview";
+    public virtual string DisplayName => "Display name";
+    public virtual string AgentName => "OpenCode agent name";
+    public virtual string Model => "Model (optional)";
+    public virtual string Prompt => "System prompt";
+    public virtual string Permissions => "Permissions JSON";
+    public virtual string Apply => "Use this draft";
+    public virtual string Discard => "Discard";
+    public virtual string Cancel => "Cancel";
+    public virtual string Applied => "The draft is in the new-role form. Review every field, then create the role.";
+    public virtual string Error => "The role assistant could not produce a draft.";
+    public virtual string Unavailable => "The role assistant is not available.";
+    public virtual string ReadOnlyNotice => "Read-only and bounded. The brief and context are redacted, and the draft is never persisted until you press Create role.";
+    public virtual string BriefRequired => "Enter a short brief.";
+    public virtual string BriefTooLong => "The brief is too long. Shorten it and try again.";
+    public virtual string Busy => "Another role draft is already running. Wait for it to finish, then try again.";
+    public virtual string Disabled => "The role assistant is switched off.";
+    public virtual string RoleMissing => "The configured role assistant role is missing or its agent is not installed. Nothing was saved.";
+    public virtual string RoleUnsafe => "The configured role assistant role is not read-only. Nothing was saved.";
+    public virtual string ModelInvalid => "The configured role assistant role has an invalid model. Nothing was saved.";
+    public virtual string Timeout => "The role assistant did not answer before the deadline. Nothing was saved.";
+    public virtual string Cancelled => "The draft was cancelled. Nothing was saved.";
+    public virtual string ProtocolError => "The role assistant could not be reached. Nothing was saved.";
+    public virtual string EmptyOutput => "The role assistant returned an empty answer. Nothing was saved.";
+    public virtual string OutputTooLarge => "The role assistant answer was too large. Nothing was saved.";
+    public virtual string InvalidOutput => "The role assistant answer was not a valid role. Nothing was saved.";
+    public virtual string AdminOnly => "Only administrators can draft roles.";
+    public virtual string ProjectGone => "The project does not exist; nothing was saved.";
+    public virtual string TryAgain => "Try again";
+    public virtual string CharacterCount(int count, int max) => string.Format(
+        System.Globalization.CultureInfo.CurrentCulture,
+        BriefCounter,
+        count,
+        max);
 }
 
 /// <summary>The administrator's user and project-access surface.</summary>

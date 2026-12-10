@@ -108,6 +108,7 @@ public sealed class HireAgentInput
 /// <summary>Mutable form model for the reusable role library.</summary>
 public sealed class RoleSettingsInput
 {
+    public string Name { get; set; } = string.Empty;
     public string AgentName { get; set; } = string.Empty;
     public string? Model { get; set; }
     public string SystemPrompt { get; set; } = string.Empty;

@@ -239,6 +239,11 @@ builder.Services.Configure<RemediationChatOptions>(
 builder.Services.AddSingleton<IRemediationChatAgent, OpenCodeRemediationChatAgent>();
 builder.Services.AddSingleton<IRemediationChatWorktreeGuard, WorktreeRemediationChatGuard>();
 builder.Services.AddScoped<IRemediationChatService, RemediationChatService>();
+builder.Services.Configure<RolePromptAssistantOptions>(
+    builder.Configuration.GetSection(RolePromptAssistantOptions.SectionName));
+builder.Services.AddSingleton<IRolePromptAssistantAgent, OpenCodeRolePromptAssistantAgent>();
+// Singleton so MaxConcurrentDrafts bounds the whole application instance, not one Blazor circuit.
+builder.Services.AddSingleton<IRolePromptAssistantService, RolePromptAssistantService>();
 builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();
@@ -249,6 +254,7 @@ builder.Services.AddScoped<WorkerUpdateService>();
 builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveService>();
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<AgentAtrium.Core.Workers.IWorkerDesignFiles, WorkerCommandDesignFiles>();
+builder.Services.AddSingleton<AgentAtrium.Core.Design.IDesignWorkerRenderer, WorkerDesignRenderer>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
 builder.Services.AddSingleton<AgentAtrium.Core.Queue.IRecoveredRunSessionInterrupter>(

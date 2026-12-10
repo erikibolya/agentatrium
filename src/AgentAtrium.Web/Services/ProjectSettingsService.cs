@@ -21,7 +21,8 @@ public sealed class ProjectSettingsService(
     SupervisorEvents events,
     IOptions<SupervisorOptions> supervisorOptions,
     TimeProvider time,
-    IProjectAccess? access = null)
+    IProjectAccess? access = null,
+    IRolePromptAssistantService? roleAssistant = null)
 {
     private const int MaxNameLength = 160;
     private const int MaxRepoPathLength = 1024;
@@ -400,20 +401,21 @@ public sealed class ProjectSettingsService(
         var prompt = Clean(input.SystemPrompt);
         var permissions = Clean(input.PermissionsJson);
 
-        if (agentName.Length == 0 || agentName.Length > MaxAgentNameLength)
+        if (!RoleValidation.IsValidAgentName(agentName))
         {
-            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.AgentNameInvalid, MaxAgentNameLength));
+            return Failure(RoleValidation.AgentNameInvalid());
         }
 
-        if (model.Length > MaxModelLength ||
-            (model.Length > 0 && !OpenCodeModelRefParser.TryParse(model, out _, out _)))
+        if (!RoleValidation.IsValidModel(model))
         {
             return Failure(UiText.Messages.RoleModelInvalid);
         }
 
-        if (prompt.Length == 0)
+        if (!RoleValidation.IsValidPrompt(prompt))
         {
-            return Failure(UiText.Messages.RolePromptRequired);
+            return Failure(string.IsNullOrWhiteSpace(prompt)
+                ? RoleValidation.RolePromptRequired()
+                : RoleValidation.RolePromptTooLong());
         }
 
         if (!IsJsonObject(permissions))
@@ -435,6 +437,114 @@ public sealed class ProjectSettingsService(
         await db.SaveChangesAsync(cancellationToken);
 
         return await ReloadAsync(projectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates one role in the shared library. The AI assistant only prefills
+    /// <see cref="RoleSettingsInput"/>; this ordinary create path is the only write, after the human
+    /// reviews and confirms every field.
+    /// </summary>
+    public async Task<ProjectSettingsResult> CreateRoleAsync(
+        Guid projectId,
+        RoleSettingsInput input,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
+        var name = Clean(input.Name);
+        var agentName = Clean(input.AgentName);
+        var model = Clean(input.Model);
+        var prompt = Clean(input.SystemPrompt);
+        var permissions = Clean(input.PermissionsJson);
+
+        if (!RoleValidation.IsValidName(name))
+        {
+            return Failure(name.Length > RoleValidation.MaxNameChars
+                ? RoleValidation.RoleNameTooLong()
+                : RoleValidation.RoleNameRequired());
+        }
+
+        if (!RoleValidation.IsValidAgentName(agentName))
+        {
+            return Failure(RoleValidation.AgentNameInvalid());
+        }
+
+        if (!RoleValidation.IsValidModel(model))
+        {
+            return Failure(UiText.Messages.RoleModelInvalid);
+        }
+
+        if (!RoleValidation.IsValidPrompt(prompt))
+        {
+            return Failure(string.IsNullOrWhiteSpace(prompt)
+                ? RoleValidation.RolePromptRequired()
+                : RoleValidation.RolePromptTooLong());
+        }
+
+        if (!IsJsonObject(permissions))
+        {
+            return Failure(UiText.Messages.RolePermissionsInvalid);
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var normalized = name.ToLower();
+        if (await db.Roles.AnyAsync(
+                row => row.Name.ToLower() == normalized,
+                cancellationToken))
+        {
+            return Failure(RoleValidation.RoleNameTaken(name));
+        }
+
+        db.Roles.Add(new Role
+        {
+            Name = name,
+            AgentName = agentName,
+            Model = NullIfEmpty(model),
+            SystemPrompt = prompt,
+            PermissionsJson = permissions
+        });
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent create won the unique role-name index. Nothing else was written.
+            return Failure(RoleValidation.RoleNameTaken(name));
+        }
+
+        return await ReloadAsync(projectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs the read-only role assistant for this project and returns a typed draft. The settings
+    /// boundary owns the administrator check; the assistant itself writes nothing.
+    /// </summary>
+    public async Task<RolePromptAssistantResult> DraftRoleAsync(
+        Guid projectId,
+        string brief,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return RolePromptAssistantResult.Failed(
+                RolePromptAssistantFailureCode.AdminOnly,
+                UiText.RoleAssistant.AdminOnly);
+        }
+
+        if (roleAssistant is null)
+        {
+            return RolePromptAssistantResult.Failed(
+                RolePromptAssistantFailureCode.Disabled,
+                UiText.RoleAssistant.Disabled);
+        }
+
+        return await roleAssistant.DraftAsync(projectId, brief, cancellationToken);
     }
 
     private async Task<string?> ValidateAgentAsync(

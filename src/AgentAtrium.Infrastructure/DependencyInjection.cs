@@ -178,6 +178,7 @@ public static class DependencyInjection
         services.AddSingleton(provider => new DesignAdapterRegistry(
             provider.GetServices<IProjectDesignAdapter>(),
             provider.GetRequiredService<IOptions<DesignStudioOptions>>().Value));
+        services.AddSingleton<DesignRenderEngine>();
 
         // The on-demand live preview host. It starts an isolated preview-only container with an
         // internal network and a separate database; without a configured host the studio keeps the
