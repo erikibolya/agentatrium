@@ -579,6 +579,28 @@ public sealed class DesignRendererTests
         Assert.Equal(DesignRendererIsolation.Bubblewrap, plan.Isolation);
     }
 
+    [Fact]
+    public void DS10_SandboxOutputRootIsWritableByAnUnrelatedSandboxUid()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows bind mounts do not expose POSIX modes; the Docker probe covers that case.
+            return;
+        }
+
+        var root = Path.Combine(
+            Path.GetTempPath(),
+            "atrium-design-mode",
+            Guid.NewGuid().ToString("N"));
+
+        // Regression fence: the container runs as 65534:65534, so the output mount must be
+        // world-writable or the probe (and a real render) cannot write its result on Linux.
+        DesignRendererSandbox.EnsureSandboxWritable(root);
+        var mode = File.GetUnixFileMode(root);
+        Assert.True(mode.HasFlag(UnixFileMode.OtherWrite), $"The sandbox output root is not world-writable: {mode}.");
+        Assert.True(mode.HasFlag(UnixFileMode.OtherExecute), $"The sandbox output root is not traversable: {mode}.");
+    }
+
     private static async Task AssertSandboxProbeAsync(string rendererDll)
     {
         var runner = new ProcessCommandRunner();
@@ -598,6 +620,13 @@ public sealed class DesignRendererTests
             "atrium-design-probe",
             Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(output);
+
+        // The container runs as an unrelated unprivileged uid, so the bind-mounted output
+        // directory must be opened exactly like the production sandbox opens it. Without this the
+        // probe cannot write its result on Linux CI (the runner's temp dir is 0755) even though
+        // the production path is writable.
+        DesignRendererSandbox.EnsureSandboxWritable(output);
+
         var resultPath = Path.Combine(output, "containment-probe.json");
 
         var command = string.Join(' ', new[]
