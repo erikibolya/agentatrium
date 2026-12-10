@@ -136,7 +136,13 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         var heartbeatRequest = new HttpRequestMessage(HttpMethod.Post, "/api/worker/heartbeat")
         {
-            Content = JsonContent.Create(new WorkerHeartbeatRequest("PC", "Windows", "1.0.0", [], BuildCommit: "old9999"))
+            Content = JsonContent.Create(new WorkerHeartbeatRequest(
+                "PC",
+                "Windows",
+                "1.0.0",
+                [],
+                BuildCommit: "old9999",
+                Capabilities: [WorkerCapabilities.Worker, WorkerCapabilities.WorkerUpdate]))
         };
         heartbeatRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", created.Token);
         Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(heartbeatRequest)).StatusCode);
@@ -168,7 +174,13 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         var afterRestart = new HttpRequestMessage(HttpMethod.Post, "/api/worker/heartbeat")
         {
-            Content = JsonContent.Create(new WorkerHeartbeatRequest("PC", "Windows", "1.0.0", [], BuildCommit: "new1234"))
+            Content = JsonContent.Create(new WorkerHeartbeatRequest(
+                "PC",
+                "Windows",
+                "1.0.0",
+                [],
+                BuildCommit: "new1234",
+                Capabilities: [WorkerCapabilities.Worker, WorkerCapabilities.WorkerUpdate]))
         };
         afterRestart.Headers.Authorization = new AuthenticationHeaderValue("Bearer", created.Token);
         Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(afterRestart)).StatusCode);

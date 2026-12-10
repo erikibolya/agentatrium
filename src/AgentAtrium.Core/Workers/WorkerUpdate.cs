@@ -26,16 +26,20 @@ public enum WorkerUpdateRefusal
     /// <summary>An update command is already pending or running for this worker.</summary>
     UpdateAlreadyQueued,
 
-    /// <summary>No project checkout assigned to this worker can serve as the update source.</summary>
-    NoSourceCheckout
+    /// <summary>
+    /// The worker did not advertise <see cref="WorkerCapabilities.WorkerUpdate"/>. It predates the
+    /// command or cannot resolve its own AgentAtrium source checkout and needs a manual update once.
+    /// </summary>
+    UpdateUnsupported
 }
 
 /// <summary>
-/// The payload of a <c>worker.update</c> command. <see cref="SourcePath"/> is the worker-local
-/// checkout to build; the worker maps it through its configured path mappings before use.
+/// The payload of a <c>worker.update</c> command. <see cref="SourcePath"/> is an optional override;
+/// normally the worker resolves its own AgentAtrium checkout (configured <c>updateSourcePath</c>, or
+/// an ancestor of the install directory). The payload never points at a project repository.
 /// </summary>
 public sealed record WorkerUpdatePayload(
-    string SourcePath,
+    string? SourcePath = null,
     string? ExpectedCommit = null);
 
 /// <summary>The worker's answer to <c>worker.update</c>. The commit is the staged build's commit;
@@ -57,7 +61,7 @@ public sealed record WorkerUpdateDecision(
     public static WorkerUpdateDecision Accept(
         Guid commandId,
         string? expectedCommit,
-        string sourcePath) =>
+        string? sourcePath = null) =>
         new(true, nameof(WorkerUpdateRefusal.None), commandId, expectedCommit, sourcePath, null);
 
     public static WorkerUpdateDecision Refuse(

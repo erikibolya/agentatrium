@@ -1347,7 +1347,7 @@ public sealed class CzechWorkersText : WorkersText
     public override string UpdateRequested => "Aktualizace zařazena pro '{0}' (očekávaný build {1}). Worker nahlásí nový commit při dalším srdečním tepu.";
     public override string UpdateRefused => "Worker teď nelze aktualizovat: {0}.";
     public override string UpdateUnavailable => "Služba aktualizace není dostupná.";
-    public override string UnknownSource => "neznámý zdroj";
+    public override string UnknownSource => "vlastní checkout workera";
 
     public override string BuildStateLabel(string state) => state switch
     {
@@ -1364,7 +1364,7 @@ public sealed class CzechWorkersText : WorkersText
         "RunsActive" => "běží úloha",
         "ReviewerSessionActive" => "běží revizní relace",
         "UpdateAlreadyQueued" => "aktualizace už je zařazená",
-        "NoSourceCheckout" => "není přiřazen zdrojový checkout",
+        "UpdateUnsupported" => "worker nenajde vlastní zdrojový checkout",
         _ => refusal
     };
 

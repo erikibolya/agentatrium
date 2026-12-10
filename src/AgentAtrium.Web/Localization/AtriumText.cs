@@ -1244,7 +1244,7 @@ public class WorkersText
     public virtual string UpdateRequested => "Update queued for '{0}' (expected build {1}). The worker reports its new commit on the next heartbeat.";
     public virtual string UpdateRefused => "The worker cannot update now: {0}.";
     public virtual string UpdateUnavailable => "The update service is not available.";
-    public virtual string UnknownSource => "unknown source";
+    public virtual string UnknownSource => "the worker's own checkout";
 
     /// <summary>The user-facing label of the worker's build comparison.</summary>
     public virtual string BuildStateLabel(string state) => state switch
@@ -1263,7 +1263,7 @@ public class WorkersText
         "RunsActive" => "a run is active",
         "ReviewerSessionActive" => "a reviewer session is active",
         "UpdateAlreadyQueued" => "an update is already queued",
-        "NoSourceCheckout" => "no source checkout is assigned",
+        "UpdateUnsupported" => "the worker cannot resolve its own source checkout",
         _ => refusal
     };
 

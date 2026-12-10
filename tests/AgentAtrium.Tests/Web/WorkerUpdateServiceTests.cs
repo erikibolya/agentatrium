@@ -23,13 +23,16 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
     public async Task Update_WhenIdle_QueuesTheCommandAndTheNewHeartbeatMakesItCurrent()
     {
         var (registry, commands, updates, workerId, token) = await CreateEnvironmentAsync("old1234");
-        await SeedAssignedProjectAsync(workerId, "/workspace/AgentAtrium");
+
+        // A normal target repository assigned to the worker must not become the update source; the
+        // worker resolves its own AgentAtrium checkout.
+        await SeedAssignedProjectAsync(workerId, "/workspace/TargetRepo");
 
         var decision = await updates.RequestAsync(workerId);
 
         Assert.True(decision.Accepted, decision.Message);
         Assert.Equal(ExpectedCommit, decision.ExpectedCommit);
-        Assert.Equal("/workspace/AgentAtrium", decision.SourcePath);
+        Assert.Null(decision.SourcePath);
         Assert.NotNull(decision.CommandId);
 
         await using (var db = Database.CreateDbContext())
@@ -38,7 +41,7 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
                 .SingleAsync(row => row.Id == decision.CommandId);
             Assert.Equal(WorkerCommandKinds.WorkerUpdate, command.Kind);
             Assert.Equal(WorkerCommandStatus.Pending, command.Status);
-            Assert.Contains("/workspace/AgentAtrium", command.PayloadJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("/workspace/TargetRepo", command.PayloadJson, StringComparison.Ordinal);
             Assert.Contains(ExpectedCommit, command.PayloadJson, StringComparison.Ordinal);
         }
 
@@ -170,15 +173,56 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
-    public async Task Update_WithoutAnAssignedCheckout_IsRefusedWithTheTypedSourceReason()
+    public async Task Update_WhenTheWorkerCannotResolveItsSource_IsRefusedWithTheTypedUnsupportedReason()
     {
-        var (_, _, updates, workerId, _) = await CreateEnvironmentAsync("old1234");
+        var (_, _, updates, workerId, _) = await CreateEnvironmentAsync(
+            "old1234",
+            [WorkerCapabilities.Worker]);
 
         var decision = await updates.RequestAsync(workerId);
 
         Assert.False(decision.Accepted);
-        Assert.Equal(nameof(WorkerUpdateRefusal.NoSourceCheckout), decision.Refusal);
+        Assert.Equal(nameof(WorkerUpdateRefusal.UpdateUnsupported), decision.Refusal);
+        Assert.Contains("worker.update capability", decision.Message, StringComparison.OrdinalIgnoreCase);
         await AssertNoUpdateQueuedAsync();
+    }
+
+    [Fact]
+    public async Task BridgeCommands_AreRefusedWhileAnUpdateIsPending()
+    {
+        var (_, commands, updates, workerId, _) = await CreateEnvironmentAsync("old1234");
+
+        var decision = await updates.RequestAsync(workerId);
+        Assert.True(decision.Accepted, decision.Message);
+
+        // The update will restart the worker. A session enqueued after the idle check would be
+        // killed mid-publish, so the queue must refuse it with a typed exception.
+        var refused = await Assert.ThrowsAsync<WorkerUpdateInProgressException>(() =>
+            commands.EnqueueAsync(
+                workerId,
+                WorkerCommandKinds.OpenCodePrompt,
+                new { sessionId = "ses_after_check", reviewer = true }));
+        Assert.Contains("updating itself", refused.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.False(await db.WorkerCommands.AnyAsync(
+                row => row.Kind == WorkerCommandKinds.OpenCodePrompt));
+        }
+
+        var claimed = await commands.NextAsync(workerId);
+        Assert.NotNull(claimed);
+        Assert.True(await commands.CompleteAsync(
+            workerId,
+            claimed!.Id,
+            new WorkerCommandResultRequest(true, """{"status":"scheduled"}""", null)));
+
+        // Once the update is no longer pending, the bridge accepts work again.
+        var accepted = await commands.EnqueueAsync(
+            workerId,
+            WorkerCommandKinds.OpenCodePrompt,
+            new { sessionId = "ses_after_update" });
+        Assert.NotEqual(Guid.Empty, accepted);
     }
 
     [Fact]
@@ -220,7 +264,7 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
     }
 
     private async Task<(WorkerRegistryService Registry, WorkerCommandService Commands, WorkerUpdateService Updates, Guid WorkerId, string Token)>
-        CreateEnvironmentAsync(string workerCommit)
+        CreateEnvironmentAsync(string workerCommit, IReadOnlyList<string>? capabilities = null)
     {
         var clock = new ManualTimeProvider(Now);
         var factory = Database.CreateFactory();
@@ -233,7 +277,13 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
         Assert.True(created.Succeeded, created.Error);
         Assert.NotNull(await registry.HeartbeatAsync(
             created.Token,
-            new WorkerHeartbeatRequest("PC", "Windows", "1.0.0", [], BuildCommit: workerCommit)));
+            new WorkerHeartbeatRequest(
+                "PC",
+                "Windows",
+                "1.0.0",
+                [],
+                BuildCommit: workerCommit,
+                Capabilities: capabilities ?? [WorkerCapabilities.Worker, WorkerCapabilities.WorkerUpdate])));
         return (registry, commands, updates, created.Worker!.Id, created.Token!);
     }
 

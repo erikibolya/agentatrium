@@ -7,9 +7,10 @@ namespace AgentAtrium.Web.Services;
 
 /// <summary>
 /// Platform-triggered worker update. The app enqueues one documented <c>worker.update</c> command
-/// only when the worker is idle: a run starting/running/waiting, a reviewer session or any other
-/// bridge command blocks the update with a typed refusal. The worker itself publishes to a staging
-/// directory before it is stopped, so a failed build never takes the machine down.
+/// only when the worker is idle and advertises that it can resolve its own source checkout. A run
+/// starting/running/waiting, a reviewer session or any other bridge command blocks the update with
+/// a typed refusal. The worker publishes to a staging directory beside its install before it is
+/// stopped, so a failed build never takes the machine down.
 /// </summary>
 public sealed class WorkerUpdateService(
     IDbContextFactory<AtriumDbContext> factory,
@@ -55,6 +56,13 @@ public sealed class WorkerUpdateService(
             return WorkerUpdateDecision.Refuse(
                 WorkerUpdateRefusal.WorkerOffline,
                 $"Worker '{worker.Name}' has not sent a heartbeat inside the online window.");
+        }
+
+        if (!WorkerCapabilities.SupportsUpdate(WorkerCapabilities.Parse(worker.CapabilitiesJson)))
+        {
+            return WorkerUpdateDecision.Refuse(
+                WorkerUpdateRefusal.UpdateUnsupported,
+                $"Worker '{worker.Name}' does not advertise the worker.update capability. It cannot resolve its own AgentAtrium checkout and needs one manual update.");
         }
 
         var queued = await db.WorkerCommands
@@ -109,48 +117,14 @@ public sealed class WorkerUpdateService(
                     : $"Worker '{worker.Name}' is still running a bridge command ({commandsInFlight[0].Kind}); an update waits for it to finish.");
         }
 
-        var source = await FindSourceCheckoutAsync(db, workerId, now, cancellationToken);
-        if (source is null)
-        {
-            return WorkerUpdateDecision.Refuse(
-                WorkerUpdateRefusal.NoSourceCheckout,
-                $"No project checkout is assigned to worker '{worker.Name}', so the platform has no source to build.");
-        }
-
+        // The worker resolves its own AgentAtrium checkout, so the platform never guesses from a
+        // project repository. A non-AgentAtrium target repo is therefore not a valid update source.
         var commandId = await commands.EnqueueAsync(
             workerId,
             WorkerCommandKinds.WorkerUpdate,
-            new WorkerUpdatePayload(source, expectedCommit),
+            new WorkerUpdatePayload(ExpectedCommit: expectedCommit),
             cancellationToken);
 
-        return WorkerUpdateDecision.Accept(commandId, expectedCommit, source);
-    }
-
-    /// <summary>
-    /// The worker-local checkout the update builds. A project default assignment wins over an agent
-    /// override, and every candidate must still be active and non-archived.
-    /// </summary>
-    private static async Task<string?> FindSourceCheckoutAsync(
-        AtriumDbContext db,
-        Guid workerId,
-        DateTimeOffset now,
-        CancellationToken cancellationToken)
-    {
-        var project = await db.Projects
-            .AsNoTracking()
-            .Where(row => row.ArchivedAt == null &&
-                (row.DefaultWorkerId == workerId ||
-                 db.Agents.Any(agent =>
-                     agent.ProjectId == row.Id &&
-                     agent.WorkerId == workerId &&
-                     (agent.TemporaryUntil == null || agent.TemporaryUntil > now))) &&
-                row.RepoPath != null &&
-                row.RepoPath != string.Empty)
-            .OrderBy(row => row.DefaultWorkerId == workerId ? 0 : 1)
-            .ThenBy(row => row.CreatedAt)
-            .Select(row => row.RepoPath)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        return string.IsNullOrWhiteSpace(project) ? null : project;
+        return WorkerUpdateDecision.Accept(commandId, expectedCommit);
     }
 }

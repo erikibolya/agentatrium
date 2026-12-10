@@ -8,7 +8,14 @@ using Microsoft.EntityFrameworkCore;
 namespace AgentAtrium.Web.Services;
 
 /// <summary>The worker is unknown, revoked or has no fresh heartbeat.</summary>
-public sealed class WorkerUnavailableException(string message) : Exception(message);
+public class WorkerUnavailableException(string message) : Exception(message);
+
+/// <summary>
+/// A bridge command was refused because a <c>worker.update</c> is pending or running. The update
+/// will restart the worker, so accepting new work would let the restart kill a session that passed
+/// the idle check a moment earlier.
+/// </summary>
+public sealed class WorkerUpdateInProgressException(string message) : WorkerUnavailableException(message);
 
 /// <summary>The worker did not finish the command in time.</summary>
 public sealed class WorkerCommandTimeoutException(string message) : Exception(message);
@@ -144,6 +151,27 @@ public sealed class WorkerCommandService(
             }
 
             var now = time.GetUtcNow();
+
+            // The update restarts the worker. Once it is queued, every other bridge command is
+            // refused until it finishes: the idle check at request time would otherwise be undone
+            // by a reviewer or chat session enqueued during the publish.
+            if (kind != WorkerCommandKinds.WorkerUpdate)
+            {
+                var updating = await db.WorkerCommands
+                    .AsNoTracking()
+                    .AnyAsync(
+                        command => command.WorkerId == workerId &&
+                            command.Kind == WorkerCommandKinds.WorkerUpdate &&
+                            (command.Status == WorkerCommandStatus.Pending ||
+                             command.Status == WorkerCommandStatus.Running),
+                        cancellationToken);
+                if (updating)
+                {
+                    throw new WorkerUpdateInProgressException(
+                        $"Worker '{worker.Name}' is updating itself; '{kind}' waits for the update to finish.");
+                }
+            }
+
             if (kind == WorkerCommandKinds.OpenCodeLive)
             {
                 // The live read is a recurring poll; prune its completed receipts before this one

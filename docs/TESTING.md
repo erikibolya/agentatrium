@@ -875,17 +875,22 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 
 ### Worker self-update manual path
 
-1. Assign a project whose `RepoPath` is the worker-local checkout (for example
-   `D:\dev\AgentAtrium`) to the worker, then run the worker from its deployed folder. Confirm
-   `/workers` shows its build commit and either `Build current` or `Stale build`.
+1. Run the worker from its deployed folder with `updateSourcePath` set to the AgentAtrium checkout
+   (or place the install inside that checkout so the ancestor walk finds it). Confirm `/workers`
+   shows its build commit, `Build current`/`Stale build`, and that the worker advertises
+   `worker.update`; a worker that cannot resolve a checkout is refused with `UpdateUnsupported`.
 2. Click **Update worker** (or `POST /api/workers/{id}/update`). While a run or reviewer session is
-   active the request returns `409` with `RunsActive` or `ReviewerSessionActive` and no command row.
-3. On an idle worker the command is queued. The worker publishes into `%TEMP%\AgentAtrium\update-*`,
-   the detached applier restarts it, and the next heartbeat reports the built commit. The card
-   flips to `Build current`.
-4. Break the source checkout (or point `updateInstallDirectory` at an unwritable folder) and repeat:
-   the command fails, the old worker keeps heartbeating and the page still shows the old commit. No
-   local scheduled script is involved.
+   active the request returns `409` with `RunsActive` or `ReviewerSessionActive` and no command row;
+   bridge commands enqueued after the update are refused until it finishes.
+3. On an idle worker the command is queued. The worker publishes into
+   `<install-parent>/.<install-name>.update-<id>/` on the install volume, starts a detached copy of
+   the staged build, and the new worker writes `applied.json` after its first successful heartbeat.
+   Only then does the applier remove `backup/`; the next heartbeat reports the built commit and the
+   card flips to `Build current`.
+4. Break the source checkout (or make the install parent unwritable) and repeat: the command fails
+   before the old process stops, the old worker keeps heartbeating and the page still shows the old
+   commit. Stop the new build before it heartbeats (for example point it at bad configuration): the
+   applier removes the new install and restarts the backup. No local scheduled script is involved.
 
 ### Settings manual path
 
@@ -1612,8 +1617,9 @@ only the cookie.
 | Worker health labels and heartbeat ages come from the UI catalog, so the stale/offline badges and the loop panel render Czech copy instead of hardcoded English | `WorkersPageRenderingTests.Page_RendersCzechHealthAndHeartbeatAgeFromTheCatalog` / `LoopPanelRenderingTests.RunningLoop_RendersCzechWorkerHealthAndHeartbeatAgeFromTheCatalog` / `QueueEmptyLoopWithClaimableWork_RendersReadyToRecover` | ✅ |
 | Only the source-revision tail after `+` is a build commit; a plain informational version is reported as no commit | `WorkerHealthPolicyTests.ParseCommit_ReadsTheSourceRevisionTail` / `WorkerBuildDriftTests.ParseCommit_ReadsTheSourceRevisionTail` | ✅ |
 | A worker is `Current`, `Stale` or `Unknown` against the platform's own build commit; only a known, different commit raises the typed StaleWorker state, and the page/API/loop panel render it | `WorkerBuildDriftTests.Classify_MatchingCommits_IsCurrent` / `Classify_DifferentCommits_IsTheTypedStaleState` / `Classify_WithoutAWorkerCommit_IsUnknownInsteadOfStale` / `Classify_WithoutAnExpectedCommit_IsUnknown` / `WorkerRegistryServiceTests.HeartbeatAsync_DetectsBuildDriftAgainstThePlatformCommit` / `WorkersPageRenderingTests.Page_RendersTheTypedStaleWorkerStateWhenTheBuildCommitDiffers` / `LoopPanelRenderingTests.RunningLoop_RendersWorkerHealthWithBuildCommitAndStaleState` / `LoopWorkerShareResponseTests.From_ProjectsThePlatformHealthAndWorkerBuildEvidence` | ✅ |
-| The platform queues one `worker.update` command only when the worker is idle; a run, a reviewer session or any other bridge command is refused with a typed reason and no command row | `WorkerUpdateServiceTests.Update_WhenIdle_QueuesTheCommandAndTheNewHeartbeatMakesItCurrent` / `Update_WhileARunIsActive_IsRefusedWithTheTypedRunReason` / `Update_WhileAReviewerSessionIsActive_IsRefusedWithTheTypedReviewerReason` / `Update_WhenOneIsAlreadyQueued_IsRefusedInsteadOfQueueingASecond` / `Update_ForAnOfflineWorker_IsRefused` / `Update_WithoutAnAssignedCheckout_IsRefusedWithTheTypedSourceReason` / `Update_BlocksNewClaimsUntilTheWorkerFinishes` / `WorkerApiTests.UpdateEndpoint_QueuesWhenIdleAndRefusesWhileARunIsActive` | ✅ |
-| A successful worker update reports the staged commit, the next heartbeat makes the worker Current, and a failed or mismatched publish never starts the detached applier so the old worker keeps running | `WorkerSelfUpdateTests.Update_BuildsPublishesAndStartsTheDetachedApplier` / `Update_WhenThePublishFails_LeavesTheOldWorkerRunning` / `Update_WhenTheStagedCommitDiffersFromThePlatformCommit_DoesNotRestart` / `Swap_MovesTheStagedBuildIntoPlaceAndKeepsTheOldOneAsBackup` / `Swap_WhenTheStagedMoveFails_RestoresTheOldInstall` / `Swap_WithoutAStagedBuild_LeavesTheInstallUntouched` / `WorkerRuntimeLivenessTests.WorkerRuntime_RequestsARestartAfterAWorkerUpdate` | ✅ |
+| The platform queues one `worker.update` command only when the worker is idle and advertises the update capability; a run, a reviewer session, another bridge command, a repeat request or an unsupported worker is refused with a typed reason and no command row. Bridge commands are refused after an update is queued. | `WorkerUpdateServiceTests.Update_WhenIdle_QueuesTheCommandAndTheNewHeartbeatMakesItCurrent` / `Update_WhileARunIsActive_IsRefusedWithTheTypedRunReason` / `Update_WhileAReviewerSessionIsActive_IsRefusedWithTheTypedReviewerReason` / `Update_WhenOneIsAlreadyQueued_IsRefusedInsteadOfQueueingASecond` / `Update_ForAnOfflineWorker_IsRefused` / `Update_WhenTheWorkerCannotResolveItsSource_IsRefusedWithTheTypedUnsupportedReason` / `BridgeCommands_AreRefusedWhileAnUpdateIsPending` / `Update_BlocksNewClaimsUntilTheWorkerFinishes` / `WorkerApiTests.UpdateEndpoint_QueuesWhenIdleAndRefusesWhileARunIsActive` | ✅ |
+| The worker advertises `worker.update` only when it resolves its own AgentAtrium checkout, and the update payload never carries a project repository | `WorkerRuntimeLivenessTests.WorkerRuntime_AdvertisesTheUpdateCapabilityOnlyWhenItCanResolveItsSource` / `WorkerSelfUpdateTests.Update_ResolvesTheWorkerOwnCheckoutInsteadOfAProjectRepository` / `Update_WhenTheSourceIsNotAnAgentAtriumCheckout_FailsBeforeAnyRestart` | ✅ |
+| A successful worker update publishes beside the install, reports the staged commit, keeps the backup until the new heartbeat confirms it, makes the worker Current, and rolls back on a failed or mismatched publish or a new worker that never confirms | `WorkerSelfUpdateTests.Update_BuildsPublishesAndStartsTheDetachedApplierBesideTheInstall` / `Update_WhenThePublishFails_LeavesTheOldWorkerRunning` / `Update_WhenTheStagedCommitDiffersFromThePlatformCommit_DoesNotRestart` / `Update_WhenTheStagedBuildHasNoCommitButOneIsExpected_FailsClosed` / `Apply_WhenTheNewWorkerConfirmsItsHeartbeat_KeepsTheNewBuildAndRemovesTheBackup` / `Apply_WhenTheNewWorkerNeverConfirms_RestoresAndRestartsTheOldBuild` / `Apply_WhenTheNewWorkerCannotStart_RestoresAndRestartsTheOldBuild` / `Apply_WithoutAStagedBuild_DoesNotStopTheWorker` / `Confirmation_RequiresTheExpectedCommit` / `MoveOrCopy_WhenThePlatformRefusesTheMove_CopiesAllFilesAndRemovesTheSource` / `Swap_MovesTheStagedBuildIntoPlaceAndKeepsTheOldOneAsBackup` / `Swap_WhenTheStagedMoveFails_RestoresTheOldInstall` / `Swap_WithoutAStagedBuild_LeavesTheInstallUntouched` / `WorkerRuntimeLivenessTests.WorkerRuntime_RequestsARestartAfterAWorkerUpdate` | ✅ |
 
 See `docs/AUTH.md` for the password policy, cookie settings, bootstrap/recovery runbook and the
 anonymous allowlist, and `docs/PROJECT_ACCESS.md` for the Admin/User roles, project membership,

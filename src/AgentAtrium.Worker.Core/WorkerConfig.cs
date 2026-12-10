@@ -32,11 +32,27 @@ public sealed class WorkerConfig
     /// </summary>
     public string UpdateInstallDirectory { get; set; } = string.Empty;
 
+    /// <summary>
+    /// The AgentAtrium source checkout a self-update publishes. Empty means the worker walks up
+    /// from the install directory looking for <c>src/AgentAtrium.Worker/AgentAtrium.Worker.csproj</c>.
+    /// This is never a project repository: the worker rebuilds its own platform source.
+    /// </summary>
+    public string UpdateSourcePath { get; set; } = string.Empty;
+
     /// <summary>The dotnet executable used by a self-update publish.</summary>
     public string UpdateDotnetPath { get; set; } = "dotnet";
 
     /// <summary>The build configuration used by a self-update publish.</summary>
     public string UpdateBuildConfiguration { get; set; } = "Release";
+
+    /// <summary>
+    /// The folder a self-update replaces. It is also where source resolution starts when
+    /// <see cref="UpdateSourcePath"/> is empty.
+    /// </summary>
+    public string ResolveInstallDirectory() =>
+        string.IsNullOrWhiteSpace(UpdateInstallDirectory)
+            ? Path.GetFullPath(AppContext.BaseDirectory)
+            : Path.GetFullPath(UpdateInstallDirectory.Trim());
 
     public bool IsConfigured =>
         Uri.TryCreate(ServerUrl, UriKind.Absolute, out _) &&
@@ -55,6 +71,7 @@ public sealed class WorkerConfig
         HeartbeatSeconds = HeartbeatSeconds,
         OpenCodeConcurrency = OpenCodeConcurrency,
         UpdateInstallDirectory = UpdateInstallDirectory,
+        UpdateSourcePath = UpdateSourcePath,
         UpdateDotnetPath = UpdateDotnetPath,
         UpdateBuildConfiguration = UpdateBuildConfiguration,
         PathMappings = PathMappings.Select(mapping => new WorkerPathMapping(

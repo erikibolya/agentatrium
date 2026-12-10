@@ -128,6 +128,7 @@ single source of truth used by both the server waiters and the worker:
 | `command.run` | payload timeout + 5 minutes, or 6 hours when the payload timeout is infinite |
 | `forge.*` | 5 minutes |
 | `files.write` | 2 minutes |
+| `worker.update` | 20 minutes (publish plus restart) |
 
 Two longer deadlines belong to presence rather than one command. A running command's lease is
 **10 minutes** (`WorkerCommandTimeouts.CommandLease`); the worker heartbeat renews it. A worker is
@@ -166,41 +167,54 @@ with a distinct `Stale build` badge.
 A worker is a manually deployed binary, so the platform owns the update instead of a local watchdog
 or scheduled script:
 
+- Every heartbeat advertises `worker.update` only when the worker can resolve its own AgentAtrium
+  source checkout: `updateSourcePath` from `worker.json`, or the first ancestor of the install
+  directory that contains `src/AgentAtrium.Worker/AgentAtrium.Worker.csproj`. It never advertises
+  the capability for a project repository. A worker that predates this feature has no capability
+  and needs one manual update; after that the platform owns it.
 - `POST /api/workers/{id}/update` enqueues one documented `worker.update` command and returns
-  immediately. The payload carries the assigned project's worker-local `RepoPath` as the source
-  checkout and the platform's `ExpectedCommit`. The workers page exposes the same call as **Update
-  worker** and reports the queued command.
-- The request is refused with a typed reason while the worker is busy:
-  `RunsActive` for a `Starting`, `Running` or `WaitingForApproval` run,
-  `ReviewerSessionActive` for an OpenCode command marked `reviewer: true`,
-  `RunsActive` for any other pending/running bridge command, `UpdateAlreadyQueued`,
-  `WorkerOffline`, `WorkerRevoked`, `WorkerNotFound` or `NoSourceCheckout` when no active project
-  with a repo path is assigned to the worker.
-- The worker maps the source path through its path mappings and publishes
-  `src/AgentAtrium.Worker/AgentAtrium.Worker.csproj` into a fresh staging directory beside the
-  install directory (never over it). The build commit is read from the staged assembly's product
-  version. If the staged commit differs from `ExpectedCommit`, the command fails before the old
-  process is stopped; the operator syncs the checkout and retries.
-- Only after a successful publish does the worker write `plan.json` and spawn a detached
-  `AgentAtrium.Worker.exe --apply-update <plan>` process. The applier waits for the old process,
-  moves the install aside, swaps the staged build in and starts the new worker. On any failure it
-  restores and starts the old build; a failed publish never starts the applier at all, so the old
-  worker keeps running.
-- The new worker reports its commit on the next heartbeat and the worker card flips from
-  `Stale build` to `Build current`. The command result also contains the staged commit; the
-  heartbeat is the authoritative confirmation.
+  immediately. The payload carries the platform's `ExpectedCommit` and no source path; the worker
+  builds its own checkout. The workers page exposes the same call as **Update worker** and reports
+  the queued command.
+- The request is refused with a typed reason: `RunsActive` for a `Starting`, `Running` or
+  `WaitingForApproval` run, `ReviewerSessionActive` for an OpenCode command marked
+  `reviewer: true`, `RunsActive` for any other pending/running bridge command,
+  `UpdateAlreadyQueued`, `WorkerOffline`, `WorkerRevoked`, `WorkerNotFound`, or
+  `UpdateUnsupported` when the worker did not advertise the capability.
+- The staging workspace is a sibling of the install directory:
+  `<install-parent>/.<install-name>.update-<id>/` with `staging/`, `backup/`, `applier/`,
+  `plan.json`, `applied.json` and `plan.log`. Keeping it beside the install is what guarantees the
+  same volume, so the applier can use atomic directory moves; a directory under `%TEMP%` may live on
+  another volume, where Windows refuses `Directory.Move`. A move that still fails falls back to a
+  copy-and-delete, but the sibling layout is the normal path.
+- The worker publishes `src/AgentAtrium.Worker/AgentAtrium.Worker.csproj` into `staging/` and reads
+  the staged assembly's product version. If `ExpectedCommit` is set, the staged commit must exist
+  and match it; otherwise the command fails before the old process is stopped and the operator syncs
+  the checkout.
+- Only after a successful publish does the worker write `plan.json` and spawn a detached applier.
+  The applier is a copy of the **staged** build (`applier/AgentAtrium.Worker.exe --apply-update
+  <plan>`), so it always understands the flag even when the install directory still holds an older
+  binary. The applier waits for the old process, moves the install to `backup/`, swaps `staging/`
+  into place and starts the new worker. On any failure it restores and starts the old build; a failed
+  publish never starts the applier at all.
+- The new worker is started with `AGENTATRIUM_UPDATE_CONFIRMATION=<applied.json>` and writes that
+  file only after the server accepts a heartbeat. The applier keeps `backup/` until the file reports
+  the staged commit, so a build that starts and immediately crashes is rolled back instead of
+  leaving a broken install. The worker card then flips from `Stale build` to `Build current`; the
+  heartbeat is the authoritative confirmation. A leftover update workspace is removed by the next
+  update attempt.
 
-The detached applier writes `%TEMP%\AgentAtrium\update-<id>\plan.log`; a successful update removes
-the previous build, while a failed swap leaves the backup directory in place for diagnosis. The worker
-settings (`%APPDATA%\AgentAtrium\worker.json`) accept `updateInstallDirectory`,
-`updateDotnetPath` and `updateBuildConfiguration`; the install directory defaults to the running
-worker's base directory. No local scheduled script or watchdog is required.
+The worker settings (`%APPDATA%\AgentAtrium\worker.json`) accept `updateInstallDirectory`,
+`updateSourcePath`, `updateDotnetPath` and `updateBuildConfiguration`; the install directory defaults
+to the running worker's base directory and the source defaults to the ancestor walk described above.
+No local scheduled script or watchdog is required.
 
 The update lane is separate from git, verify and OpenCode, so the publish cannot serialize project
-work. The claim predicate refuses new work for a worker while a `worker.update` command is pending
-or running, so the idle decision at enqueue time cannot be undone by a run claimed during the
-build. The server still owns the idle gate: do not rely on a local trigger to decide when it is
-safe to restart.
+work. The claim predicate refuses new task claims while a `worker.update` command is pending or
+running, and `WorkerCommandService.EnqueueAsync` refuses every other bridge command with
+`WorkerUpdateInProgressException`. The idle decision at enqueue time therefore cannot be undone by
+a run, reviewer or chat session started during the build. The server still owns the idle gate: do
+not rely on a local trigger to decide when it is safe to restart.
 
 When a deadline expires the worker cancels the executor's linked token, waits a short grace period
 (5 seconds by default) and abandons an executor that ignores cancellation. It then posts

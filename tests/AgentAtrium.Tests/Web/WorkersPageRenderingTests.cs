@@ -43,7 +43,8 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
                     OperatingSystem: "Windows 11",
                     Architecture: "X64",
                     CapturedAt: clock.GetUtcNow()),
-                BuildCommit: "abc1234")));
+                BuildCommit: "abc1234",
+                Capabilities: [WorkerCapabilities.Worker, WorkerCapabilities.WorkerUpdate])));
 
         await using (var seedDb = Database.CreateDbContext())
         {

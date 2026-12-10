@@ -12,9 +12,33 @@ public sealed record WorkerUpdateApplyResult(bool Swapped, string? Error)
 }
 
 /// <summary>
+/// The process seam of the detached applier. The default implementation uses the operating system;
+/// tests substitute it so a start failure or a missing confirmation can be exercised without
+/// spawning a real worker.
+/// </summary>
+public interface IWorkerUpdateHost
+{
+    /// <summary>Waits for and then stops the old worker process. Best effort.</summary>
+    void StopWorker(int processId);
+
+    /// <summary>
+    /// Starts a worker from an install directory. Returns its process id, or null on failure. The
+    /// confirmation path is passed only to the new worker; a restored old worker gets null.
+    /// </summary>
+    int? StartWorker(string installDirectory, string? confirmationFilePath);
+
+    /// <summary>
+    /// Waits for the new worker to confirm its first successful heartbeat. False means the process
+    /// exited, the file never appeared or it reported a different commit.
+    /// </summary>
+    bool WaitForConfirmation(int processId, string confirmationFilePath, string? expectedCommit, TimeSpan timeout);
+}
+
+/// <summary>
 /// The install-directory half of a self-update: wait for the old process, move the old install
 /// aside, swap in the staged build and start the new worker. Every failure path restores and starts
-/// the old build, so a failed update leaves the worker running.
+/// the old build, and the previous build stays in the backup until the new worker has confirmed a
+/// heartbeat, so a build that starts and crashes cannot leave a broken install with no backup.
 /// </summary>
 public static class WorkerUpdateApplier
 {
@@ -33,7 +57,7 @@ public static class WorkerUpdateApplier
         string backupDirectory,
         MoveDirectory? move = null)
     {
-        move ??= Directory.Move;
+        move ??= (source, destination) => MoveOrCopy(source, destination);
         if (!Directory.Exists(stagingDirectory))
         {
             return WorkerUpdateApplyResult.Failed(
@@ -93,8 +117,72 @@ public static class WorkerUpdateApplier
     }
 
     /// <summary>
-    /// The detached updater entry point. It waits for the old worker to exit, swaps the staged build,
-    /// starts the new one and restores the old one if any step fails.
+    /// The testable applier core: stop, swap, start, confirm, and only then remove the backup. Every
+    /// failure after the old process stopped restores and restarts the previous build.
+    /// </summary>
+    public static int Apply(WorkerUpdatePlan plan, IWorkerUpdateHost host, TextWriter? log = null)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(host);
+        log ??= TextWriter.Null;
+
+        if (!Directory.Exists(plan.StagingDirectory))
+        {
+            log.WriteLine($"The staged build '{plan.StagingDirectory}' does not exist; the old worker was not stopped.");
+            return 1;
+        }
+
+        log.WriteLine($"Waiting for worker process {plan.WorkerProcessId} to exit.");
+        host.StopWorker(plan.WorkerProcessId);
+        var swap = Swap(plan.InstallDirectory, plan.StagingDirectory, plan.BackupDirectory);
+        log.WriteLine(swap.Swapped ? "The staged build was swapped in." : swap.Error);
+        if (!swap.Swapped)
+        {
+            // Swap restores the old install itself when it had to move it aside.
+            StartWorker(plan.InstallDirectory, host, log);
+            return 1;
+        }
+
+        var started = host.StartWorker(plan.InstallDirectory, plan.ConfirmationFilePath);
+        if (started is null)
+        {
+            log.WriteLine("The new worker could not be started; restoring the old build.");
+            RestoreAndStartOld(plan, host, log);
+            return 2;
+        }
+
+        var expected = plan.StagedCommit ?? plan.ExpectedCommit;
+        var timeout = TimeSpan.FromSeconds(Math.Clamp(plan.ConfirmationTimeoutSeconds, 30, 900));
+        if (!host.WaitForConfirmation(started.Value, plan.ConfirmationFilePath, expected, timeout))
+        {
+            log.WriteLine("The new worker did not confirm a heartbeat; restoring the old build.");
+            host.StopWorker(started.Value);
+            RestoreAndStartOld(plan, host, log);
+            return 4;
+        }
+
+        try
+        {
+            if (Directory.Exists(plan.BackupDirectory))
+            {
+                Directory.Delete(plan.BackupDirectory, recursive: true);
+            }
+
+            log.WriteLine("The new worker confirmed a heartbeat; the previous build was removed.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The update succeeded; a leftover backup is harmless and is removed by the next update.
+            log.WriteLine($"The update succeeded but the backup could not be removed: {ex.Message}");
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// The detached updater entry point. It reads the plan, uses the real process host and turns
+    /// every unexpected failure into a non-zero exit code; the old worker is already restored by
+    /// the time a failure code is returned.
     /// </summary>
     public static int ApplyFromPlanFile(string planFilePath)
     {
@@ -112,45 +200,7 @@ public static class WorkerUpdateApplier
                 return 1;
             }
 
-            log.WriteLine($"Waiting for worker process {plan.WorkerProcessId} to exit.");
-            StopOldProcess(plan.WorkerProcessId, TimeSpan.FromSeconds(30), log);
-            var swap = Swap(plan.InstallDirectory, plan.StagingDirectory, plan.BackupDirectory);
-            log.WriteLine(swap.Swapped ? "The staged build was swapped in." : swap.Error);
-            if (!swap.Swapped)
-            {
-                StartOldWorker(plan, log);
-                return 1;
-            }
-
-            if (!TryStartWorker(plan.InstallDirectory, log))
-            {
-                log.WriteLine("The new worker could not be started; restoring the old build.");
-                var restore = Restore(plan);
-                log.WriteLine(restore ? "The old build was restored." : "The old build could not be restored.");
-                if (restore)
-                {
-                    TryStartWorker(plan.InstallDirectory, log);
-                }
-
-                return 2;
-            }
-
-            try
-            {
-                if (Directory.Exists(plan.BackupDirectory))
-                {
-                    Directory.Delete(plan.BackupDirectory, recursive: true);
-                }
-
-                log.WriteLine("The new worker started; the previous build was removed.");
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // The update succeeded; a leftover backup is harmless and can be cleaned manually.
-                log.WriteLine($"The update succeeded but the backup could not be removed: {ex.Message}");
-            }
-
-            return 0;
+            return Apply(plan, new ProcessWorkerUpdateHost(log), log);
         }
         catch (Exception ex)
         {
@@ -178,6 +228,51 @@ public static class WorkerUpdateApplier
         }
     }
 
+    /// <summary>
+    /// Moves a directory atomically. If the two paths are on different volumes (or the move is
+    /// otherwise refused), it copies and deletes instead. The sibling update root normally makes
+    /// the fast path possible; the fallback is what keeps an older or manually configured layout
+    /// working instead of failing with "move does not work across volumes".
+    /// </summary>
+    public static void MoveOrCopy(string source, string destination, MoveDirectory? move = null)
+    {
+        try
+        {
+            (move ?? Directory.Move)(source, destination);
+            return;
+        }
+        catch (IOException)
+        {
+            // Fall through to a copy. A locked file makes the copy fail too, before the source is
+            // removed, so the caller can still restore the install.
+        }
+
+        CopyDirectory(source, destination);
+        Directory.Delete(source, recursive: true);
+    }
+
+    private static void RestoreAndStartOld(WorkerUpdatePlan plan, IWorkerUpdateHost host, TextWriter log)
+    {
+        if (Restore(plan))
+        {
+            log.WriteLine("The old build was restored.");
+        }
+        else
+        {
+            log.WriteLine("The old build could not be restored.");
+        }
+
+        StartWorker(plan.InstallDirectory, host, log);
+    }
+
+    private static void StartWorker(string installDirectory, IWorkerUpdateHost host, TextWriter log)
+    {
+        if (host.StartWorker(installDirectory, null) is null)
+        {
+            log.WriteLine($"The worker in '{installDirectory}' could not be started.");
+        }
+    }
+
     private static bool Restore(WorkerUpdatePlan plan)
     {
         try
@@ -189,7 +284,7 @@ public static class WorkerUpdateApplier
 
             if (Directory.Exists(plan.BackupDirectory))
             {
-                Directory.Move(plan.BackupDirectory, plan.InstallDirectory);
+                MoveOrCopy(plan.BackupDirectory, plan.InstallDirectory);
                 return true;
             }
         }
@@ -201,99 +296,21 @@ public static class WorkerUpdateApplier
         return false;
     }
 
-    private static void StartOldWorker(WorkerUpdatePlan plan, TextWriter log)
+    private static void CopyDirectory(string source, string destination)
     {
-        if (!TryStartWorker(plan.InstallDirectory, log) && Directory.Exists(plan.BackupDirectory))
+        Directory.CreateDirectory(destination);
+        foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
         {
-            try
-            {
-                Directory.Move(plan.BackupDirectory, plan.InstallDirectory);
-                TryStartWorker(plan.InstallDirectory, log);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                log.WriteLine($"The old worker could not be restarted: {ex.Message}");
-            }
-        }
-    }
-
-    private static bool TryStartWorker(string installDirectory, TextWriter log)
-    {
-        try
-        {
-            var appHost = Path.Combine(installDirectory, "AgentAtrium.Worker.exe");
-            if (File.Exists(appHost))
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = appHost,
-                    WorkingDirectory = installDirectory,
-                    UseShellExecute = true
-                });
-                log.WriteLine($"Started '{appHost}'.");
-                return true;
-            }
-
-            var assembly = Path.Combine(installDirectory, "AgentAtrium.Worker.dll");
-            if (File.Exists(assembly))
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "dotnet",
-                    ArgumentList = { assembly },
-                    WorkingDirectory = installDirectory,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                });
-                log.WriteLine($"Started 'dotnet {assembly}'.");
-                return true;
-            }
-
-            log.WriteLine($"No worker executable was found in '{installDirectory}'.");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            log.WriteLine($"The worker could not be started: {ex.Message}");
-            return false;
-        }
-    }
-
-    private static void StopOldProcess(int processId, TimeSpan timeout, TextWriter log)
-    {
-        Process? process = null;
-        try
-        {
-            process = Process.GetProcessById(processId);
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-            // The process already exited.
-            return;
+            Directory.CreateDirectory(Path.Combine(
+                destination,
+                Path.GetRelativePath(source, directory)));
         }
 
-        try
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
         {
-            if (process.WaitForExit((int)timeout.TotalMilliseconds))
-            {
-                log.WriteLine("The old worker exited.");
-                return;
-            }
-
-            // A headless or embedded host may not act on the restart callback. The server only
-            // queues an update on an idle worker, so terminating it here cannot interrupt work.
-            log.WriteLine("The old worker did not exit; stopping it.");
-            process.Kill(entireProcessTree: true);
-            process.WaitForExit((int)TimeSpan.FromSeconds(10).TotalMilliseconds);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
-        {
-            // The process exited between lookup and wait, or the host refused the stop.
-            log.WriteLine($"The old worker could not be stopped: {ex.Message}");
-        }
-        finally
-        {
-            process?.Dispose();
+            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
         }
     }
 
@@ -316,6 +333,140 @@ public static class WorkerUpdateApplier
         catch (Exception)
         {
             return TextWriter.Null;
+        }
+    }
+
+    /// <summary>The operating-system host used by the real detached applier.</summary>
+    private sealed class ProcessWorkerUpdateHost(TextWriter log) : IWorkerUpdateHost
+    {
+        public void StopWorker(int processId)
+        {
+            Process? process = null;
+            try
+            {
+                process = Process.GetProcessById(processId);
+                if (process.WaitForExit((int)TimeSpan.FromSeconds(30).TotalMilliseconds))
+                {
+                    log.WriteLine("The old worker exited.");
+                    return;
+                }
+
+                // The server only queues an update on an idle worker, so terminating a host that
+                // ignores the restart callback cannot interrupt work.
+                log.WriteLine("The worker did not exit; stopping it.");
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit((int)TimeSpan.FromSeconds(10).TotalMilliseconds);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+                // Already exited, or the host refused the stop.
+                log.WriteLine($"The worker process could not be stopped: {ex.Message}");
+            }
+            finally
+            {
+                process?.Dispose();
+            }
+        }
+
+        public int? StartWorker(string installDirectory, string? confirmationFilePath)
+        {
+            try
+            {
+                var appHost = Path.Combine(installDirectory, "AgentAtrium.Worker.exe");
+                ProcessStartInfo startInfo;
+                if (File.Exists(appHost))
+                {
+                    startInfo = new ProcessStartInfo
+                    {
+                        FileName = appHost,
+                        WorkingDirectory = installDirectory,
+                        // Environment variables only reach the child with UseShellExecute = false;
+                        // the confirmation handshake depends on it.
+                        UseShellExecute = false
+                    };
+                }
+                else
+                {
+                    var assembly = Path.Combine(installDirectory, "AgentAtrium.Worker.dll");
+                    if (!File.Exists(assembly))
+                    {
+                        log.WriteLine($"No worker executable was found in '{installDirectory}'.");
+                        return null;
+                    }
+
+                    startInfo = new ProcessStartInfo
+                    {
+                        FileName = "dotnet",
+                        ArgumentList = { assembly },
+                        WorkingDirectory = installDirectory,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                }
+
+                // The confirmation handshake tells the new process where to prove its heartbeat.
+                // A restored old worker is started without it: it has no update code to write it.
+                if (!string.IsNullOrWhiteSpace(confirmationFilePath))
+                {
+                    startInfo.Environment[WorkerUpdateConfirmation.EnvironmentVariable] = confirmationFilePath;
+                }
+
+                using var process = Process.Start(startInfo);
+                if (process is null)
+                {
+                    log.WriteLine($"The worker in '{installDirectory}' could not be started.");
+                    return null;
+                }
+
+                log.WriteLine($"Started '{startInfo.FileName}' as process {process.Id}.");
+                return process.Id;
+            }
+            catch (Exception ex)
+            {
+                log.WriteLine($"The worker could not be started: {ex.Message}");
+                return null;
+            }
+        }
+
+        public bool WaitForConfirmation(
+            int processId,
+            string confirmationFilePath,
+            string? expectedCommit,
+            TimeSpan timeout)
+        {
+            var deadline = DateTimeOffset.UtcNow + timeout;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                if (WorkerUpdateConfirmation.IsConfirmed(confirmationFilePath, expectedCommit))
+                {
+                    log.WriteLine($"The new worker confirmed commit '{expectedCommit ?? "unknown"}'.");
+                    return true;
+                }
+
+                if (!IsRunning(processId))
+                {
+                    log.WriteLine("The new worker exited before confirming a heartbeat.");
+                    return false;
+                }
+
+                Thread.Sleep(500);
+            }
+
+            log.WriteLine($"The new worker did not confirm within {timeout.TotalSeconds:0} seconds.");
+            return false;
+        }
+
+        private static bool IsRunning(int processId)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(processId);
+                return !process.HasExited;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return false;
+            }
         }
     }
 }

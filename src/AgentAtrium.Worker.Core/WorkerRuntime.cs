@@ -788,9 +788,17 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 hardware,
                 WorkerBuildInfo.BuildCommit,
                 Math.Clamp(config.HeartbeatSeconds, 1, 3600),
-                OpenCodeLaneWidth + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth);
+                OpenCodeLaneWidth + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth,
+                UpdateCapabilities(config));
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
+
+            // A restarted worker proves the update only after the server accepted this heartbeat.
+            // The applier keeps the previous build until this file carries the new commit.
+            WorkerUpdateConfirmation.TryWrite(
+                WorkerUpdateConfirmation.PathFromEnvironment(),
+                WorkerBuildInfo.BuildCommit,
+                DateTimeOffset.UtcNow);
             ApplyRosterCapacity(response.AgentCapacity);
             var effective = response.EffectiveSessionCapacity ?? 0;
             var recommended = response.RecommendedSessionCapacity ?? 0;
@@ -835,6 +843,29 @@ public sealed class WorkerRuntime : IAsyncDisposable
         finally
         {
             _beatGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// The worker advertises the update capability only when it can resolve its own AgentAtrium
+    /// source checkout. The platform then refuses a doomed update with a typed reason instead of
+    /// queueing a command that would fail after the operator clicked it.
+    /// </summary>
+    private static IReadOnlyList<string> UpdateCapabilities(WorkerConfig config)
+    {
+        try
+        {
+            var source = WorkerUpdateSource.Resolve(
+                config.UpdateSourcePath,
+                config.ResolveInstallDirectory());
+            return source is null
+                ? [WorkerCapabilities.Worker]
+                : [WorkerCapabilities.Worker, WorkerCapabilities.WorkerUpdate];
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            // A bad update path must not take presence down; the worker simply cannot self-update.
+            return [WorkerCapabilities.Worker];
         }
     }
 

@@ -250,7 +250,7 @@ public sealed class WorkerRegistryService(
 
         worker.RepositoriesJson = JsonSerializer.Serialize(NormalizeRepositories(request.Repositories));
         worker.PathMappingsJson = JsonSerializer.Serialize(NormalizePathMappings(request.PathMappings));
-        worker.CapabilitiesJson = """["worker"]""";
+        worker.CapabilitiesJson = JsonSerializer.Serialize(WorkerCapabilities.Normalize(request.Capabilities));
 
         // The worker reports its physical run + review + live lane width. A temporary boost uses it
         // so a human cannot ask for more sessions than this worker can actually serve.
