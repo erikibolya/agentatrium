@@ -241,10 +241,12 @@ lease-guarded run and a planning worktree, but it renders `OrchestratorPromptRen
 no evidence, no commit) and asks OpenCode for one fenced JSON plan. `TaskDelegationParser`
 validates the plan against the project's assignable roles and task limits. The run is marked
 Succeeded without a task transition; `RunLifecycle.CompleteDelegationAsync` moves the goal
-`Running -> Done`, inserts the child tasks as `Ready` with `ParentTaskId`, adds the run cost once
-and emits `task.delegated`. Each child uses the normal builder/reviewer pipeline. The planning
-worktree is retained but never merged. A malformed plan is a `PromptFailed` run and creates no
-task.
+`Running -> Backlog` (the derived parent status while its new children are `Ready`), inserts the
+child tasks as `Ready` with `ParentTaskId`, adds the run cost once and emits `task.delegated`.
+Each child uses the normal builder/reviewer pipeline. When the last child reaches Done or
+Cancelled, `IGoalStatusReconciler` sets the goal `Done` with `CompletedAt`; while any child is
+open the goal persists as `Backlog`. The planning worktree is retained but never merged. A
+malformed plan is a `PromptFailed` run and creates no task.
 
 The same prompt can return a no-work decision: `disposition: already_done | duplicate | blocked`
 with an `evidence` string and zero tasks. The lifecycle moves the goal `Running -> Done`

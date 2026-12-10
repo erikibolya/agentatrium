@@ -120,6 +120,16 @@
     }
 </button>
 
+@if (Task.DesignStudyId is { } designStudyId)
+{
+    <a href="@($"/designs/{designStudyId}")"
+       data-testid="design-studio-link"
+       data-design-study-id="@designStudyId"
+       class="mt-2 inline-flex rounded-lg border border-[#c084fc]/35 bg-[#c084fc]/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[#e9d5ff] transition hover:border-[#c084fc]/70 hover:text-white">
+        @(Task.IsDesignTask ? UiText.Design.OpenStudio : UiText.Design.ViewDesign)
+    </a>
+}
+
 @code {
     [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
     [Parameter] public bool Selected { get; set; }

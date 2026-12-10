@@ -5,6 +5,7 @@ using AgentAtrium.Core.Prompts;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
 
@@ -44,8 +45,12 @@ public sealed class AutonomySessionRunner(
     TimeProvider time,
     ILogger<AutonomySessionRunner> logger,
     MaintenanceGate? maintenanceGate = null,
-    ILanguageSettingSource? language = null)
+    ILanguageSettingSource? language = null,
+    IGoalStatusReconciler? goalStatus = null)
 {
+    private readonly IGoalStatusReconciler _goalStatus =
+        goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
+
     private static readonly RunStatus[] TerminalRunStatuses =
     [
         RunStatus.Succeeded,
@@ -978,6 +983,10 @@ public sealed class AutonomySessionRunner(
                 now,
                 cancellationToken);
 
+            // Cancelled children count as closed, so the parent goal may now be complete. The
+            // same rule also reopens a stale parent while any other child is still open.
+            await ReconcileGoalsSafeAsync();
+
             logger.LogInformation(
                 "Autonomy session {SessionId} stopped as {Status} ({Reason}): {Detail}",
                 session.Id,
@@ -1016,6 +1025,20 @@ public sealed class AutonomySessionRunner(
               AND "Status" IN ('Backlog', 'Ready')
             """,
             cancellationToken);
+    }
+
+    private async Task ReconcileGoalsSafeAsync()
+    {
+        try
+        {
+            await _goalStatus.ReconcileAllAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Parent-goal reconciliation after stopping an autonomy session failed; the supervisor tick retries the same rule.");
+        }
     }
 
     private async Task<AutonomySessionView> PersistRefusedSessionAsync(

@@ -256,6 +256,50 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RetryBlocked_ReopensAStaleDoneParent()
+    {
+        var graph = await SeedGraphAsync();
+        await AddFailedRunsAsync(graph, 1);
+
+        Guid parentId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var parent = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "parent goal",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Done,
+                CreatedAt = Now.AddHours(-2),
+                AvailableAt = Now.AddHours(-2),
+                CompletedAt = Now.AddHours(-1)
+            };
+            db.TaskItems.Add(parent);
+
+            var child = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+            child.ParentTaskId = parent.Id;
+            child.Status = WorkItemStatus.Blocked;
+            child.Attempts = 1;
+            child.AgentAttempts = 1;
+            child.StopReason = TaskStopReason.VerifyFailed;
+            child.StopDetail = "Seeded blocked child.";
+            await db.SaveChangesAsync();
+            parentId = parent.Id;
+        }
+
+        var result = await CreateService().RetryBlockedAsync(graph.Task.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(graph.Task.Id)).Status);
+
+        var parentAfter = await ReadTaskAsync(parentId);
+        Assert.Equal(WorkItemStatus.Backlog, parentAfter.Status);
+        Assert.Null(parentAfter.CompletedAt);
+    }
+
+    [Fact]
     public async Task RetryBlocked_LeavesTheIdleAgentUntouched()
     {
         var graph = await SeedGraphAsync();
@@ -759,6 +803,67 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
             "Cancelled by human from the resolve dialog.",
             transitionedPayload.RootElement.GetProperty("detail").GetString(),
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CancelBlocked_ClosesTheParentWhenTheCancelledChildWasTheLastOpenOne()
+    {
+        var graph = await SeedGraphAsync();
+        await AddFailedRunsAsync(graph, 1);
+
+        Guid parentId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var parent = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "parent goal",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Backlog,
+                CreatedAt = Now.AddHours(-2),
+                AvailableAt = Now.AddHours(-2)
+            };
+            db.TaskItems.Add(parent);
+
+            // A finished sibling stays closed, so the cancelled blocked child is the last open one.
+            var doneSibling = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "finished sibling",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Done,
+                ParentTaskId = parent.Id,
+                CreatedAt = Now.AddHours(-2),
+                AvailableAt = Now.AddHours(-2),
+                CompletedAt = Now.AddHours(-1)
+            };
+            db.TaskItems.Add(doneSibling);
+
+            var child = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+            child.ParentTaskId = parent.Id;
+            child.Status = WorkItemStatus.Blocked;
+            child.Attempts = 1;
+            child.AgentAttempts = 1;
+            child.StopReason = TaskStopReason.VerifyFailed;
+            child.StopDetail = "Seeded blocked child.";
+            await db.SaveChangesAsync();
+            parentId = parent.Id;
+        }
+
+        var result = await CreateService().CancelBlockedAsync(graph.Task.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(WorkItemStatus.Cancelled, (await ReadTaskAsync(graph.Task.Id)).Status);
+
+        // Cancelled children count as closed, so the goal is Done immediately rather than after
+        // the next supervisor tick.
+        var parentAfter = await ReadTaskAsync(parentId);
+        Assert.Equal(WorkItemStatus.Done, parentAfter.Status);
+        Assert.Equal(Now, parentAfter.CompletedAt);
     }
 
     [Fact]

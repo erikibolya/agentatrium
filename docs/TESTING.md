@@ -1849,3 +1849,22 @@ renderer is tested with a real throwaway Razor project, so every render exercise
 | DS-12 — artifact paths reject traversal, rooted paths and file/directory symlinks, and an unknown extension is never served | `DesignArtifactStoreTests.DS12_PathTraversalRootedPathsAndSymlinksAreRejected` | ✅ |
 | A design task prompt names the one writable Design Lab folder, the manifest contract and the renderer, and forbids running the verify command | `TaskPromptRendererTests.Render_DesignTaskNamesTheDesignLabAndReplacesTheVerifyInstruction` / `DesignRunExecutorTests.DS05_DesignRunUsesTheAdapterNotVerifyAndNeverMergesOrReviews` | ✅ |
 | A normal implementation prompt is unchanged (the design block is rendered only when `TaskPromptInput.DesignLab` is set) | `TaskPromptRendererTests` (byte-identical normal prompt cases) | ✅ |
+
+## 13. Design Studio UI, comments and decisions (D3)
+
+D3 adds the project-level Design list, the Design Studio page, sandboxed variant previews, the
+viewport and full-screen controls, variant and study comments, the required revision note, the
+round limit and the admin-only decision bar. The UI is rendered through `ComponentTestRenderer`
+against the real page components; the comment path is also rendered against PostgreSQL through the
+real `DesignService`, so a reload reads persisted rows instead of component state.
+
+| Feature | Test | Status |
+|---|---|---|
+| DS-13 — the studio renders the three current-round variants with names, rationales, round and status, sandboxed preview iframes, desktop/tablet/mobile switches and a full-screen modal; approval stays disabled until exactly one variant is selected | `DesignStudioUiTests.DS13_StudioRendersThreeVariantsNamesRationalesRoundViewportsAndFullScreen` | ✅ |
+| DS-13 — the project Design list shows status, round, variant count, owner, update time and the next action, and links each row into the studio; the list and studio projections translate against PostgreSQL | `DesignStudioUiTests.DS13_DesignListShowsStatusRoundVariantCountOwnerAndNextAction` / `DesignStudioPagePersistenceTests.DS13_ListAndStudioProjectionsTranslateAgainstPostgres` | ✅ |
+| DS-14 — a study comment is stored with its author and round and reappears when the studio is rendered again; a variant comment persists with its variant id | `DesignStudioUiTests.DS14_CommentIsSavedAndReappearsAfterAReload` / `DesignStudioPagePersistenceTests.DS14_CommentPersistsAcrossAReloadWithAuthorAndRound` / `DesignStudioPagePersistenceTests.DS14_VariantCommentPersistsWithItsVariantId` | ✅ |
+| DS-14 — an empty revision note never reaches the service and shows the required-note error; a note starts the next round; at round 3 the revision action is disabled and the studio explains the limit | `DesignStudioUiTests.DS14_RevisionRequiresANoteAndTheNoteStartsTheNextRound` / `DesignStudioUiTests.DS14_RoundLimitDisablesRevisionAndExplainsWhy` | ✅ |
+| DS-15 — a non-admin sees the studio and both comment composers but no decision section, approve, reject, revision or variant-selection control | `DesignStudioUiTests.DS15_MemberSeesTheStudioAndCommentsButNoDecisionControls` | ✅ |
+| DS-16 — a board design task links to its studio and an implementation task links back to the approved study, with the Design review / From design badges | `DesignStudioUiTests.DS16_BoardRowsLinkDesignTasksToTheStudioAndImplementationTasksBack` | ✅ |
+| DS-17 — the brief panel is editable in Draft and read-only after approval on the same studio page | `DesignStudioUiTests.DS17_BriefIsEditableInDraftAndReadOnlyAfterApproval` / `DesignBriefPanelTests` | ✅ |
+| The studio labels are in the EN/CS catalog, and the Czech catalog overrides every new key | `LocalizationCatalogTests` / `LocalizationRenderingTests` | ✅ |
