@@ -201,6 +201,42 @@ public sealed class KnowledgeEmbeddingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task ThrowingProvider_DoesNotRollBackApprovalAndFullTextStillWorks()
+    {
+        var admin = await NewAccountAsync("throwing-embedding-admin");
+        var project = await NewProjectAsync(admin);
+        var embeddings = new FakeKnowledgeEmbeddingClient
+        {
+            ThrowOnEmbed = new HttpRequestException("embedding host down")
+        };
+        var service = NewService(embeddings);
+
+        var proposed = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Deployment runbook",
+            Body = "Use the deploy pipeline and verify the health endpoint.",
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        var approved = await service.ApproveAsync(project.Id, proposed.Entry.Id, ActorFor(admin));
+
+        Assert.Equal(KnowledgeStatus.Active, approved.Status);
+        Assert.Null(approved.EmbeddingVector);
+        Assert.Equal(EmbeddingFailureKind.Unreachable, approved.EmbeddingFailure);
+
+        // The active entry still feeds listing surfaces and full-text search despite the failure.
+        Assert.Contains(
+            approved.Id,
+            (await service.ListActiveAsync(project.Id)).Select(entry => entry.Id));
+        Assert.Single(await service.SearchAsync(new KnowledgeSearchRequest
+        {
+            ProjectId = project.Id,
+            Query = "deployment"
+        }));
+    }
+
+    [Fact]
     public async Task DimensionMismatch_IsStoredAsATypedCondition_AndTheEntryStaysActive()
     {
         var admin = await NewAccountAsync("dimension-embedding-admin");

@@ -65,12 +65,15 @@ public sealed class HttpEmbeddingClient : IEmbeddingClient
         try
         {
             var endpoint = ResolveEndpoint();
+            // OpenAI-compatible endpoints accept both a string and a batch. A single input keeps
+            // the scalar shape for providers that only implement the string form.
+            object input = texts.Count == 1 ? texts[0] : texts;
             using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
             {
                 Content = JsonContent.Create(new
                 {
                     model = Model,
-                    input = texts
+                    input
                 })
             };
 

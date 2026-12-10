@@ -168,6 +168,9 @@ internal static class KnowledgeTestSupport
                 Enabled = enabled,
                 Endpoint = "/embeddings",
                 Model = "test-embedding",
+                // The fake handler returns a short vector; this legacy store test is about the
+                // content hash and the fallback, not about dimension enforcement.
+                Dimensions = 0,
                 TimeoutSeconds = 5
             }));
     }
