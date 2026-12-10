@@ -25,7 +25,9 @@ public sealed record ProjectSettingsView(
     /// part of <see cref="Agents"/>, so hiring projections, role counts and the permanent roster
     /// administration cannot be affected by a running boost.
     /// </summary>
-    IReadOnlyList<AgentSettingsView>? TemporaryAgents = null)
+    IReadOnlyList<AgentSettingsView>? TemporaryAgents = null,
+    /// <summary>The project working-hours schedule, or an empty default when none is configured.</summary>
+    SupervisorScheduleView? SupervisorSchedule = null)
 {
     public bool IsArchived => ArchivedAt is not null;
 }

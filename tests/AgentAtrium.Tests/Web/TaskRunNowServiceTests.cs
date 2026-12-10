@@ -7,6 +7,7 @@ using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -170,6 +171,110 @@ public sealed class TaskRunNowServiceTests(PostgresFixture fixture) : DatabaseTe
     }
 
     [Fact]
+    public async Task RunNowOutsideWorkingHours_SetsAManualOverrideAndResumesASchedulePause()
+    {
+        var graph = await SeedGraphAsync();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectSupervisorSchedules.Add(new ProjectSupervisorSchedule
+            {
+                ProjectId = graph.Project.Id,
+                Enabled = true,
+                TimeZoneId = "UTC",
+                // Now is 09:30 UTC, so the project is outside its 10:00-12:00 window.
+                Windows = [new SupervisorWorkingWindow(SupervisorWeekday.EveryDay, "10:00", "12:00")],
+                FinishInProgress = true,
+                CreatedAt = Now.AddDays(-1),
+                UpdatedAt = Now.AddDays(-1),
+                UpdatedBy = SupervisorScheduleActors.Human
+            });
+            db.ProjectLoops.Add(new ProjectLoop
+            {
+                ProjectId = graph.Project.Id,
+                Status = LoopStatus.Paused,
+                StopReason = LoopStopReason.PausedBySchedule,
+                UpdatedAt = Now.AddMinutes(-5),
+                UpdatedBy = ProjectLoopActors.Scheduler
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var time = new FixedTimeProvider(Now);
+        var factory = Database.CreateFactory();
+        var loops = new ProjectLoopStore(factory, time);
+        var schedules = new SupervisorScheduleStore(factory, time);
+        var (service, _, _, _, _) = CreateService(time, loops, schedules);
+
+        var result = await service.RunNowAsync(graph.Task.Id);
+
+        Assert.Equal(TaskRunNowOutcome.Queued, result.Outcome);
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+        Assert.Equal(ProjectLoopActors.Human, loop.UpdatedBy);
+
+        var schedule = await verify.ProjectSupervisorSchedules.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Equal(Now.AddMinutes(60), schedule.ManualOverrideUntil);
+        Assert.Equal(TaskRunNowActors.Human, schedule.UpdatedBy);
+    }
+
+    [Fact]
+    public async Task MemberRunNowOutsideWorkingHours_DoesNotCreateAnOverrideOrResumeTheLoop()
+    {
+        var graph = await SeedGraphAsync();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectSupervisorSchedules.Add(new ProjectSupervisorSchedule
+            {
+                ProjectId = graph.Project.Id,
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [new SupervisorWorkingWindow(SupervisorWeekday.EveryDay, "10:00", "12:00")],
+                FinishInProgress = true,
+                CreatedAt = Now.AddDays(-1),
+                UpdatedAt = Now.AddDays(-1),
+                UpdatedBy = SupervisorScheduleActors.Human
+            });
+            db.ProjectLoops.Add(new ProjectLoop
+            {
+                ProjectId = graph.Project.Id,
+                Status = LoopStatus.Paused,
+                StopReason = LoopStopReason.PausedBySchedule,
+                UpdatedAt = Now.AddMinutes(-5),
+                UpdatedBy = ProjectLoopActors.Scheduler
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var time = new FixedTimeProvider(Now);
+        var factory = Database.CreateFactory();
+        var loops = new ProjectLoopStore(factory, time);
+        var schedules = new SupervisorScheduleStore(factory, time);
+        var (service, _, _, _, _) = CreateService(
+            time,
+            loops,
+            schedules,
+            new SubmitOnlyAccess());
+
+        var result = await service.RunNowAsync(graph.Task.Id);
+
+        // The task is still promoted; only the loop-control override is denied.
+        Assert.Equal(TaskRunNowOutcome.Queued, result.Outcome);
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Equal(LoopStatus.Paused, loop.Status);
+        Assert.Equal(LoopStopReason.PausedBySchedule, loop.StopReason);
+        var schedule = await verify.ProjectSupervisorSchedules.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Null(schedule.ManualOverrideUntil);
+    }
+
+    [Fact]
     public async Task BoostExternal_StartsOneTaskSetBoostForExactlyThisTask()
     {
         var graph = await SeedGraphAsync();
@@ -216,7 +321,11 @@ public sealed class TaskRunNowServiceTests(PostgresFixture fixture) : DatabaseTe
     }
 
     private (TaskRunNowService Service, SupervisorSignal Signal, SupervisorEvents Events, ITaskQueue Queue, int[] Changed)
-        CreateService(TimeProvider time)
+        CreateService(
+            TimeProvider time,
+            ProjectLoopStore? loops = null,
+            SupervisorScheduleStore? schedules = null,
+            IProjectAccess? access = null)
     {
         var factory = Database.CreateFactory();
         var signal = new SupervisorSignal(TimeProvider.System);
@@ -230,7 +339,13 @@ public sealed class TaskRunNowServiceTests(PostgresFixture fixture) : DatabaseTe
             signal,
             events,
             time,
-            access: null);
+            access: access,
+            loops: loops,
+            schedules: schedules,
+            scheduleOptions: Options.Create(new SupervisorScheduleOptions
+            {
+                ManualOverrideMinutes = 60
+            }));
         return (service, signal, events, queue, changed);
     }
 
@@ -321,6 +436,39 @@ public sealed class TaskRunNowServiceTests(PostgresFixture fixture) : DatabaseTe
     {
         await using var db = Database.CreateDbContext();
         return await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == taskId);
+    }
+
+    private sealed class SubmitOnlyAccess : IProjectAccess
+    {
+        public Task<ProjectAccessDecision> CheckAsync(
+            Guid projectId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(capability is ProjectCapability.Read or ProjectCapability.SubmitTask
+                ? ProjectAccessDecision.AllowedAccess(projectId, isAdmin: false, canReview: false)
+                : ProjectAccessDecision.Denied(ProjectAccessError.Forbidden, projectId));
+
+        public Task<ProjectAccessDecision> CheckRunAsync(
+            Guid runId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<ProjectAccessDecision> CheckAutonomySessionAsync(
+            Guid sessionId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<bool> IsAdminAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
+
+        public Task<Guid?> GetAccountIdAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<Guid?>(null);
+
+        public Task<IReadOnlySet<Guid>?> GetVisibleProjectIdsAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlySet<Guid>?>(null);
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

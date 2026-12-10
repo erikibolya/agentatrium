@@ -8,7 +8,7 @@ public enum LoopMaintenanceDisposition
     /// <summary>The loop is already running; there is nothing to recover.</summary>
     Running,
 
-    /// <summary>A human pause (or a deploy pause) owns the loop; maintenance never resumes it.</summary>
+    /// <summary>A human, deploy or working-hours pause owns the loop; maintenance never resumes it.</summary>
     Paused,
 
     /// <summary>The loop is stopped and idle; it will start when work appears.</summary>
@@ -84,7 +84,7 @@ public static class LoopMaintenancePolicy
             return new LoopMaintenanceDecision(
                 LoopMaintenanceDisposition.Paused,
                 stopReason?.ToString(),
-                "The loop is paused; platform maintenance never resumes a human or deploy pause.");
+                "The loop is paused; platform maintenance never resumes a human, deploy or working-hours pause.");
         }
 
         // Every deliberate safety gate wins over an infrastructure reading, except that a

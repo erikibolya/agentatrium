@@ -20,6 +20,7 @@ public class EnglishText : AtriumText
     public override LoopText Loop { get; } = new();
     public override ProjectPanelText ProjectPanel { get; } = new();
     public override AutonomyText Autonomy { get; } = new();
+    public override WorkingHoursText WorkingHours { get; } = new();
     public override OfficeText Office { get; } = new();
     public override DeskText Desk { get; } = new();
     public override RunsText Runs { get; } = new();

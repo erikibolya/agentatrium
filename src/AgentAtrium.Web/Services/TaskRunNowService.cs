@@ -4,6 +4,8 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Web.Services;
 
@@ -115,10 +117,20 @@ public sealed class TaskRunNowService(
     SupervisorEvents events,
     TimeProvider time,
     IProjectAccess? access = null,
-    TemporaryBoostService? boosts = null) : ITaskRunNowService
+    TemporaryBoostService? boosts = null,
+    ProjectLoopStore? loops = null,
+    SupervisorScheduleStore? schedules = null,
+    IOptions<SupervisorScheduleOptions>? scheduleOptions = null,
+    ILogger<TaskRunNowService>? logger = null) : ITaskRunNowService
 {
     /// <summary>The one queue priority that runs first (1 is highest; ties stay oldest-first).</summary>
     public const int RunNowPriority = 1;
+
+    private readonly ProjectLoopStore? _loops = loops;
+    private readonly SupervisorScheduleStore? _schedules = schedules;
+    private readonly SupervisorScheduleOptions _scheduleOptions =
+        scheduleOptions?.Value ?? new SupervisorScheduleOptions();
+    private readonly ILogger<TaskRunNowService>? _logger = logger;
 
     public async Task<TaskRunNowResult> RunNowAsync(
         Guid taskId,
@@ -192,6 +204,11 @@ public sealed class TaskRunNowService(
                 ? new TaskRunNowResult(TaskRunNowOutcome.NotFound, taskId)
                 : Gate(current) ?? NotEligible(current, UiText.Task.RunNowUnavailable);
         }
+
+        // A human Run now outside the working hours opens the bounded override, and a loop paused
+        // only by the schedule is resumed as the human. The queue CAS above is already durable; a
+        // schedule write failure is logged and must not turn the Run now into a failure.
+        await ApplyScheduleOverrideAsync(task.ProjectId, now, cancellationToken);
 
         // The row is durable before the signal. A supervisor pass that is busy with a long run
         // probes the exact claim predicate on its bounded interval, so this wake is the fast path,
@@ -283,6 +300,62 @@ public sealed class TaskRunNowService(
         }
 
         return null;
+    }
+
+    private async Task ApplyScheduleOverrideAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (_schedules is null)
+        {
+            return;
+        }
+
+        // Run now is a SubmitTask action: a member may promote the task, but extending the
+        // working-hours window or resuming a schedule-paused loop is loop control. Require the
+        // same ManageLoop capability as the Loop panel. A null access service is the documented
+        // internal/test convention (production always registers one).
+        if (access is not null &&
+            !await access.AllowsAsync(projectId, ProjectCapability.ManageLoop, cancellationToken))
+        {
+            return;
+        }
+
+        try
+        {
+            await _schedules.TrySetManualOverrideOutsideWindowsAsync(
+                projectId,
+                now,
+                _scheduleOptions.ManualOverrideMinutes,
+                TaskRunNowActors.Human,
+                cancellationToken);
+
+            if (_loops is null)
+            {
+                return;
+            }
+
+            var loop = await _loops.GetAsync(projectId, cancellationToken);
+            if (loop is { Status: LoopStatus.Paused, StopReason: LoopStopReason.PausedBySchedule })
+            {
+                // The human explicitly asked for this work to run now. This is a human resume,
+                // not the scheduler overriding a human pause; every other pause reason is left
+                // untouched.
+                await _loops.ResumeAsync(
+                    projectId,
+                    ProjectLoopActors.Human,
+                    now,
+                    cancellationToken);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(
+                ex,
+                "The working-hours override could not be applied after Run now for project {ProjectId}.",
+                projectId);
+        }
     }
 
     private async Task<TaskRunNowResult> EvaluateFreeCapacityAsync(
