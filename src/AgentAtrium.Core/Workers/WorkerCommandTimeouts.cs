@@ -86,6 +86,15 @@ public static class WorkerCommandTimeouts
     public static readonly TimeSpan CommandLease = TimeSpan.FromMinutes(10);
 
     /// <summary>
+    /// A heartbeat's active list is a snapshot taken before the request is sent, so a command
+    /// claimed while that request is in flight is <c>Running</c> in the database but absent from
+    /// the list. A command that started inside this window is not abandoned by that beat; a later
+    /// beat settles it if the worker really lost it. The window covers the heartbeat interval and
+    /// the request in flight.
+    /// </summary>
+    public static readonly TimeSpan ClaimOwnershipGrace = TimeSpan.FromSeconds(60);
+
+    /// <summary>
     /// How long a worker stays unavailable for new bridge work after a <c>worker.update</c> was
     /// scheduled. The worker completes the command as soon as the detached applier is started, so
     /// the row alone cannot prove the process restarted: the guard lasts until the worker sends a
