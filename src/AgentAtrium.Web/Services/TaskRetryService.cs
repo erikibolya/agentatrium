@@ -574,6 +574,21 @@ public sealed class TaskRetryService(
                 "recording the cancellation transition for");
         }
 
+        // Cancelling a child closes it, so it may be the last open child of a goal. The parent is
+        // reconciled immediately for the same reason the retry path does it: the board must never
+        // read a Backlog goal whose children are all closed. The supervisor tick repeats the rule.
+        try
+        {
+            await _goalStatus.ReconcileForTaskAsync(taskId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Parent-goal reconciliation after cancelling task {TaskId} failed; the supervisor tick retries the same rule.",
+                taskId);
+        }
+
         signal.Signal();
         supervisorEvents.NotifyChanged();
 

@@ -1830,7 +1830,8 @@ derived projection of those children, not an independently editable field:
 - deleting the last open child counts exactly like closing it: the tick sweep sees the remaining
   closed children and completes the goal;
 - the rule is idempotent and is applied by the supervisor tick, the run lifecycle, review
-  decisions, retries, remediation-child creation and autonomy cancellations.
+  decisions, retries, blocked-child cancellations, remediation-child creation and autonomy
+  cancellations.
 
 The board and the API read the persisted status directly. `TaskRowView`, `TaskSearchDialog`,
 `Home` and the MCP read model no longer derive a separate `Delegated` display status or move a
@@ -1853,5 +1854,6 @@ re-evaluates it. A repeated tick does not bump the completion timestamp.
 | A successful child run through the run lifecycle closes its Done parent | `RunLifecycleTests.Apply_LastChildDone_ClosesItsParentGoal` | ✅ |
 | Delegation leaves the goal Backlog while its new Ready children are open | `RunLifecycleTests.Apply_Delegation_LeavesTheOpenGoalBacklogInsertsChildrenAndAddsCostOnce` | ✅ |
 | A human retry of a blocked child reopens a stale Done parent | `TaskRetryServiceTests.RetryBlocked_ReopensAStaleDoneParent` | ✅ |
+| Cancelling the last open blocked child closes the parent immediately, before any tick | `TaskRetryServiceTests.CancelBlocked_ClosesTheParentWhenTheCancelledChildWasTheLastOpenOne` | ✅ |
 | A goal row renders its persisted status instead of a UI-derived `Delegated` label, and a completed goal lives only on Done | `GoalRowViewRenderingTests.CollapsedGoal_HidesTheStepsAndShowsThePersistedOpenStatus` / `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` / `HomeLiveRenderingTests.Home_BoardTabs_GoalUsesItsPersistedReconciledStatus` / `HomeLiveRenderingTests.Home_BoardTabs_ProgressKeepsTheRunningGoalInTheRunningBandAndDoneGoalOnDone` / `TaskPriorityRenderingTests.Home_TerminalGoalStaysReadOnlyOnTheDoneTab` | ✅ |
 
