@@ -417,7 +417,7 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
     /// render folder is opened; the source mount stays read-only and no host path outside the
     /// output root is touched.
     /// </summary>
-    private static void EnsureSandboxWritable(params string[] directories)
+    internal static void EnsureSandboxWritable(params string[] directories)
     {
         if (OperatingSystem.IsWindows())
         {
