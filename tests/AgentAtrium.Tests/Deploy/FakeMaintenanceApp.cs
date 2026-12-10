@@ -71,6 +71,9 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
 
     public string BaseUrl { get; private set; } = string.Empty;
 
+    /// <summary>Whether the fake schema readiness probe reports a current migration set.</summary>
+    public bool Ready { get; set; } = true;
+
     private bool StatusBlackedOut =>
         Interlocked.Read(ref _statusBlackoutUntilUtcTicks) > DateTime.UtcNow.Ticks;
 
@@ -198,6 +201,16 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
         {
             fake.Record("GET /api/maintenance/status");
             return Results.Json(fake.StatusBody());
+        });
+
+        app.MapGet("/api/health/ready", () =>
+        {
+            fake.Record("GET /api/health/ready");
+            return fake.Ready
+                ? Results.Json(new { status = "ok", database = "ok", migrations = 46, pending = 0 })
+                : Results.Json(
+                    new { status = "migrations-pending", database = "ok", migrations = 45, pending = 1 },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
         });
 
         app.MapPost("/api/maintenance/abort", () =>
