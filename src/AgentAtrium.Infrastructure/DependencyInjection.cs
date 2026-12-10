@@ -62,6 +62,9 @@ public static class DependencyInjection
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
             TimeSpan.FromHours(maxLoopHours > 0 ? maxLoopHours : ProjectLoopStore.DefaultMaxLoopDuration.TotalHours)));
+        services.AddSingleton(provider => new SupervisorScheduleStore(
+            provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
+            provider.GetRequiredService<TimeProvider>()));
         // Fail closed when no worker/OpenCode bridge is registered: recovery cannot prove an
         // orphaned session stopped, so it marks the checkout unsafe instead of letting the next
         // attempt reuse it. The web host replaces this with the routing interrupter.

@@ -45,6 +45,53 @@ public sealed class SupervisorKeepAliveTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
+    public async Task RestartAsync_SchedulePauseWithWork_IsRespected()
+    {
+        var graph = await SeedAsync(LoopStatus.Paused, LoopStopReason.PausedBySchedule);
+        var keepAlive = CreateService();
+
+        Assert.Equal(0, await keepAlive.RestartAsync());
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Equal(LoopStatus.Paused, loop.Status);
+        Assert.Equal(LoopStopReason.PausedBySchedule, loop.StopReason);
+    }
+
+    [Fact]
+    public async Task RestartAsync_QueueEmptyWithWorkOutsideWorkingHours_StaysStopped()
+    {
+        var graph = await SeedAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty);
+        await SeedScheduleAsync(graph.Project.Id);
+
+        var outside = new DateTimeOffset(2026, 12, 1, 18, 30, 0, TimeSpan.Zero);
+        var keepAlive = CreateService(
+            outside,
+            new SupervisorScheduleStore(Database.CreateFactory(), new ManualTimeProvider(outside)));
+
+        Assert.Equal(0, await keepAlive.RestartAsync());
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(LoopStopReason.QueueEmpty, loop.StopReason);
+    }
+
+    [Fact]
+    public async Task RestartAsync_QueueEmptyWithWorkInsideWorkingHours_Starts()
+    {
+        var graph = await SeedAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty);
+        await SeedScheduleAsync(graph.Project.Id);
+
+        var inside = new DateTimeOffset(2026, 12, 1, 10, 30, 0, TimeSpan.Zero);
+        var keepAlive = CreateService(
+            inside,
+            new SupervisorScheduleStore(Database.CreateFactory(), new ManualTimeProvider(inside)));
+
+        Assert.Equal(1, await keepAlive.RestartAsync());
+    }
+
+    [Fact]
     public async Task RestartAsync_QueueEmptyWithoutWork_StaysStopped()
     {
         var graph = await SeedAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty);
@@ -337,16 +384,39 @@ public sealed class SupervisorKeepAliveTests(PostgresFixture fixture) : Database
         });
     }
 
-    private SupervisorKeepAlive CreateService()
+    private SupervisorKeepAlive CreateService(
+        DateTimeOffset? now = null,
+        SupervisorScheduleStore? schedules = null)
     {
+        var instant = now ?? Now;
         var factory = Database.CreateFactory();
-        var time = new ManualTimeProvider(Now);
+        var time = new ManualTimeProvider(instant);
         return new SupervisorKeepAlive(
             factory,
             new ProjectLoopStore(factory, time),
             time,
             NullLogger<SupervisorKeepAlive>.Instance,
-            new DapperTaskQueue(factory, time));
+            new DapperTaskQueue(factory, time),
+            schedules);
+    }
+
+    private async Task SeedScheduleAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        db.ProjectSupervisorSchedules.Add(new ProjectSupervisorSchedule
+        {
+            ProjectId = projectId,
+            Enabled = true,
+            TimeZoneId = "UTC",
+            FinishInProgress = true,
+            Windows =
+            [
+                new SupervisorWorkingWindow(SupervisorWeekday.EveryDay, "09:00", "17:00")
+            ],
+            CreatedAt = Now,
+            UpdatedAt = Now
+        });
+        await db.SaveChangesAsync();
     }
 
     private async Task<TaskGraph> SeedAsync(LoopStatus status, LoopStopReason? stopReason)

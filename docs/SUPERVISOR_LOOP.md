@@ -76,6 +76,7 @@ run concurrently with other pipelines.
 | `ReviewGate` | read-only reviewer session, verdict parsing, `review/v1` approval row | task/run/agent state |
 | `ReviewPolicyGate` + `ReviewDecisionCoordinator` | reject/error retry, autonomous approval, human decision, merge, prune, `review.decision/v1` | builder execution |
 | Human | Start/Pause/Resume/Stop, human approve/reject, project configuration | reviewer verdict |
+| `SupervisorScheduleService` | start/resume inside working hours, pause with `PausedBySchedule` at window end | run cancellation, safety stops, human/deploy pauses |
 
 ### 1.3 Bounded pipeline pool
 
@@ -346,6 +347,8 @@ durable outer-loop state; a restart reads it before doing anything. `LoopStatus`
 | `Running` | Pause | `Paused` | `PausedByHuman` | deadline kept, actor/time |
 | `Paused` | Resume | `Running` | cleared | deadline shifted forward by the paused duration (`now - UpdatedAt`), actor/time |
 | `Running` or `Paused` | Stop | `Stopped` | `StoppedByHuman` | deadline kept as history, actor/time |
+| `Running` | schedule window end | `Paused` | `PausedBySchedule` | deadline kept, actor `scheduler`, in-flight pipelines finish |
+| `Paused` | schedule window start | `Running` | cleared | deadline shifted by the paused duration, actor `scheduler` |
 | `Running` | supervisor gate | `Stopped` | `QueueEmpty`, `BudgetExhausted`, `Deadline` or `RepeatedFailure` | `TryStopAsync` conditional UPDATE, supervisor actor/time |
 | `Running` | automatic QueueEmpty restart | `Running` | cleared by Start | `StartedAt`/deadline are replaced by the new Start |
 
@@ -355,8 +358,9 @@ Every human transition also reads the row, checks the expected status and uses a
 UPDATE keyed by that status; a lost race is `Conflict`, not an overwrite.
 
 `LoopStopReason` values written by the current supervisor are `QueueEmpty`, `BudgetExhausted`,
-`Deadline` and `RepeatedFailure`; humans write `PausedByHuman` and `StoppedByHuman`; `None` is the
-fresh/cleared state. `OpenCodeUnavailable`, `MaxAttempts` and `UnexpectedError` exist in the enum
+`Deadline` and `RepeatedFailure`; the working-hours scheduler writes `PausedBySchedule`; humans
+write `PausedByHuman` and `StoppedByHuman`; `None` is the fresh/cleared state.
+`OpenCodeUnavailable`, `MaxAttempts` and `UnexpectedError` exist in the enum
 but are not written by the current loop. `StopDetail` is human-readable and persisted with every
 stop.
 
@@ -367,7 +371,8 @@ dependency/scope predicate) or any `Review` row, and whose loop is `Stopped`/`Pa
 actor. A human stop, a budget stop, a deadline stop and a repeated-failure
 stop are never restarted. A newly created project row is `Stopped` with `StopReason = null`, so if
 it already contains Ready/Review work it can be started by this path without a human; an empty
-project stays idle.
+project stays idle. A `PausedBySchedule` row is not eligible: the working-hours scheduler owns that
+pause and resumes it at the next window.
 
 Source: `ProjectLoopStore.cs`, `SupervisorKeepAlive.cs`, `SupervisorLoop.cs` (`StopAsync`),
 `src/AgentAtrium.Web/Services/LoopControlService.cs`.
@@ -897,6 +902,7 @@ Stopped loop.
 | Repeated failure streak | supervisor | `Stopped`, `RepeatedFailure` | no |
 | No task reached Done inside the no-progress window while work waits | supervisor | `Stopped`, `NoProgress` with counts and last-Done timestamp | no; a human repairs the cause and Starts |
 | Empty queue | supervisor | `Stopped`, `QueueEmpty` | yes, when a Ready row with attempts left or a Review row appears (the keep-alive query does not check deps/scope; see §4.4) |
+| Working-hours window end | scheduler | `Paused`, `PausedBySchedule` | yes, at the next window by the same scheduler; in-flight runs finish |
 | Reviewer-approved work in `Human` mode | no stop | loop stays `Running`, `NoWork` + detail | n/a (waits for human) |
 
 `SupervisorKeepAlive` restarts only a loop whose `StopReason` is `null` or `QueueEmpty`. Every
@@ -915,11 +921,63 @@ query.
 - A human Pause/Stop is never overwritten by a supervisor gate: `TryStopAsync` only updates a
   still-`Running` row; `KeepAlive` refuses `PausedByHuman`/`StoppedByHuman`; the loop checks the
   row before and after the claim gate.
+- A `PausedBySchedule` pause is likewise never overwritten by `TryStopAsync` (it only matches
+  `Running`), keep-alive or platform maintenance. Only the schedule service's conditional
+  `ResumeByScheduleAsync` (or a human Resume/Run now) can clear it.
 - **Known gap:** because in-flight pipelines are not cancelled, a pipeline already running when a
   human presses Pause/Stop can still complete its review policy; in `Autonomous` mode that means
   it can still merge an approved run after the human stop. Stop is a loop gate, not a run-kill
   switch. The README/`SPEC.md` "Kill switch" wording is not the current bounded-pool behaviour.
   A separate run cancellation/kill switch is future work.
+
+### 4.3.1 Working hours and `PausedBySchedule`
+
+A project can store one optional `ProjectSupervisorSchedules` row: an enable flag, an IANA time
+zone (default `Europe/Prague`), up to 14 local windows, and `FinishInProgress = true`.
+`WindowsJson` is a jsonb array; each window has a Mon-Sun day mask and `HH:mm` start/end. Windows
+do not cross midnight in this phase, start must be earlier than end, and overlapping or touching
+windows are merged by the pure `SupervisorScheduleCalculator`. A disabled schedule may have no
+windows; an enabled one needs at least one. `FinishInProgress = false` is rejected with the typed
+`HardStopNotSupported` error because there is no run cancellation/kill switch in this phase.
+
+The hosted `SupervisorScheduleService` (`SupervisorSchedule:PollSeconds`, default 45 s) is a
+deterministic database poll, not a model call. It skips entirely while the deployment drain blocks
+claims or while this app instance is a passive supervisor. For each configured non-archived project:
+
+- **Inside a window** (or an active manual override): a `Stopped` loop with `StopReason` `null` or
+  `QueueEmpty` starts with actor `scheduler` only when `ProjectWorkAvailability` proves the next
+  tick can progress; a `PausedBySchedule` loop resumes with actor `scheduler`; a `Running` loop is
+  a no-op.
+- **Outside every window**: a `Running` loop pauses with `PausedBySchedule` and actor `scheduler`;
+  a `PausedBySchedule` loop is a no-op. In-flight runs, leases and reviewer sessions are not
+  cancelled or interrupted. The pause blocks new claims only, so "finish in progress" is the
+  same bounded-pool pause semantics as a human Pause (§4.3). The window is also a **start gate**:
+  keep-alive and platform maintenance ask `SupervisorScheduleStore.IsWithinEffectiveWindowAsync`
+  before restarting a `Stopped`/`QueueEmpty` loop, so work that arrives outside the hours waits for
+  the next window instead of starting and being paused 45 seconds later.
+- **Disabled**: only a `PausedBySchedule` loop resumes. Turning the schedule off cannot strand a
+  project, and a human/deploy pause or any safety stop stays untouched.
+
+The schedule never starts or resumes a `StoppedByHuman`, `PausedByHuman`, `PausedForDeploy`,
+`BudgetExhausted`, `Deadline`, `RepeatedFailure`, `NoProgress`, `OpenCodeUnavailable`,
+`UnexpectedError` or `MaxAttempts` loop. Only the safe `null`/`QueueEmpty` stop is startable. The
+keep-alive path refuses `PausedBySchedule`, and maintenance classifies every `Paused` loop as owned
+by its pause, so neither restarts it. Both paths also refuse the `QueueEmpty` restart outside the
+effective window (or an active override); the schedule poll is not their only fence.
+
+**Manual override.** A human Start/Resume outside the windows, or a task-level Run now by an actor
+with `ManageLoop`, writes `ManualOverrideUntil = now +
+SupervisorSchedule:ManualOverrideMinutes` (default 60) on the schedule row. While it is in the
+future the schedule treats the project as inside a window and does not pause the loop. A Run now on
+a `PausedBySchedule` loop resumes it as the human actor, so the existing Run now/task flow is not
+weakened. A member with only `SubmitTask` can still promote the task to Ready, but Run now does not
+create the override or resume a schedule pause; that would let the member extend the administrator's
+working-hours policy. An explicit human Pause/Stop clears the override. Disabling the schedule also
+clears it. The settings panel shows the active override, the schedule-pause state and the next
+start/stop.
+
+Source: `ProjectSupervisorSchedule`, `SupervisorScheduleCalculator`, `SupervisorScheduleStore`,
+`SupervisorScheduleService`, `ProjectLoopStore.PauseByScheduleAsync`/`ResumeByScheduleAsync`.
 
 ### 4.4 QueueEmpty: what is and is not an empty queue
 
