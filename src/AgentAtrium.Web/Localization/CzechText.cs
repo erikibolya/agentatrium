@@ -657,7 +657,7 @@ public sealed class CzechDesignText : DesignText
     public override string LivePreviewStaticFallback => "Statický snímek";
     public override string LivePreviewStopped => "Živý náhled zastaven; statický snímek zůstává dostupný.";
     public override string LivePreviewStartFailed => "Živý náhled se nepodařilo spustit. Statický snímek zůstává dostupný.";
-    public override string LivePreviewStopFailed => "Živý náhled se nepodařilo zastavit. Úklid podle TTL ho zastaví.";
+    public override string LivePreviewStopFailed => "Živý náhled se nepodařilo zastavit. Úklid to zkusí znovu; statický snímek zůstává dostupný.";
     public override string LivePreviewMemberNotice => "Živý náhled může spustit nebo zastavit jen správce projektu.";
     public override string LivePreviewStatusLabel(DesignPreviewStatus status) => status switch
     {

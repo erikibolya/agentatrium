@@ -492,7 +492,7 @@ public class DesignText
     public virtual string LivePreviewStaticFallback => "Static snapshot";
     public virtual string LivePreviewStopped => "Live preview stopped; the static snapshot stays available.";
     public virtual string LivePreviewStartFailed => "The live preview could not start. The static snapshot stays available.";
-    public virtual string LivePreviewStopFailed => "The live preview could not be stopped. The TTL cleanup will stop it.";
+    public virtual string LivePreviewStopFailed => "The live preview could not be stopped. Cleanup will retry; the static snapshot stays available.";
     public virtual string LivePreviewMemberNotice => "Only a project administrator can start or stop a live preview.";
     public virtual string LivePreviewStatusLabel(DesignPreviewStatus status) => status switch
     {
