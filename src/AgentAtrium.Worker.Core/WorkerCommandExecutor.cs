@@ -22,6 +22,7 @@ public sealed class WorkerCommandDispatcher : IWorkerCommandExecutor, IDisposabl
 {
     private readonly WorkerOpenCodeExecutor _openCode;
     private readonly WorkerGitExecutor _git;
+    private readonly WorkerDesignExecutor _design;
     private readonly WorkerUpdateExecutor _update;
 
     public WorkerCommandDispatcher(WorkerConfig config)
@@ -29,6 +30,7 @@ public sealed class WorkerCommandDispatcher : IWorkerCommandExecutor, IDisposabl
         ArgumentNullException.ThrowIfNull(config);
         _openCode = new WorkerOpenCodeExecutor(config);
         _git = new WorkerGitExecutor(config);
+        _design = new WorkerDesignExecutor(config);
         _update = new WorkerUpdateExecutor(config);
     }
 
@@ -40,6 +42,11 @@ public sealed class WorkerCommandDispatcher : IWorkerCommandExecutor, IDisposabl
         if (kind == WorkerCommandKinds.WorkerUpdate)
         {
             return _update.ExecuteAsync(kind, payloadJson, cancellationToken);
+        }
+
+        if (kind == WorkerCommandKinds.DesignRender)
+        {
+            return _design.ExecuteAsync(kind, payloadJson, cancellationToken);
         }
 
         return WorkerCommandLanes.Resolve(kind) is WorkerCommandLane.OpenCode

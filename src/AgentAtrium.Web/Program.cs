@@ -248,6 +248,7 @@ builder.Services.AddScoped<WorkerUpdateService>();
 builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveService>();
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<AgentAtrium.Core.Workers.IWorkerDesignFiles, WorkerCommandDesignFiles>();
+builder.Services.AddSingleton<AgentAtrium.Core.Design.IDesignWorkerRenderer, WorkerDesignRenderer>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
 builder.Services.AddSingleton<AgentAtrium.Core.Queue.IRecoveredRunSessionInterrupter>(

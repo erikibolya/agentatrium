@@ -1323,6 +1323,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
             (WorkerCommandLane.Git, options.GitConcurrency),
             (WorkerCommandLane.CommandRun, options.CommandRunConcurrency),
             (WorkerCommandLane.FileWrite, options.FileWriteConcurrency),
+            (WorkerCommandLane.DesignRender, options.DesignRenderConcurrency),
             (WorkerCommandLane.WorkerUpdate, options.WorkerUpdateConcurrency)
         };
 

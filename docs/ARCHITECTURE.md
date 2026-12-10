@@ -378,6 +378,29 @@ design approval and the auto-curator are the writes that can later reach a promp
 the config keys, the retrieval rules and the known gaps are specified in
 [KNOWLEDGE.md](KNOWLEDGE.md).
 
+### 3.16 Design Studio render location
+
+Design Studio validates and renders a design run where its worktree lives. The shared
+`DesignRenderEngine` (Infrastructure) owns the ordered flow: allowed-path diff, adapter resolution,
+manifest/path validation, temporary render, security validation and the exact failure text. The
+server-local path (`Run.WorkerId == null`) reads the server worktree and calls the engine directly.
+A worker-owned run (`Run.WorkerId` set) must never open the server path: `DesignRunService` sends a
+typed `design.render` command with the project/study, server worktree path, adapter key, round,
+variant count, base ref/commit and run/task ids. The worker maps the path through its
+`WorkerPathMapper`, runs the same `DesignRenderEngine` against its local worktree, and returns the
+parsed manifest and each variant's name, rationale, component path, HTML, CSS, byte counts and
+SHA-256 hash. The result design rules stay in one place; the worker has no database or artifact
+store.
+
+The app remains the only artifact owner. It verifies the returned hash, persists the bytes through
+`IDesignArtifactStore`, writes the `DesignVariants` rows, moves the study to `Review` and emits
+`design.variants_ready`; preview, review and the approved-design handoff are unchanged. A worker
+validation/render failure keeps the worker's exact message, restores `BriefApproved` and fails
+through the normal run path; a transport/lease/timeout failure is an infrastructure failure that
+requeues the task without spending an agent attempt. The design prompt, brief gate, study status
+machine, artifact store and server-local sandbox are unchanged. `docs/WORKERS.md` covers the
+command lane, deadline and deployment order.
+
 ## 4. Key decisions
 
 ### ADR-001: Blazor Server, not Blazor WASM

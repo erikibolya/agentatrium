@@ -361,22 +361,8 @@ public sealed class DesignArtifactStore(
     /// SHA-256 over the rendered HTML, the CSS and the component source, each framed by its length
     /// so moving bytes between the parts changes the hash.
     /// </summary>
-    public static string ComputeContentHash(byte[] html, byte[] css, byte[] component)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        AppendPart(hash, html);
-        AppendPart(hash, css);
-        AppendPart(hash, component);
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
-
-    private static void AppendPart(IncrementalHash hash, byte[] content)
-    {
-        Span<byte> length = stackalloc byte[8];
-        BitConverter.TryWriteBytes(length, (long)content.Length);
-        hash.AppendData(length);
-        hash.AppendData(content);
-    }
+    public static string ComputeContentHash(byte[] html, byte[] css, byte[] component) =>
+        DesignContentHash.Compute(html, css, component);
 
     private static bool IsSafeSegment(string value) =>
         !string.IsNullOrWhiteSpace(value)

@@ -98,6 +98,64 @@ public sealed class DesignRunExecutorTests(PostgresFixture fixture) : DatabaseTe
             session => session.Prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true);
     }
 
+    [Fact]
+    public async Task DS21_WorkerValidationFailureFailsTheRunAndTheLifecycleRequeuesTheTask()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "src/AgentAtrium.Web/Components/DesignLab/StudyFixture/VariantA.razor";
+        server.EditContent = "<section><h1>Compact rail</h1></section>\n";
+
+        var seeded = await SeedAsync(repo);
+        const string feedback =
+            "The design variant failed validation: The study folder 'src/AgentAtrium.Web/Components/DesignLab/StudyFixture' has no manifest.json. Add a manifest that lists the variants.";
+        var designs = new FailingDesignRunService(feedback);
+        var commands = new RecordingCommandRunner();
+        var factory = Database.CreateFactory();
+        var time = TimeProvider.System;
+        var executor = new RunExecutor(
+            factory,
+            new DapperTaskQueue(factory),
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            new OpenCodeRunApi(server.CreateClient(), NullLogger<OpenCodeRunApi>.Instance),
+            commands,
+            new RunEventStore(factory, time),
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
+            Options.Create(Settings()),
+            time,
+            NullLogger<RunExecutor>.Instance,
+            language: null,
+            designRuns: designs);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.False(outcome.Succeeded);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+        Assert.Equal(feedback, outcome.Feedback);
+        Assert.Empty(commands.Commands);
+
+        var lifecycle = new RunLifecycle(
+            factory,
+            new DapperTaskQueue(factory),
+            new RunEventStore(factory, time),
+            Options.Create(Settings()),
+            time,
+            NullLogger<RunLifecycle>.Instance);
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.ClaimedAgentId);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.StopReason);
+        var stored = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunId);
+        Assert.Equal(feedback, stored.Feedback);
+    }
+
     private async Task<SeededDesignRun> SeedAsync(ToyRepoFixture repo)
     {
         var suffix = Guid.NewGuid().ToString("N");
@@ -202,6 +260,19 @@ public sealed class DesignRunExecutorTests(PostgresFixture fixture) : DatabaseTe
             Calls++;
             Context = context;
             return Task.FromResult(DesignRunOutcome.Ok());
+        }
+    }
+
+    private sealed class FailingDesignRunService(string feedback) : IDesignRunService
+    {
+        public int Calls { get; private set; }
+
+        public Task<DesignRunOutcome> RunAsync(
+            DesignRunContext context,
+            CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.FromResult(DesignRunOutcome.Failed(feedback));
         }
     }
 

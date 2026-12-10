@@ -102,6 +102,8 @@ bounded lane:
 - `git.*` — one serial slot; a hung git operation cannot hold the OpenCode or verify lane.
 - `command.run` — one slot for verify/setup; a long build only occupies this lane.
 - `files.write` — one slot for intake attachments.
+- `design.render` — one reserved slot for a worker-owned design render. A render builds the Web
+  project and is CPU/RAM heavy, so it never occupies the git, verify or file lane.
 
 Each lane has its own bounded queue (16 commands by default) and its own consumer tasks. The
 heartbeat and the server's command-lease extension run independently of every lane, so a hung
@@ -135,7 +137,41 @@ single source of truth used by both the server waiters and the worker:
 | `command.run` | payload timeout + 5 minutes, or 6 hours when the payload timeout is infinite |
 | `forge.*` | 5 minutes |
 | `files.write` | 2 minutes |
+| `design.render` | 15 minutes (project build plus every variant); the server waiter is 16 minutes |
 | `worker.update` | 20 minutes (publish plus restart) |
+
+### Worker-owned design render
+
+Design Studio normally validates and renders on the server because the server owns the run
+worktree. A worker-owned design run stores a worktree path that only exists on the worker, so the
+server must not read it. The design render therefore follows the worktree:
+
+- `Run.WorkerId == null` keeps the server-local path: `DesignRunService` reads the allowed-path
+  diff and calls the shared `DesignRenderEngine` with the server worktree.
+- A worker-owned run sends one typed `design.render` command through the durable worker bridge.
+  The payload contains the project id, study id, server worktree path, adapter key, round, variant
+  count, base ref/commit and the run/task ids. It carries no token, password or connection string;
+  the path itself is not secret.
+- The worker maps the server path through its existing `WorkerPathMapper`, reads the same
+  `<base>...<commit>` allowed-path diff locally, and calls the **same** `DesignRenderEngine` and
+  adapters the server uses. The design rules, manifest contract and security validator are never
+  duplicated on the worker.
+- The result carries success or the exact failure message, validation issues, the parsed manifest
+  and every rendered variant (name, rationale, component path, HTML, CSS, byte counts and the
+  SHA-256 content hash). The app verifies the hash and stores the bytes through its existing
+  `IDesignArtifactStore`; artifacts, preview and review remain server-side. The worker needs no
+  database or artifact store.
+- A validation/rendering failure returns through the normal design failure path with the worker's
+  exact message, restores the study to `BriefApproved` and lets the task retry. A transport,
+  timeout or unavailable-worker error is an infrastructure failure, so the lifecycle requeues the
+  task without spending an agent attempt.
+- The worker renderer uses the worker's own process isolation (the machine already runs the
+  project's verify commands locally) with a 14-minute renderer budget inside the 15-minute command
+  deadline. The server-side production sandbox remains unchanged.
+
+**Deployment order:** update the Windows worker before the app. An older worker routes
+`design.render` to its git executor, which fails with `Unknown git command 'design.render'`; the
+design run then fails closed with that message instead of falling back to a server-local read.
 
 Two longer deadlines belong to presence rather than one command. A running command's lease is
 **10 minutes** (`WorkerCommandTimeouts.CommandLease`); the worker heartbeat renews it. A worker is
