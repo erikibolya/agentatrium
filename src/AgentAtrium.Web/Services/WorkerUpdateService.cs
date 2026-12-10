@@ -85,11 +85,26 @@ public sealed class WorkerUpdateService(
             .Where(run => run.WorkerId == workerId && ActiveRunStatuses.Contains(run.Status))
             .Select(run => run.Id)
             .ToListAsync(cancellationToken);
-        if (activeRuns.Count > 0)
+
+        // A task can be claimed long before its Run row and first bridge command exist: the queue
+        // sets TaskItems.Status = Running and ClaimedAgentId inside the claim transaction. Reuse
+        // the claim's worker resolution (agent override, else the project default) so that window
+        // counts as busy instead of letting the update restart the worker mid-claim.
+        var claimedTasks = await db.TaskItems
+            .AsNoTracking()
+            .Where(task =>
+                task.Status == WorkItemStatus.Running &&
+                task.ClaimedAgentId != null &&
+                db.Agents.Any(agent =>
+                    agent.Id == task.ClaimedAgentId &&
+                    (agent.WorkerId ?? agent.Project.DefaultWorkerId) == workerId))
+            .CountAsync(cancellationToken);
+
+        if (activeRuns.Count > 0 || claimedTasks > 0)
         {
             return WorkerUpdateDecision.Refuse(
                 WorkerUpdateRefusal.RunsActive,
-                $"Worker '{worker.Name}' has {activeRuns.Count} active run(s); an update waits for the worker to be idle.");
+                $"Worker '{worker.Name}' has {activeRuns.Count} active run(s) and {claimedTasks} claimed task(s); an update waits for the worker to be idle.");
         }
 
         var commandsInFlight = await db.WorkerCommands
@@ -119,12 +134,31 @@ public sealed class WorkerUpdateService(
 
         // The worker resolves its own AgentAtrium checkout, so the platform never guesses from a
         // project repository. A non-AgentAtrium target repo is therefore not a valid update source.
-        var commandId = await commands.EnqueueAsync(
-            workerId,
-            WorkerCommandKinds.WorkerUpdate,
-            new WorkerUpdatePayload(ExpectedCommit: expectedCommit),
-            cancellationToken);
+        Guid commandId;
+        try
+        {
+            commandId = await commands.EnqueueAsync(
+                workerId,
+                WorkerCommandKinds.WorkerUpdate,
+                new WorkerUpdatePayload(ExpectedCommit: expectedCommit),
+                cancellationToken);
+        }
+        catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+        {
+            // Two requests can pass the pre-check together. The partial unique index on an active
+            // worker.update command is the real guard; the loser answers with the same typed
+            // refusal as the serial path instead of surfacing a database error.
+            return WorkerUpdateDecision.Refuse(
+                WorkerUpdateRefusal.UpdateAlreadyQueued,
+                $"An update command is already pending for worker '{worker.Name}'.");
+        }
 
         return WorkerUpdateDecision.Accept(commandId, expectedCommit);
     }
+
+    private static bool IsUniqueViolation(DbUpdateException exception) =>
+        exception.InnerException is Npgsql.PostgresException
+        {
+            SqlState: Npgsql.PostgresErrorCodes.UniqueViolation
+        };
 }

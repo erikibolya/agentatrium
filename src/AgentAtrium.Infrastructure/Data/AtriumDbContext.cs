@@ -378,6 +378,14 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.FailureReason).HasConversion<string>().HasMaxLength(64);
             entity.HasIndex(x => new { x.WorkerId, x.Status, x.CreatedAt });
 
+            // A worker can have at most one live self-update. The request path checks first, but two
+            // concurrent requests can both pass that check; this partial unique index is the real
+            // guard against queueing two restart commands.
+            entity.HasIndex(x => x.WorkerId)
+                .IsUnique()
+                .HasFilter("\"Kind\" = 'worker.update' AND \"Status\" IN ('Pending', 'Running')")
+                .HasDatabaseName("IX_WorkerCommands_WorkerId_ActiveUpdate");
+
             entity.HasOne(x => x.Worker)
                 .WithMany()
                 .HasForeignKey(x => x.WorkerId)

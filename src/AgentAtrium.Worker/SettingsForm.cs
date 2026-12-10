@@ -7,6 +7,7 @@ namespace AgentAtrium.Worker;
 public sealed class SettingsForm : Form
 {
     private readonly TrayApplicationContext _context;
+    private WorkerConfig _config;
     private readonly TextBox _server;
     private readonly TextBox _token;
     private readonly TextBox _repoRoot;
@@ -26,6 +27,9 @@ public sealed class SettingsForm : Form
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(config);
         _context = context;
+        // Keep every stored setting the form does not edit (self-update paths, dotnet path and
+        // build configuration) so "Save & start" cannot erase them.
+        _config = config.Clone();
 
         Text = "AgentAtrium Worker";
         Width = 620;
@@ -172,24 +176,24 @@ public sealed class SettingsForm : Form
 
     private async Task SaveAndStartAsync()
     {
-        var config = new WorkerConfig
+        var pathMappings = new List<WorkerPathMapping>();
+        if (!string.IsNullOrWhiteSpace(_serverPathPrefix.Text) &&
+            !string.IsNullOrWhiteSpace(_localPathPrefix.Text))
         {
-            ServerUrl = _server.Text.Trim(),
-            Token = _token.Text.Trim(),
-            RepoRoot = _repoRoot.Text.Trim(),
-            OpenCodeUrl = _openCodeUrl.Text.Trim(),
-            OpenCodeUsername = _openCodeUsername.Text.Trim(),
-            OpenCodePassword = _openCodePassword.Text,
-            HeartbeatSeconds = (int)_heartbeatSeconds.Value,
-            OpenCodeConcurrency = (int)_openCodeConcurrency.Value,
-            PathMappings =
-                !string.IsNullOrWhiteSpace(_serverPathPrefix.Text) &&
-                !string.IsNullOrWhiteSpace(_localPathPrefix.Text)
-                    ? [new WorkerPathMapping(
-                        _serverPathPrefix.Text.Trim(),
-                        _localPathPrefix.Text.Trim())]
-                    : []
-        };
+            pathMappings.Add(new WorkerPathMapping(_serverPathPrefix.Text, _localPathPrefix.Text));
+        }
+
+        var config = new WorkerSettingsEdit(
+            ServerUrl: _server.Text,
+            Token: _token.Text,
+            RepoRoot: _repoRoot.Text,
+            OpenCodeUrl: _openCodeUrl.Text,
+            OpenCodeUsername: _openCodeUsername.Text,
+            OpenCodePassword: _openCodePassword.Text,
+            HeartbeatSeconds: (int)_heartbeatSeconds.Value,
+            OpenCodeConcurrency: (int)_openCodeConcurrency.Value,
+            PathMappings: pathMappings)
+            .ApplyTo(_config);
 
         if (!config.IsConfigured)
         {
@@ -214,6 +218,8 @@ public sealed class SettingsForm : Form
         }
 
         await _context.StartAsync(config);
+        // The store now holds this config; a later save must merge onto it, not the stale snapshot.
+        _config = config.Clone();
         AppendLog($"{DateTime.Now:HH:mm:ss} settings saved; worker starting");
     }
 

@@ -95,6 +95,92 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
+    public async Task Update_WhileATaskIsClaimedButNotYetRunning_IsRefusedWithTheTypedRunReason()
+    {
+        var (_, _, updates, workerId, _) = await CreateEnvironmentAsync("old1234");
+        var graph = await SeedAssignedProjectAsync(workerId, "/workspace/AgentAtrium");
+
+        // The queue sets TaskItems.Status = Running and ClaimedAgentId in the claim transaction;
+        // the Run row and the first bridge command only appear afterwards. This window must count
+        // as busy, otherwise an update queued here would restart the worker mid-claim.
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        Assert.NotNull(await queue.TryClaimAsync(
+            graph.Project.Id,
+            "test-owner",
+            TimeSpan.FromMinutes(5)));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(WorkItemStatus.Running, (await db.TaskItems.AsNoTracking()
+                .SingleAsync(row => row.Id == graph.Task.Id)).Status);
+            Assert.False(await db.Runs.AnyAsync(row => row.TaskId == graph.Task.Id));
+        }
+
+        var decision = await updates.RequestAsync(workerId);
+
+        Assert.False(decision.Accepted);
+        Assert.Equal(nameof(WorkerUpdateRefusal.RunsActive), decision.Refusal);
+        Assert.Contains("claimed task", decision.Message, StringComparison.OrdinalIgnoreCase);
+        await AssertNoUpdateQueuedAsync();
+    }
+
+    [Fact]
+    public async Task Update_WhenTwoRequestsRace_OnlyOneCommandIsQueued()
+    {
+        var (_, _, updates, workerId, _) = await CreateEnvironmentAsync("old1234");
+        await SeedAssignedProjectAsync(workerId, "/workspace/AgentAtrium");
+
+        var decisions = await Task.WhenAll(
+            updates.RequestAsync(workerId),
+            updates.RequestAsync(workerId));
+
+        Assert.Equal(1, decisions.Count(decision => decision.Accepted));
+        Assert.All(
+            decisions.Where(decision => !decision.Accepted),
+            decision => Assert.Equal(
+                nameof(WorkerUpdateRefusal.UpdateAlreadyQueued),
+                decision.Refusal));
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            1,
+            await db.WorkerCommands.CountAsync(
+                row => row.Kind == WorkerCommandKinds.WorkerUpdate));
+    }
+
+    [Fact]
+    public async Task Database_RejectsASecondActiveUpdateForTheSameWorker()
+    {
+        var (_, _, _, workerId, _) = await CreateEnvironmentAsync("old1234");
+
+        await using var db = Database.CreateDbContext();
+        db.WorkerCommands.Add(new WorkerCommand
+        {
+            WorkerId = workerId,
+            Kind = WorkerCommandKinds.WorkerUpdate,
+            PayloadJson = "{}",
+            Status = WorkerCommandStatus.Pending,
+            CreatedAt = Now
+        });
+        await db.SaveChangesAsync();
+
+        // The partial unique index is the real guard against two concurrent requests that both
+        // pass the read-side check.
+        db.WorkerCommands.Add(new WorkerCommand
+        {
+            WorkerId = workerId,
+            Kind = WorkerCommandKinds.WorkerUpdate,
+            PayloadJson = "{}",
+            Status = WorkerCommandStatus.Pending,
+            CreatedAt = Now
+        });
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        Assert.Equal(
+            "23505",
+            Assert.IsType<Npgsql.PostgresException>(error.InnerException).SqlState);
+    }
+
+    [Fact]
     public async Task Update_WhileAReviewerSessionIsActive_IsRefusedWithTheTypedReviewerReason()
     {
         var (_, _, updates, workerId, _) = await CreateEnvironmentAsync("old1234");

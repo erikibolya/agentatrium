@@ -328,6 +328,77 @@ public sealed class WorkerSelfUpdateTests
     }
 
     [Fact]
+    public void Swap_WhenTheCopyFallbackFailsPartway_RestoresTheOldInstallWithoutAPartialBuild()
+    {
+        using var root = new TemporaryDirectory();
+        var install = Path.Combine(root.Path, "install");
+        var staging = Path.Combine(root.Path, "staging");
+        var backup = Path.Combine(root.Path, "backup");
+        Directory.CreateDirectory(install);
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(install, "old.txt"), "old");
+        File.WriteAllText(Path.Combine(staging, "new.txt"), "new");
+
+        // The cross-volume copy fallback can create part of the destination and then fail. That
+        // partial install must be removed before the backup is restored.
+        void Move(string source, string destination)
+        {
+            if (string.Equals(source, staging, StringComparison.OrdinalIgnoreCase))
+            {
+                Directory.CreateDirectory(destination);
+                File.WriteAllText(Path.Combine(destination, "partial.txt"), "partial");
+                throw new IOException("The copy failed partway.");
+            }
+
+            Directory.Move(source, destination);
+        }
+
+        var result = WorkerUpdateApplier.Swap(install, staging, backup, Move);
+
+        Assert.False(result.Swapped);
+        Assert.True(result.InstallReady);
+        Assert.True(File.Exists(Path.Combine(install, "old.txt")));
+        Assert.False(File.Exists(Path.Combine(install, "partial.txt")));
+        Assert.False(File.Exists(Path.Combine(install, "new.txt")));
+        Assert.False(Directory.Exists(backup));
+    }
+
+    [Fact]
+    public void Apply_WhenTheOldInstallCannotBeRestored_DoesNotStartThePartialBuild()
+    {
+        using var root = new TemporaryDirectory();
+        var (plan, install) = SeedSwap(root.Path);
+        var host = new FakeHost { Confirms = true };
+
+        // Neither the staged swap nor the restore can complete: the install directory is left in
+        // an unknown state, so the applier must not start anything from it.
+        void Move(string source, string destination)
+        {
+            if (string.Equals(source, plan.StagingDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                Directory.CreateDirectory(destination);
+                throw new IOException("The copy failed partway.");
+            }
+
+            if (string.Equals(source, plan.BackupDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException("The restore failed.");
+            }
+
+            Directory.Move(source, destination);
+        }
+
+        var exit = WorkerUpdateApplier.Apply(plan, host, TextWriter.Null, Move);
+
+        Assert.Equal(1, exit);
+        Assert.Single(host.Stopped);
+        Assert.Empty(host.StartedAt);
+        // The backup stays for manual recovery instead of being discarded with the failed install.
+        Assert.True(Directory.Exists(plan.BackupDirectory));
+        Assert.True(File.Exists(Path.Combine(plan.BackupDirectory, "old.txt")));
+    }
+
+    [Fact]
     public void Swap_WithoutAStagedBuild_LeavesTheInstallUntouched()
     {
         using var root = new TemporaryDirectory();

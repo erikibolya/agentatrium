@@ -1901,6 +1901,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("WorkerId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_WorkerCommands_WorkerId_ActiveUpdate")
+                        .HasFilter("\"Kind\" = 'worker.update' AND \"Status\" IN ('Pending', 'Running')");
+
                     b.HasIndex("WorkerId", "Status", "CreatedAt");
 
                     b.ToTable("WorkerCommands");

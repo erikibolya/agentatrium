@@ -3,12 +3,20 @@ using System.Text.Json;
 
 namespace AgentAtrium.Worker.Core;
 
-/// <summary>Outcome of swapping a staged build into the install directory.</summary>
-public sealed record WorkerUpdateApplyResult(bool Swapped, string? Error)
+/// <summary>
+/// Outcome of swapping a staged build into the install directory. <see cref="InstallReady"/> is
+/// false when a failed swap could not put the previous build back (or the copy fallback left a
+/// partial install that could not be removed), so the caller must not start the directory.
+/// </summary>
+public sealed record WorkerUpdateApplyResult(
+    bool Swapped,
+    string? Error,
+    bool InstallReady = true)
 {
     public static WorkerUpdateApplyResult Success() => new(true, null);
 
-    public static WorkerUpdateApplyResult Failed(string error) => new(false, error);
+    public static WorkerUpdateApplyResult Failed(string error, bool installReady = true) =>
+        new(false, error, installReady);
 }
 
 /// <summary>
@@ -98,21 +106,60 @@ public static class WorkerUpdateApplier
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (hadInstall && !Directory.Exists(installDirectory) && Directory.Exists(backupDirectory))
-            {
-                try
-                {
-                    move(backupDirectory, installDirectory);
-                }
-                catch (Exception restore) when (restore is IOException or UnauthorizedAccessException)
-                {
-                    return WorkerUpdateApplyResult.Failed(
-                        $"The staged build could not be swapped in ({ex.Message}) and the old install could not be restored ({restore.Message}).");
-                }
-            }
-
+            // The copy fallback can fail halfway and leave a partial install behind. Remove it
+            // before restoring, so the backup move has a free target and the applier never starts
+            // a partial build. A restore failure reports InstallReady = false.
+            var restore = RestoreOldInstall(installDirectory, backupDirectory, hadInstall, move);
             return WorkerUpdateApplyResult.Failed(
-                $"The staged build could not be swapped in: {ex.Message}");
+                restore.Error is null
+                    ? $"The staged build could not be swapped in: {ex.Message}"
+                    : $"The staged build could not be swapped in ({ex.Message}) and the old install could not be restored ({restore.Error}).",
+                restore.InstallReady);
+        }
+    }
+
+    /// <summary>
+    /// Puts the previous build back after a failed staged move. The install directory is deleted
+    /// first, whatever it contains, because the copy fallback may have created a partial install.
+    /// When there was no install before the update, or the backup is missing, nothing is restored
+    /// and the result is not ready to start.
+    /// </summary>
+    private static (string? Error, bool InstallReady) RestoreOldInstall(
+        string installDirectory,
+        string backupDirectory,
+        bool hadInstall,
+        MoveDirectory move)
+    {
+        try
+        {
+            if (Directory.Exists(installDirectory))
+            {
+                Directory.Delete(installDirectory, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ($"the partial install could not be removed: {ex.Message}", false);
+        }
+
+        if (!hadInstall)
+        {
+            return (null, false);
+        }
+
+        if (!Directory.Exists(backupDirectory))
+        {
+            return ("the previous install backup is missing", false);
+        }
+
+        try
+        {
+            move(backupDirectory, installDirectory);
+            return (null, true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (ex.Message, false);
         }
     }
 
@@ -120,7 +167,11 @@ public static class WorkerUpdateApplier
     /// The testable applier core: stop, swap, start, confirm, and only then remove the backup. Every
     /// failure after the old process stopped restores and restarts the previous build.
     /// </summary>
-    public static int Apply(WorkerUpdatePlan plan, IWorkerUpdateHost host, TextWriter? log = null)
+    public static int Apply(
+        WorkerUpdatePlan plan,
+        IWorkerUpdateHost host,
+        TextWriter? log = null,
+        MoveDirectory? move = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(host);
@@ -134,12 +185,21 @@ public static class WorkerUpdateApplier
 
         log.WriteLine($"Waiting for worker process {plan.WorkerProcessId} to exit.");
         host.StopWorker(plan.WorkerProcessId);
-        var swap = Swap(plan.InstallDirectory, plan.StagingDirectory, plan.BackupDirectory);
+        var swap = Swap(plan.InstallDirectory, plan.StagingDirectory, plan.BackupDirectory, move);
         log.WriteLine(swap.Swapped ? "The staged build was swapped in." : swap.Error);
         if (!swap.Swapped)
         {
-            // Swap restores the old install itself when it had to move it aside.
-            StartWorker(plan.InstallDirectory, host, log);
+            // Swap restores the old install itself when it had to move it aside. Only restart it
+            // when the directory really holds the previous build; a partial install stays down.
+            if (swap.InstallReady)
+            {
+                StartWorker(plan.InstallDirectory, host, log);
+            }
+            else
+            {
+                log.WriteLine("The old build could not be restored; no worker was started.");
+            }
+
             return 1;
         }
 
@@ -256,13 +316,13 @@ public static class WorkerUpdateApplier
         if (Restore(plan))
         {
             log.WriteLine("The old build was restored.");
+            StartWorker(plan.InstallDirectory, host, log);
         }
         else
         {
-            log.WriteLine("The old build could not be restored.");
+            // Never start a directory that may still hold the failed or partial build.
+            log.WriteLine("The old build could not be restored; no worker was started.");
         }
-
-        StartWorker(plan.InstallDirectory, host, log);
     }
 
     private static void StartWorker(string installDirectory, IWorkerUpdateHost host, TextWriter log)

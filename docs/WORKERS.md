@@ -177,16 +177,24 @@ or scheduled script:
   builds its own checkout. The workers page exposes the same call as **Update worker** and reports
   the queued command.
 - The request is refused with a typed reason: `RunsActive` for a `Starting`, `Running` or
-  `WaitingForApproval` run, `ReviewerSessionActive` for an OpenCode command marked
-  `reviewer: true`, `RunsActive` for any other pending/running bridge command,
-  `UpdateAlreadyQueued`, `WorkerOffline`, `WorkerRevoked`, `WorkerNotFound`, or
-  `UpdateUnsupported` when the worker did not advertise the capability.
+  `WaitingForApproval` run, `RunsActive` for a task that is already claimed
+  (`TaskItems.Status = Running` with a `ClaimedAgentId` resolving to this worker) even before its
+  `Run` row and first bridge command exist, `RunsActive` for any other pending/running bridge
+  command, `ReviewerSessionActive` for an OpenCode command marked `reviewer: true`,
+  `UpdateAlreadyQueued`, `WorkerOffline`, `WorkerRevoked`, `WorkerNotFound`, or `UpdateUnsupported`
+  when the worker did not advertise the capability. The checked task claim is the same worker
+  resolution the queue uses (agent override, else the project default).
+- `UpdateAlreadyQueued` is also enforced in the database: a partial unique index allows at most one
+  `Pending`/`Running` `worker.update` row per worker, so two concurrent requests cannot both queue a
+  restart. The losing request gets the same typed refusal instead of a database error.
 - The staging workspace is a sibling of the install directory:
   `<install-parent>/.<install-name>.update-<id>/` with `staging/`, `backup/`, `applier/`,
   `plan.json`, `applied.json` and `plan.log`. Keeping it beside the install is what guarantees the
   same volume, so the applier can use atomic directory moves; a directory under `%TEMP%` may live on
   another volume, where Windows refuses `Directory.Move`. A move that still fails falls back to a
-  copy-and-delete, but the sibling layout is the normal path.
+  copy-and-delete, but the sibling layout is the normal path. If the copy fallback fails partway, the
+  applier deletes the partial install before restoring the backup, and it never starts a directory
+  whose restore did not complete; the backup stays on disk for manual recovery.
 - The worker publishes `src/AgentAtrium.Worker/AgentAtrium.Worker.csproj` into `staging/` and reads
   the staged assembly's product version. If `ExpectedCommit` is set, the staged commit must exist
   and match it; otherwise the command fails before the old process is stopped and the operator syncs
@@ -207,14 +215,17 @@ or scheduled script:
 The worker settings (`%APPDATA%\AgentAtrium\worker.json`) accept `updateInstallDirectory`,
 `updateSourcePath`, `updateDotnetPath` and `updateBuildConfiguration`; the install directory defaults
 to the running worker's base directory and the source defaults to the ancestor walk described above.
+These fields have no control in the tray Settings form, so **Save & start** merges the form's
+connection fields onto the stored config and keeps them; a normal settings save never drops the
+self-update paths. Edit `worker.json` directly (then restart the tray) to change them.
 No local scheduled script or watchdog is required.
 
 The update lane is separate from git, verify and OpenCode, so the publish cannot serialize project
 work. The claim predicate refuses new task claims while a `worker.update` command is pending or
 running, and `WorkerCommandService.EnqueueAsync` refuses every other bridge command with
 `WorkerUpdateInProgressException`. The idle decision at enqueue time therefore cannot be undone by
-a run, reviewer or chat session started during the build. The server still owns the idle gate: do
-not rely on a local trigger to decide when it is safe to restart.
+a claimed task, a run, reviewer or chat session started during the build. The server still owns the
+idle gate: do not rely on a local trigger to decide when it is safe to restart.
 
 When a deadline expires the worker cancels the executor's linked token, waits a short grace period
 (5 seconds by default) and abandons an executor that ignores cancellation. It then posts
