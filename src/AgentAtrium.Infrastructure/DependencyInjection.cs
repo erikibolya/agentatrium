@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Audit;
 using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
@@ -8,6 +9,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Audit;
 using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -97,6 +99,10 @@ public static class DependencyInjection
         // Knowledge curation is scoped: every operation reads the project scope from the caller
         // and never caches another project's rows.
         services.AddScoped<IKnowledgeCurationService, KnowledgeCurationService>();
+
+        // The shared finding-to-task factory. Auto-create and the human selection surface both
+        // resolve this singleton; it borrows a context per call and keeps no project state.
+        services.TryAddSingleton<IAuditRemediationService, AuditRemediationService>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>

@@ -53,6 +53,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<DesignPreviewSession> DesignPreviewSessions => Set<DesignPreviewSession>();
     public DbSet<DesignComment> DesignComments => Set<DesignComment>();
     public DbSet<DesignDecision> DesignDecisions => Set<DesignDecision>();
+    public DbSet<ProjectAudit> ProjectAudits => Set<ProjectAudit>();
+    public DbSet<AuditFinding> AuditFindings => Set<AuditFinding>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -1317,6 +1319,90 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany()
                 .HasForeignKey(x => x.VariantId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProjectAudit>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Scope).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Mode).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Summary).IsRequired();
+            entity.Property(x => x.FocusNote).HasMaxLength(2000);
+            entity.Property(x => x.AutoThreshold).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.FindingCount).HasDefaultValue(0);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // One audit task owns exactly one report. The unique index is the durable fence behind
+            // the start action and a retried run; a second row for the same task is never valid.
+            entity.HasIndex(x => x.AuditTaskId)
+                .IsUnique()
+                .HasDatabaseName("ux_project_audits_audit_task");
+
+            entity.HasIndex(x => new { x.ProjectId, x.CreatedAt })
+                .HasDatabaseName("ix_project_audits_project_created");
+
+            entity.HasOne(x => x.Project)
+                .WithMany(x => x.Audits)
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.AuditTask)
+                .WithOne(x => x.AuditReport)
+                .HasForeignKey<ProjectAudit>(x => x.AuditTaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.CreatedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.CreatedByAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<AuditFinding>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Severity).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Area).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Evidence).IsRequired();
+            entity.Property(x => x.Impact).IsRequired();
+            entity.Property(x => x.SuggestedFix).IsRequired();
+            entity.Property(x => x.TestGap).IsRequired();
+            entity.Property(x => x.SuggestedRole).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Priority).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.DismissReason).HasMaxLength(2000);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            entity.HasIndex(x => new { x.ProjectAuditId, x.Severity, x.Status })
+                .HasDatabaseName("ix_audit_findings_audit_severity_status");
+            entity.HasIndex(x => new { x.ProjectId, x.CreatedAt })
+                .HasDatabaseName("ix_audit_findings_project_created");
+
+            // A remediation task belongs to one finding. The unique nullable index is the durable
+            // fence behind the service's transaction and makes a duplicate link impossible.
+            entity.HasIndex(x => x.RemediationTaskId)
+                .IsUnique()
+                .HasDatabaseName("ux_audit_findings_remediation_task");
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.ProjectAudit)
+                .WithMany(x => x.Findings)
+                .HasForeignKey(x => x.ProjectAuditId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.RemediationTask)
+                .WithMany()
+                .HasForeignKey(x => x.RemediationTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
     }
 }
