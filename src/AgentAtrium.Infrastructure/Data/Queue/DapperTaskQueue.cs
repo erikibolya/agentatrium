@@ -236,8 +236,10 @@ public sealed class DapperTaskQueue(
                        )
                  )
              )
+            LEFT JOIN "Roles" AS task_role ON task_role."Id" = t."RoleId"
             WHERE t."ProjectId" = @projectId
               AND t."AvailableAt" <= @now
+              AND (task_role."TeamId" IS NULL OR a."TeamId" = task_role."TeamId")
               AND {ClaimablePredicateSql}
               AND NOT EXISTS (
                   SELECT 1
@@ -397,8 +399,10 @@ public sealed class DapperTaskQueue(
         EXISTS (
             SELECT 1
             FROM "Agents" AS roster_agent
+            JOIN "Roles" AS staffed_role ON staffed_role."Id" = t."RoleId"
             WHERE roster_agent."ProjectId" = t."ProjectId"
               AND roster_agent."RoleId" = t."RoleId"
+              AND (staffed_role."TeamId" IS NULL OR roster_agent."TeamId" = staffed_role."TeamId")
               AND (roster_agent."TemporaryUntil" IS NULL OR roster_agent."TemporaryUntil" > @now)
               AND (
                   roster_agent."TemporaryBoostId" IS NULL
@@ -494,8 +498,10 @@ public sealed class DapperTaskQueue(
                        )
                  )
              )
+            LEFT JOIN "Roles" AS task_role ON task_role."Id" = t."RoleId"
             WHERE t."ProjectId" = @projectId
               AND t."AvailableAt" <= @now
+              AND (task_role."TeamId" IS NULL OR a."TeamId" = task_role."TeamId")
               AND {ClaimablePredicateSql}
               AND NOT EXISTS (
                   SELECT 1
@@ -583,6 +589,7 @@ public sealed class DapperTaskQueue(
           ON a."ProjectId" = t."ProjectId"
          AND a."RoleId" = t."RoleId"
          AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+        LEFT JOIN "Roles" AS task_role ON task_role."Id" = t."RoleId"
         JOIN "Workers" AS cap_worker
           ON cap_worker."Id" = COALESCE(
                  a."WorkerId",
@@ -591,6 +598,7 @@ public sealed class DapperTaskQueue(
                   WHERE cap_project."Id" = t."ProjectId"))
         WHERE t."ProjectId" = @projectId
           AND t."AvailableAt" <= @now
+          AND (task_role."TeamId" IS NULL OR a."TeamId" = task_role."TeamId")
           AND {ClaimablePredicateSql}
           AND NOT {WorkerCapacityPredicateSql}
           AND {ActiveProjectPredicateSql}

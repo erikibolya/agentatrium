@@ -909,6 +909,7 @@ public sealed class ReviewGate(
 
         var task = await db.TaskItems
             .AsNoTracking()
+            .Include(row => row.Role)
             .SingleOrDefaultAsync(row => row.Id == run.TaskId, cancellationToken);
         if (task is null)
         {
@@ -942,21 +943,24 @@ public sealed class ReviewGate(
         var reviewerName = string.IsNullOrWhiteSpace(project.ReviewerRoleName)
             ? options.Value.ReviewerRoleName
             : project.ReviewerRoleName.Trim();
-        var reviewerRole = roles.FirstOrDefault(role =>
-            string.Equals(role.Name, reviewerName, StringComparison.OrdinalIgnoreCase));
 
-        // A project row from before the settings migration has the default name "Reviewer".
-        // Deployments and tests may have renamed the role through Supervisor:ReviewerRoleName;
-        // fall back to that configured name when the project-specific one does not exist.
-        if (reviewerRole is null &&
-            !string.Equals(reviewerName, options.Value.ReviewerRoleName, StringComparison.OrdinalIgnoreCase))
+        // The reviewed task's team is the role's team when the role is team-scoped; otherwise the
+        // agent that produced the run supplies it. This keeps team A's Reviewer from reviewing
+        // team B through a same-named shared role's absence, while a shared role stays usable.
+        var runAgentTeamId = await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.Id == run.AgentInstanceId)
+            .Select(agent => agent.TeamId)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        var reviewerRole = ReviewerRoleResolver.Resolve(
+            roles,
+            task.Role?.TeamId ?? runAgentTeamId,
+            reviewerName,
+            options.Value.ReviewerRoleName);
+        if (reviewerRole is not null)
         {
-            reviewerRole = roles.FirstOrDefault(role =>
-                string.Equals(role.Name, options.Value.ReviewerRoleName, StringComparison.OrdinalIgnoreCase));
-            if (reviewerRole is not null)
-            {
-                reviewerName = reviewerRole.Name;
-            }
+            reviewerName = reviewerRole.Name;
         }
 
         return new GateContext(

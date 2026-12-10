@@ -72,6 +72,7 @@ public sealed class Project
     public Account? OwnerAccount { get; set; }
 
     public List<AgentInstance> Agents { get; set; } = [];
+    public List<Team> Teams { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
     public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
     public List<ProjectMembership> Memberships { get; set; } = [];
@@ -132,6 +133,14 @@ public sealed class Role
     public string? Model { get; set; }
     public string SystemPrompt { get; set; } = string.Empty;
     public string PermissionsJson { get; set; } = "{}";
+
+    /// <summary>
+    /// <c>NULL</c> means the shared role library, usable by every project and team. A value scopes
+    /// the role to one team; its scope is immutable after creation.
+    /// </summary>
+    public Guid? TeamId { get; set; }
+    public Team? Team { get; set; }
+
     public List<AgentInstance> Agents { get; set; } = [];
 }
 
@@ -142,6 +151,13 @@ public sealed class AgentInstance
     public Project Project { get; set; } = null!;
     public Guid RoleId { get; set; }
     public Role Role { get; set; } = null!;
+
+    /// <summary>
+    /// The team the agent works in. Every agent may belong to exactly one team of its own project;
+    /// a team role may only be assigned to an agent of that role's team.
+    /// </summary>
+    public Guid? TeamId { get; set; }
+    public Team? Team { get; set; }
 
     /// <summary>Optional per-project model override. Null uses the role model.</summary>
     public string? Model { get; set; }

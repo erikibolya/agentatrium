@@ -1958,3 +1958,34 @@ Result: `Passed: 25, Failed: 0, Skipped: 0` across the five affected test classe
 localization and intake classes (`DesignImplementationHandoffTests`, `DesignStudioServiceTests`,
 `DesignDecisionServiceTests`, `DesignPreviewApiTests`, `DesignStudioPagePersistenceTests`,
 `LocalizationCatalogTests`, `LocalizationRenderingTests`, `TaskIntakeServiceTests`) passed 68/68.
+
+## 15. Project teams and team-scoped roles
+
+Teams are a project-scoped grouping of agents, tasks and roles. The schema, service, claim and
+reviewer paths are covered by `TeamSchemaMigrationTests`, `TeamSettingsServiceTests`,
+`TeamRoleQueueTests` and `ReviewerRoleResolverTests`.
+
+| Feature | Test | Status |
+|---|---|---|
+| A design task prompt names the one writable Design Lab folder, the manifest contract and the renderer, and forbids running the verify command | `TaskPromptRendererTests.Render_DesignTaskNamesTheDesignLabAndReplacesTheVerifyInstruction` / `DesignRunExecutorTests.DS05_DesignRunUsesTheAdapterNotVerifyAndNeverMergesOrReviews` | ✅ |
+| A normal implementation prompt is unchanged (the design block is rendered only when `TaskPromptInput.DesignLab` is set) | `TaskPromptRendererTests` (byte-identical normal prompt cases) | ✅ |
+| The teams migration creates one default team per existing project, keeps every existing role shared and moves every existing agent into its project's default team | `TeamSchemaMigrationTests.Migration_OnAPreTeamsDatabase_CreatesOneDefaultTeamPerProjectAndMovesAgentsIntoIt` | ✅ |
+| The teams migration replaces the global role-name index with scoped partial indexes and adds the team foreign keys | `TeamSchemaMigrationTests.Migration_ReplacesTheGlobalRoleNameIndexWithScopedIndexes` | ✅ |
+| A project cannot have a second default team, even through direct SQL/EF writes | `TeamSchemaMigrationTests.DefaultTeamIndex_RejectsASecondDefaultTeamForTheSameProject` | ✅ |
+| Team create validates required/length/character rules and refuses a case-insensitive duplicate name | `TeamSettingsServiceTests.CreateTeam_ValidatesTheNameAndRefusesADuplicate` | ✅ |
+| A derived team slug is suffixed until free, and an explicit duplicate or reserved slug is rejected | `TeamSettingsServiceTests.CreateTeam_DerivesAFreeSlugAndRefusesAnExplicitDuplicateSlug` | ✅ |
+| Creating teams never creates a second default team | `TeamSettingsServiceTests.CreateTeam_NeverCreatesASecondDefaultTeam` | ✅ |
+| Renaming a team refuses a duplicate name and keeps the original persisted row on failure | `TeamSettingsServiceTests.RenameTeam_RejectsADuplicateNameAndKeepsTheOriginal` | ✅ |
+| Archiving the default team is refused, while a non-default team archives and restores | `TeamSettingsServiceTests.ArchiveTeam_RefusesTheDefaultTeamAndRestoresANonDefaultTeam` | ✅ |
+| A team role is stored with that team's scope, appears only in that team's role list and shares the name space with shared roles | `TeamSettingsServiceTests.CreateTeamRole_IsScopedToItsTeamAndTheRoleListIncludesSharedRoles` | ✅ |
+| A team role update validates prompt/permissions and changes only that team role; a shared role cannot be edited as a team role | `TeamSettingsServiceTests.UpdateTeamRole_ChangesOnlyThatTeamRoleAndValidatesItsFields` | ✅ |
+| Deleting a staffed team role, a role with run history or an unused role follows the documented guards | `TeamSettingsServiceTests.DeleteTeamRole_RefusesAStaffedRole` / `DeleteTeamRole_RefusesARoleWithRunHistory` / `DeleteTeamRole_DeletesAnUnusedRole` | ✅ |
+| A permanent agent moves to another active team with its role, desk and run history unchanged | `TeamSettingsServiceTests.MoveAgent_MovesAPermanentAgentToAnotherActiveTeam` | ✅ |
+| Moving a team-role agent to another team is refused with a typed mismatch and nothing changes; a busy agent is refused | `TeamSettingsServiceTests.MoveAgent_RejectsATeamRoleAgentMovingToAnotherTeam` / `MoveAgent_RefusesAnAgentWithAnActiveRun` | ✅ |
+| Hiring into a team assigns the persisted team, and a team role cannot be hired into another team | `TeamSettingsServiceTests.HireAgent_IntoATeamAssignsItAndRejectsATeamRoleInAnotherTeam` | ✅ |
+| The settings editor refuses a cross-team role assignment and leaves the persisted role and team untouched | `TeamSettingsServiceTests.UpdateAgent_RejectsATeamRoleAssignmentInAnotherTeam` | ✅ |
+| The default team cannot be deleted while it has agents; team deletion requires the exact typed name and frees the slug when allowed; deleting the default promotes the oldest remaining team | `TeamSettingsServiceTests.DeleteTeam_RefusesTheDefaultTeamWhileItHasAgents` / `DeleteTeam_RequiresTheExactTypedName` / `DeleteTeam_DeletesAnEmptyTeamAndFreesTheSlug` / `DeleteTeam_PromotesTheOldestRemainingTeamWhenTheDefaultIsDeleted` | ✅ |
+| The settings view exposes each agent's team id/name and the project's team list with counts | `TeamSettingsServiceTests.GetAsync_ExposesTheTeamOnTheAgentAndTeamList` | ✅ |
+| A team-role task is claimed only by an agent of the role's team; another team's agent never receives it | `TeamRoleQueueTests.TryClaim_GivesATeamRoleTaskOnlyToAnAgentInItsTeam` / `TryClaim_DoesNotGiveATeamRoleTaskToAnAgentInAnotherTeam` | ✅ |
+| A team role staffed only in another team is reported as unstaffed for its own team, and a shared-role task stays claimable by any team's agent | `TeamRoleQueueTests.UnstaffedReady_ReportsATeamRoleThatOnlyStaffedByAnotherTeam` / `TryClaim_ASharedRoleTaskIsClaimableByAnyTeamAgent` | ✅ |
+| Reviewer resolution prefers the task team's role, falls back to the shared role, never borrows another team's role and falls back to the supervisor reviewer name | `ReviewerRoleResolverTests.Resolve_PrefersTheTasksTeamRoleOverTheSharedRole` / `Resolve_FallsBackToTheSharedRoleForATeamWithoutItsOwnReviewer` / `Resolve_NeverUsesARoleScopedToAnotherTeam` / `Resolve_FallsBackToTheSupervisorReviewerNameWhenTheProjectNameDoesNotResolve` | ✅ |
