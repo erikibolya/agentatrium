@@ -172,12 +172,15 @@ public sealed class ReviewDecisionCoordinator(
         }
 
         // A design task never merges. Its approved variant creates a separate implementation
-        // task; the design branch itself is retained for that handoff.
-        if (context.Task.Kind == TaskKind.DesignStudy)
+        // task; the design branch itself is retained for that handoff. An audit task is a
+        // read-only report and must never be approved or merged as code.
+        if (context.Task.Kind is TaskKind.DesignStudy or TaskKind.Audit)
         {
             return ReviewDecisionOutcome.Failed(
                 ReviewDecisionFailure.InvalidState,
-                $"Task '{context.Task.Title}' is a design study; a design task never merges. Approve the design instead.");
+                context.Task.Kind == TaskKind.DesignStudy
+                    ? $"Task '{context.Task.Title}' is a design study; a design task never merges. Approve the design instead."
+                    : $"Task '{context.Task.Title}' is a read-only audit; an audit never merges or receives a review decision.");
         }
 
         if (context.Task.Status != WorkItemStatus.Review)
@@ -297,12 +300,15 @@ public sealed class ReviewDecisionCoordinator(
             return ReviewDecisionOutcome.Success("The task already left Review; the review policy was not applied again.");
         }
 
-        // The autonomous policy must never merge a design branch, even if a design run reached
-        // Review. The design review is a human decision in the studio.
-        if (context.Task.Kind == TaskKind.DesignStudy)
+        // The autonomous policy must never merge a design branch or a read-only audit, even if a
+        // legacy run reached Review. The design review is a human decision in the studio; an audit
+        // is a report with no code change.
+        if (context.Task.Kind is TaskKind.DesignStudy or TaskKind.Audit)
         {
             return ReviewDecisionOutcome.Success(
-                "A design task never merges; the review policy was not applied.");
+                context.Task.Kind == TaskKind.DesignStudy
+                    ? "A design task never merges; the review policy was not applied."
+                    : "A read-only audit never merges; the review policy was not applied.");
         }
 
         var latestRunId = await LatestRunIdAsync(db, context.Task.Id, cancellationToken);

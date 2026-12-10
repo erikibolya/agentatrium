@@ -1579,7 +1579,8 @@ public sealed class SupervisorLoop(
             .AsNoTracking()
             .Where(task => task.ProjectId == projectId
                 && task.Status == WorkItemStatus.Review
-                && task.Kind != TaskKind.DesignStudy)
+                && task.Kind != TaskKind.DesignStudy
+                && task.Kind != TaskKind.Audit)
             .OrderBy(task => task.Priority)
             .ThenBy(task => task.CreatedAt)
             .ThenBy(task => task.Id)
