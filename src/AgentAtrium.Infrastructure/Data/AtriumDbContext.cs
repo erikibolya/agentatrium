@@ -987,6 +987,21 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.EmbeddingContentHash).HasMaxLength(64);
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.Property(x => x.UpdatedAt).IsRequired();
+            entity.Property(x => x.Pinned).HasDefaultValue(false);
+
+            var documentTagsConverter = new ValueConverter<List<string>, string>(
+                tags => JsonSerializer.Serialize(tags, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<string>>(json, DependsOnJsonOptions) ?? new List<string>());
+            var documentTagsComparer = new ValueComparer<List<string>>(
+                (left, right) => left!.SequenceEqual(right!, StringComparer.Ordinal),
+                tags => tags.Aggregate(0, (hash, tag) => HashCode.Combine(hash, tag)),
+                tags => tags.ToList());
+
+            entity.Property(x => x.Tags)
+                .HasColumnType("jsonb")
+                .HasConversion(documentTagsConverter, documentTagsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
 
             entity.HasIndex(x => new { x.ProjectId, x.Scope, x.RoleId, x.Key })
                 .HasDatabaseName("ix_knowledge_documents_scope_key");

@@ -21,7 +21,9 @@ public sealed record KnowledgeDocumentResponse(
     DateTimeOffset? ReviewAfter,
     bool IsStale,
     string EmbeddingStatus,
-    bool HasEmbedding);
+    bool HasEmbedding,
+    bool Pinned,
+    string[] Tags);
 
 public sealed record KnowledgeProposalRequest(
     string Title,
@@ -29,12 +31,16 @@ public sealed record KnowledgeProposalRequest(
     string? Scope,
     Guid? RoleId,
     Guid? SupersedesDocumentId,
-    string? Key);
+    string? Key,
+    string[]? Tags = null,
+    bool Pinned = false);
 
 public sealed record KnowledgeUpdateRequest(
     string Title,
     string Body,
-    Guid? SupersedesDocumentId);
+    Guid? SupersedesDocumentId,
+    string[]? Tags = null,
+    bool? Pinned = null);
 
 public sealed record KnowledgeRejectRequest(string? Reason);
 
@@ -118,7 +124,9 @@ public static class KnowledgeApi
                     identity is { IsMachine: true } ? "agent:mcp" : "human",
                     request.RoleId,
                     request.SupersedesDocumentId,
-                    request.Key),
+                    request.Key,
+                    request.Tags,
+                    request.Pinned),
                 cancellationToken);
 
             return await ToResult(result, knowledge, projectId, cancellationToken);
@@ -228,7 +236,9 @@ public static class KnowledgeApi
                     request.Title,
                     request.Body,
                     identity is { IsMachine: true } ? "agent:mcp" : "human",
-                    request.SupersedesDocumentId),
+                    request.SupersedesDocumentId,
+                    request.Tags,
+                    request.Pinned),
                 cancellationToken);
 
             return await ToResult(result, knowledge, projectId, cancellationToken);
@@ -353,5 +363,7 @@ public static class KnowledgeApi
             document.ReviewAfter,
             document.IsStale,
             document.EmbeddingStatus,
-            document.HasEmbedding);
+            document.HasEmbedding,
+            document.Pinned,
+            document.Tags?.ToArray() ?? []);
 }

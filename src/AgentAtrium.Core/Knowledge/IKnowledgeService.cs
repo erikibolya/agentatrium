@@ -19,6 +19,15 @@ public interface IKnowledgeService
         Guid? roleId,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Builds the bounded knowledge block for one prompt with task-aware relevance. Pinned entries
+    /// always win, then tag/full-text/vector relevance, then the entry id. A request without task
+    /// text falls back to the plain pinned-then-id selection.
+    /// </summary>
+    Task<KnowledgePromptContext> BuildPromptContextAsync(
+        KnowledgePromptRequest request,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Reads one document inside the project. A document of another project returns null.</summary>
     Task<KnowledgeDocumentView?> GetAsync(
         Guid projectId,

@@ -194,6 +194,32 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
         }
     }
 
+    [Fact]
+    public async Task Execute_KnowledgeReadFailure_StillRunsWithThePromptIntact()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+
+        var seeded = await SeedRunAsync(repo);
+        using var client = server.CreateClient();
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        var executor = CreateExecutor(client, new ThrowingKnowledgeService());
+        var claim = await ClaimAsync(seeded.ProjectId);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+
+        await using var db = Database.CreateDbContext();
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunId);
+        Assert.DoesNotContain(KnowledgeCaps.Heading, run.PromptText, StringComparison.Ordinal);
+        Assert.DoesNotContain(KnowledgeCaps.Guard, run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("## Hard constraints", run.PromptText, StringComparison.Ordinal);
+    }
+
     private async Task<SeededRun> SeedRunAsync(ToyRepoFixture repo)
     {
         var suffix = Guid.NewGuid().ToString("N");
@@ -257,7 +283,7 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
         return claim!;
     }
 
-    private RunExecutor CreateExecutor(HttpClient client, KnowledgeService knowledge)
+    private RunExecutor CreateExecutor(HttpClient client, IKnowledgeService? knowledge)
     {
         var factory = Database.CreateFactory();
         var time = TimeProvider.System;
@@ -290,5 +316,89 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
 
     private sealed record SeededRun(Guid ProjectId, Guid RoleId, Guid TaskId);
 
+    /// <summary>A store that is unreachable during prompt construction; the run must survive it.</summary>
+    private sealed class ThrowingKnowledgeService : IKnowledgeService
+    {
+        public Task<KnowledgePromptContext> BuildPromptContextAsync(
+            Guid projectId,
+            Guid? roleId,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("The knowledge store is offline.");
+
+        public Task<KnowledgePromptContext> BuildPromptContextAsync(
+            KnowledgePromptRequest request,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("The knowledge store is offline.");
+
+        public Task<KnowledgeDocumentView?> GetAsync(
+            Guid projectId,
+            Guid documentId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<KnowledgeDocumentView>> ListAsync(
+            Guid projectId,
+            KnowledgeStatus? status = null,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<KnowledgeDocumentView>> ListProposalsAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<KnowledgeHistoryItem>> ListHistoryAsync(
+            Guid projectId,
+            string key,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeWriteResult> ProposeAsync(
+            Guid projectId,
+            KnowledgeProposalInput input,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeWriteResult> UpdateAsync(
+            Guid projectId,
+            Guid documentId,
+            KnowledgeUpdateInput input,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeWriteResult> ApproveAsync(
+            Guid projectId,
+            Guid documentId,
+            string actor,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeWriteResult> RejectAsync(
+            Guid projectId,
+            Guid documentId,
+            string actor,
+            string reason,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeSearchResult> SearchAsync(
+            Guid projectId,
+            string query,
+            int limit = 5,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task RecordCitationsAsync(
+            Guid runId,
+            Guid projectId,
+            KnowledgePromptContext context,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<KnowledgeCitationView>> ListCitationsAsync(
+            Guid runId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
 }
 

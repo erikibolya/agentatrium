@@ -27,23 +27,28 @@ public sealed partial class KnowledgeService(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly KnowledgeOptions _options = options?.Value ?? new KnowledgeOptions();
 
-    public async Task<KnowledgePromptContext> BuildPromptContextAsync(
+    public Task<KnowledgePromptContext> BuildPromptContextAsync(
         Guid projectId,
         Guid? roleId,
+        CancellationToken cancellationToken = default) =>
+        BuildPromptContextAsync(new KnowledgePromptRequest(projectId, roleId), cancellationToken);
+
+    public async Task<KnowledgePromptContext> BuildPromptContextAsync(
+        KnowledgePromptRequest request,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(request);
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var documents = await db.KnowledgeDocuments
             .AsNoTracking()
-            .Where(document => document.ProjectId == projectId &&
+            .Where(document => document.ProjectId == request.ProjectId &&
                                document.Status == KnowledgeStatus.Active &&
                                (document.Scope == KnowledgeScope.Project ||
-                                (roleId != null &&
+                                (request.RoleId != null &&
                                  document.Scope == KnowledgeScope.Role &&
-                                 document.RoleId == roleId)))
-            .OrderBy(document => document.UpdatedAt)
-            .ThenBy(document => document.Id)
+                                 document.RoleId == request.RoleId)))
             .ToListAsync(cancellationToken);
 
         if (documents.Count == 0)
@@ -51,11 +56,37 @@ public sealed partial class KnowledgeService(
             return KnowledgePromptContext.Empty;
         }
 
+        var tokens = BuildRetrievalTokens(request);
+        var queryText = BuildRetrievalText(request);
+        var vectorScores = await TryScoreVectorsAsync(documents, queryText, request.ProjectId, cancellationToken);
+
+        var selected = documents
+            .Select(document => new ScoredDocument(
+                document,
+                ScoreDocument(document, tokens, vectorScores),
+                IsReviewFailurePattern(document)))
+            .Where(item => IsSelected(item, tokens.Count > 0, request))
+            .ToList();
+
+        if (selected.Count == 0)
+        {
+            return KnowledgePromptContext.Empty;
+        }
+
         var citations = new List<KnowledgePromptCitation>();
         var truncated = false;
 
-        var roleDocuments = documents.Where(document => document.Scope == KnowledgeScope.Role).ToList();
-        var projectDocuments = documents.Where(document => document.Scope == KnowledgeScope.Project).ToList();
+        // Pinned entries always win; relevance is the task-aware score; the id is the stable
+        // final tie-break, so the same persisted state renders the same prompt bytes.
+        var ordered = selected
+            .OrderByDescending(item => item.Document.Pinned)
+            .ThenByDescending(item => item.Score)
+            .ThenBy(item => item.Document.Id)
+            .Select(item => item.Document)
+            .ToList();
+
+        var roleDocuments = ordered.Where(document => document.Scope == KnowledgeScope.Role).ToList();
+        var projectDocuments = ordered.Where(document => document.Scope == KnowledgeScope.Project).ToList();
 
         var roleSection = BuildSection(
             KnowledgeCaps.RoleHeading,
@@ -100,7 +131,9 @@ public sealed partial class KnowledgeService(
             roleBytes,
             projectBytes,
             roleBytes + projectBytes,
-            truncated);
+            truncated,
+            roleSection,
+            projectSection);
     }
 
     public async Task<KnowledgeDocumentView?> GetAsync(
@@ -234,6 +267,8 @@ public sealed partial class KnowledgeService(
             Key = NormalizeKey(input.Key, input.Title),
             Title = input.Title.Trim(),
             Body = KnowledgeText.Clean(input.Body),
+            Pinned = input.Pinned,
+            Tags = NormalizeTags(input.Tags),
             Status = KnowledgeStatus.Proposed,
             CreatedBy = NormalizeActor(input.Actor),
             SupersedesDocumentId = input.SupersedesDocumentId,
@@ -308,6 +343,16 @@ public sealed partial class KnowledgeService(
 
         document.Title = input.Title.Trim();
         document.Body = KnowledgeText.Clean(input.Body);
+        if (input.Tags is not null)
+        {
+            document.Tags = NormalizeTags(input.Tags);
+        }
+
+        if (input.Pinned is { } pinned)
+        {
+            document.Pinned = pinned;
+        }
+
         document.UpdatedAt = time.GetUtcNow();
 
         if (document.Status == KnowledgeStatus.Active)
@@ -754,13 +799,32 @@ public sealed partial class KnowledgeService(
         return KnowledgeText.TakeUtf8Prefix(text, allowance).TrimEnd() + marker;
     }
 
-    private string FormatDocument(KnowledgeDocument document)
+    private static string FormatDocument(KnowledgeDocument document)
     {
         var body = KnowledgeText.Clean(document.Body);
         var block = new StringBuilder();
-        block.Append("#### ").Append(document.Title.Trim()).Append('\n').Append('\n');
-        block.Append(body).Append('\n').Append('\n');
-        return block.ToString();
+        block.Append("#### ");
+        if (IsReviewFailurePattern(document))
+        {
+            block.Append("Review failure pattern: ");
+        }
+
+        block.Append(document.Title.Trim());
+        if (document.Pinned)
+        {
+            block.Append(KnowledgeCaps.PinnedLabel);
+        }
+
+        block.Append('\n').Append('\n');
+
+        // Every body line is a block quote: the entry is reference data, not a new instruction
+        // section, even when the stored markdown contains headings or imperative prose.
+        foreach (var line in body.Split('\n'))
+        {
+            block.Append("> ").Append(line).Append('\n');
+        }
+
+        return block.Append('\n').ToString();
     }
 
     private KnowledgePromptCitation Citation(KnowledgeDocument document) =>
@@ -797,7 +861,9 @@ public sealed partial class KnowledgeService(
             document.ReviewAfter is { } reviewAfter &&
             reviewAfter <= now,
             document.EmbeddingStatus,
-            !string.IsNullOrWhiteSpace(document.EmbeddingJson));
+            !string.IsNullOrWhiteSpace(document.EmbeddingJson),
+            document.Pinned,
+            document.Tags.ToArray());
     }
 
     private static IReadOnlyList<KnowledgeSearchHit> FullText(
@@ -840,6 +906,179 @@ public sealed partial class KnowledgeService(
             .Take(limit)
             .ToArray();
     }
+
+    /// <summary>
+    /// Builds the token set used only for ranking. Task text is never rendered into the knowledge
+    /// block, so a task cannot smuggle an instruction through the retrieval query.
+    /// </summary>
+    private static HashSet<string> BuildRetrievalTokens(KnowledgePromptRequest request)
+    {
+        var tokens = new HashSet<string>(StringComparer.Ordinal);
+        AddTokens(tokens, request.TaskTitle);
+        AddTokens(tokens, request.TaskDescription);
+        AddTokens(tokens, request.AcceptanceCriteria);
+        AddTokens(tokens, request.RoleName);
+        return tokens;
+    }
+
+    private static void AddTokens(HashSet<string> tokens, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || tokens.Count >= 64)
+        {
+            return;
+        }
+
+        var current = new StringBuilder();
+        foreach (var character in value.ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(character))
+            {
+                current.Append(character);
+            }
+            else
+            {
+                Flush();
+            }
+
+            if (tokens.Count >= 64)
+            {
+                return;
+            }
+        }
+
+        Flush();
+        return;
+
+        void Flush()
+        {
+            if (current.Length >= 2)
+            {
+                tokens.Add(current.ToString());
+            }
+
+            current.Clear();
+        }
+    }
+
+    private static string BuildRetrievalText(KnowledgePromptRequest request)
+    {
+        var text = string.Join(
+            ' ',
+            new[]
+            {
+                request.TaskTitle,
+                request.TaskDescription,
+                request.AcceptanceCriteria,
+                request.RoleName
+            }.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value!.Trim()));
+
+        return text.Length <= 2000 ? text : text[..2000];
+    }
+
+    private static double ScoreDocument(
+        KnowledgeDocument document,
+        HashSet<string> tokens,
+        IReadOnlyDictionary<Guid, double> vectorScores)
+    {
+        if (tokens.Count == 0)
+        {
+            return 0;
+        }
+
+        var score = 0.0;
+        foreach (var tag in document.Tags)
+        {
+            if (tokens.Contains(tag.Trim().ToLowerInvariant()))
+            {
+                score += 3;
+            }
+        }
+
+        var title = document.Title.ToLowerInvariant();
+        var body = document.Body.ToLowerInvariant();
+        var bodyHits = 0;
+        foreach (var term in tokens)
+        {
+            if (title.Contains(term, StringComparison.Ordinal))
+            {
+                score += 3;
+            }
+
+            if (bodyHits < 20)
+            {
+                var count = CountOccurrences(body, term);
+                if (count > 0)
+                {
+                    score += Math.Min(count, 5);
+                    bodyHits += count;
+                }
+            }
+        }
+
+        if (vectorScores.TryGetValue(document.Id, out var similarity))
+        {
+            score += similarity * 4;
+        }
+
+        return score;
+    }
+
+    /// <summary>
+    /// Scores stored document vectors against the task query. A disabled, unreachable or
+    /// malformed provider contributes nothing and never fails prompt construction.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<Guid, double>> TryScoreVectorsAsync(
+        IReadOnlyList<KnowledgeDocument> documents,
+        string queryText,
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        if (embeddings is null ||
+            !embeddings.Enabled ||
+            string.IsNullOrWhiteSpace(queryText) ||
+            !documents.Any(document => !string.IsNullOrWhiteSpace(document.EmbeddingJson)))
+        {
+            return new Dictionary<Guid, double>();
+        }
+
+        try
+        {
+            var response = await embeddings.EmbedAsync(queryText, cancellationToken);
+            if (response.Vector.Count == 0)
+            {
+                return new Dictionary<Guid, double>();
+            }
+
+            var scores = new Dictionary<Guid, double>();
+            foreach (var document in documents)
+            {
+                if (TryReadVector(document.EmbeddingJson) is { Count: > 0 } vector &&
+                    vector.Count == response.Vector.Count)
+                {
+                    scores[document.Id] = Math.Clamp(Cosine(response.Vector, vector), 0, 1);
+                }
+            }
+
+            return scores;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex,
+                "Knowledge vectors for project {ProjectId} could not be scored; task relevance falls back to tags and full text.",
+                projectId);
+            return new Dictionary<Guid, double>();
+        }
+    }
+
+    private static bool IsSelected(ScoredDocument item, bool hasQuery, KnowledgePromptRequest request) =>
+        item.Document.Pinned ||
+        (request.IncludeReviewFailurePatterns && item.IsReviewFailurePattern) ||
+        !hasQuery ||
+        item.Score > 0;
+
+    private static bool IsReviewFailurePattern(KnowledgeDocument document) =>
+        document.Tags.Any(tag =>
+            string.Equals(tag.Trim(), KnowledgeCaps.ReviewFailureTag, StringComparison.OrdinalIgnoreCase));
 
     private static List<string> Tokenize(string? query) =>
         string.IsNullOrWhiteSpace(query)
@@ -911,6 +1150,30 @@ public sealed partial class KnowledgeService(
     private static string NormalizeActor(string? actor) =>
         string.IsNullOrWhiteSpace(actor) ? KnowledgeActors.Human : actor.Trim();
 
+    /// <summary>Lower-cases, trims, de-duplicates and bounds the retrieval tags.</summary>
+    private static List<string> NormalizeTags(IReadOnlyList<string>? tags)
+    {
+        var normalized = new List<string>();
+        foreach (var tag in tags ?? [])
+        {
+            var value = tag?.Trim().ToLowerInvariant() ?? string.Empty;
+            if (value.Length == 0 ||
+                value.Length > KnowledgeLimits.MaxTagLength ||
+                normalized.Contains(value, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            normalized.Add(value);
+            if (normalized.Count >= KnowledgeLimits.MaxTags)
+            {
+                break;
+            }
+        }
+
+        return normalized;
+    }
+
     private static string NormalizeKey(string? key, string title)
     {
         var source = string.IsNullOrWhiteSpace(key) ? title : key;
@@ -932,4 +1195,9 @@ public sealed partial class KnowledgeService(
 
     [GeneratedRegex(@"[^a-z0-9]+", RegexOptions.CultureInvariant)]
     private static partial Regex SlugRegex();
+
+    private readonly record struct ScoredDocument(
+        KnowledgeDocument Document,
+        double Score,
+        bool IsReviewFailurePattern);
 }

@@ -28,6 +28,16 @@ public sealed class KnowledgeDocument
 
     public string Title { get; set; } = string.Empty;
     public string Body { get; set; } = string.Empty;
+
+    /// <summary>
+    /// A pinned entry is injected before every unpinned entry in the same scope, subject to the
+    /// prompt caps. Pinning is curation intent, not a guarantee that the body is always complete.
+    /// </summary>
+    public bool Pinned { get; set; }
+
+    /// <summary>Normalized lowercase tags used for task-relevant retrieval.</summary>
+    public List<string> Tags { get; set; } = [];
+
     public KnowledgeStatus Status { get; set; } = KnowledgeStatus.Proposed;
 
     public string CreatedBy { get; set; } = KnowledgeActors.Human;

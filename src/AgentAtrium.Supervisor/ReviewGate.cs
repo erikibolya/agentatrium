@@ -1474,6 +1474,8 @@ public sealed class ReviewGate(
             }
         }
 
+        var knowledge = await LoadKnowledgeAsync(context, cancellationToken);
+
         return ReviewPromptRenderer.Render(new ReviewPromptInput
         {
             ProjectName = context.Project.Name,
@@ -1486,7 +1488,9 @@ public sealed class ReviewGate(
             AcceptanceCriteria = context.Task.AcceptanceCriteria,
             Attempt = context.Run.Attempt,
             CommitSha = context.Run.CommitSha,
-            KnowledgeContext = await LoadKnowledgeAsync(context, cancellationToken),
+            RoleKnowledge = knowledge?.RoleSection,
+            ProjectKnowledge = knowledge?.ProjectSection,
+            Citations = knowledge?.Citations ?? [],
             BranchName = context.Run.BranchName,
             DiffStat = context.Run.DiffStat,
             RunSummary = context.Run.Summary,
@@ -1504,7 +1508,9 @@ public sealed class ReviewGate(
     /// Reads the reviewer's bounded knowledge block and persists its citations. A read or write
     /// failure is logged and never blocks the review; the reviewer prompt is evidence-based anyway.
     /// </summary>
-    private async Task<string?> LoadKnowledgeAsync(GateContext context, CancellationToken cancellationToken)
+    private async Task<KnowledgePromptContext?> LoadKnowledgeAsync(
+        GateContext context,
+        CancellationToken cancellationToken)
     {
         if (knowledge is null)
         {
@@ -1514,8 +1520,14 @@ public sealed class ReviewGate(
         try
         {
             var block = await knowledge.BuildPromptContextAsync(
-                context.Project.Id,
-                context.ReviewerRole?.Id,
+                new KnowledgePromptRequest(
+                    context.Project.Id,
+                    context.ReviewerRole?.Id,
+                    context.Task.Title,
+                    context.Task.Description,
+                    context.Task.AcceptanceCriteria,
+                    context.ReviewerRoleName,
+                    IncludeReviewFailurePatterns: true),
                 cancellationToken);
             if (!block.HasContent)
             {
@@ -1523,7 +1535,7 @@ public sealed class ReviewGate(
             }
 
             await knowledge.RecordCitationsAsync(context.Run.Id, context.Project.Id, block, cancellationToken);
-            return block.Text;
+            return block;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

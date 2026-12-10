@@ -1818,6 +1818,16 @@ handler and `HtmlRenderer`; they do not reuse the implementation's unit tests.
 | A brand-new database applies the `AddKnowledge` migration and persists knowledge documents and citations with every column | `KnowledgeMigrationTests.FreshDatabase_AppliesTheKnowledgeMigrationAndPersistsBothTables` | ✅ |
 | A run without citations renders no knowledge section | `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | ✅ |
 | An anonymous knowledge API caller returns 401; a member without `CanReview` cannot approve | `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | ✅ |
+| Project knowledge reaches builder, reviewer and orchestrator prompts as structured per-scope sections, always after the acceptance criteria and before the next hard contract | `KnowledgePromptInjectionTests.ProjectKnowledge_ReachesBuilderReviewerAndOrchestratorPromptsInStructuredSections` | ✅ |
+| Two agents of the same role receive a byte-identical role block | `KnowledgePromptInjectionTests.TwoAgentsOfTheSameRole_ReceiveTheIdenticalRoleBlock` | ✅ |
+| Selection is pinned first, then tag/full-text relevance, then entry id, with stable bytes across builds | `KnowledgePromptInjectionTests.Selection_IsPinnedFirstThenRelevantThenId_WithStableBytes` | ✅ |
+| Tag, full-text and vector retrieval each select an entry; vector-only entries work without a word match | `KnowledgePromptInjectionTests.VectorSimilarity_SelectsAnEntryWithoutATextMatch` and `Selection_IsPinnedFirstThenRelevantThenId_WithStableBytes` | ✅ |
+| The 4 KB per-scope and 8 KB total caps hold with an explicit truncation marker in each scope | `KnowledgePromptInjectionTests.Caps_HoldPerScopeAndTotal_WithAnExplicitMarkerAndBytes` | ✅ |
+| Review failure patterns tagged `review-failure` reach the reviewer only and are labelled as review evidence | `KnowledgePromptInjectionTests.ReviewFailurePatterns_AreSelectedOnlyForTheReviewer` | ✅ |
+| A malicious knowledge body cannot change the acceptance criteria or hard constraints text | `KnowledgePromptInjectionTests.MaliciousKnowledge_CannotChangeAcceptanceCriteriaOrHardConstraints` | ✅ |
+| Empty structured knowledge renders the same bytes as no knowledge for all three prompts | `KnowledgePromptInjectionTests.EmptyStructuredKnowledge_RendersTheSameBytesAsNoKnowledge` and the existing exact prompt tests | ✅ |
+| A knowledge read failure leaves the run successful and the prompt without a knowledge section | `RunExecutorKnowledgeIntegrationTests.Execute_KnowledgeReadFailure_StillRunsWithThePromptIntact` | ✅ |
+| Injected entry ids, scopes and titles are persisted and exposed by the run read model, and the run detail page renders them | `KnowledgePromptInjectionTests.RunReadModel_ExposesInjectedEntryIdsScopesAndTitles` and `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations` | ✅ |
 
 ## 10. Knowledge domain and curation
 

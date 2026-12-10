@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Guidance;
+using AgentAtrium.Core.Knowledge;
 
 namespace AgentAtrium.Core.Prompts;
 
@@ -58,7 +59,7 @@ public static class TaskPromptRenderer
         Add(lines, OrPlaceholder(input.AcceptanceCriteria, "(not provided)"));
         Add(lines);
 
-        AddKnowledge(lines, input.KnowledgeContext);
+        AddKnowledge(lines, input);
         AddOutputLanguage(lines, input.OutputLanguage);
         AddHumanGuidance(lines, input);
 
@@ -88,9 +89,16 @@ public static class TaskPromptRenderer
         return string.Join("\n", lines);
     }
 
-    private static void AddKnowledge(List<string> lines, string? knowledge)
+    private static void AddKnowledge(List<string> lines, TaskPromptInput input)
     {
-        var cleaned = Clean(knowledge);
+        var structured = KnowledgePromptLayout.Render(input.RoleKnowledge, input.ProjectKnowledge);
+        if (structured.Count > 0)
+        {
+            lines.AddRange(structured);
+            return;
+        }
+
+        var cleaned = Clean(input.KnowledgeContext);
         if (cleaned.Length == 0)
         {
             return;

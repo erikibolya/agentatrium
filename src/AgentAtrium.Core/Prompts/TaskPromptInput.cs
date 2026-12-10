@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Design;
+using AgentAtrium.Core.Knowledge;
 
 namespace AgentAtrium.Core.Prompts;
 
@@ -56,9 +57,29 @@ public sealed record TaskPromptInput
 
     /// <summary>
     /// The already-bounded, already-ordered knowledge block for this project and role. Null or
-    /// empty leaves the prompt unchanged.
+    /// empty leaves the prompt unchanged. It is the legacy combined form; prefer the per-scope
+    /// <see cref="ProjectKnowledge"/> and <see cref="RoleKnowledge"/> sections.
     /// </summary>
     public string? KnowledgeContext { get; init; }
+
+    /// <summary>
+    /// The task-relevant project knowledge section, already capped by the knowledge service. Null
+    /// or empty adds no project section and leaves the prompt otherwise unchanged.
+    /// </summary>
+    public string? ProjectKnowledge { get; init; }
+
+    /// <summary>
+    /// The role guideline section, already capped by the knowledge service. Two agents that hold
+    /// the same role receive the identical block.
+    /// </summary>
+    public string? RoleKnowledge { get; init; }
+
+    /// <summary>
+    /// The entries that produced <see cref="ProjectKnowledge"/> and <see cref="RoleKnowledge"/>.
+    /// The supervisor persists them as run evidence; this input only carries the same snapshot so
+    /// the caller cannot render a citation for an entry it did not inject.
+    /// </summary>
+    public IReadOnlyList<KnowledgePromptCitation> Citations { get; init; } = [];
 
     /// <summary>
     /// The language the model must write task text and the run summary in. Null keeps the prompt

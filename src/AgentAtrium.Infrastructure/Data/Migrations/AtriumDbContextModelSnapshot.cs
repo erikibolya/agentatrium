@@ -924,6 +924,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
 
+                    b.Property<bool>("Pinned")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<Guid>("ProjectId")
                         .HasColumnType("uuid");
 
@@ -952,6 +957,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.Property<Guid?>("SupersedesDocumentId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("Tags")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
 
                     b.Property<string>("Title")
                         .IsRequired()
@@ -2502,12 +2513,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Status", "ExpiresAt");
-
                     b.HasIndex("WorkerId")
                         .IsUnique()
                         .HasDatabaseName("IX_WorkerCommands_WorkerId_ActiveUpdate")
                         .HasFilter("\"Kind\" = 'worker.update' AND \"Status\" IN ('Pending', 'Running')");
+
+                    b.HasIndex("Status", "ExpiresAt");
 
                     b.HasIndex("WorkerId", "Status", "CreatedAt");
 

@@ -820,7 +820,15 @@ public sealed class RunExecutor(
         var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
         var outputLanguage = await ResolveOutputLanguageAsync("orchestrator", cancellationToken);
-        var knowledge = await BuildKnowledgeAsync(project.Id, role.Id, cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(
+            new KnowledgePromptRequest(
+                project.Id,
+                role.Id,
+                claim.Task.Title,
+                claim.Task.Description,
+                claim.Task.AcceptanceCriteria,
+                role.Name),
+            cancellationToken);
 
         string prompt;
         try
@@ -839,7 +847,9 @@ public sealed class RunExecutor(
                 ExistingTasks = existingTasks,
                 RetryGuidance = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidance : null,
                 RetryGuidanceActor = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidanceActor : null,
-                KnowledgeContext = knowledge?.Text,
+                RoleKnowledge = knowledge?.RoleSection,
+                ProjectKnowledge = knowledge?.ProjectSection,
+                Citations = knowledge?.Citations ?? [],
                 OutputLanguage = outputLanguage
             });
         }
@@ -2203,7 +2213,14 @@ public sealed class RunExecutor(
         CancellationToken cancellationToken)
     {
         var outputLanguage = await ResolveOutputLanguageAsync("builder", cancellationToken);
-        var knowledge = await BuildKnowledgeAsync(project.Id, task.RoleId, cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(
+            new KnowledgePromptRequest(
+                project.Id,
+                task.RoleId,
+                task.Title,
+                task.Description,
+                task.AcceptanceCriteria),
+            cancellationToken);
 
         DesignLabPrompt? designLab = null;
         if (task.Kind == TaskKind.DesignStudy)
@@ -2247,7 +2264,9 @@ public sealed class RunExecutor(
                 AutonomyRules = task.AutonomySessionId is null
                     ? null
                     : AutonomyPrompt.Rules,
-                KnowledgeContext = knowledge?.Text,
+                RoleKnowledge = knowledge?.RoleSection,
+                ProjectKnowledge = knowledge?.ProjectSection,
+                Citations = knowledge?.Citations ?? [],
                 OutputLanguage = outputLanguage,
                 DesignLab = designLab,
                 ApprovedDesign = approvedDesign
@@ -2266,8 +2285,7 @@ public sealed class RunExecutor(
     /// a read failure is logged and the run continues without it instead of failing the task.
     /// </summary>
     private async Task<KnowledgePromptContext?> BuildKnowledgeAsync(
-        Guid projectId,
-        Guid? roleId,
+        KnowledgePromptRequest request,
         CancellationToken cancellationToken)
     {
         if (knowledge is null)
@@ -2277,14 +2295,14 @@ public sealed class RunExecutor(
 
         try
         {
-            var context = await knowledge.BuildPromptContextAsync(projectId, roleId, cancellationToken);
+            var context = await knowledge.BuildPromptContextAsync(request, cancellationToken);
             return context.HasContent ? context : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(ex,
                 "Knowledge for project {ProjectId} could not be read; the prompt continues without it.",
-                projectId);
+                request.ProjectId);
             return null;
         }
     }
