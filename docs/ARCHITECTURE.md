@@ -414,8 +414,11 @@ attempt, matching the production `EnableRetryOnFailure` policy.
 `AuditService`/`AuditApi` own start, history, report detail, selected-create and dismiss, with
 project-scoped reads and `ManageProject` writes; a foreign audit is 404. The report page is the
 human surface (findings table, selection, dismiss, task links); the raw agent summary is collapsed
-and redacted. The audit summary/findings are never promoted into project/role knowledge or another
-prompt-injection spine. Scheduling, non-code dossiers, a dedicated Auditor role and MCP tools are
+and redacted. Audit findings are untrusted model output: the audit summary/findings are never
+promoted into project/role knowledge. When a finding becomes a remediation task, the task title and
+acceptance criteria are app-authored; the finding's title, evidence, impact, suggested fix and test
+gap are placed only inside a fenced `UNTRUSTED AUDIT EVIDENCE` block in the description, with a
+non-instruction banner. Scheduling, non-code dossiers, a dedicated Auditor role and MCP tools are
 phase 2/3 and are not in this slice.
 ### 3.17 Design Studio render location
 

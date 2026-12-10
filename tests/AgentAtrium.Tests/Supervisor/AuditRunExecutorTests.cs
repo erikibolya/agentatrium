@@ -178,7 +178,10 @@ public sealed class AuditRunExecutorTests(PostgresFixture fixture) : DatabaseTes
                 .ThenBy(row => row.Title)
                 .ToListAsync();
             Assert.Equal(2, tasks.Count);
-            Assert.Equal(["Critical auth", "High deploy"], tasks.Select(row => row.Title).ToArray());
+            Assert.All(tasks, task => Assert.StartsWith("Remediate ", task.Title, StringComparison.Ordinal));
+            Assert.Contains(tasks, task => task.Title.StartsWith("Remediate Critical", StringComparison.Ordinal));
+            Assert.Contains(tasks, task => task.Title.StartsWith("Remediate High", StringComparison.Ordinal));
+            Assert.All(tasks, task => Assert.DoesNotContain("Critical auth", task.Title, StringComparison.Ordinal));
             Assert.All(tasks, task => Assert.Equal(WorkItemStatus.Ready, task.Status));
 
             var open = await db.AuditFindings.AsNoTracking()
