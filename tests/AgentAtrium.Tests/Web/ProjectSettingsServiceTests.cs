@@ -6,6 +6,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Supervisor;
 using AgentAtrium.Web.Components.Pages;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
@@ -489,6 +490,280 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task UpdateScheduleAsync_PersistsMultipleWindowsAndComputesNextBoundaries()
+    {
+        var seed = await SeedAsync();
+        var now = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var service = CreateService(now: now);
+
+        var result = await service.UpdateScheduleAsync(
+            seed.Graph.Project.Id,
+            new SupervisorScheduleInput
+            {
+                Enabled = true,
+                TimeZoneId = "UTC",
+                FinishInProgress = true,
+                Windows =
+                [
+                    new SupervisorScheduleWindowInput
+                    {
+                        Tuesday = true,
+                        Start = "10:00",
+                        End = "12:00"
+                    },
+                    new SupervisorScheduleWindowInput
+                    {
+                        Tuesday = true,
+                        Start = "13:00",
+                        End = "16:00"
+                    }
+                ]
+            });
+
+        Assert.True(result.Succeeded, result.Error);
+        var schedule = result.Settings!.SupervisorSchedule!;
+        Assert.True(schedule.HasRow);
+        Assert.True(schedule.Enabled);
+        Assert.Equal("UTC", schedule.TimeZoneId);
+        Assert.Equal(2, schedule.Windows.Count);
+        Assert.Equal(now.AddMinutes(30), schedule.NextStartAt);
+        Assert.Equal(now.AddHours(2).AddMinutes(30), schedule.NextStopAt);
+        Assert.Equal(SupervisorScheduleActors.Human, schedule.UpdatedBy);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectSupervisorSchedules.AsNoTracking()
+            .SingleAsync(candidate => candidate.ProjectId == seed.Graph.Project.Id);
+        Assert.Equal(2, row.Windows.Count);
+        Assert.Equal(SupervisorWeekday.Tuesday, row.Windows[0].Days);
+        Assert.True(row.FinishInProgress);
+    }
+
+    [Fact]
+    public async Task UpdateScheduleAsync_Twice_KeepsOneProjectRowAndUpdatesIt()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var first = await service.UpdateScheduleAsync(
+            seed.Graph.Project.Id,
+            new SupervisorScheduleInput
+            {
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [EnabledTuesdayWindow()]
+            });
+        Assert.True(first.Succeeded, first.Error);
+
+        var second = await service.UpdateScheduleAsync(
+            seed.Graph.Project.Id,
+            new SupervisorScheduleInput
+            {
+                Enabled = true,
+                TimeZoneId = "Europe/Prague",
+                Windows =
+                [
+                    new SupervisorScheduleWindowInput
+                    {
+                        Monday = true,
+                        Wednesday = true,
+                        Start = "06:00",
+                        End = "10:00"
+                    }
+                ]
+            });
+        Assert.True(second.Succeeded, second.Error);
+
+        await using var db = Database.CreateDbContext();
+        var rows = await db.ProjectSupervisorSchedules.AsNoTracking()
+            .Where(row => row.ProjectId == seed.Graph.Project.Id)
+            .ToListAsync();
+        var row = Assert.Single(rows);
+        Assert.Equal("Europe/Prague", row.TimeZoneId);
+        Assert.Single(row.Windows);
+        Assert.Equal("06:00", row.Windows[0].Start);
+    }
+
+    [Fact]
+    public async Task UpdateScheduleAsync_RejectsHardStopInvalidShapesAndAnUnknownTimeZone()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var hardStop = await service.UpdateScheduleAsync(
+            seed.Graph.Project.Id,
+            new SupervisorScheduleInput
+            {
+                Enabled = true,
+                TimeZoneId = "UTC",
+                FinishInProgress = false,
+                Windows = [EnabledTuesdayWindow()]
+            });
+        Assert.False(hardStop.Succeeded);
+        Assert.Contains("hard stop", hardStop.Error, StringComparison.OrdinalIgnoreCase);
+
+        var empty = await service.UpdateScheduleAsync(
+            seed.Graph.Project.Id,
+            new SupervisorScheduleInput
+            {
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = []
+            });
+        Assert.False(empty.Succeeded);
+        Assert.Contains("at least one window", empty.Error, StringComparison.OrdinalIgnoreCase);
+
+        var overnight = await service.UpdateScheduleAsync(
+            seed.Graph.Project.Id,
+            new SupervisorScheduleInput
+            {
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows =
+                [
+                    new SupervisorScheduleWindowInput
+                    {
+                        Monday = true,
+                        Start = "22:00",
+                        End = "06:00"
+                    }
+                ]
+            });
+        Assert.False(overnight.Succeeded);
+        Assert.Contains("overnight", overnight.Error, StringComparison.OrdinalIgnoreCase);
+
+        var zone = await service.UpdateScheduleAsync(
+            seed.Graph.Project.Id,
+            new SupervisorScheduleInput
+            {
+                Enabled = true,
+                TimeZoneId = "Not/AZone",
+                Windows = [EnabledTuesdayWindow()]
+            });
+        Assert.False(zone.Succeeded);
+        Assert.Contains("time zone", zone.Error, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.ProjectSupervisorSchedules.AnyAsync());
+    }
+
+    [Fact]
+    public async Task UpdateScheduleAsync_KeepsProjectsIsolatedAndRefusesANonManager()
+    {
+        var first = await SeedAsync();
+        var second = await SeedAsync(name: "Second project");
+        var service = CreateService();
+
+        var saved = await service.UpdateScheduleAsync(
+            first.Graph.Project.Id,
+            new SupervisorScheduleInput
+            {
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [EnabledTuesdayWindow()]
+            });
+        Assert.True(saved.Succeeded, saved.Error);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.True(await db.ProjectSupervisorSchedules.AnyAsync(row => row.ProjectId == first.Graph.Project.Id));
+            Assert.False(await db.ProjectSupervisorSchedules.AnyAsync(row => row.ProjectId == second.Graph.Project.Id));
+        }
+
+        var deniedService = CreateService(new DeniedAccess());
+        var denied = await deniedService.UpdateScheduleAsync(
+            second.Graph.Project.Id,
+            new SupervisorScheduleInput
+            {
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [EnabledTuesdayWindow()]
+            });
+
+        Assert.False(denied.Succeeded);
+        Assert.Contains("administrator", denied.Error, StringComparison.OrdinalIgnoreCase);
+        await using var verify = Database.CreateDbContext();
+        Assert.False(await verify.ProjectSupervisorSchedules.AnyAsync(row => row.ProjectId == second.Graph.Project.Id));
+    }
+
+    [Fact]
+    public async Task GetAsync_ShowsTheManualOverrideAndSchedulePause()
+    {
+        var seed = await SeedAsync();
+        var now = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var factory = Database.CreateFactory();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectSupervisorSchedules.Add(new ProjectSupervisorSchedule
+            {
+                ProjectId = seed.Graph.Project.Id,
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [EnabledTuesdayWindow().ToWindow()],
+                FinishInProgress = true,
+                ManualOverrideUntil = now.AddMinutes(30),
+                CreatedAt = now.AddDays(-1),
+                UpdatedAt = now.AddDays(-1),
+                UpdatedBy = SupervisorScheduleActors.Human
+            });
+            db.ProjectLoops.Add(new ProjectLoop
+            {
+                ProjectId = seed.Graph.Project.Id,
+                Status = LoopStatus.Paused,
+                StopReason = LoopStopReason.PausedBySchedule,
+                UpdatedAt = now,
+                UpdatedBy = ProjectLoopActors.Scheduler
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var settings = await CreateService(now: now).GetAsync(seed.Graph.Project.Id);
+
+        Assert.NotNull(settings);
+        var schedule = settings!.SupervisorSchedule!;
+        Assert.True(schedule.ManualOverrideActive);
+        Assert.Equal(now.AddMinutes(30), schedule.ManualOverrideUntil);
+        Assert.True(schedule.PausedBySchedule);
+        Assert.Equal(now.AddHours(2).AddMinutes(30), schedule.NextStopAt);
+    }
+
+    private static SupervisorScheduleWindowInput EnabledTuesdayWindow() => new()
+    {
+        Tuesday = true,
+        Start = "10:00",
+        End = "12:00"
+    };
+
+    private sealed class DeniedAccess : IProjectAccess
+    {
+        public Task<ProjectAccessDecision> CheckAsync(
+            Guid projectId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.NotMember, projectId));
+
+        public Task<ProjectAccessDecision> CheckRunAsync(
+            Guid runId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.NotMember, Guid.Empty));
+
+        public Task<ProjectAccessDecision> CheckAutonomySessionAsync(
+            Guid sessionId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.NotMember, Guid.Empty));
+
+        public Task<bool> IsAdminAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
+
+        public Task<Guid?> GetAccountIdAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<Guid?>(null);
+
+        public Task<IReadOnlySet<Guid>?> GetVisibleProjectIdsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlySet<Guid>?>(new HashSet<Guid>());
+    }
+
+    [Fact]
     public async Task SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod()
     {
         var seed = await SeedAsync();
@@ -514,6 +789,12 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"settings-metrics-save\"", html);
         Assert.Contains("Evidence thresholds", html);
         Assert.Contains("No hire needed", html);
+        Assert.Contains("data-testid=\"settings-working-hours\"", html);
+        Assert.Contains("data-testid=\"settings-schedule-enabled\"", html);
+        Assert.Contains("data-testid=\"settings-schedule-timezone\"", html);
+        Assert.Contains("data-testid=\"settings-schedule-finish-in-progress\"", html);
+        Assert.Contains("data-testid=\"settings-schedule-next\"", html);
+        Assert.Contains("data-testid=\"settings-schedule-save\"", html);
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -529,6 +810,16 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
             component.Component.MetricsDraft.ValuePerCompletedTaskUsd = 3.25m;
             await component.Component.SaveProjectAsync();
             await component.Component.SaveMetricsAsync();
+            component.Component.SupervisorScheduleDraft.Enabled = true;
+            component.Component.SupervisorScheduleDraft.TimeZoneId = "UTC";
+            component.Component.SupervisorScheduleDraft.Windows.Add(new SupervisorScheduleWindowInput
+            {
+                Tuesday = true,
+                Start = "10:00",
+                End = "12:00"
+            });
+            await component.Component.SaveScheduleAsync();
+            await component.Component.RefreshUiAsync();
         });
 
         await using var db = Database.CreateDbContext();
@@ -545,6 +836,20 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.Equal(2, metrics.ExtraAgents);
         Assert.Equal(9.5m, metrics.AgentCostPerPeriodUsd);
         Assert.Equal(3.25m, metrics.ValuePerCompletedTaskUsd);
+
+        var schedule = await db.ProjectSupervisorSchedules.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == seed.Graph.Project.Id);
+        Assert.True(schedule.Enabled);
+        Assert.Equal("UTC", schedule.TimeZoneId);
+        Assert.Single(schedule.Windows);
+        Assert.Equal(SupervisorWeekday.Tuesday, schedule.Windows[0].Days);
+        Assert.Equal("10:00", schedule.Windows[0].Start);
+        Assert.Equal("12:00", schedule.Windows[0].End);
+
+        var rendered = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"settings-schedule-window\"", rendered);
+        Assert.Contains("data-testid=\"settings-schedule-next\"", rendered);
+        Assert.Contains("Next start", rendered);
     }
 
     [Fact]
@@ -670,7 +975,72 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.DoesNotContain("The project lifecycle options could not be read from the database.", html);
     }
 
-    private ServiceProvider CreateSettingsPageProvider(IProjectDirectory? directory = null)
+    [Fact]
+    public async Task SettingsPage_AsANonManager_RendersTheForbiddenStateWithoutWorkingHours()
+    {
+        var seed = await SeedAsync();
+        await using var provider = CreateSettingsPageProvider(access: new DeniedAccess());
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var component = await renderer.RenderAsync<ProjectSettings>(ParameterView.FromDictionary(
+            new Dictionary<string, object?>
+            {
+                ["ProjectId"] = seed.Graph.Project.Id
+            }));
+
+        var html = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"settings-forbidden\"", html);
+        Assert.DoesNotContain("data-testid=\"settings-working-hours\"", html);
+    }
+
+    [Fact]
+    public async Task SettingsPage_ShowsTheManualOverrideAndSchedulePause()
+    {
+        var seed = await SeedAsync();
+        var until = DateTimeOffset.UtcNow.AddMinutes(30);
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectSupervisorSchedules.Add(new ProjectSupervisorSchedule
+            {
+                ProjectId = seed.Graph.Project.Id,
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [EnabledTuesdayWindow().ToWindow()],
+                FinishInProgress = true,
+                ManualOverrideUntil = until,
+                CreatedAt = until.AddDays(-1),
+                UpdatedAt = until.AddDays(-1),
+                UpdatedBy = SupervisorScheduleActors.Human
+            });
+            db.ProjectLoops.Add(new ProjectLoop
+            {
+                ProjectId = seed.Graph.Project.Id,
+                Status = LoopStatus.Paused,
+                StopReason = LoopStopReason.PausedBySchedule,
+                UpdatedAt = until,
+                UpdatedBy = ProjectLoopActors.Scheduler
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using var provider = CreateSettingsPageProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await renderer.RenderAsync<ProjectSettings>(ParameterView.FromDictionary(
+            new Dictionary<string, object?>
+            {
+                ["ProjectId"] = seed.Graph.Project.Id
+            }));
+
+        var html = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"settings-schedule-override\"", html);
+        Assert.Contains("Manual override until", html);
+        Assert.Contains("data-testid=\"settings-schedule-paused\"", html);
+        Assert.Contains("paused outside working hours", html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private ServiceProvider CreateSettingsPageProvider(
+        IProjectDirectory? directory = null,
+        IProjectAccess? access = null)
     {
         var factory = Database.CreateFactory();
         var services = new ServiceCollection();
@@ -683,6 +1053,11 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         {
             ReviewerRoleName = "Reviewer"
         }));
+        if (access is not null)
+        {
+            services.AddSingleton(access);
+        }
+
         services.AddSingleton<ProjectSettingsService>();
         services.AddSingleton(new MetricsSettingsStore(factory, TimeProvider.System));
         services.AddSingleton<AgentAtrium.Web.Services.IMetricsService>(provider =>
@@ -698,28 +1073,47 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         return services.BuildServiceProvider();
     }
 
-    private ProjectSettingsService CreateService() =>
-        new(
-            Database.CreateFactory(),
-            new SupervisorSignal(TimeProvider.System),
+    private ProjectSettingsService CreateService(
+        IProjectAccess? access = null,
+        DateTimeOffset? now = null)
+    {
+        var factory = Database.CreateFactory();
+        var provider = now is { } fixedNow
+            ? new ManualTimeProvider(fixedNow)
+            : TimeProvider.System;
+        return new(
+            factory,
+            new SupervisorSignal(provider),
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             Options.Create(new SupervisorOptions { ReviewerRoleName = "Reviewer" }),
-            TimeProvider.System);
+            provider,
+            access,
+            new SupervisorScheduleStore(factory, provider));
+    }
 
-    private async Task<SettingsSeed> SeedAsync()
+    private async Task<SettingsSeed> SeedAsync(string? name = null)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
-        var reviewer = new Role
+        var reviewer = await db.Roles.SingleOrDefaultAsync(role => role.Name == "Reviewer");
+        if (reviewer is null)
         {
-            Name = "Reviewer",
-            AgentName = "reviewer",
-            Model = "fake/fake-model",
-            SystemPrompt = "Review read only.",
-            PermissionsJson = """{"edit":"deny","shell":"deny"}"""
-        };
-        db.Roles.Add(reviewer);
+            reviewer = new Role
+            {
+                Name = "Reviewer",
+                AgentName = "reviewer",
+                Model = "fake/fake-model",
+                SystemPrompt = "Review read only.",
+                PermissionsJson = """{"edit":"deny","shell":"deny"}"""
+            };
+            db.Roles.Add(reviewer);
+        }
         var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+        if (name is not null)
+        {
+            project.Name = name;
+        }
+
         project.ReviewerRoleName = "Reviewer";
         graph.Role.Model = "fake/role-model";
         await db.SaveChangesAsync();
