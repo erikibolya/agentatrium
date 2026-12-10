@@ -457,6 +457,12 @@ public sealed class TaskPromptRendererTests
         Assert.Contains("src/AgentAtrium.Web/Components/DesignLab/Study5e52d6d5/", prompt);
         Assert.Contains("5e52d6d5ee7f40968cd403be40a16eb8", prompt);
         Assert.Contains("at most 3", prompt);
+        Assert.Contains("manifest.json", prompt);
+        Assert.Contains("Mandatory manifest", prompt);
+        Assert.Contains("Design Lab finish checklist", prompt);
+        Assert.Contains("VerifyFailed", prompt);
+        Assert.Contains("test -f src/AgentAtrium.Web/Components/DesignLab/Study5e52d6d5/manifest.json", prompt);
+        Assert.Contains("does not list every variant", prompt);
         Assert.Contains("Do not change production pages", prompt);
         Assert.Contains("## Rendering", prompt);
         Assert.Contains("do not run the verify command", prompt);
