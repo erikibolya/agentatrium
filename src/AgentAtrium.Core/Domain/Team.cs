@@ -46,6 +46,7 @@ public sealed class Team
 
     public List<AgentInstance> Agents { get; set; } = [];
     public List<Role> Roles { get; set; } = [];
+    public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
 
     public bool IsArchived => ArchivedAt is not null;
 }

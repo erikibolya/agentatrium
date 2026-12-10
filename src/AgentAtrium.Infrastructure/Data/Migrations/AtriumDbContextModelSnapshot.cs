@@ -2771,15 +2771,23 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("jsonb")
                         .HasDefaultValueSql("'[]'::jsonb");
 
+                    b.Property<Guid?>("TeamId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Warning")
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
                     b.HasKey("Id");
 
+                    b.HasIndex("TeamId")
+                        .HasDatabaseName("ix_boosts_team_id");
+
                     b.HasIndex("ProjectId", "Status");
 
                     b.HasIndex("Status", "ExpiresAt");
+
+                    b.HasIndex("TeamId", "ProjectId");
 
                     b.ToTable("TemporaryBoosts");
                 });
@@ -3696,7 +3704,15 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("AgentAtrium.Core.Domain.Team", "Team")
+                        .WithMany("TemporaryBoosts")
+                        .HasForeignKey("TeamId", "ProjectId")
+                        .HasPrincipalKey("Id", "ProjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Project");
+
+                    b.Navigation("Team");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoostEvent", b =>
@@ -3836,6 +3852,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Agents");
 
                     b.Navigation("Roles");
+
+                    b.Navigation("TemporaryBoosts");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
