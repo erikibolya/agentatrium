@@ -20,7 +20,8 @@ public sealed record WorkerLiveResult(
     string WorkerName,
     WorkerOpenCodeLive Live,
     bool Reachable,
-    bool Stale = false);
+    bool Stale = false,
+    bool Delayed = false);
 
 /// <summary>Tuning for <see cref="WorkerOpenCodeLiveService"/>; the defaults are production values.</summary>
 public sealed record WorkerOpenCodeLiveOptions
@@ -40,11 +41,15 @@ public sealed record WorkerOpenCodeLiveOptions
     /// </summary>
     public TimeSpan StaleLifetime { get; init; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>The worker-side timeout for the live probe itself.</summary>
-    public TimeSpan CommandTimeout { get; init; } = TimeSpan.FromSeconds(8);
+    /// <summary>
+    /// The worker-side timeout for the live probe itself. A busy OpenCode server can spend several
+    /// seconds on <c>/api/info</c> and on the per-session transcript reads; 8 s produced false
+    /// "offline" cards while the worker was healthy and its runs were still executing.
+    /// </summary>
+    public TimeSpan CommandTimeout { get; init; } = TimeSpan.FromSeconds(20);
 
     /// <summary>The server-side ceiling for the bridge command, including queueing and polling.</summary>
-    public TimeSpan ServerTimeout { get; init; } = TimeSpan.FromSeconds(15);
+    public TimeSpan ServerTimeout { get; init; } = TimeSpan.FromSeconds(25);
 }
 
 /// <summary>Reads live OpenCode state from the workers that own the project's active runs.</summary>
@@ -171,6 +176,18 @@ public sealed class WorkerOpenCodeLiveService : IWorkerOpenCodeLiveService
             _cache[worker.WorkerId] = new CacheEntry(result, _time.GetUtcNow());
             return result;
         }
+        catch (Exception ex) when (IsProbeTimeout(ex))
+        {
+            // The worker is reachable enough to answer its heartbeat and post the probe failure;
+            // a busy OpenCode server is a delayed live view, not an offline worker.
+            _logger.LogDebug(
+                ex,
+                "Worker {WorkerName} did not answer the live probe before its deadline",
+                worker.WorkerName);
+            var delayed = Delayed(worker, at);
+            _cache[worker.WorkerId] = new CacheEntry(delayed, _time.GetUtcNow());
+            return delayed;
+        }
         catch (Exception ex)
         {
             _logger.LogDebug(
@@ -219,6 +236,37 @@ public sealed class WorkerOpenCodeLiveService : IWorkerOpenCodeLiveService
                 string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerUnreachable, worker.WorkerName, message),
                 at),
             Reachable: false);
+
+    private WorkerLiveResult Delayed(WorkerLiveRequest worker, DateTimeOffset at)
+    {
+        // A previous good read is still useful: keep its sessions and mark the card delayed rather
+        // than replacing it with an empty "offline" projection.
+        if (_cache.TryGetValue(worker.WorkerId, out var cached) &&
+            cached.Result.Reachable &&
+            cached.Result.Live.IsOnline &&
+            !cached.Result.Delayed)
+        {
+            return cached.Result with { Stale = true, Delayed = true };
+        }
+
+        return new WorkerLiveResult(
+            worker.WorkerId,
+            worker.WorkerName,
+            WorkerOpenCodeLive.Offline(
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.ProjectPanel.WorkerProbeLate,
+                    worker.WorkerName,
+                    _options.CommandTimeout.TotalSeconds.ToString("0.#", System.Globalization.CultureInfo.CurrentCulture)),
+                at),
+            Reachable: true,
+            Delayed: true);
+    }
+
+    private static bool IsProbeTimeout(Exception ex) =>
+        ex is WorkerCommandTimeoutException ||
+        (ex is WorkerCommandFailedException failed &&
+         failed.Message.Contains("timed out after", StringComparison.OrdinalIgnoreCase));
 
     private WorkerLiveResult Pending(WorkerLiveRequest worker, DateTimeOffset at) =>
         new(

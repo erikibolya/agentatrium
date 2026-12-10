@@ -8,7 +8,9 @@ namespace AgentAtrium.Supervisor;
 /// The queue claim uses <see cref="LeaseSeconds"/>; the executor uses the run and verify timeouts
 /// and <see cref="RequireNonEmptyDiff"/>; the lifecycle uses <see cref="RetryBackoffSeconds"/> and
 /// <see cref="AutoCompleteReview"/>; the review coordinator uses
-/// <see cref="IntegrationAttempts"/> before it blocks a conflicting merge. The supervisor loop uses <see cref="MaxLoopHours"/> through
+/// <see cref="IntegrationAttempts"/> before it blocks a conflicting merge and
+/// <see cref="AutoRepairSameFailureLimit"/>/<see cref="AutoRepairMaxAttempts"/> before it stops
+/// returning a merge/verify failure to the builder. The supervisor loop uses <see cref="MaxLoopHours"/> through
 /// the durable deadline set by Start and <see cref="MaxConsecutiveFailures"/> for its repeated
 /// failure gate. The worker uses <see cref="PollIntervalSeconds"/> for its loop tick and
 /// <see cref="RecoveryIntervalSeconds"/> for expired-lease recovery.
@@ -77,6 +79,21 @@ public sealed class SupervisorOptions
     /// guard. Default 1: one failed automatic merge is evidence enough to wait for a repair.
     /// </summary>
     public int MaxRepeatedMergeFailures { get; set; } = 1;
+
+    /// <summary>
+    /// How many automatic repairs are allowed for the exact same merge/verify failure signature
+    /// before the task blocks for a human. A new default-branch head, conflict file set or verify
+    /// error produces a new signature and may be repaired again. Zero disables auto-repair, which
+    /// restores the block-immediately behaviour. Default 2.
+    /// </summary>
+    public int AutoRepairSameFailureLimit { get; set; } = AutoRepairPolicy.DefaultSameFailureLimit;
+
+    /// <summary>
+    /// Hard per-task backstop across every automatic repair signature. When this many repairs have
+    /// already been applied to the task, the next merge/verify failure blocks for a human. Zero
+    /// disables auto-repair. Default 8.
+    /// </summary>
+    public int AutoRepairMaxAttempts { get; set; } = AutoRepairPolicy.DefaultMaxAttempts;
 
     /// <summary>
     /// When work is waiting but no task has reached Done for this many minutes, the supervisor

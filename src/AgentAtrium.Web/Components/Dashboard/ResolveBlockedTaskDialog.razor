@@ -1,0 +1,546 @@
+@using System.Globalization
+@using AgentAtrium.Core.Reviews
+@inject IRemediationChatService RemediationChat
+
+@* The resolve flow is a human decision, not a retry button. The card summarizes the stop; this
+   dialog shows the task context, what the supervisor already tried, and only the remaining human
+   actions. Automatic repair belongs to the supervisor and is never offered here. *@
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
+     data-testid="resolve-dialog">
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="resolve-dialog-title"
+         class="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#334155] bg-[#111827] shadow-2xl">
+        <div class="flex items-start justify-between gap-4 border-b border-[#334155] px-5 py-4">
+            <div class="min-w-0">
+                <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-[#fca5a5]">@UiText.Task.NeedsAttention</p>
+                <h2 id="resolve-dialog-title" class="mt-1 truncate text-[20px] font-semibold text-white" title="@Task.Title">@UiText.Failure.ResolveDialogTitle</h2>
+                <p class="mt-0.5 truncate text-[12px] text-slate-400" title="@Task.Title">@Task.Title</p>
+            </div>
+            <button type="button"
+                    data-testid="resolve-dialog-close"
+                    class="rounded-lg border border-[#334155] px-2 py-1 text-[12px] text-slate-300 hover:border-slate-400"
+                    @onclick="CloseAsync">×</button>
+        </div>
+
+        <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+            <p class="text-[11px] leading-5 text-slate-400">@UiText.Failure.ResolveDialogHint</p>
+
+            <section data-testid="resolve-context"
+                     class="rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-3">
+                <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Failure.ResolveContextTitle</p>
+                <dl class="mt-2 grid gap-2 text-[11px] leading-5 sm:grid-cols-2">
+                    <div>
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Common.Role</dt>
+                        <dd data-testid="resolve-context-role" class="break-words text-[#e2e8f0]">@UiText.Roles.Display(Task.Role)</dd>
+                    </div>
+                    <div>
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Common.Agent</dt>
+                        <dd data-testid="resolve-context-agent" class="break-words text-[#e2e8f0]">@(Task.AgentName ?? UiText.Task.Unassigned)</dd>
+                    </div>
+                    <div>
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveContextAttempts</dt>
+                        <dd data-testid="resolve-context-attempts" class="break-words text-[#e2e8f0]">
+                            @string.Format(CultureInfo.CurrentCulture, UiText.Task.AgentAttemptsUsed, Task.AgentAttempts, Task.MaxAttempts)
+                        </dd>
+                    </div>
+                    <div>
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveContextLatestRun</dt>
+                        <dd data-testid="resolve-context-latest-run" class="break-words text-[#e2e8f0]">@LatestRunText</dd>
+                    </div>
+                    <div>
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveReviewerLabel</dt>
+                        <dd data-testid="resolve-context-reviewer" class="break-words text-[#e2e8f0]">@ReviewerText</dd>
+                    </div>
+                    <div>
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Common.Branch</dt>
+                        <dd data-testid="resolve-context-branch" class="break-words text-[#e2e8f0]">
+                            @string.Format(CultureInfo.CurrentCulture, UiText.Failure.ResolveBranchValue, RunBranch, DefaultBranchText)
+                        </dd>
+                    </div>
+                    <div class="sm:col-span-2">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveDescriptionLabel</dt>
+                        <dd data-testid="resolve-context-description" class="mt-0.5 break-words text-[#e2e8f0]">
+                            @(TaskResolutionPlan.Excerpt(Task.Description, 240) is { Length: > 0 } description
+                                ? description
+                                : UiText.Failure.ResolveNoDescription)
+                        </dd>
+                    </div>
+                    <div class="sm:col-span-2">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveAcceptanceLabel</dt>
+                        <dd data-testid="resolve-context-acceptance" class="mt-0.5 break-words text-[#e2e8f0]">
+                            @(TaskResolutionPlan.Excerpt(Task.AcceptanceCriteria, 160) is { Length: > 0 } acceptance
+                                ? acceptance
+                                : UiText.Failure.ResolveNoAcceptance)
+                        </dd>
+                    </div>
+                </dl>
+            </section>
+
+            <section data-testid="resolve-what-happened"
+                     class="rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.06] px-3 py-3">
+                <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fecaca]">@UiText.Failure.ResolveWhatHappened</p>
+                <p data-testid="resolve-what-happened-summary" class="mt-1.5 text-[12px] leading-5 text-[#f1f5f9]">
+                    @(string.IsNullOrWhiteSpace(Explanation?.Summary) ? UiText.Failure.DialogNoExplanation : Explanation.Summary)
+                </p>
+                <p data-testid="resolve-what-happened-history" class="mt-1.5 text-[11px] leading-5 text-[#fca5a5]">
+                    @HistoryText
+                </p>
+            </section>
+
+            <section data-testid="resolve-options">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Failure.ResolveChoose</p>
+                    <p class="text-[10px] text-slate-500">@UiText.Failure.ResolveChooseHint</p>
+                </div>
+
+                <div class="mt-2 grid gap-2">
+                    @foreach (var option in Options)
+                    {
+                        <button type="button"
+                                data-testid="@TestIdOf(option.Kind)"
+                                data-resolution-kind="@option.Kind"
+                                data-selected="@(IsSelected(option.Kind) ? "true" : "false")"
+                                aria-pressed="@(IsSelected(option.Kind) ? "true" : "false")"
+                                class="@OptionClass(option.Kind)"
+                                @onclick="() => SelectAsync(option.Kind)">
+                            <span class="flex flex-wrap items-center gap-2">
+                                <span class="text-[12px] font-semibold text-white">@option.Title</span>
+                                @if (option.Recommended)
+                                {
+                                    <span data-testid="resolve-option-recommended"
+                                          class="rounded-full border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#7dd3fc]">@UiText.Failure.ResolveRecommended</span>
+                                }
+                            </span>
+                            <span class="mt-0.5 block text-left text-[11px] leading-5 text-slate-400">@option.Description</span>
+                        </button>
+                    }
+                </div>
+
+                <label class="mt-3 grid gap-1.5 text-[11px] font-medium text-slate-300">
+                    @UiText.Failure.GuidanceLabel
+                    <textarea @ref="_guidanceElement"
+                              data-testid="resolve-guidance"
+                              rows="3"
+                              maxlength="@MaxGuidanceChars"
+                              placeholder="@UiText.Failure.GuidancePlaceholder"
+                              class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] text-white placeholder:text-slate-500"
+                              @bind="_guidance"></textarea>
+                </label>
+                <p data-testid="resolve-guidance-hint" class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.Failure.ResolveGuidanceHint</p>
+
+                @if (_validationError is not null)
+                {
+                    <p data-testid="resolve-guidance-error" class="mt-2 text-[12px] text-red-300">@_validationError</p>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(Error))
+                {
+                    <p data-testid="resolve-dialog-error" role="alert" class="mt-2 text-[12px] text-red-300">@Error</p>
+                }
+            </section>
+
+            <details data-testid="resolve-technical-details"
+                     class="rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2">
+                <summary class="cursor-pointer font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Failure.ResolveTechnicalDetails</summary>
+                <p class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.Failure.ResolveTechnicalHint</p>
+                @if (Explanation is not null)
+                {
+                    <FailureExplanationPanel Explanation="Explanation" Task="Task" />
+                }
+                else
+                {
+                    <p data-testid="resolve-no-explanation" class="mt-2 text-[11px] leading-5 text-slate-400">
+                        @UiText.Failure.DialogNoExplanation
+                    </p>
+                }
+            </details>
+
+            <details data-testid="resolve-discuss"
+                     class="rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2">
+                <summary class="cursor-pointer font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Failure.ResolveDiscussTitle</summary>
+                <p class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.Failure.ResolveDiscussHint</p>
+                <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <button type="button"
+                            data-testid="resolve-open-chat"
+                            class="rounded-xl border border-sky-300/35 bg-sky-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-sky-100 transition hover:border-sky-300/65 disabled:opacity-40"
+                            disabled="@(_chatBusy && _chat is null)"
+                            @onclick="OpenChatAsync">
+                        @UiText.RemediationChat.Open
+                    </button>
+                    <p class="text-[10px] leading-4 text-slate-500">@UiText.RemediationChat.ReadOnlyNotice</p>
+                </div>
+
+                @if (_chatError is not null && _chat is null)
+                {
+                    <p data-testid="resolve-chat-error" role="alert" class="mt-2 text-[12px] text-red-300">@_chatError</p>
+                }
+
+                @if (_chat is not null)
+                {
+                    <RemediationChatPanel Chat="_chat"
+                                         Busy="@_chatBusy"
+                                         Error="@_chatError"
+                                         HandoffMessage="@_chatHandoff"
+                                         OnSend="SendChatAsync"
+                                         OnStop="StopChatAsync"
+                                         OnNewConversation="NewChatAsync"
+                                         OnUseAsGuidance="UseChatAsGuidance" />
+                }
+            </details>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 border-t border-[#334155] px-5 py-3">
+            <button type="button"
+                    data-testid="resolve-dialog-cancel"
+                    class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-slate-300"
+                    @onclick="CloseAsync">@UiText.Common.Cancel</button>
+            <button type="button"
+                    data-testid="resolve-dialog-confirm"
+                    disabled="@Busy"
+                    class="@ConfirmClass"
+                    @onclick="ConfirmAsync">
+                @(Busy ? UiText.Common.Loading : ConfirmLabel)
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    public const int MaxGuidanceChars = 1000;
+
+    /// <summary>The longest task description excerpt shown in the context block.</summary>
+    public const int DescriptionExcerptChars = 240;
+
+    /// <summary>The longest acceptance-criteria excerpt shown in the context block.</summary>
+    public const int AcceptanceExcerptChars = 160;
+
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+
+    /// <summary>The rendered project; the chat lookup is scoped to this project.</summary>
+    [Parameter] public Guid ProjectId { get; set; }
+
+    /// <summary>The project default branch, shown beside the run branch in the context.</summary>
+    [Parameter] public string? DefaultBranch { get; set; }
+
+    [Parameter] public TaskFailureExplanation? Explanation { get; set; }
+
+    [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter] public EventCallback<TaskResolutionRequest> OnResolve { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>The current viewer, used only for the chat's project authorization.</summary>
+    [Inject] public IFailureViewerAccess ViewerAccess { get; set; } = new LocalAdminFailureViewerAccess();
+
+    /// <summary>Test seam for the typed guidance value.</summary>
+    public string Guidance
+    {
+        get => _guidance;
+        set => _guidance = value;
+    }
+
+    /// <summary>Test seam for the loaded remediation conversation.</summary>
+    public RemediationChatView? Chat => _chat;
+
+    /// <summary>Test seam for the selected resolution.</summary>
+    public TaskResolutionKind SelectedKind => _selectedKind;
+
+    /// <summary>Test seam for the confirm label.</summary>
+    public string ConfirmLabelText => ConfirmLabel;
+
+    private string _guidance = string.Empty;
+    private string? _validationError;
+    private RemediationChatView? _chat;
+    private bool _chatBusy;
+    private string? _chatError;
+    private string? _chatHandoff;
+    private TaskResolutionKind _selectedKind = TaskResolutionKind.RetryWithGuidance;
+    private bool _selectionInitialized;
+    private ElementReference _guidanceElement;
+
+    private IReadOnlyList<TaskResolutionOption> Options => TaskResolutionPlan.Options(Explanation);
+
+    private string HistoryText => TaskResolutionPlan.History(Explanation);
+
+    private string RunBranch =>
+        Explanation?.Branch.RunBranch
+        ?? Task.LatestRun?.BranchName
+        ?? AgentAtrium.Web.Models.RunDisplay.Missing;
+
+    private string DefaultBranchText =>
+        Explanation?.Branch.ProjectDefaultBranch
+        ?? (string.IsNullOrWhiteSpace(DefaultBranch)
+            ? AgentAtrium.Web.Models.RunDisplay.Missing
+            : DefaultBranch);
+
+    private string LatestRunText => Explanation?.LatestRun is { } run
+        ? string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Failure.ResolveLatestRunValue,
+            UiText.Status.RunLabel(run.Status),
+            run.Attempt)
+        : Task.LatestRun is { } taskRun
+            ? string.Format(
+                CultureInfo.CurrentCulture,
+                UiText.Failure.ResolveLatestRunValue,
+                UiText.Status.RunLabel(taskRun.Status),
+                taskRun.Attempt)
+            : UiText.Failure.ResolveNoRun;
+
+    private string ReviewerText
+    {
+        get
+        {
+            var verdict = Explanation?.LatestRun?.Review?.Verdict
+                ?? Explanation?.LatestRun?.DecisionReviewerVerdict
+                ?? Task.LatestRun?.Review?.Verdict
+                ?? Task.LatestRun?.Decision?.ReviewerVerdict;
+
+            return verdict is { } value
+                ? ReviewDisplay.VerdictLabel(value)
+                : UiText.Failure.ResolveNoVerdict;
+        }
+    }
+
+    private string ConfirmLabel => _selectedKind switch
+    {
+        TaskResolutionKind.Cancel => UiText.Failure.ConfirmCancelTask,
+        _ => UiText.Failure.ConfirmRetry
+    };
+
+    private string ConfirmClass => _selectedKind == TaskResolutionKind.Cancel
+        ? "rounded-xl border border-[#f87171]/45 bg-[#f87171]/15 px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/75 disabled:opacity-40"
+        : "rounded-xl border border-[#38bdf8]/45 bg-[#38bdf8]/15 px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.08em] text-[#bae6fd] transition hover:border-[#38bdf8]/75 disabled:opacity-40";
+
+    protected override void OnParametersSet()
+    {
+        if (!_selectionInitialized)
+        {
+            _selectedKind = TaskResolutionPlan.DefaultKind(Explanation);
+            _selectionInitialized = true;
+        }
+        else if (Options.All(option => option.Kind != _selectedKind))
+        {
+            // The explanation arrived or changed after the dialog opened; keep a valid option.
+            _selectedKind = TaskResolutionPlan.DefaultKind(Explanation);
+        }
+    }
+
+    private bool IsSelected(TaskResolutionKind kind) => _selectedKind == kind;
+
+    private static string TestIdOf(TaskResolutionKind kind) => kind switch
+    {
+        TaskResolutionKind.RetryWithGuidance => "resolve-option-retry-with-guidance",
+        TaskResolutionKind.Retry => "resolve-option-retry",
+        TaskResolutionKind.Cancel => "resolve-option-cancel",
+        _ => "resolve-option"
+    };
+
+    private string OptionClass(TaskResolutionKind kind)
+    {
+        var selected = IsSelected(kind);
+        var tone = selected
+            ? "border-[#38bdf8]/60 bg-[#38bdf8]/10"
+            : "border-[#334155] bg-[#0b1120] hover:border-[#38bdf8]/45";
+        return $"rounded-xl border px-3 py-2.5 text-left transition {tone}";
+    }
+
+    private async Task SelectAsync(TaskResolutionKind kind)
+    {
+        _selectedKind = kind;
+        _validationError = null;
+
+        if (kind == TaskResolutionKind.RetryWithGuidance)
+        {
+            try
+            {
+                await _guidanceElement.FocusAsync();
+            }
+            catch (Exception ex) when (ex is JSException or InvalidOperationException)
+            {
+                // A disconnected or test renderer cannot focus; the textarea is still visible.
+            }
+        }
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private async Task OpenChatAsync()
+    {
+        _chatBusy = true;
+        _chatError = null;
+        try
+        {
+            var viewer = await ViewerAccess.GetViewerAsync();
+            var lookup = await RemediationChat.GetOrCreateAsync(
+                Task.Id,
+                ProjectId,
+                viewer);
+            _chat = lookup.Status switch
+            {
+                RemediationChatLookupStatus.Found => lookup.Chat,
+                RemediationChatLookupStatus.Forbidden => null,
+                _ => null
+            };
+
+            _chatError = lookup.Status switch
+            {
+                RemediationChatLookupStatus.Forbidden => UiText.RemediationChat.Forbidden,
+                RemediationChatLookupStatus.NotFound => UiText.RemediationChat.NotFound,
+                _ => null
+            };
+        }
+        catch (Exception ex)
+        {
+            _chatError = Describe(ex);
+        }
+        finally
+        {
+            _chatBusy = false;
+        }
+    }
+
+    private async Task SendChatAsync(string message)
+    {
+        if (_chat is null || _chatBusy)
+        {
+            return;
+        }
+
+        var previous = _chat;
+        _chatBusy = true;
+        _chatError = null;
+        // Render the waiting state before awaiting the agent, so the human sees that the chat
+        // lane is busy instead of a frozen button. The persisted row uses the same status.
+        _chat = _chat with { Status = RemediationChatStatus.Waiting };
+        StateHasChanged();
+
+        try
+        {
+            var viewer = await ViewerAccess.GetViewerAsync();
+            var result = await RemediationChat.SendAsync(
+                _chat.Id,
+                ProjectId,
+                viewer,
+                message);
+            _chat = result.Chat ?? previous;
+            _chatError = result.Succeeded ? null : result.Error;
+        }
+        catch (Exception ex)
+        {
+            _chat = previous;
+            _chatError = Describe(ex);
+        }
+        finally
+        {
+            _chatBusy = false;
+        }
+    }
+
+    private async Task StopChatAsync()
+    {
+        if (_chat is null || _chatBusy)
+        {
+            return;
+        }
+
+        _chatBusy = true;
+        _chatError = null;
+        try
+        {
+            var viewer = await ViewerAccess.GetViewerAsync();
+            var result = await RemediationChat.StopAsync(
+                _chat.Id,
+                ProjectId,
+                viewer);
+            _chat = result.Chat ?? _chat;
+            _chatError = result.Succeeded ? null : result.Error;
+        }
+        catch (Exception ex)
+        {
+            _chatError = Describe(ex);
+        }
+        finally
+        {
+            _chatBusy = false;
+        }
+    }
+
+    private async Task NewChatAsync()
+    {
+        if (_chatBusy)
+        {
+            return;
+        }
+
+        _chatBusy = true;
+        _chatError = null;
+        _chatHandoff = null;
+        try
+        {
+            var viewer = await ViewerAccess.GetViewerAsync();
+            var result = await RemediationChat.StartNewAsync(
+                Task.Id,
+                ProjectId,
+                viewer);
+            _chat = result.Chat ?? _chat;
+            _chatError = result.Succeeded ? null : result.Error;
+        }
+        catch (Exception ex)
+        {
+            _chatError = Describe(ex);
+        }
+        finally
+        {
+            _chatBusy = false;
+        }
+    }
+
+    private void UseChatAsGuidance(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        var trimmed = text.Trim();
+        var truncated = trimmed.Length > MaxGuidanceChars;
+        _guidance = truncated ? trimmed[..MaxGuidanceChars] : trimmed;
+        _validationError = null;
+        // Using the agent's answer is the human's own solution; make the matching action explicit.
+        _selectedKind = Options.Any(option => option.Kind == TaskResolutionKind.RetryWithGuidance)
+            ? TaskResolutionKind.RetryWithGuidance
+            : TaskResolutionKind.Retry;
+        _chatHandoff = truncated
+            ? string.Format(
+                CultureInfo.CurrentCulture,
+                UiText.RemediationChat.GuidanceTruncated,
+                MaxGuidanceChars)
+            : UiText.RemediationChat.GuidanceHandoff;
+    }
+
+    private static string Describe(Exception exception) =>
+        string.IsNullOrWhiteSpace(exception.Message)
+            ? UiText.RemediationChat.AgentFailed
+            : exception.Message;
+
+    private Task ConfirmAsync()
+    {
+        _validationError = null;
+        if (_guidance.Length > MaxGuidanceChars)
+        {
+            _validationError = string.Format(
+                CultureInfo.CurrentCulture,
+                UiText.Failure.GuidanceTooLong,
+                MaxGuidanceChars);
+            return System.Threading.Tasks.Task.CompletedTask;
+        }
+
+        var guidance = string.IsNullOrWhiteSpace(_guidance) ? null : _guidance.Trim();
+        return OnResolve.InvokeAsync(new TaskResolutionRequest(Task, _selectedKind, guidance));
+    }
+}

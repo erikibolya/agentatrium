@@ -36,6 +36,17 @@ public sealed record TaskPromptInput
     public string? PreviousFeedback { get; init; }
 
     /// <summary>
+    /// The short human guidance attached to the retry that made this attempt claimable. It is
+    /// rendered as explicit human advice, clearly separated from the task and its acceptance
+    /// criteria, and it cannot change the goal or bypass any gate. Null leaves the prompt
+    /// byte-identical to the pre-guidance output.
+    /// </summary>
+    public string? RetryGuidance { get; init; }
+
+    /// <summary>The persisted actor that supplied <see cref="RetryGuidance"/>.</summary>
+    public string? RetryGuidanceActor { get; init; }
+
+    /// <summary>
     /// Extra autonomy guardrails, rendered only for a task linked to an autonomy session. A normal
     /// task leaves this null and its prompt is byte-identical to the pre-autonomy output.
     /// </summary>

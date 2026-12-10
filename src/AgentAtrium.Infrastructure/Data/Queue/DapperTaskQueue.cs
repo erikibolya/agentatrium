@@ -1540,6 +1540,11 @@ public sealed class DapperTaskQueue(
         public Guid? ClaimedAgentId { get; set; }
         public string? StopReason { get; set; }
         public string? StopDetail { get; set; }
+        public string? RetryGuidance { get; set; }
+        public string? RetryGuidanceActor { get; set; }
+        public DateTime? RetryGuidanceUpdatedAt { get; set; }
+        public bool RetryGuidancePending { get; set; }
+        public DateTime? RetryGuidanceAppliedAt { get; set; }
         public decimal? BudgetUsd { get; set; }
         public string? WorkScope { get; set; }
         public Guid? AutonomySessionId { get; set; }
@@ -1573,6 +1578,11 @@ public sealed class DapperTaskQueue(
             ClaimedAgentId = ClaimedAgentId,
             StopReason = StopReason is null ? null : Enum.Parse<TaskStopReason>(StopReason),
             StopDetail = StopDetail,
+            RetryGuidance = RetryGuidance,
+            RetryGuidanceActor = RetryGuidanceActor,
+            RetryGuidanceUpdatedAt = AsUtc(RetryGuidanceUpdatedAt),
+            RetryGuidancePending = RetryGuidancePending,
+            RetryGuidanceAppliedAt = AsUtc(RetryGuidanceAppliedAt),
             BudgetUsd = BudgetUsd,
             WorkScope = WorkScope,
             AutonomySessionId = AutonomySessionId,

@@ -51,6 +51,12 @@ public static class DependencyInjection
                 options => options.IntegrationAttempts >= 0,
                 "Supervisor:IntegrationAttempts must not be negative.")
             .Validate(
+                options => options.AutoRepairSameFailureLimit >= 0,
+                "Supervisor:AutoRepairSameFailureLimit must not be negative.")
+            .Validate(
+                options => options.AutoRepairMaxAttempts >= 0,
+                "Supervisor:AutoRepairMaxAttempts must not be negative.")
+            .Validate(
                 options => options.MaxLoopHours > 0,
                 "Supervisor:MaxLoopHours must be positive.")
             .Validate(
