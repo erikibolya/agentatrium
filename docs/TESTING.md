@@ -1802,6 +1802,18 @@ Independently verified acceptance coverage for the knowledge store. These tests 
 `DatabaseHarness`, `TemporaryDatabase`, the real service and API host, a fake embedding HTTP
 handler and `HtmlRenderer`; they do not reuse the implementation's unit tests.
 
+Test layers used by the knowledge slice:
+
+| Layer | Harness | Tests |
+|---|---|---|
+| Real EF service + PostgreSQL | `DatabaseTestBase`, `PostgresFixture`, real DI-free service construction | `KnowledgeServiceTests`, `KnowledgeCurationServiceTests`, `KnowledgeProposalExtractorTests` |
+| Supervisor integration | Real `RunExecutor`, `ReviewGate` and prompt renderers against PostgreSQL | `RunExecutorKnowledgeIntegrationTests` |
+| Migration and schema | `TemporaryDatabase` + `MigrateAsync`; `SchemaCatalog` and the EF model snapshot | `KnowledgeMigrationTests`, `KnowledgeSchemaTests` |
+| Authenticated HTTP host | `AtriumWebFactory`, cookie login and the real endpoints | `KnowledgeApiTests`, `KnowledgeCurationApiTests` |
+| MCP transport | Real Streamable HTTP endpoint and `ModelContextProtocol.Client`; reflection over the catalog | `McpServerTests`, `McpCatalogTests` |
+| Razor rendering | `HtmlRenderer` with the real read model and PostgreSQL | `KnowledgeRunDetailRenderingTests` |
+| Design integration | Real design service/render path; rendered design page | `DesignLivePreviewTests.DS18_*`, `DesignStudioUiTests.DS18_*` |
+
 | Behaviour | Test(s) | Status |
 |---|---|---|
 | Two agents of the same role in one project receive the same role guideline; another role does not | `KnowledgeServiceTests.RoleGuideline_IsSharedByTwoAgentsOfTheSameRole` | ✅ |
@@ -1850,8 +1862,9 @@ it before returning or mutating anything.
 
 The curation HTTP API is exercised through the real authenticated web host; the MCP proposal is
 exercised through the real Streamable HTTP transport; the extractor runs against the real EF
-curation service on PostgreSQL. Proposed rows are checked in the database and through every
-active/injection read.
+curation service on PostgreSQL. Proposed rows are checked in the database and through every active
+curation read. The injection spine is a separate lane (`docs/KNOWLEDGE.md` §3), so these tests do
+not claim that a curation approval reaches a prompt.
 
 | Feature | Test | Status |
 |---|---|---|
@@ -1862,9 +1875,45 @@ active/injection read.
 | The MCP catalog exposes `knowledge.propose` with the documented schema, and only that tool is non-read-only | `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist` / `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` | ✅ |
 | A `knowledge.propose` call persists exactly one Proposed row with author `agent:mcp`; `knowledge.list`, `knowledge.search` and `knowledge.get` never return it | `McpServerTests.KnowledgePropose_IsTheOnlyWrite_AndAlwaysPersistsProposed` | ✅ |
 | A successful run summary, reviewer findings, an incident fix and a docs change produce one deduped proposal per finding, each linked to the source task/run and classified into the task's role | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation` | ✅ |
-| A re-run over the same task/run proposes nothing new; every extracted row stays Proposed and no active/injection read returns it | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation` | ✅ |
+| A re-run over the same task/run proposes nothing new; every extracted row stays Proposed and no active curation read returns it | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation` | ✅ |
 | Extraction never classifies a proposal into another project or another role, even when the source text mentions it | `KnowledgeProposalExtractorTests.Extraction_ClassifiesProposalsOnlyIntoTheRunsOwnProject` | ✅ |
 | Extraction is disabled by configuration and writes nothing when off | `KnowledgeProposalExtractorTests.DisabledExtractor_WritesNothing` | ✅ |
+
+### 10.2 Knowledge decision → test map
+
+This map traces the decisions in `docs/KNOWLEDGE.md` to the tests above and names the layer that
+would fail if the decision regressed.
+
+| Decision (KNOWLEDGE.md) | Test(s) | Layer |
+|---|---|---|
+| Project and role scopes; role knowledge is per project + role and shared by agents of that role | `KnowledgeServiceTests.RoleGuideline_IsSharedByTwoAgentsOfTheSameRole`, `KnowledgeCurationServiceTests.SameTitleRoleEntries_ForDifferentRoles_BothBecomeActive` | Real service + PostgreSQL |
+| Project knowledge reaches builder, reviewer and orchestrator prompts | `KnowledgeServiceTests.ProjectKnowledge_ReachesBuilderReviewerAndOrchestratorPrompts`, `RunExecutorKnowledgeIntegrationTests.*` | Service; supervisor |
+| Agent-private memory is out of scope by design | No test: there is no store, endpoint or option to assert | — |
+| Data model, versions and audit rows are written per action and scoped | `KnowledgeCurationServiceTests.Propose_PersistsProposedAndActiveLookupsExcludeIt`, `KnowledgeCurationServiceTests.EditActiveEntry_AppendsVersionAndUpdatesAuditFields`, `KnowledgeSchemaTests.*` | Service; schema |
+| Dedupe and revision proposals | `KnowledgeCurationServiceTests.NearDuplicateTitle_ReturnsRevisionProposal_AndApprovalSupersedesTheOriginal`, `KnowledgeCurationServiceTests.IdenticalProposal_IsIdempotent_ButChangedContentCreatesRevisionProposal`, `KnowledgeCurationServiceTests.RoleEntry_RequiresRoleId_AndIsUniquePerProjectAndRole` | Service + database fences |
+| Hybrid approval matrix; agents never activate | `KnowledgeCurationServiceTests.RoleApproval_ReviewerCapableMemberSucceeds_NonReviewerIsRefused`, `KnowledgeCurationServiceTests.ProjectApproval_RequiresAdminOrOwner_AndRefusesAuthorSelfApproval`, `KnowledgeServiceTests.ProposedKnowledge_IsInactiveUntilHumanApproval_AndAgentsCannotActivateIt`, `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | Service; HTTP |
+| 4 KiB/8 KiB caps, ordering and explicit truncation marker | `KnowledgeServiceTests.Caps_AreEnforcedPerScopeAndTotal_WithStableOrderingAndExplicitMarker` | Service |
+| Citations are copied evidence and render on the run detail | `KnowledgeServiceTests.Citations_ArePersistedOnceAndReadBackInOrder`, `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations`, `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | Service + Razor rendering |
+| Embeddings are optional; disabled/unreachable degrades to full-text | `KnowledgeServiceTests.ActiveEditAndActivation_Reembed_AndProviderFailureFallsBackToFullText` | Service + fake HTTP provider |
+| Extraction is deterministic, bounded, source-linked and never activates | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation`, `KnowledgeProposalExtractorTests.Extraction_ClassifiesProposalsOnlyIntoTheRunsOwnProject`, `KnowledgeProposalExtractorTests.DisabledExtractor_WritesNothing` | Real extractor + service |
+| Project isolation on reads, writes and prompts | `KnowledgeServiceTests.CrossProject_ReadsWritesAndPromptInjection_AreRefused`, `KnowledgeCurationServiceTests.ProjectA_CannotReadWriteOrListProjectBEntries`, `KnowledgeCurationApiTests.MemberOfProjectA_GetsNoRowOrAuthorizationErrorForProjectBOnEveryEndpoint` | Service; HTTP |
+| Secret scanning and Markdown sanitization | `KnowledgeServiceTests.SecretBearingBodies_AreRejectedOnProposeAndEdit`, `KnowledgeCurationServiceTests.BodyWithTokenOrPrivateUrl_IsRejected`, `KnowledgeCurationServiceTests.Propose_SanitizesMarkdownBeforeStorage` | Service |
+| MCP exposes active-only reads and one Proposed-only write | `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist`, `McpServerTests.KnowledgePropose_IsTheOnlyWrite_AndAlwaysPersistsProposed` | Reflection; real MCP transport |
+| Design approval proposes a document that only a human can activate | `DesignLivePreviewTests.DS18_ApprovalProposesKnowledgeThatOnlyAHumanCanActivate`, `DesignStudioUiTests.DS18_KnowledgeNoticeIsShownOnlyWhenTheProposalExistsAndReflectsItsStatus` | Service; rendered UI |
+| Non-goals (private memory, global knowledge, auto-activation, delete, attachments, vector DB) | No tests: no store, endpoint or option exists; the negative approval tests cover auto-activation | — |
+
+Coverage gaps that this documentation pass does **not** hide:
+
+- `HttpEmbeddingProvider` is exercised only through the OpenAI-compatible
+  `{ "data": [ { "embedding": [...] } ] }` shape (`FakeEmbeddingHandler`). The Ollama
+  `{ "embedding": [...] }` and batched `{ "embeddings": [[...]] }` branches have no dedicated
+  test.
+- The option defaults (`Knowledge:*`) are not asserted by a test; they are the `KnowledgeOptions`,
+  `KnowledgeEmbeddingOptions` and `KnowledgeExtractionOptions` initializers.
+- The two-lane boundary is a known gap, not a tested feature: no test asserts that a curation
+  approval reaches a prompt, because it does not.
+- The document lane scans the body but not the title for secrets; the curation lane scans the
+  title, body and tags.
 
 ## 11. Independent temporary-boost runtime verification (2026-12-10)
 

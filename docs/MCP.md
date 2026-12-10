@@ -187,27 +187,41 @@ unknown tool names are rejected.
 | `knowledge.get` | One active knowledge entry. A proposed id reads as not found | `projectId`, `entryId` |
 | `knowledge.propose` | **Writes one Proposed knowledge entry.** Never activates, approves or rejects | `projectId`, `scope`, `title`, `body`, `roleId?`, `tags?`, `source?` |
 
+The four `knowledge.*` tools read and write the **curation ledger** (`KnowledgeEntries`,
+`KnowledgeEntryVersions`, `KnowledgeEntryAudits`). They do not read or write the prompt-injection
+spine (`KnowledgeDocuments`, `KnowledgeCitations`). The two lanes and their boundary are specified
+in [KNOWLEDGE.md](KNOWLEDGE.md) §3; in particular, an active curation entry is not yet copied into
+a prompt, and `knowledge.propose` cannot write a document.
+
 ### Knowledge tool contract
 
-- `knowledge.list` and `knowledge.search` return the same active-only set the prompt builder can
-  inject. A proposed row is invisible to both.
-- `knowledge.get` uses `GetActiveAsync`; an id that exists only as Proposed, Rejected, Archived or
-  Superseded is reported as not found.
+- `knowledge.list` and `knowledge.search` return only the curation service's active set. A proposed,
+  rejected, archived or superseded row is invisible to both. They are not the prompt builder's
+  input; the prompt lane is separate.
+- `knowledge.search` uses `KnowledgeCurationService.SearchAsync`: PostgreSQL full-text
+  (`SearchVector` + `websearch_to_tsquery('simple')`), `NormalizedTitle ILIKE` and, when `pg_trgm`
+  is available, trigram title similarity at 0.3. It does **not** call the embedding provider.
+- `knowledge.get` uses `GetActiveAsync`; an id that exists only as Proposed, Archived or Superseded
+  is reported as not found.
 - `knowledge.propose` maps its parameters to `KnowledgeProposeRequest`:
   - `projectId` selects the project and is checked before any write;
   - `scope` is `Project` or `Role`;
   - `roleId` is required for `Role` and rejected for `Project`;
-  - `title` and `body` pass the same length, secret-scanner and markdown-sanitization rules as the
-    human API;
-  - `tags` are optional and normalized;
+  - `title` is at most 200 characters, `body` at most 20 000 characters after Markdown
+    sanitization, and `tags` at most 32 entries of 64 characters;
+  - `title`, `body` and `tags` pass the same `KnowledgeSecretScanner` and `KnowledgeContent`
+    sanitization rules as the human curation API;
   - `source` is `Manual` (default), `Task`, `Run`, `Import` or `System`; any other label is
     recorded as a machine-source (`System`) proposal.
 - The stored row always has `Status=Proposed` and author `agent:mcp`. The tool has no approve,
   reject, edit, pin, archive or supersede parameter. Repeating an identical proposal is idempotent;
-  a changed body under the same title becomes a revision proposal, still Proposed.
+  a changed body under the same title becomes a revision proposal, still Proposed. For `Role`
+  scope, any existing Active/Proposed entry for that project + role is the revision target, even
+  when its title differs.
 - The proposal appears in the curation inbox (`GET /api/knowledge/{projectId}/inbox`) for a human
-  decision. Only an administrator or a review-capable project member can approve a role entry; a
-  project entry also needs an administrator or the project owner and may never be self-approved.
+  decision. A role entry needs an administrator or a project member with `CanReview`; a project
+  entry needs an administrator or the project owner and may never be self-approved. The same
+  matrix is in [KNOWLEDGE.md](KNOWLEDGE.md) §6.1.
 
 Resources:
 
@@ -261,7 +275,9 @@ Resources:
 | Unknown project, task, run or agent id | MCP tool error: `Project '<id>' was not found.` |
 | Metrics when no project exists | MCP tool error: `No project exists, so there are no metrics to read.` |
 | Invalid status, priority or window | MCP tool error naming the valid values/bounds |
-| `knowledge.propose` with a missing role id, a project scope plus role id or a secret-bearing body | MCP tool error; no row is written |
+| `knowledge.propose` with a missing role id, a project scope plus role id, an over-limit title/body/tag, a missing title/body or a secret-bearing field | MCP tool error; no row is written |
+| `knowledge.get` with an id that exists only as Proposed, Archived or Superseded | MCP tool error: the entry was not found or is not active |
+| `knowledge.propose` with an unknown `source` label | Accepted and stored as `System`, not an error |
 | Empty database | Empty pages and an empty board, not invented demo data |
 
 The server never returns a fabricated success. There is no write result to fabricate.
@@ -270,7 +286,8 @@ The server never returns a fabricated success. There is no write result to fabri
 
 - The tool catalog is exactly the 18 methods on `AtriumMcpTools`. Seventeen are read-only. The only
   write is `knowledge.propose`, which stores a Proposed entry and has no route to activation,
-  approval, rejection, editing, pinning, archiving or superseding.
+  approval, rejection, editing, pinning, archiving or superseding. It writes the curation tables
+  only; it cannot write `KnowledgeDocuments`, `KnowledgeCitations`, a task, a run or a project.
 - There is no create-task, update-task, delete, approve, reject, start, pause, resume, stop, retry,
   merge, archive, restore or loop-control tool.
 - `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist`,
