@@ -94,6 +94,12 @@ public sealed class WorkerCommandRuntimeOptions
     public int FileWriteConcurrency { get; init; } = 1;
 
     /// <summary>
+    /// One self-update at a time. The server only queues an update on an idle worker, and a publish
+    /// must never run twice beside itself.
+    /// </summary>
+    public int WorkerUpdateConcurrency { get; init; } = 1;
+
+    /// <summary>
     /// Maximum commands queued ahead of a lane's execution slots. A claim is made only while the
     /// lane's queue has a free slot; a full lane is not offered to the server, so its backlog stays
     /// Pending and cannot block claims for the other lanes.

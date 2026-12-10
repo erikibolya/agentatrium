@@ -47,6 +47,13 @@ public sealed class DesignStudioOptions
     public int MaxFiles { get; set; } = 100;
 
     /// <summary>
+    /// How long an approved design branch is retained when its implementation task never reaches a
+    /// terminal state. Default 30 days. The branch is deleted after the implementation task is
+    /// Done or Cancelled, or after this window.
+    /// </summary>
+    public int BranchRetentionDays { get; set; } = 30;
+
+    /// <summary>
     /// Durable design artifact root. When empty, the store uses a writable
     /// <c>AgentAtrium/designs</c> folder in the user profile. Point it at a mounted volume in a
     /// container deployment so the review copy survives a container recreate.

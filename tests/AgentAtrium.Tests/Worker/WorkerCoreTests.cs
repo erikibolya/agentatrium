@@ -58,6 +58,52 @@ public sealed class WorkerCoreTests
         Assert.False(store.Load().IsConfigured);
     }
 
+    [Fact]
+    public void WorkerSettingsSave_KeepsTheStoredSelfUpdateFields()
+    {
+        using var directory = new TemporaryDirectory();
+        var path = Path.Combine(directory.Path, "worker.json");
+        var store = new WorkerConfigStore(path);
+        store.Save(new WorkerConfig
+        {
+            ServerUrl = "https://old.example",
+            Token = "old-token",
+            RepoRoot = @"D:\dev",
+            UpdateInstallDirectory = @"D:\AgentAtrium-worker",
+            UpdateSourcePath = @"D:\dev\AgentAtrium",
+            UpdateDotnetPath = @"C:\Program Files\dotnet\dotnet.exe",
+            UpdateBuildConfiguration = "Release"
+        });
+
+        // What "Save & start" in the tray does: the form only edits the connection fields, so the
+        // save must merge onto the stored config instead of rebuilding it from the form fields.
+        var saved = new WorkerSettingsEdit(
+            ServerUrl: "https://new.example",
+            Token: "new-token",
+            RepoRoot: @"D:\dev",
+            OpenCodeUrl: "http://127.0.0.1:4096",
+            OpenCodeUsername: "opencode",
+            OpenCodePassword: "secret",
+            HeartbeatSeconds: 20,
+            OpenCodeConcurrency: 6,
+            PathMappings: [new WorkerPathMapping("/mnt/user", @"Z:\")])
+            .ApplyTo(store.Load());
+        store.Save(saved);
+        var reloaded = store.Load();
+
+        Assert.Equal("https://new.example", reloaded.ServerUrl);
+        Assert.Equal("new-token", reloaded.Token);
+        Assert.Equal(20, reloaded.HeartbeatSeconds);
+        Assert.Equal(6, reloaded.OpenCodeConcurrency);
+        Assert.Equal("/mnt/user", Assert.Single(reloaded.PathMappings).ServerPrefix);
+
+        // The platform-triggered worker update depends on these; a settings save must not drop them.
+        Assert.Equal(@"D:\AgentAtrium-worker", reloaded.UpdateInstallDirectory);
+        Assert.Equal(@"D:\dev\AgentAtrium", reloaded.UpdateSourcePath);
+        Assert.Equal(@"C:\Program Files\dotnet\dotnet.exe", reloaded.UpdateDotnetPath);
+        Assert.Equal("Release", reloaded.UpdateBuildConfiguration);
+    }
+
     [Theory]
     [InlineData(3, 3)]
     [InlineData(1, 1)]

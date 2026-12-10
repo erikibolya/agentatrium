@@ -3336,6 +3336,12 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default) =>
             Inner.ResolveHeadAsync(handle, cancellationToken);
 
+        public virtual Task<bool> HeadContainsPathAsync(
+            WorktreeHandle handle,
+            string repositoryRelativePath,
+            CancellationToken cancellationToken = default) =>
+            Inner.HeadContainsPathAsync(handle, repositoryRelativePath, cancellationToken);
+
         public virtual Task<string?> ResolveBranchHeadAsync(
             Project project,
             string branch,

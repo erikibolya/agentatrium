@@ -135,6 +135,19 @@ public sealed class WorkerGitWorktreeService(
                 cancellationToken)
             : local.ResolveHeadAsync(handle, cancellationToken);
 
+    public Task<bool> HeadContainsPathAsync(
+        WorktreeHandle handle,
+        string repositoryRelativePath,
+        CancellationToken cancellationToken = default) =>
+        handle.WorkerId is { } workerId
+            ? RemoteAsync<bool>(
+                workerId,
+                WorkerCommandKinds.GitHeadContainsPath,
+                new { handle, path = repositoryRelativePath },
+                GitTimeout,
+                cancellationToken)
+            : local.HeadContainsPathAsync(handle, repositoryRelativePath, cancellationToken);
+
     public Task RemoveAsync(
         WorktreeHandle handle,
         bool force,
@@ -357,5 +370,7 @@ public sealed class WorkerGitWorktreeService(
             task.Description,
             task.AcceptanceCriteria,
             task.Attempts,
-            task.MaxAttempts);
+            task.MaxAttempts,
+            task.BaseBranch,
+            task.BaseCommit);
 }

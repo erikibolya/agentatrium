@@ -25,6 +25,35 @@ public sealed class WorkerConfig
     /// <summary>Server-to-worker path mappings for shared worktrees (e.g. /mnt/user -> Z:\).</summary>
     public List<WorkerPathMapping> PathMappings { get; set; } = [];
 
+    /// <summary>
+    /// The folder a self-update replaces. Empty means the directory the running worker was started
+    /// from (<see cref="AppContext.BaseDirectory"/>). Set it when the tray runs from a copy and the
+    /// deployed build lives elsewhere.
+    /// </summary>
+    public string UpdateInstallDirectory { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The AgentAtrium source checkout a self-update publishes. Empty means the worker walks up
+    /// from the install directory looking for <c>src/AgentAtrium.Worker/AgentAtrium.Worker.csproj</c>.
+    /// This is never a project repository: the worker rebuilds its own platform source.
+    /// </summary>
+    public string UpdateSourcePath { get; set; } = string.Empty;
+
+    /// <summary>The dotnet executable used by a self-update publish.</summary>
+    public string UpdateDotnetPath { get; set; } = "dotnet";
+
+    /// <summary>The build configuration used by a self-update publish.</summary>
+    public string UpdateBuildConfiguration { get; set; } = "Release";
+
+    /// <summary>
+    /// The folder a self-update replaces. It is also where source resolution starts when
+    /// <see cref="UpdateSourcePath"/> is empty.
+    /// </summary>
+    public string ResolveInstallDirectory() =>
+        string.IsNullOrWhiteSpace(UpdateInstallDirectory)
+            ? Path.GetFullPath(AppContext.BaseDirectory)
+            : Path.GetFullPath(UpdateInstallDirectory.Trim());
+
     public bool IsConfigured =>
         Uri.TryCreate(ServerUrl, UriKind.Absolute, out _) &&
         Uri.TryCreate(OpenCodeUrl, UriKind.Absolute, out _) &&
@@ -41,6 +70,10 @@ public sealed class WorkerConfig
         OpenCodePassword = OpenCodePassword,
         HeartbeatSeconds = HeartbeatSeconds,
         OpenCodeConcurrency = OpenCodeConcurrency,
+        UpdateInstallDirectory = UpdateInstallDirectory,
+        UpdateSourcePath = UpdateSourcePath,
+        UpdateDotnetPath = UpdateDotnetPath,
+        UpdateBuildConfiguration = UpdateBuildConfiguration,
         PathMappings = PathMappings.Select(mapping => new WorkerPathMapping(
             mapping.ServerPrefix,
             mapping.LocalPrefix)).ToList()

@@ -28,9 +28,14 @@ public sealed record WorkerRuntimeStatus(
     int OpenCodeConcurrency = 0,
     string? HardwareSummary = null,
     int RecommendedSessionCapacity = 0,
-    int EffectiveSessionCapacity = 0)
+    int EffectiveSessionCapacity = 0,
+    string? BuildCommit = null,
+    string? ExpectedBuildCommit = null,
+    string BuildState = nameof(WorkerBuildState.Unknown))
 {
     public bool IsOnline => State == WorkerRuntimeState.Online;
+
+    public bool IsStaleBuild => BuildState == nameof(WorkerBuildState.Stale);
 }
 
 /// <summary>
@@ -185,6 +190,13 @@ public sealed class WorkerRuntime : IAsyncDisposable
     }
 
     public event Action<WorkerRuntimeStatus>? StatusChanged;
+
+    /// <summary>
+    /// Raised after a successful <c>worker.update</c> command result is posted. The host stops the
+    /// process so the waiting detached applier can swap the staged build; the server already owns
+    /// the idle gate, so no run can be lost by this restart.
+    /// </summary>
+    public event Action? RestartRequested;
 
     public WorkerRuntimeStatus Status { get; private set; }
 
@@ -799,17 +811,32 @@ public sealed class WorkerRuntime : IAsyncDisposable
         }
     }
 
-    private Task CompleteSuccessAsync(
+    private async Task CompleteSuccessAsync(
         IWorkerApiClient client,
         WorkerCommandView command,
-        string result) =>
-        CompleteAndReportAsync(
-            client,
-            command,
-            new WorkerCommandResultRequest(true, result, null),
-            "completed",
-            "Command completed.",
-            null);
+        string result)
+    {
+        try
+        {
+            await CompleteAndReportAsync(
+                client,
+                command,
+                new WorkerCommandResultRequest(true, result, null),
+                "completed",
+                "Command completed.",
+                null);
+        }
+        finally
+        {
+            if (string.Equals(command.Kind, WorkerCommandKinds.WorkerUpdate, StringComparison.Ordinal))
+            {
+                // The staged build is ready and the applier is waiting. Stop this process so the
+                // applier can replace it; a result-post failure must not leave the update staged
+                // forever.
+                RestartRequested?.Invoke();
+            }
+        }
+    }
 
     private Task CompleteFailureAsync(
         IWorkerApiClient client,
@@ -1195,17 +1222,31 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 WorkerBuildInfo.BuildCommit,
                 Math.Clamp(config.HeartbeatSeconds, 1, 3600),
                 physicalRunLanes + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth,
+                UpdateCapabilities(config),
                 _workerInstanceId,
                 SnapshotActiveCommandIds());
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
+
+            // A restarted worker proves the update only after the server accepted this heartbeat.
+            // The applier keeps the previous build until this file carries the new commit.
+            WorkerUpdateConfirmation.TryWrite(
+                WorkerUpdateConfirmation.PathFromEnvironment(),
+                WorkerBuildInfo.BuildCommit,
+                DateTimeOffset.UtcNow);
             ApplyRosterCapacity(response.AgentCapacity);
             var effective = response.EffectiveSessionCapacity ?? 0;
             var recommended = response.RecommendedSessionCapacity ?? 0;
             var capText = effective > 0 ? $", cap {effective} session(s)" : string.Empty;
+            var buildState = WorkerBuildDrift.Classify(
+                response.ExpectedBuildCommit,
+                WorkerBuildInfo.BuildCommit);
+            var buildText = buildState == WorkerBuildState.Stale
+                ? $", build {WorkerBuildInfo.BuildCommit} differs from expected {response.ExpectedBuildCommit}"
+                : string.Empty;
             SetStatus(new WorkerRuntimeStatus(
                 WorkerRuntimeState.Online,
-                $"Connected as {response.Name} · {OpenCodeLaneWidth} OpenCode lanes + {OpenCodeReviewLaneWidth} reviewer{capText}.",
+                $"Connected as {response.Name} · {OpenCodeLaneWidth} OpenCode lanes + {OpenCodeReviewLaneWidth} reviewer{capText}{buildText}.",
                 response.WorkerId,
                 response.Name,
                 repositories,
@@ -1213,7 +1254,10 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 ActiveCommand: Status.ActiveCommand,
                 HardwareSummary: DescribeHardware(hardware),
                 RecommendedSessionCapacity: recommended,
-                EffectiveSessionCapacity: effective));
+                EffectiveSessionCapacity: effective,
+                BuildCommit: WorkerBuildInfo.BuildCommit,
+                ExpectedBuildCommit: response.ExpectedBuildCommit,
+                BuildState: buildState.ToString()));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1237,6 +1281,29 @@ public sealed class WorkerRuntime : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The worker advertises the update capability only when it can resolve its own AgentAtrium
+    /// source checkout. The platform then refuses a doomed update with a typed reason instead of
+    /// queueing a command that would fail after the operator clicked it.
+    /// </summary>
+    private static IReadOnlyList<string> UpdateCapabilities(WorkerConfig config)
+    {
+        try
+        {
+            var source = WorkerUpdateSource.Resolve(
+                config.UpdateSourcePath,
+                config.ResolveInstallDirectory());
+            return source is null
+                ? [WorkerCapabilities.Worker]
+                : [WorkerCapabilities.Worker, WorkerCapabilities.WorkerUpdate];
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            // A bad update path must not take presence down; the worker simply cannot self-update.
+            return [WorkerCapabilities.Worker];
+        }
+    }
+
     private static List<LaneRuntime> CreateLanes(WorkerCommandRuntimeOptions options)
     {
         if (options.LaneQueueCapacity <= 0)
@@ -1255,7 +1322,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
             (WorkerCommandLane.OpenCodeChat, options.OpenCodeChatConcurrency),
             (WorkerCommandLane.Git, options.GitConcurrency),
             (WorkerCommandLane.CommandRun, options.CommandRunConcurrency),
-            (WorkerCommandLane.FileWrite, options.FileWriteConcurrency)
+            (WorkerCommandLane.FileWrite, options.FileWriteConcurrency),
+            (WorkerCommandLane.WorkerUpdate, options.WorkerUpdateConcurrency)
         };
 
         var lanes = new List<LaneRuntime>(definitions.Length);

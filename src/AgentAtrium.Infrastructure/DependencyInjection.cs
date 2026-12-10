@@ -90,6 +90,7 @@ public static class DependencyInjection
             provider.GetRequiredService<TimeProvider>()));
         services.Configure<ReviewEvidenceOptions>(configuration.GetSection(ReviewEvidenceOptions.SectionName));
         services.TryAddSingleton<IWorkerEvidenceFiles, NullWorkerEvidenceFiles>();
+        services.TryAddSingleton<AgentAtrium.Core.Workers.IWorkerDesignFiles, AgentAtrium.Core.Workers.NullWorkerDesignFiles>();
         services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();
         services.AddScoped<IAutonomyReportService, AutonomyReportService>();
 

@@ -44,6 +44,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _icon.DoubleClick += (_, _) => ShowSettings();
 
         _runtime.StatusChanged += OnStatusChanged;
+        _runtime.RestartRequested += OnRestartRequested;
 
         var config = _store.Load();
         if (config.IsConfigured)
@@ -113,6 +114,11 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void OnStatusChanged(WorkerRuntimeStatus status) =>
         _sync.Post(_ => UpdateStatus(status), null);
 
+    private void OnRestartRequested() =>
+        // The detached applier is waiting for this process to exit. End the tray loop so the
+        // applier can swap the staged build and start the new worker.
+        _sync.Post(_ => ExitThread(), null);
+
     private void UpdateStatus(WorkerRuntimeStatus status)
     {
         var previous = _lastState;
@@ -156,6 +162,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (disposing)
         {
             _runtime.StatusChanged -= OnStatusChanged;
+            _runtime.RestartRequested -= OnRestartRequested;
             _settings?.Dispose();
             _icon.Visible = false;
             _icon.Dispose();

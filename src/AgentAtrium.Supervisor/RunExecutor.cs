@@ -78,7 +78,8 @@ public sealed class RunExecutor(
     ILanguageSettingSource? language = null,
     IKnowledgeService? knowledge = null,
     BudgetReservationStore? budgets = null,
-    IDesignRunService? designRuns = null) : IRunExecutor
+    IDesignRunService? designRuns = null,
+    IDesignHandoffService? designHandoff = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
@@ -261,6 +262,51 @@ public sealed class RunExecutor(
                 "The task lease could not be renewed before the OpenCode session started.");
         }
 
+        // An implementation task created by an approved design receives the frozen reference copy
+        // before the prompt is rendered, so the builder starts from the variant a human approved.
+        ApprovedDesignContract? approvedDesign = null;
+        if (claim.Task.SourceDesignStudyId is not null)
+        {
+            if (designHandoff is null)
+            {
+                return await FailAsync(execution,
+                    RunFailureReason.PromptFailed,
+                    "This implementation task was created by an approved design, but the design handoff service is not configured. The run cannot start from the approved variant.");
+            }
+
+            try
+            {
+                var material = await designHandoff.MaterializeAsync(
+                    project,
+                    claim.Task,
+                    handle.Path,
+                    run.WorkerId,
+                    cancellationToken);
+                if (material is not null)
+                {
+                    approvedDesign = material.Contract with
+                    {
+                        ReferencePath = ApprovedDesignLayout.PathUnder(
+                            await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken))
+                    };
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(
+                    ex,
+                    "The approved design reference for task {TaskId} could not be materialized.",
+                    claim.TaskId);
+                return await FailAsync(execution,
+                    RunFailureReason.PromptFailed,
+                    "The approved design reference could not be materialized in the worktree: " + ex.Message);
+            }
+        }
+
         // The evidence folder lives in the builder's worktree. For a worker-owned run the worker
         // creates it; the app container must never create the worker's host path.
         var evidencePath = await reviewEvidence.PrepareAsync(handle.Path, run.WorkerId, cancellationToken);
@@ -276,6 +322,7 @@ public sealed class RunExecutor(
             previous,
             previousReview,
             promptEvidence,
+            approvedDesign,
             cancellationToken);
         if (prompt.Error is not null)
         {
@@ -2152,6 +2199,7 @@ public sealed class RunExecutor(
         Run? previous,
         string? previousReviewFeedback,
         string evidencePath,
+        ApprovedDesignContract? approvedDesign,
         CancellationToken cancellationToken)
     {
         var outputLanguage = await ResolveOutputLanguageAsync("builder", cancellationToken);
@@ -2201,7 +2249,8 @@ public sealed class RunExecutor(
                     : AutonomyPrompt.Rules,
                 KnowledgeContext = knowledge?.Text,
                 OutputLanguage = outputLanguage,
-                DesignLab = designLab
+                DesignLab = designLab,
+                ApprovedDesign = approvedDesign
             });
 
             return new PromptResult(text, null, knowledge);

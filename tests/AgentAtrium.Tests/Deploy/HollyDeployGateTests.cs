@@ -252,11 +252,10 @@ public sealed class HollyDeployGateTests
 
             await using var app = await FakeMaintenanceApp.StartAsync("Ready", "Resumed");
             var environment = GateEnvironment(app, state, OldDigest);
-            // The deadline is measured from shell start, and Git Bash on Windows spends a couple
-            // of seconds on script setup before watch(). A two-second deadline therefore expired
-            // after the first pass on that host. Keep the poll short but leave room for at least
-            // two passes on a slow shell.
-            environment["ATRIUM_GATE_WATCH_TIMEOUT_SECONDS"] = "6";
+            // The test only needs two passes to prove the lock is released between them. A loaded
+            // test host can spend more than the old two-second window on the first shell pass, so
+            // give the loop enough time to reach the second pass without weakening the assertion.
+            environment["ATRIUM_GATE_WATCH_TIMEOUT_SECONDS"] = "5";
             environment["ATRIUM_GATE_POLL_SECONDS"] = "1";
 
             var result = DeployScriptHarness.RunScript(

@@ -954,6 +954,35 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 4. Wait more than 180 seconds with the tray stopped; the registry shows `Offline`. Revoke the token; the tray reports a 401 on the next heartbeat and no longer appears online.
 5. This slice does not start OpenCode sessions. A remote run/review manual path is added with the claim slice.
 
+### Worker self-update manual path
+
+1. Run the worker from its deployed folder with `updateSourcePath` set to the AgentAtrium checkout
+   (or place the install inside that checkout so the ancestor walk finds it). Confirm `/workers`
+   shows its build commit, `Build current`/`Stale build`, and that the worker advertises
+   `worker.update`; a worker that cannot resolve a checkout is refused with `UpdateUnsupported`.
+2. Click **Update worker** (or `POST /api/workers/{id}/update`). While a run or reviewer session is
+   active the request returns `409` with `RunsActive` or `ReviewerSessionActive` and no command row;
+   a task that is already claimed (`TaskItems.Status = Running`) blocks the update even before its
+   run row exists. Bridge commands enqueued after the update are refused until the worker heartbeats
+   again: the command row completes when the applier starts, so a heartbeat after that completion is
+   what proves the restarted process is up.
+3. On an idle worker the command is queued. The worker publishes into
+   `<install-parent>/.<install-name>.update-<id>/` on the install volume, starts a detached copy of
+   the staged build, and the new worker writes `applied.json` after its first successful heartbeat.
+   Only then does the applier remove `backup/`; the next heartbeat reports the built commit and the
+   card flips to `Build current`.
+4. Break the source checkout (or make the install parent unwritable) and repeat: the command fails
+   before the old process stops, the old worker keeps heartbeating and the page still shows the old
+   commit. Stop the new build before it heartbeats (for example point it at bad configuration): the
+   applier removes the new install and restarts the backup. Make the staged copy fail partway (a
+   locked file in `staging/`): the partial install is removed, the backup is restored and started,
+   and a restore that cannot complete starts nothing and leaves `backup/` for manual recovery. No
+   local scheduled script is involved.
+5. Open the tray Settings, press **Save & start** without touching anything, and confirm
+   `%APPDATA%\AgentAtrium\worker.json` still contains `updateSourcePath` and
+   `updateInstallDirectory`; the workers page must still report `worker.update` instead of
+   `UpdateUnsupported`.
+
 ### Settings manual path
 
 1. Open `/settings` with a seeded project.
@@ -1454,6 +1483,11 @@ The integration tests start their own `postgres:17` container through Testcontai
     request bodies, the `schedule_enabled` response parser and the procedure-id guard used by the
     single-deployer rule)
 
+A pull request into `dev` or `main` additionally runs the `dockerfile` job: it builds the same image
+without pushing it, so a merge that breaks the publish stage (a duplicated `RUN`, a lost
+`SOURCE_COMMIT` build argument) fails the PR instead of the post-merge publish, and the gha cache it
+fills is reused by `publish-image`.
+
 A green push to `dev`, `main` or a `v*` tag then runs `publish-image`: build and test, build the
 image without pushing, push the image tags, and write a run-summary hand-off. **CI is not the
 deployer and does not call the internal maintenance API.** GitHub-hosted runners cannot resolve the
@@ -1742,7 +1776,12 @@ only the cookie.
 | The hosted maintenance timer runs the coordinator on its interval, recovers each covered project once and survives a tick that throws instead of taking the host down | `PlatformMaintenanceServiceTests.ExecuteAsync_RecoversOnTheFirstTickAndRepeatsIdempotentlyOnTheNextTick` / `ExecuteAsync_WhenATickThrows_KeepsTheHostAliveAndStopsCleanly` | ✅ |
 | The loop-recovery audit row is committed in the same transaction as the start: a failed audit insert rolls the transition back, an existing key still starts the loop without duplicating the row, and a repeated tick writes nothing | `ProjectLoopStoreTests.StartWithAudit_CommitsTheRecoveryTransitionAndItsAuditRowTogether` / `StartWithAudit_WhenTheAuditInsertFails_RollsTheStartBack` / `StartWithAudit_WhenTheRecoveryAuditAlreadyExists_StillStartsWithoutDuplicatingIt` | ✅ |
 | Worker health labels and heartbeat ages come from the UI catalog, so the stale/offline badges and the loop panel render Czech copy instead of hardcoded English | `WorkersPageRenderingTests.Page_RendersCzechHealthAndHeartbeatAgeFromTheCatalog` / `LoopPanelRenderingTests.RunningLoop_RendersCzechWorkerHealthAndHeartbeatAgeFromTheCatalog` / `QueueEmptyLoopWithClaimableWork_RendersReadyToRecover` | ✅ |
-| Only the source-revision tail after `+` is a build commit; a plain informational version is reported as no commit | `WorkerHealthPolicyTests.ParseCommit_ReadsTheSourceRevisionTail` | ✅ |
+| Only the source-revision tail after `+` is a build commit; a plain informational version is reported as no commit | `WorkerHealthPolicyTests.ParseCommit_ReadsTheSourceRevisionTail` / `WorkerBuildDriftTests.ParseCommit_ReadsTheSourceRevisionTail` | ✅ |
+| A worker is `Current`, `Stale` or `Unknown` against the platform's own build commit; only a known, different commit raises the typed StaleWorker state, and the page/API/loop panel render it | `WorkerBuildDriftTests.Classify_MatchingCommits_IsCurrent` / `Classify_DifferentCommits_IsTheTypedStaleState` / `Classify_WithoutAWorkerCommit_IsUnknownInsteadOfStale` / `Classify_WithoutAnExpectedCommit_IsUnknown` / `WorkerRegistryServiceTests.HeartbeatAsync_DetectsBuildDriftAgainstThePlatformCommit` / `WorkersPageRenderingTests.Page_RendersTheTypedStaleWorkerStateWhenTheBuildCommitDiffers` / `LoopPanelRenderingTests.RunningLoop_RendersWorkerHealthWithBuildCommitAndStaleState` / `LoopWorkerShareResponseTests.From_ProjectsThePlatformHealthAndWorkerBuildEvidence` | ✅ |
+| The platform queues one `worker.update` command only when the worker is idle and advertises the update capability; a run, a claimed task without a run row, a reviewer session, another bridge command, a repeat request, a concurrent duplicate request or an unsupported worker is refused with a typed reason and no command row. The idle check and the insert are serialized per worker with every bridge enqueue, so a command racing the update is admitted on only one side, and the offline refusal uses the worker's own heartbeat window. Bridge commands, task claims and further update requests stay refused after the update command completes until the worker heartbeats again, and the new commit flips the build state to `Current`. | `WorkerUpdateServiceTests.Update_WhenIdle_QueuesTheCommandAndTheNewHeartbeatMakesItCurrent` / `Update_WhileARunIsActive_IsRefusedWithTheTypedRunReason` / `Update_WhileATaskIsClaimedButNotYetRunning_IsRefusedWithTheTypedRunReason` / `Update_WhileAReviewerSessionIsActive_IsRefusedWithTheTypedReviewerReason` / `Update_WhenOneIsAlreadyQueued_IsRefusedInsteadOfQueueingASecond` / `Update_WhenTwoRequestsRace_OnlyOneCommandIsQueued` / `Update_RacingACommandWithTheLock_OnlyOneOfThemIsAdmitted` / `Database_RejectsASecondActiveUpdateForTheSameWorker` / `Update_ForAnOfflineWorker_IsRefused` / `Update_ForASlowHeartbeatWorker_UsesItsOwnOnlineWindow` / `Update_WhenTheWorkerCannotResolveItsSource_IsRefusedWithTheTypedUnsupportedReason` / `BridgeCommands_AreRefusedWhileAnUpdateIsPending` / `Update_BlocksNewClaimsUntilTheWorkerFinishes` / `WorkerApiTests.UpdateEndpoint_QueuesWhenIdleAndRefusesWhileARunIsActive` | ✅ |
+| A tray Settings save merges the edited connection fields onto the stored config and keeps `updateSourcePath`, `updateInstallDirectory`, `updateDotnetPath` and `updateBuildConfiguration`, so the platform update stays supported after a normal save | `WorkerCoreTests.WorkerSettingsSave_KeepsTheStoredSelfUpdateFields` | ✅ |
+| The worker advertises `worker.update` only when it resolves its own AgentAtrium checkout, and the update payload never carries a project repository | `WorkerRuntimeLivenessTests.WorkerRuntime_AdvertisesTheUpdateCapabilityOnlyWhenItCanResolveItsSource` / `WorkerSelfUpdateTests.Update_ResolvesTheWorkerOwnCheckoutInsteadOfAProjectRepository` / `Update_WhenTheSourceIsNotAnAgentAtriumCheckout_FailsBeforeAnyRestart` | ✅ |
+| A successful worker update publishes beside the install, reports the staged commit, keeps the backup until the new heartbeat confirms it, makes the worker Current, and rolls back on a failed or mismatched publish, a new worker that never confirms, or a copy fallback that fails partway without ever starting a partial install | `WorkerSelfUpdateTests.Update_BuildsPublishesAndStartsTheDetachedApplierBesideTheInstall` / `Update_WhenThePublishFails_LeavesTheOldWorkerRunning` / `Update_WhenTheStagedCommitDiffersFromThePlatformCommit_DoesNotRestart` / `Update_WhenTheStagedBuildHasNoCommitButOneIsExpected_FailsClosed` / `Apply_WhenTheNewWorkerConfirmsItsHeartbeat_KeepsTheNewBuildAndRemovesTheBackup` / `Apply_WhenTheNewWorkerNeverConfirms_RestoresAndRestartsTheOldBuild` / `Apply_WhenTheNewWorkerCannotStart_RestoresAndRestartsTheOldBuild` / `Apply_WithoutAStagedBuild_DoesNotStopTheWorker` / `Apply_WhenTheOldInstallCannotBeRestored_DoesNotStartThePartialBuild` / `Confirmation_RequiresTheExpectedCommit` / `MoveOrCopy_WhenThePlatformRefusesTheMove_CopiesAllFilesAndRemovesTheSource` / `Swap_MovesTheStagedBuildIntoPlaceAndKeepsTheOldOneAsBackup` / `Swap_WhenTheStagedMoveFails_RestoresTheOldInstall` / `Swap_WhenTheCopyFallbackFailsPartway_RestoresTheOldInstallWithoutAPartialBuild` / `Swap_WithoutAStagedBuild_LeavesTheInstallUntouched` / `WorkerRuntimeLivenessTests.WorkerRuntime_RequestsARestartAfterAWorkerUpdate` | ✅ |
 
 See `docs/AUTH.md` for the password policy, cookie settings, bootstrap/recovery runbook and the
 anonymous allowlist, and `docs/PROJECT_ACCESS.md` for the Admin/User roles, project membership,
@@ -1868,3 +1907,26 @@ real `DesignService`, so a reload reads persisted rows instead of component stat
 | DS-16 — a board design task links to its studio and an implementation task links back to the approved study, with the Design review / From design badges | `DesignStudioUiTests.DS16_BoardRowsLinkDesignTasksToTheStudioAndImplementationTasksBack` | ✅ |
 | DS-17 — the brief panel is editable in Draft and read-only after approval on the same studio page | `DesignStudioUiTests.DS17_BriefIsEditableInDraftAndReadOnlyAfterApproval` / `DesignBriefPanelTests` | ✅ |
 | The studio labels are in the EN/CS catalog, and the Czech catalog overrides every new key | `LocalizationCatalogTests` / `LocalizationRenderingTests` | ✅ |
+
+## 14. Design Studio approval and implementation handoff (D4)
+
+D4 adds the approval transaction, the one implementation task an approved study may create, the
+approved-variant reference copy in the implementation worktree, the reviewer's design contract and
+Design Lab final-tree guard, and the bounded design-branch retention job. The suite is
+`DesignDecisionServiceTests`, `DesignImplementationHandoffTests` and the existing D1-D3 design
+tests.
+
+| Feature | Test | Status |
+|---|---|---|
+| DS-04 — one approval writes exactly one decision, moves the design task to Done without a merge, creates exactly one implementation task and emits `design.approved` + `design.implementation_created`; a duplicate approval is a no-op and adds no second task or decision | `DesignDecisionServiceTests.DS04_ApprovalCreatesOneImplementationTaskAndADuplicateIsANoOp` | ✅ |
+| DS-04 (state parts) — a variant approval records one decision and one task transition; a repeat is a no-op; a round cannot hold a fourth variant and a repeated slot write is idempotent | `DesignStudioServiceTests.DS04_VariantApprovalIsIdempotentAndThreeVariantsAreEnforced` | ✅ |
+| DS-06 — the implementation task is a sibling under the design task's parent, carries `SourceDesignStudyId`, the design branch and the approved design commit, and its worktree starts exactly at that commit | `DesignDecisionServiceTests.DS06_ImplementationStartsFromTheDesignCommitAsASiblingOfTheDesignTask` | ✅ |
+| The approved worktree base is `TaskItem.BaseCommit` / `BaseBranch` instead of the project default; the worker request forwards both fields so a worker-owned run starts from the same commit | `DesignDecisionServiceTests.DS06_ImplementationStartsFromTheDesignCommitAsASiblingOfTheDesignTask` / `DesignImplementationHandoffTests.DS19_ApprovedDesignDrivesTheImplementationAndTheDesignBranchIsNeverMerged` | ✅ |
+| DS-19 — design task → brief → fake Designer run → approval → fake Programmer run → reviewer → merge: the implementation worktree contains the approved reference copy, the builder and reviewer prompts carry the approved variant, and the merge source is the implementation branch (the design branch is retained and never merged) | `DesignImplementationHandoffTests.DS19_ApprovedDesignDrivesTheImplementationAndTheDesignBranchIsNeverMerged` | ✅ |
+| DS-19 — a final tree that still contains `Components/DesignLab/` files is rejected deterministically before a reviewer session starts, with a blocker finding and a persisted rejected approval | `DesignImplementationHandoffTests.DS19_ReviewerRejectsAnImplementationThatKeepsDesignLabFiles` | ✅ |
+| DS-20 — a normal implementation task without a design has no design contract in its prompt, no `.atrium/design/approved/` folder, no design study/decision rows, keeps `BaseBranch`/`BaseCommit` null and reaches Review through the unchanged path | `DesignImplementationHandoffTests.DS20_ANormalImplementationTaskHasNoDesignContractAndNoReferenceCopy` | ✅ |
+| The approved-design reference copy contains the component source, `index.html`, `app.css`, `manifest.json` and `content-hash.txt`; the raw component read is path/symlink/size checked but is not constrained by the preview extension allowlist | `DesignImplementationHandoffTests.DS19_ApprovedDesignDrivesTheImplementationAndTheDesignBranchIsNeverMerged` / `DesignArtifactStoreTests` | ✅ |
+| Branch retention releases the retained design branch only after the implementation task is Done or Cancelled, deletes it with an explicit force (the design branch never merges) and clears `BranchRetained` | `DesignDecisionServiceTests.BranchRetention_IsReleasedOnlyAfterTheImplementationIsTerminal` | ✅ |
+| A rejection closes the study and its task, records the reject decision and creates no implementation task | `DesignDecisionServiceTests.Reject_ClosesTheStudyWithoutAnImplementationTask` | ✅ |
+| A normal task still opens `Ready` as `Implementation` while the direct form and Aria Visual change opt-ins open a `DesignStudy` in `Backlog` | `DesignStudioServiceTests.DS01_ANormalTaskStillStartsReadyAndKeepsTheImplementationKind` / `SubmitTaskDialogTests.VisualChangeCheckbox_SubmitsTheOptInThroughTheSameTaskService` / `TaskIntakeServiceTests.CreateAsync_VisualChangeOpensABacklogDesignStudyWithoutAnOrchestrator` | ✅ |
+| A design task can never be approved and merged through the review gate; its branch is retained for the implementation handoff | `ReviewGateTests.HumanApprove_ADesignTaskIsRefusedAndTheBranchIsNeverMerged` | ✅ |

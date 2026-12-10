@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace AgentAtrium.Core.Workers;
 
@@ -44,6 +45,7 @@ public sealed record WorkerHeartbeatRequest(
     string? BuildCommit = null,
     int? HeartbeatSeconds = null,
     int OpenCodeLaneCapacity = 0,
+    IReadOnlyList<string>? Capabilities = null,
     Guid? WorkerInstanceId = null,
     IReadOnlyList<Guid>? ActiveCommandIds = null);
 
@@ -69,7 +71,79 @@ public sealed record WorkerHeartbeatResponse(
     int AgentCapacity = 1,
     int? RecommendedSessionCapacity = null,
     int? EffectiveSessionCapacity = null,
+    string? ExpectedBuildCommit = null,
     int MaxHeartbeatSeconds = WorkerTokens.MaxHeartbeatSeconds);
+
+/// <summary>
+/// The features a worker can serve. A worker only advertises <see cref="WorkerUpdate"/> when it
+/// can resolve its own AgentAtrium source checkout, so the platform can refuse an update with a
+/// typed reason instead of queuing a command the worker cannot run.
+/// </summary>
+public static class WorkerCapabilities
+{
+    public const string Worker = "worker";
+
+    /// <summary>The worker can publish its own source and restart itself through <c>worker.update</c>.</summary>
+    public const string WorkerUpdate = "worker.update";
+
+    private const int MaxCapabilityLength = 80;
+    private const int MaxCapabilityCount = 32;
+
+    /// <summary>
+    /// Normalizes a reported capability list. Every worker is at least <see cref="Worker"/>, the
+    /// order is stable, unknown oversized or duplicated values are dropped and the list is bounded.
+    /// </summary>
+    public static IReadOnlyList<string> Normalize(IReadOnlyList<string>? reported)
+    {
+        var result = new List<string> { Worker };
+        if (reported is null)
+        {
+            return result;
+        }
+
+        foreach (var raw in reported)
+        {
+            var value = raw?.Trim();
+            if (string.IsNullOrWhiteSpace(value) || value.Length > MaxCapabilityLength)
+            {
+                continue;
+            }
+
+            if (!result.Contains(value, StringComparer.Ordinal))
+            {
+                result.Add(value);
+            }
+
+            if (result.Count >= MaxCapabilityCount)
+            {
+                break;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Reads a persisted capability list; malformed JSON degrades to the base capability.</summary>
+    public static IReadOnlyList<string> Parse(string? capabilitiesJson)
+    {
+        if (string.IsNullOrWhiteSpace(capabilitiesJson))
+        {
+            return [Worker];
+        }
+
+        try
+        {
+            return Normalize(JsonSerializer.Deserialize<List<string>>(capabilitiesJson));
+        }
+        catch (JsonException)
+        {
+            return [Worker];
+        }
+    }
+
+    public static bool SupportsUpdate(IReadOnlyList<string>? capabilities) =>
+        capabilities?.Contains(WorkerUpdate, StringComparer.Ordinal) == true;
+}
 
 /// <summary>The registry row rendered on the workers page.</summary>
 public sealed record WorkerView(
@@ -91,11 +165,26 @@ public sealed record WorkerView(
     int? EffectiveSessionCapacity = null,
     string? BuildCommit = null,
     TimeSpan? HeartbeatAge = null,
-    string Health = nameof(WorkerHealthState.NeverSeen))
+    string Health = nameof(WorkerHealthState.NeverSeen),
+    string? ExpectedBuildCommit = null,
+    string BuildState = nameof(WorkerBuildState.Unknown),
+    string? BuildDriftReason = null)
 {
     public string Status => RevokedAt is not null ? "Revoked" : Online ? "Online" : "Offline";
 
     public bool Stale => Health == nameof(WorkerHealthState.Stale);
+
+    /// <summary>
+    /// True when both commits are known and differ. This is the typed StaleWorker state the board
+    /// raises: an older worker that cannot report a commit stays Unknown, never a false alarm.
+    /// </summary>
+    public bool IsStaleWorker => BuildState == nameof(WorkerBuildState.Stale);
+
+    /// <summary>
+    /// True when this worker advertised the platform-triggered update capability. A worker that
+    /// cannot resolve its own source checkout or predates the command stays false.
+    /// </summary>
+    public bool CanUpdate => WorkerCapabilities.SupportsUpdate(Capabilities);
 
     public bool Offline =>
         Health is nameof(WorkerHealthState.Offline) or nameof(WorkerHealthState.NeverSeen);
@@ -226,6 +315,7 @@ public static class WorkerCommandKinds
     public const string GitDiffStat = "git.diffStat";
     public const string GitDiffStatAgainstBase = "git.diffStatAgainstBase";
     public const string GitResolveHead = "git.resolveHead";
+    public const string GitHeadContainsPath = "git.headContainsPath";
 
     /// <summary>
     /// Reads one local branch tip from the worker's shared project checkout. The server uses it
@@ -254,6 +344,12 @@ public static class WorkerCommandKinds
 
     public const string CommandRun = "command.run";
     public const string FileWrite = "files.write";
+
+    /// <summary>
+    /// Rebuilds and restarts the worker from the platform's current source. The worker must be idle;
+    /// the server refuses the command while a run or reviewer session is active.
+    /// </summary>
+    public const string WorkerUpdate = "worker.update";
 
     /// <summary>Creates the builder's ignored evidence folder on the worker and returns its path.</summary>
     public const string FilePrepareEvidence = "files.prepareEvidence";

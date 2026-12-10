@@ -456,6 +456,8 @@ public class DesignText
     public virtual string ApproveHint => "Select exactly one variant before approving.";
     public virtual string ApproveSucceeded => "Variant approved. The design task is Done without a merge.";
     public virtual string ApproveVariantFailed => "The variant could not be approved. Try again.";
+    public virtual string ProgrammerUnavailable => "The project has no Programmer agent, so an approved variant cannot create an implementation task.";
+    public virtual string DesignBranchMissing => "The design branch or commit is missing, so approval cannot create an implementation task. Re-run the design first.";
     public virtual string RejectStudy => "Reject study";
     public virtual string RejectNoteLabel => "Reason (optional)";
     public virtual string RejectNotePlaceholder => "Why is this direction rejected?";
@@ -1433,6 +1435,33 @@ public class WorkersText
     public virtual string CapacityOverrideInvalid => "The operator cap must be between {0} and {1} sessions, or empty.";
     public virtual string CapacityNotReported => "no hardware profile yet";
     public virtual string CapacityFormula => "Recommendation formula";
+    public virtual string ExpectedBuild => "expected";
+    public virtual string UpdateWorker => "Update worker";
+    public virtual string UpdateRequested => "Update queued for '{0}' (expected build {1}). The worker reports its new commit on the next heartbeat.";
+    public virtual string UpdateRefused => "The worker cannot update now: {0}.";
+    public virtual string UpdateUnavailable => "The update service is not available.";
+    public virtual string UnknownSource => "the worker's own checkout";
+
+    /// <summary>The user-facing label of the worker's build comparison.</summary>
+    public virtual string BuildStateLabel(string state) => state switch
+    {
+        "Current" => "Build current",
+        "Stale" => "Stale build",
+        _ => "Build unknown"
+    };
+
+    /// <summary>The user-facing reason an update was refused.</summary>
+    public virtual string UpdateRefusal(string refusal) => refusal switch
+    {
+        "WorkerNotFound" => "the worker does not exist",
+        "WorkerRevoked" => "the worker is revoked",
+        "WorkerOffline" => "the worker is offline",
+        "RunsActive" => "a run is active",
+        "ReviewerSessionActive" => "a reviewer session is active",
+        "UpdateAlreadyQueued" => "an update is already queued",
+        "UpdateUnsupported" => "the worker cannot resolve its own source checkout",
+        _ => refusal
+    };
 
     /// <summary>The user-facing label of a worker health state.</summary>
     public virtual string Health(string health) => health switch
