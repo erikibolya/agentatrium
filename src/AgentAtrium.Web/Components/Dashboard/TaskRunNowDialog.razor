@@ -1,0 +1,179 @@
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Localization
+@using AgentAtrium.Web.Models
+
+@* The task-level Run now choices. Every choice is a human decision, and the dialog only offers a
+   path the backend can honour: free capacity for a Ready task, the existing TaskSet boost, the
+   brief approval that makes a Draft design task claimable, or the existing Resolve dialog for a
+   Blocked task. A Running/Review/Done task has no run action at all. *@
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
+     data-testid="run-now-dialog"
+     @onclick="BackdropCloseAsync"
+     @onkeydown="HandleKeyDownAsync">
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="run-now-title"
+         aria-describedby="run-now-description"
+         tabindex="-1"
+         @onclick:stopPropagation="true"
+         class="w-full max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-5 shadow-2xl outline-none">
+        <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0">
+                <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-[#7dd3fc]">@UiText.Task.RunNow</p>
+                <h2 id="run-now-title" class="mt-1 truncate text-[18px] font-semibold text-white" title="@Task.Title">@Task.Title</h2>
+                <p id="run-now-description" class="mt-1 text-[12px] leading-5 text-slate-400">
+                    @UiText.Task.RunNowHint
+                </p>
+            </div>
+            <button type="button"
+                    data-testid="run-now-close"
+                    aria-label="@UiText.Common.Close"
+                    class="shrink-0 rounded-lg border border-[#334155] px-2 py-1 text-[12px] text-slate-300 hover:border-slate-400"
+                    @onclick="CloseAsync">×</button>
+        </div>
+
+        @if (Task.Status == WorkItemStatus.Blocked)
+        {
+            <p data-testid="run-now-resolve-required" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.07] px-3 py-2 text-[12px] leading-5 text-red-100">
+                @UiText.Task.RunNowBlocked
+            </p>
+            <div class="mt-4 flex justify-end">
+                <button type="button"
+                        data-testid="run-now-resolve"
+                        disabled="@Busy"
+                        class="rounded-xl border border-red-300/45 bg-red-300/15 px-4 py-2 text-[12px] font-semibold text-red-100 transition hover:border-red-300/80 disabled:opacity-50"
+                        @onclick="ResolveAsync">@UiText.Task.RunNowResolve</button>
+            </div>
+        }
+        else if (Task.Status is WorkItemStatus.Running or WorkItemStatus.Review)
+        {
+            <p data-testid="run-now-busy" class="mt-4 rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.07] px-3 py-2 text-[12px] leading-5 text-sky-100">
+                @UiText.Task.RunNowBusy
+            </p>
+        }
+        else if (Task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
+        {
+            <p data-testid="run-now-terminal" class="mt-4 rounded-xl border border-[#334155] bg-[#0b1120]/70 px-3 py-2 text-[12px] leading-5 text-slate-300">
+                @UiText.Task.RunNowTerminal
+            </p>
+        }
+        else if (Task.IsDesignTask && Task.DesignStudyStatus is null or DesignStudyStatus.Draft)
+        {
+            <p data-testid="run-now-brief-required" class="mt-4 rounded-xl border border-[#c084fc]/25 bg-[#c084fc]/[0.07] px-3 py-2 text-[12px] leading-5 text-purple-100">
+                @UiText.Task.RunNowBriefRequired
+            </p>
+            <div class="mt-4 flex flex-wrap justify-end gap-2">
+                @if (Task.DesignStudyId is { } studyId)
+                {
+                    <a href="@($"/designs/{studyId}")"
+                       data-testid="run-now-open-brief"
+                       class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-slate-300 transition hover:border-[#c084fc]/50 hover:text-white">
+                        @UiText.Design.OpenStudio
+                    </a>
+                }
+                <button type="button"
+                        data-testid="run-now-approve"
+                        disabled="@(Busy || !CanManage)"
+                        class="rounded-xl border border-[#c084fc]/45 bg-[#c084fc]/15 px-4 py-2 text-[12px] font-semibold text-[#e9d5ff] transition hover:border-[#c084fc]/80 disabled:opacity-50"
+                        @onclick="ApproveBriefAsync">@UiText.Task.RunNowApproveBrief</button>
+            </div>
+        }
+        else if (Task.IsDesignTask &&
+                 Task.DesignStudyStatus is not (DesignStudyStatus.BriefApproved or DesignStudyStatus.RevisionRequested))
+        {
+            <p data-testid="run-now-unavailable" class="mt-4 rounded-xl border border-[#334155] bg-[#0b1120]/70 px-3 py-2 text-[12px] leading-5 text-slate-300">
+                @UiText.Task.RunNowUnavailable
+            </p>
+        }
+        else
+        {
+            @if (IdleRoleAgentAvailable)
+            {
+                <p data-testid="run-now-recommended" class="mt-4 rounded-xl border border-lime-300/25 bg-lime-300/[0.06] px-3 py-2 text-[12px] leading-5 text-lime-100">
+                    @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.RunNowRecommended, Task.Role)
+                </p>
+            }
+
+            <div class="mt-4 grid gap-2">
+                <button type="button"
+                        data-testid="run-now-free"
+                        disabled="@Busy"
+                        class="rounded-xl border border-lime-300/40 bg-lime-300/10 px-4 py-2.5 text-left text-[13px] font-semibold text-lime-100 transition hover:border-lime-300/80 disabled:opacity-50"
+                        @onclick="UseFreeCapacityAsync">
+                    @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.RunNowFreeCapacity, Task.Role)
+                </button>
+                <button type="button"
+                        data-testid="run-now-boost"
+                        disabled="@(Busy || !CanManage)"
+                        class="rounded-xl border border-amber-300/40 bg-amber-300/10 px-4 py-2.5 text-left text-[13px] font-semibold text-amber-100 transition hover:border-amber-300/80 disabled:opacity-50"
+                        @onclick="BoostAsync">
+                    @UiText.Task.RunNowBoost
+                </button>
+            </div>
+        }
+
+        @if (Error is not null)
+        {
+            <p data-testid="run-now-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] leading-5 text-red-200">
+                @Error
+            </p>
+        }
+        @if (Message is not null)
+        {
+            <p data-testid="run-now-message" role="status" class="mt-3 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] leading-5 text-emerald-100">
+                @Message
+            </p>
+        }
+
+        <div class="mt-5 flex justify-end">
+            <button type="button"
+                    class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-slate-300"
+                    @onclick="CloseAsync">@UiText.Common.Close</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+
+    [Parameter] public bool CanManage { get; set; }
+
+    /// <summary>True when the board snapshot has an idle same-role agent; the free path is recommended.</summary>
+    [Parameter] public bool IdleRoleAgentAvailable { get; set; }
+
+    [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter] public string? Message { get; set; }
+
+    [Parameter] public EventCallback OnUseFreeCapacity { get; set; }
+
+    [Parameter] public EventCallback OnBoost { get; set; }
+
+    [Parameter] public EventCallback OnApproveBriefAndRun { get; set; }
+
+    [Parameter] public EventCallback OnResolve { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private Task UseFreeCapacityAsync() => OnUseFreeCapacity.InvokeAsync();
+
+    private Task BoostAsync() => OnBoost.InvokeAsync();
+
+    private Task ApproveBriefAsync() => OnApproveBriefAndRun.InvokeAsync();
+
+    private Task ResolveAsync() => OnResolve.InvokeAsync();
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private Task BackdropCloseAsync() => Busy ? System.Threading.Tasks.Task.CompletedTask : CloseAsync();
+
+    private async Task HandleKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (string.Equals(args.Key, "Escape", StringComparison.Ordinal) && !Busy)
+        {
+            await CloseAsync();
+        }
+    }
+}

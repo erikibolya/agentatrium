@@ -77,6 +77,7 @@ public sealed class Project
     public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
     public List<ProjectMembership> Memberships { get; set; } = [];
     public List<DesignStudy> DesignStudies { get; set; } = [];
+    public List<ProjectAudit> Audits { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
 
@@ -104,6 +105,13 @@ public static class ProjectLoopActors
 {
     public const string Human = "human";
     public const string Supervisor = "supervisor";
+
+    /// <summary>
+    /// Written by the working-hours scheduler when it starts or resumes a loop inside a window and
+    /// when it pauses a loop at a window end. The schedule never uses this actor to override a
+    /// human or safety stop.
+    /// </summary>
+    public const string Scheduler = "scheduler";
 
     /// <summary>
     /// Default actor recorded when a deployment drain does not name one. The drain still records
@@ -368,6 +376,9 @@ public sealed class TaskItem
 
     /// <summary>The study this task is the design task of; null for implementation tasks.</summary>
     public DesignStudy? DesignStudy { get; set; }
+
+    /// <summary>The report owned by an <see cref="TaskKind.Audit"/> task; null for every other kind.</summary>
+    public ProjectAudit? AuditReport { get; set; }
 
     public List<Run> Runs { get; set; } = [];
 }

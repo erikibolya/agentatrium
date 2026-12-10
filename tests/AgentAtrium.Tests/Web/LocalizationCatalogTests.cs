@@ -94,6 +94,8 @@ public sealed class LocalizationCatalogTests
         Assert.Equal("Nástěnka", czech.Nav.Board);
         Assert.Equal("Kancelář", czech.Nav.Office);
         Assert.Equal("Běhy", czech.Nav.Runs);
+        Assert.Equal("Znalosti", czech.Nav.Knowledge);
+        Assert.Equal("Směrnice znalostí", czech.Knowledge.Heading);
         Assert.Equal("Nastavení", czech.Nav.Settings);
         Assert.Equal("Jazyk", czech.Nav.Language);
         Assert.Contains("Vyžaduje pozornost", czech.Task.NeedsAttention);

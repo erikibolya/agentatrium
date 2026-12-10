@@ -2,6 +2,7 @@ using System.Text;
 using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -141,6 +142,11 @@ public sealed class RunLifecycle(
 
         if (outcome.Succeeded)
         {
+            if (outcome.AuditCompleted)
+            {
+                return await CompleteAuditAsync(outcome, claim, writeToken);
+            }
+
             return outcome.CompletesTask
                 ? await CompleteDelegationAsync(outcome, claim, writeToken)
                 : await ApplySuccessAsync(outcome, claim, writeToken);
@@ -363,6 +369,133 @@ public sealed class RunLifecycle(
     }
 
     /// <summary>
+    /// Completes a succeeded read-only audit: the task moves Running -> Done under the exact claim,
+    /// the run cost is added to its agent and the transition is recorded. There is deliberately no
+    /// Review, no reviewer, no review.pending marker and no merge. A missing report row was already
+    /// rejected by the executor, so this method never invents an audit result.
+    /// </summary>
+    private async Task<RunLifecycleResult> CompleteAuditAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Running;
+        // Audit completion is a dedicated read-only step, not a normal code-review transition.
+        // TaskStateMachine.CompleteAudit rejects every source except Running and returns Done.
+        var to = TaskStateMachine.CompleteAudit(from);
+        var fromName = from.ToString();
+        var toName = to.ToString();
+        var detail = $"Read-only audit run {outcome.RunId} succeeded; the audit task moved {fromName} -> {toName} without a reviewer, merge or project change.";
+
+        var completion = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {toName},
+                        "CompletedAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "ClaimedAgentId" = NULL,
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {fromName}
+                      AND "Kind" = {TaskKind.Audit.ToString()}
+                      AND "LeaseOwner" = {claim.LeaseOwner}
+                      AND "Attempts" = {claim.Attempt}
+                      AND "LeaseUntil" > {now}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<ReviewCompletion>(
+                        false,
+                        new ReviewCompletion(false, null, 0));
+                }
+
+                var run = outcome.RunId is { } completedRunId
+                    ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, ct)
+                    : null;
+
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.Id,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                return new TransactionStep<ReviewCompletion>(
+                    true,
+                    new ReviewCompletion(true, run, agentRows));
+            },
+            cancellationToken);
+
+        if (!completion.Applied)
+        {
+            var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
+            logger.LogInformation(
+                "Task {TaskId} was {Status} instead of the claimed Running audit when run {RunId} succeeded; the audit completion was already applied or the claim was lost.",
+                claim.TaskId,
+                current?.ToString() ?? "missing",
+                outcome.RunId);
+
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not the claimed Running audit; the completion was already applied or the claim was lost.",
+                outcome.RunId);
+        }
+
+        var run = completion.Run;
+        var costAdded = run is not null && completion.AgentRows == 1 ? run.CostUsd : 0m;
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "AuditCompleted",
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                completedAt = now,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                audit = true
+            },
+            CancellationToken.None);
+
+        logger.LogInformation(
+            "Read-only audit run {RunId} completed task {TaskId}; agent cost added: {CostUsd}. No reviewer or merge ran.",
+            outcome.RunId,
+            claim.TaskId,
+            costAdded);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.AuditCompleted,
+            FromStatus = from,
+            ToStatus = to,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = completion.AgentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    /// <summary>
     /// Opens a delegated orchestrator goal: the goal moves Running -> Backlog (the derived parent
     /// status while its new children are open), the validated child tasks are inserted and the
     /// orchestrator's run cost is added to its agent. All three writes commit in one lease-guarded
@@ -470,6 +603,10 @@ public sealed class RunLifecycle(
                         Title = spec.Title,
                         Description = spec.Description,
                         AcceptanceCriteria = spec.AcceptanceCriteria,
+                        // Delegated work inherits the goal's reviewed base, so a split child
+                        // continues from the retained branch/commit instead of the default branch.
+                        BaseBranch = claim.Task.BaseBranch,
+                        BaseCommit = claim.Task.BaseCommit,
                         Status = WorkItemStatus.Ready,
                         Priority = spec.Priority,
                         Attempts = 0,
@@ -566,6 +703,34 @@ public sealed class RunLifecycle(
                 delegatedTaskIds = completion.ChildTaskIds
             },
             CancellationToken.None);
+
+        // A split remediation goal carries the source task and stall signature in its description.
+        // The children did not exist when the original task.split event was written, so this second
+        // event links them: same source/goal ids, now with the delegated child ids. The normal
+        // task.delegated event remains the per-goal evidence.
+        if (ReviewSplitMarker.TryParse(claim.Task.Description, out var splitMarker))
+        {
+            await EmitSafeAsync(
+                outcome.RunId,
+                "task.split",
+                new
+                {
+                    stage = "children_created",
+                    sourceTaskId = splitMarker.SourceTaskId,
+                    goalTaskId = claim.TaskId,
+                    childTaskIds = completion.ChildTaskIds,
+                    childCount = completion.ChildTaskIds.Length,
+                    splitDepth = splitMarker.Depth,
+                    reviewFeedbackSignature = splitMarker.Signature,
+                    reason = "review.split.children",
+                    actor = SupervisorActor,
+                    detail,
+                    runId = outcome.RunId,
+                    agentId = run?.AgentInstanceId,
+                    costUsd = costAdded
+                },
+                CancellationToken.None);
+        }
 
         logger.LogInformation(
             "Orchestrator run {RunId} for goal {TaskId} completed with {Count} delegated task(s); agent cost added: {CostUsd}.",
@@ -1034,6 +1199,18 @@ public sealed class RunLifecycle(
         var maxAttempts = claim.Attempt + spec.MaxAttempts;
         var detail = $"Orchestrator run {outcome.RunId} assigned the goal to {spec.RoleName}; the goal moved {fromName} -> {toName} as the specialist task.";
 
+        // Reassignment replaces the description with the specialist plan. Keep the machine-readable
+        // split marker at the front so a later rejection still knows the split depth instead of
+        // starting a fresh, unbounded chain.
+        var reassignedDescription = spec.Description;
+        if (ReviewSplitMarker.TryParse(claim.Task.Description, out var splitMarker))
+        {
+            reassignedDescription =
+                ReviewSplitMarker.Build(splitMarker.SourceTaskId, splitMarker.Depth, splitMarker.Signature) +
+                "\n\n" +
+                reassignedDescription;
+        }
+
         var completion = await ExecuteInTransactionAsync(
             async (db, ct) =>
             {
@@ -1043,7 +1220,7 @@ public sealed class RunLifecycle(
                     SET "Status" = {ready},
                         "RoleId" = {spec.RoleId},
                         "Title" = {spec.Title},
-                        "Description" = {spec.Description},
+                        "Description" = {reassignedDescription},
                         "AcceptanceCriteria" = {spec.AcceptanceCriteria},
                         "Priority" = {spec.Priority},
                         "MaxAttempts" = {maxAttempts},
@@ -1374,20 +1551,31 @@ public sealed class RunLifecycle(
 
         var now = time.GetUtcNow();
         var run = await LoadRunAsync(outcome.RunId, cancellationToken);
-        var configurationFailure = IsConfigurationFailure(outcome.FailureReason);
+        var splitPlanFailure =
+            outcome.FailureReason == RunFailureReason.DelegationPlanInvalid &&
+            ReviewSplitMarker.TryParse(claim.Task.Description, out _);
+        // A normal goal may retry a malformed plan, but a split goal exists only because the
+        // original reviewer loop already stalled. A malformed split plan is terminal for that
+        // goal: block it with the typed stalled reason instead of spending a retry on the same
+        // unsafe decomposition.
+        var configurationFailure = IsConfigurationFailure(outcome.FailureReason) || splitPlanFailure;
         var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
         var exhausted = TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task);
         // A budget stop is never retried: the next attempt would keep spending past the limit.
         var block = configurationFailure || budgetExhausted || exhausted;
-        var detail = BuildFailureDetail(outcome, claim, configurationFailure, block);
+        var detail = BuildFailureDetail(outcome, claim, configurationFailure, block, splitPlanFailure);
 
         if (block)
         {
-            var stopReason = configurationFailure
-                ? TaskStopReason.HumanBlocked
-                : budgetExhausted
-                    ? TaskStopReason.BudgetExhausted
-                    : MapStopReason(outcome.FailureReason, outcome.Status);
+            var stopReason = outcome.FailureReason == RunFailureReason.AuditReportInvalid
+                ? TaskStopReason.AuditFailed
+                : configurationFailure
+                    ? splitPlanFailure
+                        ? TaskStopReason.ReviewFeedbackStalled
+                        : TaskStopReason.HumanBlocked
+                    : budgetExhausted
+                        ? TaskStopReason.BudgetExhausted
+                        : MapStopReason(outcome.FailureReason, outcome.Status);
             var from = WorkItemStatus.Running;
             var to = PlanTransition(from, WorkItemStatus.Blocked);
 
@@ -1831,7 +2019,8 @@ public sealed class RunLifecycle(
     private static bool IsConfigurationFailure(RunFailureReason reason) =>
         reason is RunFailureReason.AgentMissing
             or RunFailureReason.ProjectMissing
-            or RunFailureReason.PromptFailed;
+            or RunFailureReason.PromptFailed
+            or RunFailureReason.AuditReportInvalid;
 
     private static string FailureReasonName(RunOutcome outcome) =>
         outcome.FailureReason == RunFailureReason.None && outcome.Status == RunStatus.Cancelled
@@ -1857,6 +2046,7 @@ public sealed class RunLifecycle(
             RunFailureReason.EmptyDiff => TaskStopReason.EmptyDiff,
             RunFailureReason.SessionDirectory => TaskStopReason.SessionDirectory,
             RunFailureReason.BudgetExhausted => TaskStopReason.BudgetExhausted,
+            RunFailureReason.AuditReportInvalid => TaskStopReason.AuditFailed,
             RunFailureReason.AgentMissing or
                 RunFailureReason.ProjectMissing or
                 RunFailureReason.PromptFailed => TaskStopReason.HumanBlocked,
@@ -1869,18 +2059,24 @@ public sealed class RunLifecycle(
         RunOutcome outcome,
         TaskClaim claim,
         bool configurationFailure,
-        bool block)
+        bool block,
+        bool splitPlanFailure = false)
     {
         var status = outcome.Status?.ToString() ?? "NotStarted";
         var reason = FailureReasonName(outcome);
         var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
-        var detail = configurationFailure
-            ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} could not start ({reason}); the task is blocked until the configuration is fixed."
-            : budgetExhausted
-                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and is not retried because a retry would keep spending."
-                : block
-                    ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
-                    : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
+        var auditReportInvalid = outcome.FailureReason == RunFailureReason.AuditReportInvalid;
+        var detail = splitPlanFailure
+            ? $"The split goal could not produce a valid Orchestrator plan ({reason}); it is blocked with ReviewFeedbackStalled so no child task is invented. Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status}."
+            : auditReportInvalid
+                ? $"The read-only audit returned a report the parser refused ({reason}); the task is blocked with AuditFailed for a human and is not retried automatically. Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status}."
+                : configurationFailure
+                    ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} could not start ({reason}); the task is blocked until the configuration is fixed."
+                    : budgetExhausted
+                    ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and is not retried because a retry would keep spending."
+                    : block
+                        ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
+                        : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
 
         if (!string.IsNullOrWhiteSpace(outcome.Feedback))
         {

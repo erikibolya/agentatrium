@@ -101,6 +101,8 @@ public sealed class AtriumMcpOptions
         "/office",
         "/office-preview",
         "/designs",
+        "/audits",
+        "/knowledge",
         "/projects",
         "/runs",
         "/settings",

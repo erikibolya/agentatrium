@@ -215,10 +215,12 @@ public static class TaskPromptRenderer
         Add(lines);
         Add(lines, "This is a design task. You produce visual variants for a human decision; the platform renders them and never merges this branch.");
         Add(lines);
+        var manifestPath = $"{designLab.StudyFolder}/{DesignStudioLayout.ManifestFileName}";
         Add(lines, $"- Adapter: `{designLab.AdapterKey}`; the project builds your real Razor components and copies the real stylesheet next to every rendered variant.");
         Add(lines, $"- Variants this round: at most {designLab.VariantCount}.");
         Add(lines, $"- The only folder you may add or change is `{designLab.StudyFolder}/`.");
-        Add(lines, $"- Add `{designLab.StudyFolder}/manifest.json` with `study` = `{designLab.StudyId}`, `kind` = `{designLab.AdapterKey}`, and one entry per variant:");
+        Add(lines, $"- **Mandatory manifest:** `{manifestPath}` must exist before you finish. The design validation fails with `VerifyFailed` when the manifest is missing, invalid, or does not list every variant.");
+        Add(lines, $"- The manifest must set `study` to `{designLab.StudyId}` (or `{Path.GetFileName(designLab.StudyFolder)}`), `kind` to `{designLab.AdapterKey}`, and one entry per variant you write:");
         Add(lines);
         Add(lines, "```json");
         Add(lines, $$"""{"study":"{{designLab.StudyId}}","kind":"{{designLab.AdapterKey}}","variants":[{"id":"a","name":"Compact rail","rationale":"Why this direction works.","component":"Components/DesignLab/{{Path.GetFileName(designLab.StudyFolder)}}/VariantA.razor","viewports":["desktop"]}]}""");
@@ -226,6 +228,14 @@ public static class TaskPromptRenderer
         Add(lines);
         Add(lines, "A variant component must be self-contained: mock data only, no production services, no database, no JavaScript, no external images or fonts, and no scripts, forms or frames. The rendered HTML is validated; any script, external URL or production path fails the run with the exact reason.");
         Add(lines, "- Do not change production pages, services, migrations, configuration or the project verify command. The platform renders your variants instead of running verify.");
+        Add(lines);
+        Add(lines, "### Design Lab finish checklist");
+        Add(lines);
+        Add(lines, $"1. `{manifestPath}` exists.");
+        Add(lines, $"2. It lists every variant component you wrote (one entry per variant, at most {designLab.VariantCount}); each `component` points inside the study folder.");
+        Add(lines, $"3. `study` is `{designLab.StudyId}` and `kind` is `{designLab.AdapterKey}`.");
+        Add(lines, $"4. `git status --short` shows only files under `{designLab.StudyFolder}/`.");
+        Add(lines, $"- Before you report done, run `test -f {manifestPath}` and inspect the file. A missing or incomplete manifest fails the design validation with `VerifyFailed`; the supervisor requeues the task and the next attempt gets this exact failure. Do not finish without it.");
         Add(lines);
     }
 

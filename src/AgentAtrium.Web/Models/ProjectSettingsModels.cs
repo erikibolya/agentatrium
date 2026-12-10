@@ -27,7 +27,9 @@ public sealed record ProjectSettingsView(
     /// </summary>
     IReadOnlyList<AgentSettingsView>? TemporaryAgents = null,
     /// <summary>Every team of the project, default first, then active by name, then archived.</summary>
-    IReadOnlyList<TeamSettingsView>? Teams = null)
+    IReadOnlyList<TeamSettingsView>? Teams = null,
+    /// <summary>The project working-hours schedule, or an empty default when none is configured.</summary>
+    SupervisorScheduleView? SupervisorSchedule = null)
 {
     public bool IsArchived => ArchivedAt is not null;
 }
@@ -131,6 +133,7 @@ public sealed class HireAgentInput
 /// <summary>Mutable form model for the reusable role library.</summary>
 public sealed class RoleSettingsInput
 {
+    public string Name { get; set; } = string.Empty;
     public string AgentName { get; set; } = string.Empty;
     public string? Model { get; set; }
     public string SystemPrompt { get; set; } = string.Empty;

@@ -78,6 +78,22 @@ public interface IKnowledgeService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Disables an active document so the next prompt no longer injects it. Only a human actor may
+    /// disable active knowledge; the row and its supersede history are retained.
+    /// </summary>
+    Task<KnowledgeWriteResult> DisableAsync(
+        Guid projectId,
+        Guid documentId,
+        string actor,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Citation counts per document inside one project, for the human knowledge page.</summary>
+    Task<IReadOnlyDictionary<Guid, int>> CountCitationsAsync(
+        Guid projectId,
+        IReadOnlyCollection<Guid> documentIds,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Ranks active documents for one query. Embeddings are used when they are available;
     /// a disabled or unreachable provider, or a missing vector, degrades to full-text without
     /// failing the call.
