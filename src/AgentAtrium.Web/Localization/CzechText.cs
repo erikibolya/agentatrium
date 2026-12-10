@@ -37,6 +37,7 @@ public sealed class CzechText : EnglishText
     public override ErrorsText Errors { get; } = new CzechErrorsText();
     public override StatusText Status { get; } = new CzechStatusText();
     public override RoleText Roles { get; } = new CzechRoleText();
+    public override TeamText Team { get; } = new CzechTeamText();
     public override MessagesText Messages { get; } = new CzechMessagesText();
     public override FailureText Failure { get; } = new CzechFailureText();
     public override RemediationChatText RemediationChat { get; } = new CzechRemediationChatText();
@@ -975,6 +976,11 @@ public sealed class CzechProjectPanelText : ProjectPanelText
     public override string RunningTool => "{0} · {1}";
     public override string Running => "běží";
     public override string LastEvent => "poslední událost {0}";
+    public override string Teams => "Týmy";
+    public override string TeamEmpty => "V tomto snímku nejsou žádné týmy.";
+    public override string TeamNoAgents => "V tomto týmu nejsou žádní agenti.";
+    public override string TeamToggle => "Zobrazit nebo skrýt tým {0}";
+    public override string TeamArchived => "Archivovaný tým";
 }
 
 public sealed class CzechAutonomyText : AutonomyText
@@ -1167,6 +1173,16 @@ public sealed class CzechOfficeText : OfficeText
     public override string ApprovalOne => "1 v revizi";
     public override string ApprovalCount => "{0} v revizi";
     public override string ApprovalNoRead => "Schvalovací brána — zatím žádné čtení.";
+    public override string TeamLabel => "Tým";
+    public override string TeamArchived => "Archivovaný tým";
+    public override string TeamNoAgents => "V tomto týmu nejsou žádní agenti.";
+    public override string TeamToggle => "Zobrazit nebo skrýt tým {0}";
+    public override string TeamCount(int busy, int total) => total switch
+    {
+        1 => $"{busy} zaneprázdněno / 1 agent",
+        >= 2 and <= 4 => $"{busy} zaneprázdněno / {total} agenti",
+        _ => $"{busy} zaneprázdněno / {total} agentů"
+    };
 }
 
 public sealed class CzechDeskText : DeskText
@@ -1681,6 +1697,43 @@ public sealed class CzechErrorsText : ErrorsText
     public override string SessionPaused => "Relaci pozastavil server.";
     public override string ResumeFailed => "Obnovení relace selhalo. Zkuste to znovu nebo načtěte stránku.";
     public override string Resume => "Pokračovat";
+    public override string TeamNameRequired => "Zadejte název týmu.";
+    public override string TeamNameTooLong => "Název týmu je delší než 60 znaků.";
+    public override string TeamNameInvalid => "Název týmu obsahuje nepovolené znaky.";
+    public override string TeamNameTaken => "Tým s tímto názvem už v projektu existuje.";
+    public override string TeamNameMismatch => "Název nesouhlasí. Nic nebylo smazáno.";
+    public override string TeamSlugInvalid => "Použijte pouze malá písmena, číslice a pomlčky.";
+    public override string TeamSlugTaken => "Tento slug už je v projektu použitý.";
+    public override string TeamSlugReserved => "Tento slug je vyhrazený.";
+    public override string TeamColorInvalid => "Použijte barvu ve formátu #rrggbb.";
+    public override string TeamDescriptionTooLong => "Popis je delší než 400 znaků.";
+    public override string TeamLastActive => "Projekt musí mít alespoň jeden aktivní tým.";
+    public override string TeamDefault => "Výchozí tým nelze archivovat.";
+    public override string TeamArchived => "Tým je archivovaný. Nejprve jej obnovte.";
+    public override string TeamInUse => "Tým má agenty, úkoly, role nebo navýšení. Místo smazání jej archivujte.";
+    public override string TeamInvariantBroken => "Projekt nemá platné přiřazení týmu. Načtěte stránku znovu nebo kontaktujte správce.";
+    public override string TeamGone => "Tým už neexistuje. Načtěte stránku znovu.";
+    public override string ProjectGone => "Projekt už neexistuje. Načtěte stránku znovu.";
+    public override string ProjectArchived => "Projekt je archivovaný. Nejprve jej obnovte.";
+    public override string AdminOnly => "Týmy a role může měnit pouze správce.";
+    public override string AgentGone => "Agent už neexistuje. Načtěte stránku znovu.";
+    public override string AgentBusy => "Agent právě běží nebo je rezervovaný pro úkol. Zkuste to znovu, až bude volný.";
+    public override string AgentTeamMismatch => "Roli týmu lze přiřadit pouze v rámci jejího týmu.";
+    public override string RoleGone => "Role už neexistuje. Načtěte stránku znovu.";
+    public override string RoleTeamMismatch => "Tato role patří jinému týmu.";
+    public override string RoleNameRequired => "Zadejte název role.";
+    public override string RoleNameTooLong => "Název role je delší než 120 znaků.";
+    public override string RoleNameInvalid => "Název role obsahuje nepovolené znaky.";
+    public override string RoleNameTaken => "Role s tímto názvem už v tomto rozsahu existuje.";
+    public override string RoleAgentNameInvalid => "Použijte 1–120 písmen, číslic, teček, podtržítek nebo pomlček; začněte písmenem nebo číslicí.";
+    public override string RoleModelInvalid => "Model musí být platná reference OpenCode, například provider/model.";
+    public override string RolePromptRequired => "Zadejte systémový prompt.";
+    public override string RolePromptTooLong => "Systémový prompt je delší než 16 384 znaků.";
+    public override string RolePermissionsInvalid => "Použijte JSON objekt pouze s klíči edit, shell a subagent a hodnotami allow, ask nebo deny.";
+    public override string RoleInUseAgents => "Roli používá agent, a proto ji nelze smazat.";
+    public override string RoleInUseRuns => "Role má historii běhů, a proto ji nelze smazat.";
+    public override string RoleInUseTasks => "Roli používá otevřený úkol, a proto ji nelze smazat.";
+    public override string RoleScopeImmutable => "Role nemůže změnit rozsah mezi sdílenou a týmovou. Vytvořte novou roli.";
 }
 
 public sealed class CzechStatusText : StatusText
@@ -1800,6 +1853,100 @@ public sealed class CzechRoleText : RoleText
     public override string Designer => "Designér";
     public override string Reviewer => "Recenzent";
     public override string QA => "QA";
+}
+
+public sealed class CzechTeamText : TeamText
+{
+    public override string Title => "Týmy";
+    public override string Subtitle => "Skupiny agentů a rolí v tomto projektu";
+    public override string New => "Nový tým";
+    public override string Name => "Název týmu";
+    public override string Slug => "Slug";
+    public override string SlugHint => "Malá písmena, číslice a pomlčky. Později je nelze změnit.";
+    public override string Color => "Barva";
+    public override string Description => "Popis";
+    public override string DescriptionPlaceholder => "Co tento tým zajišťuje (nepovinné)";
+    public override string Preset => "Předvolba";
+    public override string PresetDevelopment => "Vývoj";
+    public override string PresetMarketing => "Marketing";
+    public override string PresetHr => "Lidské zdroje";
+    public override string PresetAccounting => "Účetnictví";
+    public override string PresetCustom => "Vlastní";
+    public override string DefaultBadge => "Výchozí";
+    public override string ArchivedBadge => "Archivováno";
+    public override string Edit => "Upravit tým";
+    public override string Archive => "Archivovat tým";
+    public override string Restore => "Obnovit tým";
+    public override string Delete => "Smazat tým";
+    public override string Save => "Uložit tým";
+    public override string Cancel => "Zrušit";
+    public override string DeleteTitle => "Smazat tým „{0}“?";
+    public override string DeleteWarning => "Tým bude trvale smazán. Týmy s agenty, úkoly, rolemi nebo navýšeními smazat nelze; místo toho je archivujte.";
+    public override string DeleteNameLabel => "Potvrďte napsáním názvu týmu";
+    public override string DeleteConfirm => "Trvale smazat tým";
+    public override string DeleteNameMismatch => "Název nesouhlasí. Nic nebylo smazáno.";
+    public override string Loading => "Načítání týmů…";
+    public override string Empty => "Zatím žádné týmy. Vytvořte první tým.";
+    public override string Roles => "Role týmu";
+    public override string RolesEmpty => "Tým zatím nemá žádné role.";
+    public override string RolesLoading => "Načítání rolí…";
+    public override string NewRole => "Nová role";
+    public override string NoAgents => "V tomto týmu nejsou žádní agenti.";
+    public override string ArchivedHint => "Tým je archivovaný. Nová práce, nábor a změny rolí jsou pozastaveny.";
+    public override string SharedLibrary => "Sdílená knihovna";
+    public override string SharedLibraryHint => "Role dostupné všem týmům ve všech projektech.";
+    public override string SharedRolesEmpty => "Žádné sdílené role.";
+    public override string AdminOnly => "Pouze správce";
+    public override string ScopeTeam => "Role týmu";
+    public override string ScopeShared => "Sdílená role";
+    public override string MoveAgent => "Přesunout do týmu";
+    public override string MoveAgentTitle => "Přesunout agenta {0} do jiného týmu";
+    public override string MoveAgentBusy => "Agent právě běží nebo je rezervovaný pro úkol.";
+    public override string MoveAgentTemporary => "Dočasný agent patří svému navýšení.";
+    public override string AgentTeam => "Tým";
+    public override string HireInto => "Nabrat do týmu";
+    public override string RoleName => "Název role";
+    public override string RoleAgentName => "Název agenta v OpenCode";
+    public override string RoleModel => "Model (nepovinné)";
+    public override string RolePrompt => "Systémový prompt";
+    public override string RolePermissions => "Oprávnění (JSON)";
+    public override string RoleScope => "Rozsah";
+    public override string RoleSave => "Uložit roli";
+    public override string RoleDelete => "Smazat roli";
+    public override string RoleDeleteTitle => "Smazat roli „{0}“?";
+    public override string RoleDeleteBlocked => "Role má agenty nebo historii běhů, a proto ji nelze smazat.";
+    public override string RolesHeader => "Role";
+    public override string AgentsHeader => "Agenti";
+    public override string AgentCount(int count) => count switch
+    {
+        1 => "1 agent",
+        >= 2 and <= 4 => $"{count} agenti",
+        _ => $"{count} agentů"
+    };
+    public override string RoleCount(int count) => count switch
+    {
+        1 => "1 role",
+        >= 2 and <= 4 => $"{count} role",
+        _ => $"{count} rolí"
+    };
+    public override string TaskCount(int count) => count switch
+    {
+        1 => "1 aktivní úkol",
+        >= 2 and <= 4 => $"{count} aktivní úkoly",
+        _ => $"{count} aktivních úkolů"
+    };
+    public override string Capacity(int busy, int total) => total switch
+    {
+        1 => $"{busy} zaneprázdněno / 1 agent",
+        >= 2 and <= 4 => $"{busy} zaneprázdněno / {total} agenti",
+        _ => $"{busy} zaneprázdněno / {total} agentů"
+    };
+    public override string RetainedAgents(int count) => count switch
+    {
+        1 => "1 pozdržený dočasný agent",
+        >= 2 and <= 4 => $"{count} pozdržení dočasní agenti",
+        _ => $"{count} pozdržených dočasných agentů"
+    };
 }
 
 public sealed class CzechMessagesText : MessagesText
@@ -1944,6 +2091,15 @@ public sealed class CzechMessagesText : MessagesText
     public override string AdminUserInvalidRole => "Vyberte platnou roli účtu.";
     public override string AdminUserAlreadyActive => "Účet už je aktivní.";
     public override string AdminUserAlreadyDeactivated => "Účet už je deaktivovaný.";
+    public override string TeamSaved => "Tým byl uložen.";
+    public override string TeamCreated => "Tým byl vytvořen.";
+    public override string TeamArchived => "Tým byl archivován.";
+    public override string TeamRestored => "Tým byl obnoven.";
+    public override string TeamDeleted => "Tým byl smazán.";
+    public override string TeamDefaultChanged => "Výchozí tým byl změněn.";
+    public override string AgentMoved => "Agent byl přesunut do týmu {0}.";
+    public override string RoleSaved => "Role byla uložena.";
+    public override string RoleDeleted => "Role byla smazána.";
 }
 
 /// <summary>The Czech administrator user and access surface.</summary>

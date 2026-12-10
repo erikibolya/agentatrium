@@ -292,6 +292,15 @@
                                 }
                             </select>
                         </label>
+                        <label class="md:col-span-2">
+                            <span class="@LabelClass">@UiText.Team.AgentTeam</span>
+                            <select data-testid="hire-team" class="@InputClass" @bind="_newAgent.TeamId">
+                                @foreach (var team in ActiveTeams)
+                                {
+                                    <option value="@team.Id">@team.Name</option>
+                                }
+                            </select>
+                        </label>
                         <label class="md:col-span-3">
                             <span class="@LabelClass">@UiText.Settings.ModelOverride</span>
                             <input class="@InputClass" @bind="_newAgent.Model" />
@@ -329,21 +338,364 @@
                 </details>
             </section>
 
-            <section class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
-                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">@UiText.Settings.RoleLibrary</p>
+            <section data-testid="settings-teams" class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-sky-300/80">@UiText.Team.Title</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Team.Subtitle</h2>
+                    </div>
+                    <button type="button"
+                            data-testid="team-new"
+                            class="@ButtonClass"
+                            disabled="@(!CanManageTeams)"
+                            @onclick="() => OpenTeamCreateAsync()">@UiText.Team.New</button>
+                </div>
+
+                @if (!_teamsLoaded)
+                {
+                    <p data-testid="team-list-loading" class="mt-4 text-[11px] text-slate-400">@UiText.Team.Loading</p>
+                }
+                else if (_teamsError is not null)
+                {
+                    <p data-testid="team-list-error"
+                       role="alert"
+                       data-reason="@_teamsErrorCode"
+                       class="mt-4 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_teamsError</p>
+                }
+
+                @if (_teamsMessage is not null)
+                {
+                    <p data-testid="team-message" role="status" aria-live="polite" class="mt-4 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_teamsMessage</p>
+                }
+                @if (_teamsWriteError is not null)
+                {
+                    <p data-testid="team-error" role="alert" data-reason="@_teamsWriteErrorCode" class="mt-4 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_teamsWriteError</p>
+                }
+
+                @if (_teamsLoaded)
+                {
+                    @if (_teams.Count == 0)
+                    {
+                        <p data-testid="team-empty" class="mt-4 text-[11px] text-slate-400">@UiText.Team.Empty</p>
+                    }
+                    else
+                    {
+                        <div data-testid="team-list" class="mt-4 space-y-3">
+                            @foreach (var team in _teams)
+                            {
+                                var teamAgents = TeamAgents(team);
+                                var teamRoles = TeamRoles(team);
+                                <article data-testid="team-card"
+                                         data-team-id="@team.Id"
+                                         data-default="@(team.IsDefault ? "true" : "false")"
+                                         data-archived="@(team.Archived ? "true" : "false")"
+                                         class="rounded-2xl border border-[#334155] bg-[#172033] p-3">
+                                    <div class="flex flex-wrap items-start justify-between gap-2">
+                                        <div class="flex min-w-0 items-start gap-2">
+                                            <span data-testid="team-color"
+                                                  class="mt-1.5 h-3 w-3 shrink-0 rounded-full border border-white/20"
+                                                  style="background-color: @team.Color"></span>
+                                            <div class="min-w-0">
+                                                <div class="flex flex-wrap items-center gap-2">
+                                                    <p data-testid="team-name" class="truncate text-[14px] font-semibold text-white">@team.Name</p>
+                                                    <span data-testid="team-slug" class="font-mono text-[10px] text-slate-500">@team.Slug</span>
+                                                    @if (team.IsDefault)
+                                                    {
+                                                        <span data-testid="team-default-badge" class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#7dd3fc]">@UiText.Team.DefaultBadge</span>
+                                                    }
+                                                    @if (team.Archived)
+                                                    {
+                                                        <span data-testid="team-archived-badge" class="rounded-full border border-amber-300/30 bg-amber-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-amber-200">@UiText.Team.ArchivedBadge</span>
+                                                    }
+                                                </div>
+                                                @if (!string.IsNullOrWhiteSpace(team.Description))
+                                                {
+                                                    <p class="mt-1 text-[11px] leading-5 text-slate-400">@team.Description</p>
+                                                }
+                                                <p class="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-slate-400">
+                                                    <span data-testid="team-agent-count">@UiText.Team.AgentCount(team.AgentCount)</span>
+                                                    <span data-testid="team-role-count">@UiText.Team.RoleCount(team.RoleCount)</span>
+                                                    <span data-testid="team-task-count">@UiText.Team.TaskCount(team.TaskCount)</span>
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div data-testid="team-actions" class="flex flex-wrap gap-1.5">
+                                            @if (CanManageTeams)
+                                            {
+                                                <button type="button" data-testid="team-edit" class="@LifecycleButtonClass" disabled="@_teamsBusy" @onclick="() => OpenTeamEditAsync(team)">@UiText.Team.Edit</button>
+                                                @if (!team.IsDefault && !team.Archived)
+                                                {
+                                                    <button type="button" data-testid="team-archive" class="@LifecycleButtonClass" disabled="@_teamsBusy" @onclick="() => ArchiveTeamAsync(team)">@UiText.Team.Archive</button>
+                                                }
+                                                @if (team.Archived)
+                                                {
+                                                    <button type="button" data-testid="team-restore" class="@LifecycleButtonClass" disabled="@_teamsBusy" @onclick="() => RestoreTeamAsync(team)">@UiText.Team.Restore</button>
+                                                }
+                                                <button type="button" data-testid="team-delete" class="@DangerButtonClass" disabled="@_teamsBusy" @onclick="() => OpenTeamDeleteAsync(team)">@UiText.Team.Delete</button>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-[10px] text-slate-500">@UiText.Team.AdminOnly</span>
+                                            }
+                                        </div>
+                                    </div>
+
+                                    @if (team.Archived)
+                                    {
+                                        <p data-testid="team-archived-hint" class="mt-2 text-[10px] leading-5 text-amber-200/80">@UiText.Team.ArchivedHint</p>
+                                    }
+
+                                    <div class="mt-3 rounded-xl border border-white/5 bg-black/20 p-2">
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Team.AgentsHeader</p>
+                                            @if (CanManageTeams)
+                                            {
+                                                <button type="button"
+                                                        data-testid="hire-into-team"
+                                                        data-hire-team-id="@team.Id"
+                                                        class="@LifecycleButtonClass"
+                                                        disabled="@team.Archived"
+                                                        @onclick="() => HireIntoTeam(team)">@UiText.Team.HireInto</button>
+                                            }
+                                        </div>
+                                        @if (teamAgents.Count == 0)
+                                        {
+                                            <p data-testid="team-agents-empty" class="mt-2 text-[11px] text-slate-500">@UiText.Team.NoAgents</p>
+                                        }
+                                        else
+                                        {
+                                            <ul class="mt-2 space-y-1.5">
+                                                @foreach (var agent in teamAgents)
+                                                {
+                                                    <li data-testid="team-agent"
+                                                        data-agent-id="@agent.Id"
+                                                        data-team-id="@team.Id"
+                                                        class="flex flex-wrap items-center gap-2 rounded-lg border border-white/5 px-2 py-1.5">
+                                                        <span class="min-w-0 flex-1 truncate text-[12px] text-white">@agent.DisplayName</span>
+                                                        <span class="truncate font-mono text-[10px] text-slate-400">@UiText.Roles.Display(agent.RoleName)</span>
+                                                        @if (CanManageTeams)
+                                                        {
+                                                            <select data-testid="agent-team-select"
+                                                                    class="rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-[10px] text-slate-100"
+                                                                    value="@MoveTargetFor(agent.Id)"
+                                                                    disabled="@team.Archived"
+                                                                    @onchange="args => SetMoveTarget(agent.Id, args)">
+                                                                @foreach (var target in ActiveTeams)
+                                                                {
+                                                                    <option value="@target.Id">@target.Name</option>
+                                                                }
+                                                            </select>
+                                                            <button type="button"
+                                                                    data-testid="agent-move-team"
+                                                                    data-move-agent-id="@agent.Id"
+                                                                    class="@LifecycleButtonClass"
+                                                                    disabled="@_teamsBusy"
+                                                                    @onclick="() => MoveAgentAsync(agent)">@UiText.Team.MoveAgent</button>
+                                                        }
+                                                    </li>
+                                                }
+                                            </ul>
+                                        }
+                                        @if (_agentMoveError is not null)
+                                        {
+                                            <p data-testid="agent-move-error" role="alert" data-reason="@_agentMoveErrorCode" class="mt-2 text-[10px] text-red-200">@_agentMoveError</p>
+                                        }
+                                    </div>
+
+                                    <div data-testid="team-roles" class="mt-3 rounded-xl border border-white/5 bg-black/20 p-2">
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Team.Roles</p>
+                                            @if (CanManageTeams)
+                                            {
+                                                <button type="button"
+                                                        data-testid="team-role-new"
+                                                        data-team-role-team-id="@team.Id"
+                                                        class="@LifecycleButtonClass"
+                                                        disabled="@team.Archived"
+                                                        @onclick="() => OpenTeamRoleEditor(team.Id, null)">@UiText.Team.NewRole</button>
+                                            }
+                                        </div>
+                                        @if (teamRoles.Count == 0)
+                                        {
+                                            <p data-testid="team-roles-empty" class="mt-2 text-[11px] text-slate-500">@UiText.Team.RolesEmpty</p>
+                                        }
+                                        else
+                                        {
+                                            <ul class="mt-2 space-y-1.5">
+                                                @foreach (var role in teamRoles)
+                                                {
+                                                    <li>
+                                                        <button type="button"
+                                                                data-testid="team-role"
+                                                                data-role-id="@role.Id"
+                                                                data-team-id="@team.Id"
+                                                                data-scope="team"
+                                                                class="flex w-full flex-wrap items-center gap-2 rounded-lg border border-white/5 px-2 py-1.5 text-left transition hover:border-[#38bdf8]/40"
+                                                                @onclick="() => OpenTeamRoleEditor(team.Id, role.Id)">
+                                                            <span class="min-w-0 flex-1 truncate text-[12px] text-white">@role.Name</span>
+                                                            <span class="truncate font-mono text-[10px] text-slate-400">@role.AgentName</span>
+                                                            <span class="font-mono text-[10px] text-slate-500">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentsInProject, AgentsForRole(role.Id))</span>
+                                                            <span data-testid="role-scope" class="rounded-full border border-violet-300/25 bg-violet-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-violet-200">@UiText.Team.ScopeTeam</span>
+                                                        </button>
+                                                    </li>
+                                                }
+                                            </ul>
+                                        }
+                                        @if (_roleEditorTeamId == team.Id)
+                                        {
+                                            <div data-testid="team-role-editor" class="mt-2 rounded-xl border border-[#334155] bg-[#0b1120]/60 p-2">
+                                                <div class="grid gap-2 md:grid-cols-2">
+                                                    <label>
+                                                        <span class="@LabelClass">@UiText.Team.RoleName</span>
+                                                        <input data-testid="role-name-input" class="@InputClass" @bind="_roleDraft.Name" />
+                                                    </label>
+                                                    <label>
+                                                        <span class="@LabelClass">@UiText.Team.RoleAgentName</span>
+                                                        <input data-testid="role-agent-name-input" class="@InputClass" @bind="_roleDraft.AgentName" />
+                                                    </label>
+                                                    <label>
+                                                        <span class="@LabelClass">@UiText.Team.RoleModel</span>
+                                                        <input data-testid="role-model-input" class="@InputClass" placeholder="@UiText.Settings.ProviderModel" @bind="_roleDraft.Model" />
+                                                    </label>
+                                                    <label class="md:col-span-2">
+                                                        <span class="@LabelClass">@UiText.Team.RolePrompt</span>
+                                                        <textarea data-testid="role-prompt-input" class="@InputClass min-h-20" @bind="_roleDraft.SystemPrompt"></textarea>
+                                                    </label>
+                                                    <label class="md:col-span-2">
+                                                        <span class="@LabelClass">@UiText.Team.RolePermissions</span>
+                                                        <textarea data-testid="role-permissions-input" class="@InputClass min-h-16 font-mono" maxlength="4096" @bind="_roleDraft.PermissionsJson"></textarea>
+                                                    </label>
+                                                </div>
+                                                <p class="mt-2 font-mono text-[10px] text-slate-500">@UiText.Team.RoleScope: @UiText.Team.ScopeTeam · @team.Name</p>
+                                                @if (_roleError is not null)
+                                                {
+                                                    <p data-testid="role-error" role="alert" data-reason="@_roleErrorCode" class="mt-2 text-[10px] text-red-200">@_roleError</p>
+                                                }
+                                                <div class="mt-2 flex flex-wrap gap-2">
+                                                    <button type="button" data-testid="role-save" class="@SmallButtonClass" disabled="@_roleBusy" @onclick="SaveTeamRoleAsync">@UiText.Team.RoleSave</button>
+                                                    <button type="button" data-testid="role-cancel" class="@LifecycleButtonClass" disabled="@_roleBusy" @onclick="CloseTeamRoleEditor">@UiText.Team.Cancel</button>
+                                                    @if (_roleEditorRoleId is not null)
+                                                    {
+                                                        <button type="button" data-testid="role-delete" class="@DangerButtonClass" disabled="@_roleBusy" @onclick="DeleteTeamRoleAsync">@UiText.Team.RoleDelete</button>
+                                                    }
+                                                </div>
+                                            </div>
+                                        }
+                                    </div>
+                                </article>
+                            }
+                        </div>
+                    }
+                }
+
+                @if (_teamDialogOpen)
+                {
+                    <div data-testid="team-dialog"
+                         data-mode="@_teamDialogMode"
+                         role="dialog"
+                         aria-modal="true"
+                         aria-label="@UiText.Team.Title"
+                         class="mt-4 rounded-2xl border border-[#38bdf8]/30 bg-[#0b1120]/90 p-4">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <h3 class="text-[15px] font-semibold text-white">@(_teamDialogMode == "create" ? UiText.Team.New : UiText.Team.Edit)</h3>
+                            <button type="button" class="@LifecycleButtonClass" disabled="@_teamsBusy" @onclick="CloseTeamDialog">@UiText.Team.Cancel</button>
+                        </div>
+                        @if (_teamDialogMode == "create")
+                        {
+                            <p class="mt-2 font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Team.Preset</p>
+                            <div class="mt-1.5 flex flex-wrap gap-1.5">
+                                @foreach (var preset in TeamPresets)
+                                {
+                                    <button type="button" data-testid="@preset.TestId" class="@LifecycleButtonClass" disabled="@_teamsBusy" @onclick="() => ApplyTeamPreset(preset)">@preset.Label</button>
+                                }
+                            </div>
+                        }
+                        <div class="mt-3 grid gap-3 md:grid-cols-2">
+                            <label>
+                                <span class="@LabelClass">@UiText.Team.Name</span>
+                                <input data-testid="team-name-input" class="@InputClass" @bind="_teamDraft.Name" />
+                            </label>
+                            <label>
+                                <span class="@LabelClass">@UiText.Team.Slug</span>
+                                <input data-testid="team-slug-input" class="@InputClass" readonly="@(_teamDialogMode == "edit")" @bind="_teamDraft.Slug" />
+                                <span class="mt-1 block text-[10px] text-slate-500">@UiText.Team.SlugHint</span>
+                            </label>
+                            <label>
+                                <span class="@LabelClass">@UiText.Team.Color</span>
+                                <input data-testid="team-color-input" type="color" class="h-9 w-full rounded-xl border border-white/10 bg-black/30 px-1 py-1" @bind="_teamDraft.Color" />
+                            </label>
+                            <label class="md:col-span-2">
+                                <span class="@LabelClass">@UiText.Team.Description</span>
+                                <textarea data-testid="team-description-input" class="@InputClass min-h-16" maxlength="400" placeholder="@UiText.Team.DescriptionPlaceholder" @bind="_teamDraft.Description"></textarea>
+                            </label>
+                        </div>
+                        @if (_teamDialogError is not null)
+                        {
+                            <p data-testid="team-dialog-error" role="alert" data-reason="@_teamDialogErrorCode" class="mt-2 text-[10px] text-red-200">@_teamDialogError</p>
+                        }
+                        @if (_teamsBusy)
+                        {
+                            <p data-testid="team-dialog-busy" aria-busy="true" class="mt-2 text-[10px] text-slate-400">@UiText.Team.Loading</p>
+                        }
+                        <div class="mt-3 flex flex-wrap gap-2">
+                            <button type="button" data-testid="team-save" class="@ButtonClass" disabled="@_teamsBusy" @onclick="SaveTeamAsync">@UiText.Team.Save</button>
+                            <button type="button" data-testid="team-cancel" class="@LifecycleButtonClass" disabled="@_teamsBusy" @onclick="CloseTeamDialog">@UiText.Team.Cancel</button>
+                        </div>
+                    </div>
+                }
+
+                @if (_teamDeleteOpen && _deletingTeam is { } deleting)
+                {
+                    <div data-testid="team-delete-dialog"
+                         role="dialog"
+                         aria-modal="true"
+                         aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Team.DeleteTitle, deleting.Name)"
+                         class="mt-4 rounded-2xl border border-red-300/30 bg-red-950/[0.2] p-4">
+                        <h3 class="text-[15px] font-semibold text-white">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Team.DeleteTitle, deleting.Name)</h3>
+                        <p class="mt-1 text-[11px] leading-5 text-red-100/80">@UiText.Team.DeleteWarning</p>
+                        <label class="mt-3 block">
+                            <span class="@LabelClass">@UiText.Team.DeleteNameLabel</span>
+                            <input data-testid="team-delete-name" class="@InputClass" @bind="_teamDeleteName" />
+                        </label>
+                        @if (_teamDeleteError is not null)
+                        {
+                            <p data-testid="team-delete-error" role="alert" data-reason="@_teamDeleteErrorCode" class="mt-2 text-[10px] text-red-200">@_teamDeleteError</p>
+                        }
+                        <div class="mt-3 flex flex-wrap gap-2">
+                            <button type="button"
+                                    data-testid="team-delete-confirm"
+                                    class="@DangerButtonClass"
+                                    disabled="@(_teamsBusy || !TeamDeleteNameMatches)"
+                                    @onclick="ConfirmTeamDeleteAsync">@UiText.Team.DeleteConfirm</button>
+                            <button type="button" data-testid="team-delete-cancel" class="@LifecycleButtonClass" disabled="@_teamsBusy" @onclick="CloseTeamDelete">@UiText.Team.Cancel</button>
+                        </div>
+                    </div>
+                }
+            </section>
+
+            <section data-testid="settings-role-library" class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">@UiText.Settings.RoleLibrary</p>
+                    <span data-testid="settings-role-library-scope" class="rounded-full border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-amber-200">@UiText.Team.SharedLibrary</span>
+                </div>
                 <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.RoleLibrarySubtitle</h2>
-                <p class="mt-1 text-[11px] leading-5 text-slate-500">@UiText.Settings.RoleLibraryHint</p>
+                <p class="mt-1 text-[11px] leading-5 text-slate-500">@UiText.Team.SharedLibraryHint</p>
 
                 <div class="mt-4 space-y-2">
-                    @foreach (var role in _roles)
+                    @if (SharedRoles.Count == 0)
                     {
-                        <details data-testid="settings-role" class="group rounded-2xl border border-[#334155] bg-[#172033]">
+                        <p data-testid="settings-roles-empty" class="text-[11px] text-slate-500">@UiText.Team.SharedRolesEmpty</p>
+                    }
+                    @foreach (var role in SharedRoles)
+                    {
+                        <details data-testid="settings-role" data-scope="shared" class="group rounded-2xl border border-[#334155] bg-[#172033]">
                             <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-3 [&::-webkit-details-marker]:hidden">
                                 <span class="min-w-0">
                                     <span class="block truncate text-[14px] font-semibold text-white">@UiText.Roles.Display(role.View.Name)</span>
                                     <span class="block truncate text-[11px] text-[#94a3b8]">@role.View.AgentName · @(string.IsNullOrWhiteSpace(role.View.Model) ? UiText.Hire.RoleModel : role.View.Model)</span>
                                 </span>
                                 <span class="flex shrink-0 items-center gap-2">
+                                    <span data-testid="shared-role-badge" class="rounded-full border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-amber-200">@UiText.Team.ScopeShared</span>
                                     <span class="font-mono text-[10px] text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentsInProject, role.View.AgentsInProject)</span>
                                     <span class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8] group-open:border-[#38bdf8]/40 group-open:text-[#7dd3fc]">@UiText.Common.Edit</span>
                                 </span>
@@ -679,6 +1031,36 @@
     private string? _membersMessage;
     private string? _membersError;
 
+    private TeamSettingsService? _teamSettings;
+    private readonly List<TeamSettingsView> _teams = [];
+    private bool _teamsLoaded;
+    private bool _teamsBusy;
+    private string? _teamsError;
+    private string? _teamsErrorCode;
+    private string? _teamsMessage;
+    private string? _teamsWriteError;
+    private string? _teamsWriteErrorCode;
+    private bool _teamDialogOpen;
+    private string _teamDialogMode = "create";
+    private Guid? _editingTeamId;
+    private readonly TeamCreateInput _teamDraft = new();
+    private string? _teamDialogError;
+    private string? _teamDialogErrorCode;
+    private bool _teamDeleteOpen;
+    private TeamSettingsView? _deletingTeam;
+    private string _teamDeleteName = string.Empty;
+    private string? _teamDeleteError;
+    private string? _teamDeleteErrorCode;
+    private Guid? _roleEditorTeamId;
+    private Guid? _roleEditorRoleId;
+    private TeamRoleInput _roleDraft = new();
+    private bool _roleBusy;
+    private string? _roleError;
+    private string? _roleErrorCode;
+    private readonly Dictionary<Guid, Guid> _agentMoveTargets = [];
+    private string? _agentMoveError;
+    private string? _agentMoveErrorCode;
+
     /// <summary>The lifecycle dialog instance, exposed so tests drive the real confirmation path.</summary>
     public ProjectLifecycleDialog? Dialog => _dialog;
 
@@ -701,6 +1083,60 @@
 
     /// <summary>The project members currently rendered, exposed for interaction tests.</summary>
     public IReadOnlyList<ProjectMemberView> Members => _members;
+
+    /// <summary>The persisted team list rendered by the Teams section.</summary>
+    public IReadOnlyList<TeamSettingsView> Teams => _teams;
+
+    /// <summary>True once the first team read has completed; drives the loading state.</summary>
+    public bool TeamsLoaded => _teamsLoaded;
+
+    /// <summary>Test seam for the create/edit dialog; the page binds the same object.</summary>
+    public TeamCreateInput TeamDraft => _teamDraft;
+
+    /// <summary>Test seam for the team-role editor; the page binds the same object.</summary>
+    public TeamRoleInput NewRoleDraft => _roleDraft;
+
+    /// <summary>The team whose role editor is open, if any.</summary>
+    public Guid? RoleEditorTeamId => _roleEditorTeamId;
+
+    private bool CanManageTeams => _settings is { IsArchived: false } && !_forbidden;
+
+    /// <summary>The team boundary is optional so a host without it still renders the page.</summary>
+    private TeamSettingsService? TeamSettings => _teamSettings;
+
+    private IReadOnlyList<TeamSettingsView> ActiveTeams =>
+        _teams.Where(team => !team.Archived).ToList();
+
+    private IReadOnlyList<AgentSettingsView> TeamAgents(TeamSettingsView team) =>
+        _settings?.Agents.Where(agent => agent.TeamId == team.Id).ToList() ?? [];
+
+    private IReadOnlyList<RoleSettingsView> TeamRoles(TeamSettingsView team) =>
+        _roles
+            .Where(draft => draft.View.TeamId == team.Id)
+            .Select(draft => draft.View)
+            .ToList();
+
+    private IReadOnlyList<RoleDraft> SharedRoles =>
+        _roles.Where(draft => draft.View.TeamId is null).ToList();
+
+    private int AgentsForRole(Guid roleId) =>
+        _settings?.Agents.Count(agent => agent.RoleId == roleId) ?? 0;
+
+    private sealed record TeamPresetOption(
+        string Id,
+        string TestId,
+        string Label,
+        string Name,
+        string Color);
+
+    private static IReadOnlyList<TeamPresetOption> TeamPresets =>
+    [
+        new("Development", "team-preset-development", UiText.Team.PresetDevelopment, "Development", "#38bdf8"),
+        new("Marketing", "team-preset-marketing", UiText.Team.PresetMarketing, "Marketing", "#f472b6"),
+        new("HR", "team-preset-hr", UiText.Team.PresetHr, "HR", "#a3e635"),
+        new("Accounting", "team-preset-accounting", UiText.Team.PresetAccounting, "Accounting", "#fbbf24"),
+        new("Custom", "team-preset-custom", UiText.Team.PresetCustom, string.Empty, "#94a3b8")
+    ];
     private bool _metricsBusy;
 
     /// <summary>Opened automatically when a metrics recommendation links here with a role.</summary>
@@ -721,6 +1157,8 @@
             _forbidden = true;
             _settings = null;
             _members.Clear();
+            _teams.Clear();
+            _teamsLoaded = false;
             return;
         }
 
@@ -730,10 +1168,13 @@
             if (settings is null)
             {
                 _settings = null;
+                _teams.Clear();
+                _teamsLoaded = false;
                 return;
             }
 
             Apply(settings);
+            await LoadTeamsAsync();
             await LoadMembersAsync(settings.ProjectId);
 
             var metrics = await Metrics.GetSettingsAsync();
@@ -927,9 +1368,13 @@
             : settings.Roles.FirstOrDefault()?.Id ?? Guid.Empty;
         _hirePanelOpen = requestedRole is { } requested &&
                          settings.Roles.Any(role => role.Id == requested);
+        var preselectedTeam = settings.Roles.FirstOrDefault(role => role.Id == preselectedRole)?.TeamId
+            ?? settings.Teams?.FirstOrDefault(team => team.IsDefault && !team.Archived)?.Id
+            ?? settings.Teams?.FirstOrDefault(team => !team.Archived)?.Id;
         _newAgent = new AgentSettingsInput
         {
             RoleId = preselectedRole,
+            TeamId = preselectedTeam,
             DeskIndex = nextDesk,
             DisplayName = string.Empty,
             Initials = string.Empty,
@@ -1157,6 +1602,497 @@
         }
     }
 
+    /// <summary>Reads the persisted team list; a failure keeps the last good list and the typed code.</summary>
+    public async Task LoadTeamsAsync()
+    {
+        _teamSettings = Services.GetService<TeamSettingsService>();
+        if (_settings is null || _teamSettings is null)
+        {
+            _teams.Clear();
+            _teamsLoaded = _settings is not null;
+            return;
+        }
+
+        try
+        {
+            var result = await _teamSettings.GetTeamsAsync(_settings.ProjectId);
+            _teamsLoaded = true;
+            if (!result.Succeeded)
+            {
+                _teamsError = ReasonText(result.Code, result.Error);
+                _teamsErrorCode = result.Code;
+                return;
+            }
+
+            _teams.Clear();
+            _teams.AddRange(result.Teams ?? []);
+            _teamsError = null;
+            _teamsErrorCode = null;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The project teams could not be read.");
+            _teamsLoaded = true;
+            _teamsError = UiText.Settings.CouldNotReadDb;
+            _teamsErrorCode = TeamErrorCodes.TeamInvariantBroken;
+        }
+    }
+
+    /// <summary>Opens the create dialog on the default preset values.</summary>
+    public Task OpenTeamCreateAsync()
+    {
+        _teamDialogMode = "create";
+        _editingTeamId = null;
+        _teamDraft.Name = string.Empty;
+        _teamDraft.Slug = string.Empty;
+        _teamDraft.Color = Team.DefaultColor;
+        _teamDraft.Description = null;
+        _teamDialogOpen = true;
+        _teamDialogError = null;
+        _teamDialogErrorCode = null;
+        _teamsWriteError = null;
+        _teamsWriteErrorCode = null;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Prefills the create dialog from a preset. A preset never constrains later edits.</summary>
+    private void ApplyTeamPreset(TeamPresetOption preset)
+    {
+        _teamDraft.Name = preset.Name;
+        _teamDraft.Slug = string.Empty;
+        _teamDraft.Color = preset.Color;
+        _teamDialogError = null;
+        _teamDialogErrorCode = null;
+    }
+
+    /// <summary>Opens the edit dialog. The slug, preset and default flag are not editable.</summary>
+    public Task OpenTeamEditAsync(TeamSettingsView team)
+    {
+        _teamDialogMode = "edit";
+        _editingTeamId = team.Id;
+        _teamDraft.Name = team.Name;
+        _teamDraft.Slug = team.Slug;
+        _teamDraft.Color = team.Color;
+        _teamDraft.Description = team.Description;
+        _teamDialogOpen = true;
+        _teamDialogError = null;
+        _teamDialogErrorCode = null;
+        _teamsWriteError = null;
+        _teamsWriteErrorCode = null;
+        return Task.CompletedTask;
+    }
+
+    public Task CloseTeamDialog()
+    {
+        _teamDialogOpen = false;
+        _teamDialogError = null;
+        _teamDialogErrorCode = null;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Creates or renames a team through the real service and re-reads the page.</summary>
+    public async Task SaveTeamAsync()
+    {
+        if (_settings is null || _teamsBusy || _teamSettings is null)
+        {
+            return;
+        }
+
+        _teamsBusy = true;
+        _teamDialogError = null;
+        _teamDialogErrorCode = null;
+        _teamsWriteError = null;
+        _teamsWriteErrorCode = null;
+        try
+        {
+            var result = _teamDialogMode == "edit" && _editingTeamId is { } editingTeamId
+                ? await _teamSettings.UpdateTeamAsync(
+                    _settings.ProjectId,
+                    editingTeamId,
+                    new TeamUpdateInput
+                    {
+                        Name = _teamDraft.Name,
+                        Color = _teamDraft.Color,
+                        Description = _teamDraft.Description
+                    })
+                : await _teamSettings.CreateTeamAsync(_settings.ProjectId, _teamDraft);
+
+            if (!result.Succeeded)
+            {
+                _teamDialogError = ReasonText(result.Code, result.Error);
+                _teamDialogErrorCode = result.Code;
+                return;
+            }
+
+            _teamsMessage = _teamDialogMode == "edit"
+                ? UiText.Messages.TeamSaved
+                : UiText.Messages.TeamCreated;
+            _teamDialogOpen = false;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The team could not be saved.");
+            _teamDialogError = UiText.Settings.WriteFailedHint;
+            _teamDialogErrorCode = TeamErrorCodes.TeamInvariantBroken;
+        }
+        finally
+        {
+            _teamsBusy = false;
+        }
+    }
+
+    public async Task ArchiveTeamAsync(TeamSettingsView team)
+    {
+        if (_settings is null || _teamsBusy || _teamSettings is null || team.IsDefault)
+        {
+            return;
+        }
+
+        await WriteTeamAsync(
+            () => _teamSettings.ArchiveTeamAsync(_settings.ProjectId, team.Id),
+            UiText.Messages.TeamArchived);
+    }
+
+    public async Task RestoreTeamAsync(TeamSettingsView team)
+    {
+        if (_settings is null || _teamsBusy || _teamSettings is null)
+        {
+            return;
+        }
+
+        await WriteTeamAsync(
+            () => _teamSettings.RestoreTeamAsync(_settings.ProjectId, team.Id),
+            UiText.Messages.TeamRestored);
+    }
+
+    public Task OpenTeamDeleteAsync(TeamSettingsView team)
+    {
+        _deletingTeam = team;
+        _teamDeleteName = string.Empty;
+        _teamDeleteError = null;
+        _teamDeleteErrorCode = null;
+        _teamDeleteOpen = true;
+        return Task.CompletedTask;
+    }
+
+    public Task CloseTeamDelete()
+    {
+        _teamDeleteOpen = false;
+        _deletingTeam = null;
+        _teamDeleteError = null;
+        _teamDeleteErrorCode = null;
+        return Task.CompletedTask;
+    }
+
+    public bool TeamDeleteNameMatches =>
+        _deletingTeam is { } team &&
+        string.Equals(_teamDeleteName?.Trim(), team.Name, StringComparison.Ordinal);
+
+    public async Task ConfirmTeamDeleteAsync()
+    {
+        if (_settings is null || _teamsBusy || _teamSettings is null || !TeamDeleteNameMatches || _deletingTeam is not { } team)
+        {
+            return;
+        }
+
+        _teamsBusy = true;
+        _teamDeleteError = null;
+        _teamDeleteErrorCode = null;
+        try
+        {
+            var result = await _teamSettings.DeleteTeamAsync(_settings.ProjectId, team.Id, _teamDeleteName);
+            if (!result.Succeeded)
+            {
+                _teamDeleteError = ReasonText(result.Code, result.Error);
+                _teamDeleteErrorCode = result.Code;
+                return;
+            }
+
+            _teamsMessage = UiText.Messages.TeamDeleted;
+            _teamDeleteOpen = false;
+            _deletingTeam = null;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The team could not be deleted.");
+            _teamDeleteError = UiText.Settings.WriteFailedHint;
+            _teamDeleteErrorCode = TeamErrorCodes.TeamInvariantBroken;
+        }
+        finally
+        {
+            _teamsBusy = false;
+        }
+    }
+
+    /// <summary>Opens the team-role editor on a new or an existing team role.</summary>
+    public void OpenTeamRoleEditor(Guid teamId, Guid? roleId)
+    {
+        _roleEditorTeamId = teamId;
+        _roleEditorRoleId = roleId;
+        _roleError = null;
+        _roleErrorCode = null;
+        var existing = roleId is { } id
+            ? _roles.FirstOrDefault(draft => draft.View.Id == id)
+            : null;
+        _roleDraft = existing is null
+            ? new TeamRoleInput { PermissionsJson = "{}" }
+            : new TeamRoleInput
+            {
+                Name = existing.View.Name,
+                AgentName = existing.View.AgentName,
+                Model = existing.View.Model,
+                SystemPrompt = existing.View.SystemPrompt,
+                PermissionsJson = existing.View.PermissionsJson
+            };
+    }
+
+    public void CloseTeamRoleEditor()
+    {
+        _roleEditorTeamId = null;
+        _roleEditorRoleId = null;
+        _roleError = null;
+        _roleErrorCode = null;
+    }
+
+    /// <summary>Creates or updates the open team role and re-reads the page after success.</summary>
+    public async Task SaveTeamRoleAsync()
+    {
+        if (_settings is null || _roleBusy || _teamSettings is null || _roleEditorTeamId is not { } teamId)
+        {
+            return;
+        }
+
+        _roleBusy = true;
+        _roleError = null;
+        _roleErrorCode = null;
+        try
+        {
+            var result = _roleEditorRoleId is { } roleId
+                ? await _teamSettings.UpdateTeamRoleAsync(_settings.ProjectId, roleId, _roleDraft)
+                : await _teamSettings.CreateTeamRoleAsync(_settings.ProjectId, teamId, _roleDraft);
+            if (!result.Succeeded)
+            {
+                _roleError = ReasonText(result.Code, result.Error);
+                _roleErrorCode = result.Code;
+                return;
+            }
+
+            _teamsMessage = UiText.Messages.RoleSaved;
+            CloseTeamRoleEditor();
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The team role could not be saved.");
+            _roleError = UiText.Settings.WriteFailedHint;
+            _roleErrorCode = TeamErrorCodes.RoleNameTaken;
+        }
+        finally
+        {
+            _roleBusy = false;
+        }
+    }
+
+    public async Task DeleteTeamRoleAsync()
+    {
+        if (_settings is null || _roleBusy || _teamSettings is null || _roleEditorRoleId is not { } roleId)
+        {
+            return;
+        }
+
+        _roleBusy = true;
+        _roleError = null;
+        _roleErrorCode = null;
+        try
+        {
+            var result = await _teamSettings.DeleteTeamRoleAsync(_settings.ProjectId, roleId);
+            if (!result.Succeeded)
+            {
+                _roleError = ReasonText(result.Code, result.Error);
+                _roleErrorCode = result.Code;
+                return;
+            }
+
+            _teamsMessage = UiText.Messages.RoleDeleted;
+            CloseTeamRoleEditor();
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The team role could not be deleted.");
+            _roleError = UiText.Settings.WriteFailedHint;
+            _roleErrorCode = TeamErrorCodes.RoleGone;
+        }
+        finally
+        {
+            _roleBusy = false;
+        }
+    }
+
+    /// <summary>Preselects the team on the shared add-agent form and opens it.</summary>
+    public void HireIntoTeam(TeamSettingsView team)
+    {
+        if (team.Archived)
+        {
+            return;
+        }
+
+        _newAgent.TeamId = team.Id;
+        _hirePanelOpen = true;
+        _agentMoveError = null;
+    }
+
+    private string MoveTargetFor(Guid agentId)
+    {
+        if (_agentMoveTargets.TryGetValue(agentId, out var chosen) &&
+            ActiveTeams.Any(team => team.Id == chosen))
+        {
+            return chosen.ToString();
+        }
+
+        var currentTeamId = _settings?.Agents.FirstOrDefault(agent => agent.Id == agentId)?.TeamId;
+        var target = currentTeamId is { } current && ActiveTeams.Any(team => team.Id == current)
+            ? current
+            : ActiveTeams.FirstOrDefault()?.Id ?? Guid.Empty;
+        return target.ToString();
+    }
+
+    private void SetMoveTarget(Guid agentId, ChangeEventArgs args)
+    {
+        if (Guid.TryParse(args.Value?.ToString(), out var teamId))
+        {
+            _agentMoveTargets[agentId] = teamId;
+        }
+    }
+
+    /// <summary>Test seam for the per-agent team picker; the select binds the same dictionary.</summary>
+    public void SetMoveTargetForTest(Guid agentId, Guid teamId) => _agentMoveTargets[agentId] = teamId;
+
+    /// <summary>Moves one roster agent to the selected team and re-reads the persisted roster.</summary>
+    public async Task MoveAgentAsync(AgentSettingsView agent)
+    {
+        if (_settings is null || _teamsBusy || _teamSettings is null)
+        {
+            return;
+        }
+
+        var targetTeamId = _agentMoveTargets.TryGetValue(agent.Id, out var chosen)
+            ? chosen
+            : ActiveTeams.FirstOrDefault()?.Id ?? Guid.Empty;
+        if (targetTeamId == Guid.Empty || targetTeamId == agent.TeamId)
+        {
+            return;
+        }
+
+        _teamsBusy = true;
+        _agentMoveError = null;
+        _agentMoveErrorCode = null;
+        try
+        {
+            var result = await _teamSettings.MoveAgentAsync(_settings.ProjectId, agent.Id, targetTeamId);
+            if (!result.Succeeded)
+            {
+                _agentMoveError = ReasonText(result.Code, result.Error);
+                _agentMoveErrorCode = result.Code;
+                return;
+            }
+
+            var targetName = _teams.FirstOrDefault(team => team.Id == targetTeamId)?.Name
+                ?? ActiveTeams.FirstOrDefault(team => team.Id == targetTeamId)?.Name
+                ?? string.Empty;
+            _teamsMessage = string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.Messages.AgentMoved,
+                targetName);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The agent could not be moved.");
+            _agentMoveError = UiText.Settings.WriteFailedHint;
+            _agentMoveErrorCode = TeamErrorCodes.AgentGone;
+        }
+        finally
+        {
+            _teamsBusy = false;
+        }
+    }
+
+    private async Task WriteTeamAsync(Func<Task<TeamSettingsResult>> operation, string success)
+    {
+        _teamsBusy = true;
+        _teamsWriteError = null;
+        _teamsWriteErrorCode = null;
+        try
+        {
+            var result = await operation();
+            if (!result.Succeeded)
+            {
+                _teamsWriteError = ReasonText(result.Code, result.Error);
+                _teamsWriteErrorCode = result.Code;
+                return;
+            }
+
+            _teamsMessage = success;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "A team write failed.");
+            _teamsWriteError = UiText.Settings.WriteFailedHint;
+            _teamsWriteErrorCode = TeamErrorCodes.TeamInvariantBroken;
+        }
+        finally
+        {
+            _teamsBusy = false;
+        }
+    }
+
+    /// <summary>The localized message for a typed team code; the raw message is only a fallback.</summary>
+    private static string ReasonText(string? code, string? fallback) => code switch
+    {
+        TeamErrorCodes.TeamNameRequired => UiText.Errors.TeamNameRequired,
+        TeamErrorCodes.TeamNameTooLong => UiText.Errors.TeamNameTooLong,
+        TeamErrorCodes.TeamNameInvalid => UiText.Errors.TeamNameInvalid,
+        TeamErrorCodes.TeamNameTaken => UiText.Errors.TeamNameTaken,
+        TeamErrorCodes.TeamNameMismatch => UiText.Errors.TeamNameMismatch,
+        TeamErrorCodes.TeamSlugInvalid => UiText.Errors.TeamSlugInvalid,
+        TeamErrorCodes.TeamSlugTaken => UiText.Errors.TeamSlugTaken,
+        TeamErrorCodes.TeamSlugReserved => UiText.Errors.TeamSlugReserved,
+        TeamErrorCodes.TeamColorInvalid => UiText.Errors.TeamColorInvalid,
+        TeamErrorCodes.TeamDescriptionTooLong => UiText.Errors.TeamDescriptionTooLong,
+        TeamErrorCodes.TeamLastActive => UiText.Errors.TeamLastActive,
+        TeamErrorCodes.TeamDefault => UiText.Errors.TeamDefault,
+        TeamErrorCodes.TeamArchived => UiText.Errors.TeamArchived,
+        TeamErrorCodes.TeamInUse => UiText.Errors.TeamInUse,
+        TeamErrorCodes.TeamInvariantBroken => UiText.Errors.TeamInvariantBroken,
+        TeamErrorCodes.TeamGone => UiText.Errors.TeamGone,
+        TeamErrorCodes.ProjectGone => UiText.Errors.ProjectGone,
+        TeamErrorCodes.ProjectArchived => UiText.Errors.ProjectArchived,
+        TeamErrorCodes.AdminOnly => UiText.Errors.AdminOnly,
+        TeamErrorCodes.AgentGone => UiText.Errors.AgentGone,
+        TeamErrorCodes.AgentBusy => UiText.Errors.AgentBusy,
+        TeamErrorCodes.AgentTeamMismatch => UiText.Errors.AgentTeamMismatch,
+        TeamErrorCodes.RoleGone => UiText.Errors.RoleGone,
+        TeamErrorCodes.RoleTeamMismatch => UiText.Errors.RoleTeamMismatch,
+        TeamErrorCodes.RoleNameRequired => UiText.Errors.RoleNameRequired,
+        TeamErrorCodes.RoleNameTooLong => UiText.Errors.RoleNameTooLong,
+        TeamErrorCodes.RoleNameInvalid => UiText.Errors.RoleNameInvalid,
+        TeamErrorCodes.RoleNameTaken => UiText.Errors.RoleNameTaken,
+        TeamErrorCodes.RoleAgentNameInvalid => UiText.Errors.RoleAgentNameInvalid,
+        TeamErrorCodes.RoleModelInvalid => UiText.Errors.RoleModelInvalid,
+        TeamErrorCodes.RolePromptRequired => UiText.Errors.RolePromptRequired,
+        TeamErrorCodes.RolePromptTooLong => UiText.Errors.RolePromptTooLong,
+        TeamErrorCodes.RolePermissionsInvalid => UiText.Errors.RolePermissionsInvalid,
+        TeamErrorCodes.RoleInUseAgents => UiText.Errors.RoleInUseAgents,
+        TeamErrorCodes.RoleInUseRuns => UiText.Errors.RoleInUseRuns,
+        TeamErrorCodes.RoleInUseTasks => UiText.Errors.RoleInUseTasks,
+        TeamErrorCodes.RoleScopeImmutable => UiText.Errors.RoleScopeImmutable,
+        _ => fallback ?? UiText.Settings.ChangeNotApplied
+    };
+
     private async Task RunAsync(Func<Task<ProjectSettingsResult>> operation, string success)
     {
         _message = null;
@@ -1188,6 +2124,7 @@
             Input = new AgentSettingsInput
             {
                 RoleId = view.RoleId,
+                TeamId = view.TeamId,
                 DisplayName = view.DisplayName,
                 Initials = view.Initials,
                 Color = view.Color,

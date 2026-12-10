@@ -112,6 +112,76 @@ public sealed class LocalizationCatalogTests
         Assert.Equal("QA", CzechText.Instance.Roles.Display("QA"));
     }
 
+    [Fact]
+    public void TeamCatalog_HasEnglishAndCzechForEveryTeamString()
+    {
+        var english = EnglishText.Instance.Team;
+        var czech = CzechText.Instance.Team;
+
+        Assert.Equal("Teams", english.Title);
+        Assert.Equal("Týmy", czech.Title);
+        Assert.Equal("New team", english.New);
+        Assert.Equal("Nový tým", czech.New);
+        Assert.Equal("Team name", english.Name);
+        Assert.Equal("Název týmu", czech.Name);
+        Assert.Equal("Default", english.DefaultBadge);
+        Assert.Equal("Výchozí", czech.DefaultBadge);
+        Assert.Equal("Archived", english.ArchivedBadge);
+        Assert.Equal("Archivováno", czech.ArchivedBadge);
+        Assert.Equal("Team role", english.ScopeTeam);
+        Assert.Equal("Role týmu", czech.ScopeTeam);
+        Assert.Equal("Shared role", english.ScopeShared);
+        Assert.Equal("Sdílená role", czech.ScopeShared);
+        Assert.Equal("Team", english.AgentTeam);
+        Assert.Equal("Tým", czech.AgentTeam);
+
+        // The count methods own the whole phrase, including the English and Czech plural forms.
+        Assert.Equal("1 agent", english.AgentCount(1));
+        Assert.Equal("0 agents", english.AgentCount(0));
+        Assert.Equal("2 agents", english.AgentCount(2));
+        Assert.Equal("1 agent", czech.AgentCount(1));
+        Assert.Equal("2 agenti", czech.AgentCount(2));
+        Assert.Equal("5 agentů", czech.AgentCount(5));
+
+        Assert.Equal("1 role", english.RoleCount(1));
+        Assert.Equal("0 roles", english.RoleCount(0));
+        Assert.Equal("2 role", czech.RoleCount(2));
+        Assert.Equal("5 rolí", czech.RoleCount(5));
+
+        Assert.Equal("1 active task", english.TaskCount(1));
+        Assert.Equal("0 active tasks", english.TaskCount(0));
+        Assert.Equal("2 aktivní úkoly", czech.TaskCount(2));
+        Assert.Equal("5 aktivních úkolů", czech.TaskCount(5));
+
+        Assert.Equal("0 busy / 1 agent", english.Capacity(0, 1));
+        Assert.Equal("2 busy / 3 agents", english.Capacity(2, 3));
+        Assert.Equal("0 zaneprázdněno / 1 agent", czech.Capacity(0, 1));
+        Assert.Equal("2 zaneprázdněno / 3 agenti", czech.Capacity(2, 3));
+        Assert.Equal("2 zaneprázdněno / 5 agentů", czech.Capacity(2, 5));
+
+        Assert.Equal("1 retained temporary agent", english.RetainedAgents(1));
+        Assert.Equal("0 retained temporary agents", english.RetainedAgents(0));
+        Assert.Equal("2 pozdržení dočasní agenti", czech.RetainedAgents(2));
+        Assert.Equal("5 pozdržených dočasných agentů", czech.RetainedAgents(5));
+
+        // The board and office group labels are localized too.
+        Assert.Equal("Teams", english.Title);
+        Assert.Equal("Teams", EnglishText.Instance.ProjectPanel.Teams);
+        Assert.Equal("Týmy", CzechText.Instance.ProjectPanel.Teams);
+        Assert.Equal("No agents in this team.", EnglishText.Instance.ProjectPanel.TeamNoAgents);
+        Assert.Equal("V tomto týmu nejsou žádní agenti.", CzechText.Instance.ProjectPanel.TeamNoAgents);
+        Assert.Equal("1 busy / 2 agents", EnglishText.Instance.Office.TeamCount(1, 2));
+        Assert.Equal("1 zaneprázdněno / 2 agenti", CzechText.Instance.Office.TeamCount(1, 2));
+
+        // Every team error carries its own English and Czech copy.
+        Assert.Equal("A team with this name already exists in this project.", EnglishText.Instance.Errors.TeamNameTaken);
+        Assert.Equal("Tým s tímto názvem už v projektu existuje.", CzechText.Instance.Errors.TeamNameTaken);
+        Assert.NotEqual(EnglishText.Instance.Errors.TeamInUse, CzechText.Instance.Errors.TeamInUse);
+        Assert.NotEqual(EnglishText.Instance.Errors.RoleNameTaken, CzechText.Instance.Errors.RoleNameTaken);
+        Assert.Equal("Team created.", EnglishText.Instance.Messages.TeamCreated);
+        Assert.Equal("Tým byl vytvořen.", CzechText.Instance.Messages.TeamCreated);
+    }
+
     private static HashSet<string> KeysOf(AtriumText catalog)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);

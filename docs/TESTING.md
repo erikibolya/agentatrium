@@ -1989,3 +1989,29 @@ reviewer paths are covered by `TeamSchemaMigrationTests`, `TeamSettingsServiceTe
 | A team-role task is claimed only by an agent of the role's team; another team's agent never receives it | `TeamRoleQueueTests.TryClaim_GivesATeamRoleTaskOnlyToAnAgentInItsTeam` / `TryClaim_DoesNotGiveATeamRoleTaskToAnAgentInAnotherTeam` | ✅ |
 | A team role staffed only in another team is reported as unstaffed for its own team, and a shared-role task stays claimable by any team's agent | `TeamRoleQueueTests.UnstaffedReady_ReportsATeamRoleThatOnlyStaffedByAnotherTeam` / `TryClaim_ASharedRoleTaskIsClaimableByAnyTeamAgent` | ✅ |
 | Reviewer resolution prefers the task team's role, falls back to the shared role, never borrows another team's role and falls back to the supervisor reviewer name | `ReviewerRoleResolverTests.Resolve_PrefersTheTasksTeamRoleOverTheSharedRole` / `Resolve_FallsBackToTheSharedRoleForATeamWithoutItsOwnReviewer` / `Resolve_NeverUsesARoleScopedToAnotherTeam` / `Resolve_FallsBackToTheSupervisorReviewerNameWhenTheProjectNameDoesNotResolve` | ✅ |
+
+## 16. Teams UI, board and office grouping
+
+The Teams section on `/settings/{projectId}`, the board left panel and the office roster read the
+same persisted team projection. The rendered tests drive the real form handlers and re-read the
+PostgreSQL rows; the board and office tests render the real components from a snapshot.
+
+| Feature | Test | Status |
+|---|---|---|
+| The settings Teams section renders every persisted team with its agent, role and task counts, creates a custom team through the real dialog handler, and re-reads the card from the database | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
+| A team role is created through the rendered team-role form, is persisted with its team scope and rendered as a `team-role` row | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
+| The rendered per-agent team picker moves an idle agent and the persisted `Agents.TeamId` changes while the role and desk stay | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
+| Archiving a non-default team persists `ArchivedAt` and the card shows the archived badge and restore action | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
+| A duplicate team name keeps the create dialog open with `team-dialog-error[data-reason=TeamNameTaken]` and writes no row | `SettingsTeamsUiTests.RenderedSettings_DuplicateTeamNameKeepsTheDialogOpenWithATypedError` | ✅ |
+| The Czech settings render uses the team catalog for the headers, counts and typed errors, with no English team chrome left | `SettingsTeamsUiTests.RenderedSettings_InCzech_RendersEveryTeamLabelFromTheCatalog` | ✅ |
+| The board panel renders the snapshot teams in server order with counts, default/archived badges, the empty team and every agent once | `BoardTeamPanelTests.RendersTeamsInServerOrderWithCountsBadgesAndEmptyTeam` | ✅ |
+| The board team toggle collapses one group, keeps unique `aria-controls`/`aria-labelledby` ids, persists to localStorage and never changes the snapshot | `BoardTeamPanelTests.CollapsePersistsInLocalStorageAndDoesNotChangeTheSnapshot` | ✅ |
+| A single-agent role keeps the shipped plain row inside a team and a repeated role keeps its heading with a team-suffixed id | `BoardTeamPanelTests.SingleAgentRoleStillRendersTheOriginalPlainRowAndRoleHeadingsStayUnique` | ✅ |
+| A snapshot without teams keeps the shipped flat role list; an empty team list renders `project-panel-team-empty` instead of an invented group | `BoardTeamPanelTests.NullTeamsKeepsTheShippedFlatRoleListAndAnEmptyListShowsTheReadFailure` | ✅ |
+| The board team headings and counts follow the Czech catalog | `BoardTeamPanelTests.CzechMode_RendersTheTeamHeadingsAndCountsFromTheCatalog` | ✅ |
+| The office roster groups the desks by snapshot team with counts, an empty team and a per-desk `office-desk-team` marker, while the canvas payload keeps every desk in DeskIndex order with team identity | `OfficeTeamGroupingTests.RosterGroupsByTeamWithCountsAndKeepsEveryDesk` | ✅ |
+| The office team toggle hides that group's list rows only and the canvas still owns every desk | `OfficeTeamGroupingTests.CollapseHidesTheGroupsDeskRowsOnlyAndKeepsTheCanvasDesks` | ✅ |
+| The office team chrome follows the Czech catalog | `OfficeTeamGroupingTests.CzechMode_RendersTheOfficeTeamChromeFromTheCatalog` | ✅ |
+| The dashboard team projection carries every team (default, active by name, archived by name) with agent, busy, role and non-terminal task counts and per-agent/team task identity | `DashboardTeamProjectionTests.Snapshot_CarriesEveryTeamWithCountsOrderAndZeroAgentTeams` | ✅ |
+| An agent without a persisted team keeps a null team and is never given the default team by the read model | `DashboardTeamProjectionTests.AgentWithoutATeam_KeepsANullTeamAndIsNeverGivenTheDefaultTeam` | ✅ |
+| The EN/CS catalog has the team labels, count methods and typed errors in both languages | `LocalizationCatalogTests.TeamCatalog_HasEnglishAndCzechForEveryTeamString` | ✅ |
