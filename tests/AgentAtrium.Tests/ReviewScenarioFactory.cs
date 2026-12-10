@@ -37,7 +37,9 @@ internal static class ReviewScenarioFactory
         bool includeConflictFile = false,
         string? deleteFileOnRun = null,
         string? reviewerErrorCode = null,
-        string? reviewerError = null)
+        string? reviewerError = null,
+        bool withOrchestrator = false,
+        IReadOnlyList<ReviewFinding>? reviewerFindings = null)
     {
         var suffix = Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow;
@@ -79,6 +81,29 @@ internal static class ReviewScenarioFactory
             DeskIndex = 0
         };
 
+        Role? orchestrator = null;
+        AgentInstance? orchestratorAgent = null;
+        if (withOrchestrator)
+        {
+            orchestrator = new Role
+            {
+                Name = "Orchestrator",
+                AgentName = "orchestrator",
+                Model = "fake/fake-model",
+                SystemPrompt = "Plan the goal into child tasks.",
+                PermissionsJson = """{"edit":"deny","shell":"deny","subagent":"deny"}"""
+            };
+            orchestratorAgent = new AgentInstance
+            {
+                Project = project,
+                Role = orchestrator,
+                DisplayName = "Decision Orchestrator",
+                Initials = "DO",
+                Color = "#38bdf8",
+                DeskIndex = 1
+            };
+        }
+
         var task = new TaskItem
         {
             Project = project,
@@ -99,6 +124,11 @@ internal static class ReviewScenarioFactory
         await using (var db = database.CreateDbContext())
         {
             db.AddRange(project, programmer, reviewer, agent, task);
+            if (orchestrator is not null && orchestratorAgent is not null)
+            {
+                db.AddRange(orchestrator, orchestratorAgent);
+            }
+
             await db.SaveChangesAsync();
         }
 
@@ -162,7 +192,7 @@ internal static class ReviewScenarioFactory
             Summary = reviewerSummary ?? (reviewerVerdict == ReviewVerdict.Approve
                 ? "The change meets the criteria."
                 : "The change needs another test."),
-            Findings =
+            Findings = reviewerFindings ??
             [
                 new ReviewFinding(
                     ChangeFile,
@@ -223,7 +253,74 @@ internal static class ReviewScenarioFactory
             handle,
             commitSha,
             diffStat,
-            reviewApproval);
+            reviewApproval,
+            orchestrator,
+            orchestratorAgent);
+    }
+
+    /// <summary>
+    /// Adds one earlier run and an automatic reviewer reject decision for the same task. The
+    /// previous run is attempt <c>Attempts - 1</c>, so the current run remains the latest. The
+    /// decision payload intentionally omits the signature field, proving the policy can re-hash an
+    /// older decision written before the signature existed.
+    /// </summary>
+    public static async Task<Approval> AddPriorReviewDecisionAsync(
+        DatabaseHarness database,
+        ReviewScenario scenario,
+        string reviewerFeedback,
+        string reviewerSummary,
+        IReadOnlyList<ReviewFinding>? findings = null,
+        string? reviewerErrorCode = null,
+        string? reviewerError = null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var db = database.CreateDbContext();
+
+        var attempt = Math.Max(1, scenario.Task.Attempts - 1);
+        var run = new Run
+        {
+            TaskId = scenario.Task.Id,
+            AgentInstanceId = scenario.Agent.Id,
+            Status = RunStatus.Failed,
+            FailureReason = RunFailureReason.Timeout.ToString(),
+            Attempt = attempt,
+            WorktreePath = scenario.Handle.Path,
+            BranchName = scenario.Handle.Branch,
+            CommitSha = scenario.CommitSha,
+            StartedAt = now.AddMinutes(-4),
+            EndedAt = now.AddMinutes(-3),
+            Feedback = reviewerFeedback
+        };
+
+        var payload = new ReviewDecisionPayload
+        {
+            TaskId = scenario.Task.Id,
+            RunId = run.Id,
+            Decision = ReviewDecisionKind.Reject,
+            Actor = ReviewActors.Supervisor,
+            ReviewerVerdict = ReviewVerdict.Reject,
+            ReviewerSummary = reviewerSummary,
+            ReviewerFeedback = reviewerFeedback,
+            ReviewerFindings = findings ?? [],
+            ReviewerErrorCode = reviewerErrorCode,
+            ReviewerError = reviewerError,
+            DecidedAt = now.AddMinutes(-3)
+        };
+
+        var approval = new Approval
+        {
+            RunId = run.Id,
+            Kind = ReviewSchema.DecisionKind,
+            PayloadJson = ReviewJson.Serialize(payload),
+            Status = ApprovalStatus.Rejected,
+            CreatedAt = now.AddMinutes(-3),
+            DecidedAt = now.AddMinutes(-3)
+        };
+
+        db.Runs.Add(run);
+        db.Approvals.Add(approval);
+        await db.SaveChangesAsync();
+        return approval;
     }
 
     public static ReviewService CreateService(
@@ -270,4 +367,6 @@ internal sealed record ReviewScenario(
     WorktreeHandle Handle,
     string CommitSha,
     string DiffStat,
-    Approval ReviewApproval);
+    Approval ReviewApproval,
+    Role? Orchestrator = null,
+    AgentInstance? OrchestratorAgent = null);

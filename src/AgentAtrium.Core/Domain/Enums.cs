@@ -131,7 +131,22 @@ public enum TaskStopReason
     /// A task or loop budget was reached. The run is stopped and the task is blocked; it is never
     /// retried automatically, because a retry would keep spending.
     /// </summary>
-    BudgetExhausted
+    BudgetExhausted,
+
+    /// <summary>
+    /// The reviewer rejected the run again with the same feedback signature beyond the configured
+    /// limit, and the task was split into a smaller Orchestrator remediation goal. The original
+    /// branch, worktree and review evidence are kept; the original task is not claimable.
+    /// </summary>
+    ReviewFeedbackSplit,
+
+    /// <summary>
+    /// The reviewer feedback stopped changing, but the task could not be split safely: automatic
+    /// splitting is disabled, the split depth is exhausted, the project has no Orchestrator, or
+    /// another bound would create an unsafe loop. The task is blocked for a human instead of being
+    /// retried blindly.
+    /// </summary>
+    ReviewFeedbackStalled
 }
 
 /// <summary>

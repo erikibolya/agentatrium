@@ -66,6 +66,8 @@ public sealed class CzechFailureText : FailureText
     public override string SummaryVerifyFailedNoExit => "Běh selhal při ověření bez zaznamenaného návratového kódu, takže kontrola neprošla.";
     public override string SummaryReviewRejected => "Recenzent běh odmítl: {0}";
     public override string SummaryReviewError => "Recenzent nedokázal vytvořit verdikt, takže branou recenze běh neprošel.";
+    public override string SummaryReviewFeedbackSplit => "Recenzent stále vracel stejnou zpětnou vazbu, takže se úkol rozdělil na menší dílčí práci.";
+    public override string SummaryReviewFeedbackStalled => "Recenzent stále vracel stejnou zpětnou vazbu a úkol nešlo bezpečně rozdělit, takže se supervisor zastavil.";
     public override string SummaryBranchNotReady => "Checkout není připraven ke sloučení: {0}";
     public override string SummaryMergeFailed => "Schválenou větev nešlo sloučit do {0}.";
     public override string SummaryWorktreeFailed => "Pracovní strom běhu nešlo vytvořit ani znovu použít.";
@@ -94,6 +96,8 @@ public sealed class CzechFailureText : FailureText
     public override string EvidenceReviewerFeedback => "Zpětná vazba recenzenta: {0}";
     public override string EvidenceReviewerSummary => "Shrnutí recenzenta: {0}";
     public override string EvidenceReviewerFindings => "Nálezy recenzenta: {0}";
+    public override string EvidenceReviewFeedbackSignature => "Podpis zpětné vazby recenzenta {0} · opakování {1}× · {2} různých";
+    public override string EvidenceReviewSplitReason => "Důvod rozdělení: {0}";
     public override string EvidenceDecisionError => "Chyba rozhodnutí recenze: {0}";
     public override string EvidenceBranch => "Větev běhu {0} · výchozí větev projektu {1}";
     public override string EvidenceWorktree => "Pracovní strom: {0}";
@@ -135,6 +139,7 @@ public sealed class CzechFailureText : FailureText
     public override string ActionFixConfiguration => "Opravte roli, prompt nebo ověřovací příkaz a zkuste to znovu.";
     public override string ActionInspect => "Před opakováním projděte důkazy běhu.";
     public override string ActionRetry => "Zkuste úkol znovu, až bude příčina vyřešená.";
+    public override string ActionReviewChildren => "Projděte dílčí úkoly vytvořené rozdělením; původní větev zůstává pro referenci.";
 
     public override string ResolveDialogTitle => "Vyřešit blokovaný úkol";
     public override string ResolveDialogHint => "Orchestrátor už u tohoto úkolu zastavil automatickou práci. Vyberte zbývající krok člověka; nic se nespustí, dokud nepotvrdíte.";
@@ -151,6 +156,20 @@ public sealed class CzechFailureText : FailureText
     public override string ResolveBranchValue => "{0} · výchozí {1}";
     public override string ResolveLatestRunValue => "{0} · pokus {1}";
     public override string ResolveWhatHappened => "Co se stalo";
+    public override string ResolveReviewFeedbackTitle => "Zpětná vazba recenzenta napříč pokusy";
+    public override string ResolveReviewFeedbackSignature => "Podpis {0} · opakování {1}× napříč {2} různými podpisy";
+    public override string ResolveReviewFeedbackExplanation => "Supervisor hashuje verdikt recenzenta, typovanou chybu, shrnutí, zpětnou vazbu a nálezy úrovně blocker/major. Nový podpis znamená, že se zpětná vazba změnila; stejný podpis znamená, že builder uvízl na stejném požadavku.";
+    public override string ResolveReviewFeedbackStalled => "Stejná zpětná vazba recenzenta se opakovala nad nakonfigurovaný limit, takže se úkol zastavil, místo aby se slepě opakoval.";
+    public override string ResolveSplitTitle => "Rozděleno na menší úkoly";
+    public override string ResolveSplitReviewer => "Recenzent stále požadoval: {0}";
+    public override string ResolveSplitGoal => "Cíl orchestrace pro nápravu je '{0}' ({1}).";
+    public override string ResolveSplitChildren => "Dílčí úkoly: {0}";
+    public override string ResolveSplitNoChildren => "Cíl orchestrace zatím plánuje; jeho dílčí úkoly se zde objeví.";
+    public override string ResolveSplitOriginalWork => "Původní větev {0} a její pracovní strom zůstávají pro referenci.";
+    public override string ResolveSplitReason => "Důvod rozdělení: {0}";
+    public override string ResolveSplitReasonSameSignature => "recenzent opakoval stejnou zpětnou vazbu";
+    public override string ResolveSplitReasonMultipleBlockers => "recenzent nahlásil několik nezávislých blokátorů";
+    public override string ResolveSplitReasonDistinctLimit => "recenzent stále nacházel novou práci";
     public override string ResolveHistoryMergeFailed => "Recenzent kód schválil, ale automatické sloučení do {0} nedokázalo vytvořit build, který projde. Orchestrátor se zastavil po {1} z {2} pokusů agenta, místo aby sloučení vynutil. Obvykle to znamená, že {0} změnil stejné soubory, nebo že větev potřebuje sloučení, které zachová obě změny.";
     public override string ResolveHistoryBranch => "Větev úkolu nebo její checkout nešlo připravit k recenzi, takže se orchestrátor zastavil po {0} z {1} pokusů. Bez rozhodnutí člověka nemůže větev bezpečně obnovit.";
     public override string ResolveHistoryVerify => "Ověřovací příkaz projektu selhal, takže se orchestrátor zastavil po {0} z {1} pokusů agenta. Stejný kód už sám znovu nezkusí.";
@@ -159,6 +178,7 @@ public sealed class CzechFailureText : FailureText
     public override string ResolveHistoryBudget => "Rozpočet úkolu, projektu nebo dne je vyčerpán. Opakování bez zvýšení limitu by dál utrácelo, takže se orchestrátor zastavil.";
     public override string ResolveHistoryInfrastructure => "Worker nebo OpenCode lane selhaly dřív, než agent mohl dokončit práci. Orchestrátor se zastavil; před dalším během zkontrolujte lane.";
     public override string ResolveHistoryReview => "Recenzent běh odmítl a úkol dosáhl limitu pokusů. Orchestrátor se zastavil po {0} z {1} pokusů; další běh musí odpovědět na nálezy recenzenta.";
+
     public override string ResolveNarrativeGoal => "Úkol měl: {0}";
     public override string ResolveNarrativeTried => "Zkusilo se {0} z {1} pokusů; poslední běh je {2} (pokus {3}).";
     public override string ResolveNarrativeWorktreeBranch => "Checkout úkolu je na branchi '{0}', ale úkol potřebuje '{1}'; supervisor ho znovu nepoužije ani nezahodí, protože může obsahovat práci jiného tasku.";
@@ -173,6 +193,9 @@ public sealed class CzechFailureText : FailureText
     public override string ResolveTaskGoal => "Cíl úkolu";
     public override string ResolveInstructionsTitle => "Technické zadání úkolu";
     public override string ResolveInstructionsHint => "Původní popis a acceptance criteria pro referenci. Krátká verze je shrnutí výše.";
+    public override string ResolveHistoryReviewSplit => "Recenzent stále vracel stejnou zpětnou vazbu po {0} z {1} pokusů. Supervisor tento úkol zastavil a vytvořil menší cíl orchestrace; práci nesou jeho dílčí úkoly.";
+    public override string ResolveHistoryReviewStalled => "Recenzent stále vracel stejnou zpětnou vazbu po {0} z {1} pokusů a úkol nešlo bezpečně rozdělit. Supervisor se zastavil, místo aby slepě opakoval.";
+
     public override string ResolveHistoryTimeout => "Běh vypršel a orchestrátor se zastavil po {0} z {1} pokusů. Stejný příliš velký krok už sám znovu nezkusí.";
     public override string ResolveHistoryCancelled => "Běh byl zrušen, než se stihl dokončit. Orchestrátor se zastavil a nechal úkol na rozhodnutí člověka.";
     public override string ResolveHistoryUnknown => "Záznamy neuvádějí jedinou příčinu, takže se orchestrátor zastavil, místo aby hádal. Před volbou opakování projděte technické podrobnosti nebo si o tom promluvte.";
@@ -184,6 +207,8 @@ public sealed class CzechFailureText : FailureText
     public override string ResolveCardHistoryBudget => "Nelze opravit automaticky: limit rozpočtu je vyčerpán.";
     public override string ResolveCardHistoryInfrastructure => "Automatické opakování se zastavilo: worker nebo OpenCode lane selhaly.";
     public override string ResolveCardHistoryReview => "Recenzent ho odmítl na limitu pokusů; je potřeba rozhodnutí člověka.";
+    public override string ResolveCardHistoryReviewSplit => "Recenzent stále vracel stejnou zpětnou vazbu; úkol se rozdělil na dílčí práci.";
+    public override string ResolveCardHistoryReviewStalled => "Recenzent stále vracel stejnou zpětnou vazbu a rozdělení nebylo možné; je potřeba rozhodnutí člověka.";
     public override string ResolveCardHistoryTimeout => "Automatické opakování se zastavilo po {0} z {1} pokusů.";
     public override string ResolveCardHistoryCancelled => "Běh byl zrušen; je potřeba rozhodnutí člověka.";
     public override string ResolveCardHistoryUnknown => "Je potřeba rozhodnutí člověka; záznamy neuvádějí příčinu.";
@@ -1734,6 +1759,8 @@ public sealed class CzechStatusText : StatusText
     public override string StopAutonomySessionEnded => "Autonomní relace skončila";
     public override string StopReviewCheckoutNotReady => "Checkout není připraven";
     public override string StopReviewerConfigFailed => "Konfigurace recenze zablokována";
+    public override string StopReviewFeedbackSplit => "Zpětná vazba recenzenta uvízla - rozděleno";
+    public override string StopReviewFeedbackStalled => "Zpětná vazba recenzenta uvízla";
     public override string StopNone => "Zastaveno";
     public override string StopOther => "Blokováno";
     public override string Stopped => "Zastaveno";

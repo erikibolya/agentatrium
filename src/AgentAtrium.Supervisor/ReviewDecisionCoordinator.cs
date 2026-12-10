@@ -118,6 +118,14 @@ public sealed class ReviewDecisionCoordinator(
 
     public const string TransitionedEventType = "task.transitioned";
 
+    /// <summary>Event emitted when a stalled reviewer loop creates an Orchestrator remediation goal.</summary>
+    public const string SplitEventType = "task.split";
+
+    /// <summary>Event emitted when a stalled reviewer loop cannot split and blocks the task.</summary>
+    public const string FeedbackStalledEventType = "review.feedback_stalled";
+
+    private const string SplitGoalMarkerHeading = "## Automatic reviewer-feedback split";
+
     public async Task<ReviewDecisionOutcome> DecideAsync(
         Guid runId,
         ReviewDecisionKind decision,
@@ -2570,10 +2578,48 @@ public sealed class ReviewDecisionCoordinator(
             : "Human feedback: ";
         var now = time.GetUtcNow();
 
+        // Reviewer feedback is compared across attempts by a deterministic signature. A new
+        // signature is progress and follows the existing backoff; the same signature beyond the
+        // configured limit is a stall, and the task is split instead of blindly requeued. Multiple
+        // independent blocker findings are also split immediately: one builder attempt cannot
+        // safely answer several unrelated requirements.
+        ReviewFeedbackDecision? feedbackDecision = null;
+        if (automatic)
+        {
+            var signature = ReviewFeedbackSignature.Compute(reviewerPayload);
+            var history = await LoadReviewFeedbackHistoryAsync(task.Id, run.Id, cancellationToken);
+            feedbackDecision = ReviewFeedbackPolicy.Decide(
+                signature,
+                history.ConsecutiveSameSignature(signature) + 1,
+                history.DistinctSignatureCount(signature),
+                CountIndependentBlockers(reviewerPayload.Findings),
+                TaskAttemptBudget.IsAgentBudgetExhausted(task.AgentAttempts, task.MaxAttempts),
+                new ReviewFeedbackLimits(
+                    options.Value.ReviewFeedbackSameSignatureLimit,
+                    options.Value.ReviewFeedbackMaxDistinctAttempts,
+                    options.Value.ReviewFeedbackMultipleBlockerLimit));
+
+            if (feedbackDecision.Split)
+            {
+                return await SplitOrBlockStalledAsync(
+                    context,
+                    reviewerPayload,
+                    reviewerApproval,
+                    actor,
+                    decision,
+                    decisionClaimToken,
+                    feedbackDecision,
+                    detailFeedback,
+                    feedbackLabel,
+                    cancellationToken);
+            }
+        }
+
         // The review budget is the normal agent budget, never the monotonic claim counter: an
         // infrastructure retry gives AgentAttempts back but still advances Attempts, so comparing
         // Attempts here would block a task that still has agent attempts left.
-        var block = TaskAttemptBudget.IsAgentBudgetExhausted(task.AgentAttempts, task.MaxAttempts);
+        var block = feedbackDecision?.Block ??
+            TaskAttemptBudget.IsAgentBudgetExhausted(task.AgentAttempts, task.MaxAttempts);
         var target = block ? WorkItemStatus.Blocked : WorkItemStatus.Ready;
         var availableAt = block
             ? now
@@ -2604,6 +2650,10 @@ public sealed class ReviewDecisionCoordinator(
             mergeCommitSha: null,
             defaultBranch: context.Project.DefaultBranch,
             decidedAt: now);
+        if (feedbackDecision is not null)
+        {
+            payload = WithFeedbackEvidence(payload, feedbackDecision, splitGoalTaskId: null);
+        }
 
         var approvalId = Guid.CreateVersion7();
         var applied = await ExecuteInTransactionAsync(
@@ -2679,6 +2729,9 @@ public sealed class ReviewDecisionCoordinator(
                 reviewerSummary,
                 reviewerErrorCode = reviewerPayload.ErrorCode,
                 reviewerError = reviewerPayload.Error,
+                reviewFeedbackSignature = feedbackDecision?.Signature,
+                reviewFeedbackRepeat = feedbackDecision?.SameSignatureRepeat,
+                reviewFeedbackDistinct = feedbackDecision?.DistinctSignatures,
                 stopReason = stopReason?.ToString(),
                 availableAt = block ? (DateTimeOffset?)null : availableAt,
                 runId = run.Id,
@@ -2703,6 +2756,9 @@ public sealed class ReviewDecisionCoordinator(
                 reviewerSummary,
                 reviewerErrorCode = reviewerPayload.ErrorCode,
                 reviewerError = reviewerPayload.Error,
+                reviewFeedbackSignature = feedbackDecision?.Signature,
+                reviewFeedbackRepeat = feedbackDecision?.SameSignatureRepeat,
+                reviewFeedbackDistinct = feedbackDecision?.DistinctSignatures,
                 block,
                 decisionApprovalId = approvalId,
                 worktreePath = run.WorktreePath,
@@ -2735,6 +2791,737 @@ public sealed class ReviewDecisionCoordinator(
                         ? "Changes were requested; the task returned to Ready with the feedback and the worktree was kept."
                         : "The run was rejected; the task returned to Ready with the feedback and the worktree was kept.",
             applied: true);
+    }
+
+    /// <summary>
+    /// Loads the prior automatic reviewer reject decisions for a task, newest first. Only
+    /// supervisor reject decisions participate: a human decision breaks the automatic feedback
+    /// chain, because the next attempt is no longer an unsupervised reviewer retry. Older payloads
+    /// without a stored signature are re-hashed from their reviewer snapshot, so the guard works
+    /// across a deployment.
+    /// </summary>
+    private async Task<ReviewFeedbackHistory> LoadReviewFeedbackHistoryAsync(
+        Guid taskId,
+        Guid currentRunId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var payloads = await db.Approvals
+            .AsNoTracking()
+            .Where(row => row.Kind == ReviewSchema.DecisionKind &&
+                          row.Status == ApprovalStatus.Rejected &&
+                          row.Run.TaskId == taskId &&
+                          row.RunId != currentRunId)
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .Take(50)
+            .Select(row => row.PayloadJson)
+            .ToListAsync(cancellationToken);
+
+        var signatures = new List<string>(payloads.Count);
+        foreach (var payloadJson in payloads)
+        {
+            var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(payloadJson);
+            if (payload is null ||
+                payload.Decision != ReviewDecisionKind.Reject ||
+                !string.Equals(payload.Actor, ReviewActors.Supervisor, StringComparison.Ordinal))
+            {
+                // A human decision (or a decision row from before the automatic policy) is a
+                // boundary: the previous attempt is not part of this automatic feedback chain.
+                break;
+            }
+
+            var signature = payload.ReviewFeedbackSignature ?? ReviewFeedbackSignature.Compute(payload);
+            if (string.IsNullOrWhiteSpace(signature))
+            {
+                break;
+            }
+
+            signatures.Add(signature);
+        }
+
+        return new ReviewFeedbackHistory(signatures);
+    }
+
+    /// <summary>
+    /// A deterministic approximation of "independent blockers": blocker findings on distinct
+    /// files. Findings without a file fall back to their message, so two separate unlocated
+    /// blockers are still two. Major/minor/nit findings do not trigger the immediate split.
+    /// </summary>
+    private static int CountIndependentBlockers(IReadOnlyList<ReviewFinding>? findings)
+    {
+        if (findings is null || findings.Count == 0)
+        {
+            return 0;
+        }
+
+        return findings
+            .Where(finding => finding.Severity == ReviewFindingSeverity.Blocker)
+            .Select(finding => string.IsNullOrWhiteSpace(finding.File)
+                ? (finding.Message ?? string.Empty).Trim()
+                : finding.File.Trim())
+            .Where(location => location.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count();
+    }
+
+    /// <summary>Copies the pure policy counters into the durable decision payload.</summary>
+    private static ReviewDecisionPayload WithFeedbackEvidence(
+        ReviewDecisionPayload payload,
+        ReviewFeedbackDecision decision,
+        Guid? splitGoalTaskId) =>
+        payload with
+        {
+            ReviewFeedbackSignature = decision.Signature,
+            ReviewFeedbackRepeat = decision.SameSignatureRepeat,
+            ReviewFeedbackDistinct = decision.DistinctSignatures,
+            SplitReason = decision.Action == ReviewFeedbackAction.Split ? decision.Reason : null,
+            SplitGoalTaskId = splitGoalTaskId
+        };
+
+    /// <summary>
+    /// The stalled-feedback fork. A task that can be split safely gets one Ready Orchestrator
+    /// remediation goal; every unsafe case (disabled splitting, depth exhausted, autonomy session,
+    /// missing Orchestrator) blocks with <see cref="TaskStopReason.ReviewFeedbackStalled"/> instead
+    /// of creating an unbounded chain.
+    /// </summary>
+    private async Task<ReviewDecisionOutcome> SplitOrBlockStalledAsync(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        Approval reviewerApproval,
+        string actor,
+        ReviewDecisionKind decision,
+        Guid decisionClaimToken,
+        ReviewFeedbackDecision feedbackDecision,
+        string? detailFeedback,
+        string feedbackLabel,
+        CancellationToken cancellationToken)
+    {
+        var task = context.Task;
+        var maxDepth = options.Value.ReviewFeedbackMaxSplitDepth;
+        var currentDepth = ReviewSplitMarker.TryParse(task.Description, out var marker)
+            ? marker.Depth
+            : 0;
+
+        if (maxDepth <= 0)
+        {
+            return await BlockStalledAsync(
+                context,
+                reviewerPayload,
+                reviewerApproval,
+                actor,
+                decision,
+                decisionClaimToken,
+                feedbackDecision,
+                detailFeedback,
+                feedbackLabel,
+                "automatic splitting is disabled (Supervisor:ReviewFeedbackMaxSplitDepth is 0)",
+                cancellationToken);
+        }
+
+        if (currentDepth >= maxDepth)
+        {
+            return await BlockStalledAsync(
+                context,
+                reviewerPayload,
+                reviewerApproval,
+                actor,
+                decision,
+                decisionClaimToken,
+                feedbackDecision,
+                detailFeedback,
+                feedbackLabel,
+                $"the split depth limit {maxDepth} is reached (this task is at depth {currentDepth})",
+                cancellationToken);
+        }
+
+        if (context.AutonomySession is not null)
+        {
+            return await BlockStalledAsync(
+                context,
+                reviewerPayload,
+                reviewerApproval,
+                actor,
+                decision,
+                decisionClaimToken,
+                feedbackDecision,
+                detailFeedback,
+                feedbackLabel,
+                "the task belongs to an autonomy session, and a new goal outside its envelope must not run",
+                cancellationToken);
+        }
+
+        var orchestratorRoleId = await LoadOrchestratorRoleIdAsync(task.ProjectId, cancellationToken);
+        if (orchestratorRoleId is null)
+        {
+            return await BlockStalledAsync(
+                context,
+                reviewerPayload,
+                reviewerApproval,
+                actor,
+                decision,
+                decisionClaimToken,
+                feedbackDecision,
+                detailFeedback,
+                feedbackLabel,
+                "the project has no eligible Orchestrator agent to plan the split",
+                cancellationToken);
+        }
+
+        return await SplitAfterReviewAsync(
+            context,
+            reviewerPayload,
+            reviewerApproval,
+            actor,
+            decision,
+            decisionClaimToken,
+            feedbackDecision,
+            detailFeedback,
+            feedbackLabel,
+            orchestratorRoleId.Value,
+            currentDepth + 1,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Blocks a stalled reviewer loop without creating work. The original branch, worktree and
+    /// approval stay; the decision payload keeps the signature/repeat evidence and the typed
+    /// reason, so the Resolve dialog can explain why the supervisor stopped.
+    /// </summary>
+    private async Task<ReviewDecisionOutcome> BlockStalledAsync(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        Approval reviewerApproval,
+        string actor,
+        ReviewDecisionKind decision,
+        Guid decisionClaimToken,
+        ReviewFeedbackDecision feedbackDecision,
+        string? detailFeedback,
+        string feedbackLabel,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        var run = context.Run;
+        var task = context.Task;
+        var now = time.GetUtcNow();
+        var signature = ReviewFeedbackSignature.Shorten(feedbackDecision.Signature);
+        var detail = Cap(
+            $"The reviewer feedback stopped changing; the task is blocked instead of retried blindly. " +
+            $"The split was not applied because {reason}. Signature {signature} repeated " +
+            $"{feedbackDecision.SameSignatureRepeat} time(s) across {feedbackDecision.DistinctSignatures} distinct signature(s). " +
+            $"The branch {run.BranchName ?? "—"} and worktree {run.WorktreePath ?? "—"} were kept. " +
+            $"{feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}",
+            StopDetailCapBytes);
+
+        var payload = WithFeedbackEvidence(
+            BuildDecisionPayload(
+                context,
+                reviewerPayload,
+                reviewerApproval,
+                decision,
+                actor,
+                feedback: null,
+                merged: false,
+                mergeCommitSha: null,
+                defaultBranch: context.Project.DefaultBranch,
+                decidedAt: now),
+            feedbackDecision,
+            splitGoalTaskId: null) with
+        {
+            ErrorCode = "ReviewFeedbackStalled",
+            Error = Cap(reason, ErrorCapBytes)
+        };
+
+        var approvalId = Guid.CreateVersion7();
+        var applied = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {"Blocked"},
+                        "AvailableAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "StopReason" = {TaskStopReason.ReviewFeedbackStalled.ToString()},
+                        "StopDetail" = {detail},
+                        "DecisionClaimToken" = NULL,
+                        "DecisionClaimUntil" = NULL
+                    WHERE "Id" = {task.Id}
+                      AND "Status" = {"Review"}
+                      AND "Attempts" = {run.Attempt}
+                      AND "DecisionClaimToken" = {decisionClaimToken}
+                      AND EXISTS (
+                          SELECT 1 FROM "Runs"
+                          WHERE "Runs"."Id" = {run.Id}
+                            AND "Runs"."TaskId" = {task.Id}
+                            AND "Runs"."Attempt" = {run.Attempt})
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<bool>(false, false);
+                }
+
+                db.Approvals.Add(new Approval
+                {
+                    Id = approvalId,
+                    RunId = run.Id,
+                    Kind = ReviewSchema.DecisionKind,
+                    PayloadJson = ReviewJson.Serialize(payload),
+                    Status = ApprovalStatus.Rejected,
+                    CreatedAt = now,
+                    DecidedAt = now
+                });
+
+                await db.SaveChangesAsync(ct);
+                return new TransactionStep<bool>(true, true);
+            },
+            cancellationToken);
+
+        if (!applied)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The task changed while the stalled reviewer feedback was being blocked.");
+        }
+
+        await EmitSafeAsync(
+            run.Id,
+            TransitionedEventType,
+            new
+            {
+                taskId = task.Id,
+                from = "Review",
+                to = "Blocked",
+                actor,
+                reason = "review.feedback_stalled",
+                automatic = true,
+                detail,
+                stopReason = TaskStopReason.ReviewFeedbackStalled.ToString(),
+                reasonCode = feedbackDecision.Reason,
+                reviewFeedbackSignature = feedbackDecision.Signature,
+                reviewFeedbackRepeat = feedbackDecision.SameSignatureRepeat,
+                reviewFeedbackDistinct = feedbackDecision.DistinctSignatures,
+                independentBlockers = feedbackDecision.IndependentBlockers,
+                runId = run.Id,
+                decisionApprovalId = approvalId,
+                reviewerVerdict = reviewerPayload.Verdict.ToString()
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            run.Id,
+            FeedbackStalledEventType,
+            new
+            {
+                taskId = task.Id,
+                blocked = true,
+                reason = feedbackDecision.Reason,
+                errorCode = "ReviewFeedbackStalled",
+                error = Cap(reason, ErrorCapBytes),
+                reviewFeedbackSignature = feedbackDecision.Signature,
+                reviewFeedbackRepeat = feedbackDecision.SameSignatureRepeat,
+                reviewFeedbackDistinct = feedbackDecision.DistinctSignatures,
+                independentBlockers = feedbackDecision.IndependentBlockers,
+                branch = run.BranchName,
+                worktreePath = run.WorktreePath,
+                decisionApprovalId = approvalId
+            },
+            CancellationToken.None);
+
+        signal.Signal();
+        supervisorEvents.NotifyChanged();
+
+        logger.LogWarning(
+            "Review feedback for run {RunId} task {TaskId} stalled ({Reason}, signature {Signature}, repeat {Repeat}); the task is blocked: {Detail}",
+            run.Id,
+            task.Id,
+            feedbackDecision.Reason,
+            feedbackDecision.Signature,
+            feedbackDecision.SameSignatureRepeat,
+            reason);
+
+        return ReviewDecisionOutcome.Success(detail, applied: true);
+    }
+
+    /// <summary>
+    /// Creates one Ready Orchestrator remediation goal and marks the original task
+    /// <see cref="WorkItemStatus.Blocked"/> with <see cref="TaskStopReason.ReviewFeedbackSplit"/>.
+    /// The goal and the decision are inserted in the same CAS transaction as the original stop, so
+    /// a stale claim cannot create a second goal. The existing delegation lifecycle turns the
+    /// goal's plan into Ready child tasks; this method never invents child tasks itself.
+    /// </summary>
+    private async Task<ReviewDecisionOutcome> SplitAfterReviewAsync(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        Approval reviewerApproval,
+        string actor,
+        ReviewDecisionKind decision,
+        Guid decisionClaimToken,
+        ReviewFeedbackDecision feedbackDecision,
+        string? detailFeedback,
+        string feedbackLabel,
+        Guid orchestratorRoleId,
+        int splitDepth,
+        CancellationToken cancellationToken)
+    {
+        var run = context.Run;
+        var task = context.Task;
+        var now = time.GetUtcNow();
+        var goalId = Guid.CreateVersion7();
+        var goalTitle = TruncateChars("Split: " + task.Title, 300);
+        var goalDescription = BuildSplitGoalDescription(
+            context,
+            reviewerPayload,
+            feedbackDecision,
+            splitDepth);
+        var goalAcceptance = BuildSplitGoalAcceptance(context);
+        var signature = ReviewFeedbackSignature.Shorten(feedbackDecision.Signature);
+        var detail = Cap(
+            $"The reviewer feedback stopped changing; the task was split into smaller work instead of retried blindly. " +
+            $"Signature {signature} repeated {feedbackDecision.SameSignatureRepeat} time(s) across " +
+            $"{feedbackDecision.DistinctSignatures} distinct signature(s). Orchestrator goal {goalId:N} " +
+            $"('{goalTitle}') was created Ready; its delegation lifecycle creates the child tasks. " +
+            $"The original branch {run.BranchName ?? "—"} and worktree {run.WorktreePath ?? "—"} were kept. " +
+            $"{feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}",
+            StopDetailCapBytes);
+
+        var payload = WithFeedbackEvidence(
+            BuildDecisionPayload(
+                context,
+                reviewerPayload,
+                reviewerApproval,
+                decision,
+                actor,
+                feedback: null,
+                merged: false,
+                mergeCommitSha: null,
+                defaultBranch: context.Project.DefaultBranch,
+                decidedAt: now),
+            feedbackDecision,
+            goalId);
+
+        var goal = new TaskItem
+        {
+            Id = goalId,
+            ProjectId = task.ProjectId,
+            RoleId = orchestratorRoleId,
+            Title = goalTitle,
+            Description = goalDescription,
+            AcceptanceCriteria = goalAcceptance,
+            Status = WorkItemStatus.Ready,
+            Priority = task.Priority,
+            Attempts = 0,
+            AgentAttempts = 0,
+            InfrastructureAttempts = 0,
+            MaxAttempts = TaskAttemptBudget.NormalizeMaxAttempts(task.MaxAttempts),
+            OwnerAccountId = task.OwnerAccountId,
+            CreatedAt = now,
+            AvailableAt = now
+        };
+
+        var approvalId = Guid.CreateVersion7();
+        var applied = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {"Blocked"},
+                        "AvailableAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "StopReason" = {TaskStopReason.ReviewFeedbackSplit.ToString()},
+                        "StopDetail" = {detail},
+                        "DecisionClaimToken" = NULL,
+                        "DecisionClaimUntil" = NULL
+                    WHERE "Id" = {task.Id}
+                      AND "Status" = {"Review"}
+                      AND "Attempts" = {run.Attempt}
+                      AND "DecisionClaimToken" = {decisionClaimToken}
+                      AND EXISTS (
+                          SELECT 1 FROM "Runs"
+                          WHERE "Runs"."Id" = {run.Id}
+                            AND "Runs"."TaskId" = {task.Id}
+                            AND "Runs"."Attempt" = {run.Attempt})
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<bool>(false, false);
+                }
+
+                db.TaskItems.Add(goal);
+                db.Approvals.Add(new Approval
+                {
+                    Id = approvalId,
+                    RunId = run.Id,
+                    Kind = ReviewSchema.DecisionKind,
+                    PayloadJson = ReviewJson.Serialize(payload),
+                    Status = ApprovalStatus.Rejected,
+                    CreatedAt = now,
+                    DecidedAt = now
+                });
+                db.RunEvents.Add(events.CreateEvent(
+                    run.Id,
+                    SplitEventType,
+                    new
+                    {
+                        stage = "goal_created",
+                        sourceTaskId = task.Id,
+                        goalTaskId = goal.Id,
+                        goalTitle = goal.Title,
+                        reason = feedbackDecision.Reason,
+                        splitDepth,
+                        maxSplitDepth = options.Value.ReviewFeedbackMaxSplitDepth,
+                        reviewFeedbackSignature = feedbackDecision.Signature,
+                        reviewFeedbackRepeat = feedbackDecision.SameSignatureRepeat,
+                        reviewFeedbackDistinct = feedbackDecision.DistinctSignatures,
+                        independentBlockers = feedbackDecision.IndependentBlockers,
+                        reviewerVerdict = reviewerPayload.Verdict.ToString(),
+                        reviewerFeedback = reviewerPayload.Feedback,
+                        reviewerSummary = reviewerPayload.Summary,
+                        reviewerFindings = reviewerPayload.Findings,
+                        branch = run.BranchName,
+                        worktreePath = run.WorktreePath,
+                        commitSha = run.CommitSha,
+                        childTaskIds = Array.Empty<Guid>(),
+                        decisionApprovalId = approvalId
+                    }));
+
+                await db.SaveChangesAsync(ct);
+                return new TransactionStep<bool>(true, true);
+            },
+            cancellationToken);
+
+        if (!applied)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The task changed while the reviewer feedback split was being applied.");
+        }
+
+        await EmitSafeAsync(
+            run.Id,
+            TransitionedEventType,
+            new
+            {
+                taskId = task.Id,
+                from = "Review",
+                to = "Blocked",
+                actor,
+                reason = "review.split",
+                automatic = true,
+                detail,
+                stopReason = TaskStopReason.ReviewFeedbackSplit.ToString(),
+                reasonCode = feedbackDecision.Reason,
+                reviewFeedbackSignature = feedbackDecision.Signature,
+                reviewFeedbackRepeat = feedbackDecision.SameSignatureRepeat,
+                reviewFeedbackDistinct = feedbackDecision.DistinctSignatures,
+                independentBlockers = feedbackDecision.IndependentBlockers,
+                splitGoalTaskId = goal.Id,
+                splitGoalTitle = goal.Title,
+                splitDepth,
+                runId = run.Id,
+                decisionApprovalId = approvalId,
+                reviewerVerdict = reviewerPayload.Verdict.ToString()
+            },
+            CancellationToken.None);
+
+        signal.Signal();
+        supervisorEvents.NotifyChanged();
+
+        logger.LogWarning(
+            "Review feedback for run {RunId} task {TaskId} stalled ({Reason}, signature {Signature}, repeat {Repeat}); goal {GoalId} was created at split depth {Depth}.",
+            run.Id,
+            task.Id,
+            feedbackDecision.Reason,
+            feedbackDecision.Signature,
+            feedbackDecision.SameSignatureRepeat,
+            goal.Id,
+            splitDepth);
+
+        return ReviewDecisionOutcome.Success(detail, applied: true);
+    }
+
+    /// <summary>
+    /// Picks the project's first claimable Orchestrator agent's role. The eligibility rules mirror
+    /// the queue claim and intake: an expired temporary agent or a stopped boost cannot claim, so
+    /// creating a goal for it would leave the split silently stranded.
+    /// </summary>
+    private async Task<Guid?> LoadOrchestratorRoleIdAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.ProjectId == projectId &&
+                agent.Role.Name == "Orchestrator" &&
+                (agent.TemporaryUntil == null || agent.TemporaryUntil > now) &&
+                (agent.TemporaryBoostId == null ||
+                 (agent.TemporaryBoost != null &&
+                  agent.TemporaryBoost.Status == TemporaryBoostStatus.Active &&
+                  (agent.TemporaryBoost.ExpiresAt == null || agent.TemporaryBoost.ExpiresAt > now) &&
+                  (agent.TemporaryBoost.Mode == TemporaryBoostMode.Duration ||
+                   agent.TemporaryBoost.Mode == TemporaryBoostMode.Auto))))
+            .OrderBy(agent => agent.DeskIndex)
+            .ThenBy(agent => agent.Id)
+            .Select(agent => (Guid?)agent.RoleId)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The remediation goal description. It carries the original task, acceptance criteria, the
+    /// latest reviewed work location, every reviewer finding and the stall signature, so the
+    /// Orchestrator can plan the split without guessing and the child tasks keep the evidence.
+    /// </summary>
+    private static string BuildSplitGoalDescription(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        ReviewFeedbackDecision feedbackDecision,
+        int splitDepth)
+    {
+        var task = context.Task;
+        var run = context.Run;
+        var builder = new StringBuilder(4096);
+        builder.AppendLine(ReviewSplitMarker.Build(task.Id, splitDepth, feedbackDecision.Signature));
+        builder.AppendLine();
+        builder.AppendLine(SplitGoalMarkerHeading);
+        builder.AppendLine();
+        builder.AppendLine("This goal was created automatically because a reviewer reject/error kept returning the same feedback. The original task is blocked with `ReviewFeedbackSplit`; the work below is evidence for the split, not a new request.");
+        builder.AppendLine();
+        builder.AppendLine("## Original task");
+        builder.AppendLine();
+        builder.AppendLine("- Task id: " + task.Id.ToString("N"));
+        builder.AppendLine("- Title: " + task.Title);
+        builder.AppendLine("- Priority: " + task.Priority.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        builder.AppendLine("- Agent attempts used: " + task.AgentAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture) + " of " + task.MaxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        builder.AppendLine();
+        builder.AppendLine("### Description");
+        builder.AppendLine();
+        builder.AppendLine(Cap(task.Description, 6000));
+        builder.AppendLine();
+        builder.AppendLine("### Acceptance criteria");
+        builder.AppendLine();
+        builder.AppendLine(Cap(task.AcceptanceCriteria, 4000));
+        builder.AppendLine();
+        builder.AppendLine("## Latest reviewed work");
+        builder.AppendLine();
+        builder.AppendLine("- Run id: " + run.Id.ToString("N"));
+        builder.AppendLine("- Run attempt: " + run.Attempt.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        builder.AppendLine("- Commit: " + (run.CommitSha ?? "—"));
+        builder.AppendLine("- Branch: " + (run.BranchName ?? "—"));
+        builder.AppendLine("- Worktree: " + (run.WorktreePath ?? "—"));
+        builder.AppendLine("- Diff stat: " + Cap(run.DiffStat, 2000));
+        builder.AppendLine();
+        builder.AppendLine("## Reviewer evidence (the feedback that stopped changing)");
+        builder.AppendLine();
+        builder.AppendLine("- Verdict: " + reviewerPayload.Verdict);
+        builder.AppendLine("- Summary: " + Cap(reviewerPayload.Summary, 4000));
+        builder.AppendLine("- Feedback: " + Cap(reviewerPayload.Feedback, 4000));
+        if (!string.IsNullOrWhiteSpace(reviewerPayload.ErrorCode) ||
+            !string.IsNullOrWhiteSpace(reviewerPayload.Error))
+        {
+            builder.AppendLine("- Typed error: " + Cap(
+                (reviewerPayload.ErrorCode ?? string.Empty) +
+                (string.IsNullOrWhiteSpace(reviewerPayload.Error) ? string.Empty : " — " + reviewerPayload.Error),
+                4000));
+        }
+
+        builder.AppendLine("- Feedback signature: " + (feedbackDecision.Signature ?? "—"));
+        builder.AppendLine("- Consecutive repeats: " + feedbackDecision.SameSignatureRepeat.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        builder.AppendLine("- Distinct signatures: " + feedbackDecision.DistinctSignatures.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        builder.AppendLine("- Split reason: " + feedbackDecision.Reason);
+        builder.AppendLine();
+        builder.AppendLine("### Findings");
+        builder.AppendLine();
+        if (reviewerPayload.Findings.Count == 0)
+        {
+            builder.AppendLine("- No structured findings were recorded; use the summary and feedback above.");
+        }
+        else
+        {
+            foreach (var finding in reviewerPayload.Findings)
+            {
+                builder.AppendLine(
+                    $"- [{finding.Severity}] {finding.Location} — {Cap(finding.Message, 1000)}");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(task.RetryGuidance))
+        {
+            builder.AppendLine();
+            builder.AppendLine("### Human guidance retained on the original task");
+            builder.AppendLine();
+            builder.AppendLine(Cap(task.RetryGuidance, 2000));
+        }
+
+        builder.AppendLine();
+        builder.AppendLine("## Planning instruction");
+        builder.AppendLine();
+        builder.AppendLine("Plan this goal into child tasks that each address one independent reviewer blocker or one clearly separable part of the original acceptance criteria. Reuse the retained branch/worktree above as reference; do not recreate work that is already done. The child tasks together must satisfy the original acceptance criteria. Never merge, push, tag, cancel or edit the original task.");
+        return Cap(builder.ToString(), 16000);
+    }
+
+    /// <summary>The remediation goal's acceptance criteria carry the original contract forward.</summary>
+    private static string BuildSplitGoalAcceptance(ReviewContext context) =>
+        Cap(
+            "The Orchestrator's child tasks together satisfy the original acceptance criteria and resolve or explicitly answer every reviewer finding.\n\n" +
+            "Original acceptance criteria:\n" +
+            context.Task.AcceptanceCriteria,
+            6000);
+
+    private static string TruncateChars(string value, int maxChars) =>
+        value.Length <= maxChars ? value : value[..(maxChars - 1)] + "…";
+
+    /// <summary>Prior automatic reviewer signatures, newest first.</summary>
+    private sealed record ReviewFeedbackHistory(IReadOnlyList<string> Signatures)
+    {
+        public int ConsecutiveSameSignature(string? signature)
+        {
+            if (string.IsNullOrWhiteSpace(signature))
+            {
+                return 0;
+            }
+
+            var count = 0;
+            foreach (var prior in Signatures)
+            {
+                if (!string.Equals(prior, signature, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                count++;
+            }
+
+            return count;
+        }
+
+        public int DistinctSignatureCount(string? signature)
+        {
+            var distinct = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrWhiteSpace(signature))
+            {
+                distinct.Add(signature);
+            }
+
+            foreach (var prior in Signatures)
+            {
+                distinct.Add(prior);
+            }
+
+            return Math.Max(1, distinct.Count);
+        }
     }
 
     private async Task ReconcileRunGoalSafeAsync(Guid runId)

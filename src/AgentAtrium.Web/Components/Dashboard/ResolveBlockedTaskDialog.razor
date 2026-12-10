@@ -97,6 +97,59 @@
                 </p>
             </section>
 
+            @if (FeedbackSignature is not null)
+            {
+                <section data-testid="resolve-review-feedback"
+                         class="rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-3">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#bae6fd]">@UiText.Failure.ResolveReviewFeedbackTitle</p>
+                    <p data-testid="resolve-review-feedback-signature" class="mt-1.5 font-mono text-[11px] leading-5 text-[#e0f2fe]">
+                        @string.Format(
+                            CultureInfo.CurrentCulture,
+                            UiText.Failure.ResolveReviewFeedbackSignature,
+                            ReviewFeedbackSignature.Shorten(FeedbackSignature),
+                            FeedbackRepeat,
+                            FeedbackDistinct)
+                    </p>
+                    <p class="mt-1.5 text-[11px] leading-5 text-slate-400">@UiText.Failure.ResolveReviewFeedbackExplanation</p>
+                    @if (Explanation?.StopReason == TaskStopReason.ReviewFeedbackStalled)
+                    {
+                        <p data-testid="resolve-review-feedback-stalled" class="mt-1.5 text-[11px] leading-5 text-[#fca5a5]">
+                            @UiText.Failure.ResolveReviewFeedbackStalled
+                        </p>
+                    }
+                </section>
+            }
+
+            @if (Split is { } split)
+            {
+                <section data-testid="resolve-split"
+                         class="rounded-xl border border-[#fbbf24]/25 bg-[#fbbf24]/[0.06] px-3 py-3">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fde68a]">@UiText.Failure.ResolveSplitTitle</p>
+                    <p data-testid="resolve-split-reviewer" class="mt-1.5 text-[12px] leading-5 text-[#f1f5f9]">
+                        @string.Format(CultureInfo.CurrentCulture, UiText.Failure.ResolveSplitReviewer, ReviewerRequiredText)
+                    </p>
+                    <p data-testid="resolve-split-goal" class="mt-1.5 text-[11px] leading-5 text-[#e2e8f0]">
+                        @string.Format(
+                            CultureInfo.CurrentCulture,
+                            UiText.Failure.ResolveSplitGoal,
+                            string.IsNullOrWhiteSpace(split.GoalTitle) ? "—" : split.GoalTitle,
+                            split.GoalStatus is { } goalStatus ? UiText.Status.TaskLabel(goalStatus) : "—")
+                    </p>
+                    <p data-testid="resolve-split-children" class="mt-1.5 text-[11px] leading-5 text-[#e2e8f0]">
+                        @ChildrenText
+                    </p>
+                    <p data-testid="resolve-split-original" class="mt-1.5 text-[11px] leading-5 text-slate-400">
+                        @string.Format(CultureInfo.CurrentCulture, UiText.Failure.ResolveSplitOriginalWork, RunBranch)
+                    </p>
+                    @if (SplitReasonText is { Length: > 0 } splitReason)
+                    {
+                        <p data-testid="resolve-split-reason" class="mt-1.5 text-[11px] leading-5 text-slate-400">
+                            @string.Format(CultureInfo.CurrentCulture, UiText.Failure.ResolveSplitReason, splitReason)
+                        </p>
+                    }
+                </section>
+            }
+
             <section data-testid="resolve-options">
                 <div class="flex flex-wrap items-baseline justify-between gap-2">
                     <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Failure.ResolveChoose</p>
@@ -316,6 +369,77 @@
                 : UiText.Failure.ResolveNoVerdict;
         }
     }
+
+    private string? FeedbackSignature =>
+        Explanation?.LatestRun?.DecisionFeedbackSignature ?? Explanation?.Split?.Signature;
+
+    private int FeedbackRepeat => Explanation?.LatestRun?.DecisionFeedbackRepeat ?? Explanation?.Split?.RepeatCount ?? 1;
+
+    private int FeedbackDistinct => Explanation?.LatestRun?.DecisionFeedbackDistinct ?? 1;
+
+    private FailureSplitEvidence? Split => Explanation?.Split;
+
+    private string ReviewerRequiredText
+    {
+        get
+        {
+            var review = Explanation?.LatestRun?.Review;
+            var required = review?.Feedback;
+            if (string.IsNullOrWhiteSpace(required))
+            {
+                required = review?.Summary;
+            }
+
+            if (string.IsNullOrWhiteSpace(required))
+            {
+                required = Explanation?.LatestRun?.DecisionFeedback;
+            }
+
+            if (string.IsNullOrWhiteSpace(required))
+            {
+                var finding = review?.Findings.FirstOrDefault();
+                required = finding is null
+                    ? null
+                    : string.IsNullOrWhiteSpace(finding.Location)
+                        ? finding.Message
+                        : finding.Location + " · " + finding.Message;
+            }
+
+            return string.IsNullOrWhiteSpace(required)
+                ? UiText.Failure.NoReviewerFeedback
+                : TaskResolutionPlan.Excerpt(required, 240);
+        }
+    }
+
+    private string ChildrenText
+    {
+        get
+        {
+            if (Split is null)
+            {
+                return string.Empty;
+            }
+
+            if (Split.Children.Count == 0)
+            {
+                return UiText.Failure.ResolveSplitNoChildren;
+            }
+
+            var children = string.Join(
+                ", ",
+                Split.Children.Select(child =>
+                    $"{child.Title} ({UiText.Status.TaskLabel(child.Status)})"));
+            return string.Format(CultureInfo.CurrentCulture, UiText.Failure.ResolveSplitChildren, children);
+        }
+    }
+
+    private string? SplitReasonText => Split?.Reason switch
+    {
+        ReviewFeedbackPolicy.ReasonSameSignature => UiText.Failure.ResolveSplitReasonSameSignature,
+        ReviewFeedbackPolicy.ReasonMultipleBlockers => UiText.Failure.ResolveSplitReasonMultipleBlockers,
+        ReviewFeedbackPolicy.ReasonDistinctLimit => UiText.Failure.ResolveSplitReasonDistinctLimit,
+        _ => null
+    };
 
     private string ConfirmLabel => _selectedKind switch
     {
