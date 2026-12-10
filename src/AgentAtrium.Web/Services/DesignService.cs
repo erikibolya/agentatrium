@@ -18,6 +18,7 @@ public enum DesignError
     VariantNotFound,
     VariantNotRendered,
     RevisionNoteRequired,
+    CommentRequired,
     InvalidInput,
     DesignerUnavailable
 }
@@ -36,6 +37,7 @@ public static class DesignErrorCodes
         DesignError.VariantNotFound => "variant_not_found",
         DesignError.VariantNotRendered => "variant_not_rendered",
         DesignError.RevisionNoteRequired => "revision_note_required",
+        DesignError.CommentRequired => "comment_required",
         DesignError.InvalidInput => "validation",
         DesignError.DesignerUnavailable => "designer_unavailable",
         _ => "unknown"
@@ -67,6 +69,79 @@ public sealed record DesignStudyView(
 
     /// <summary>Brief approval is the one admin action available from the draft.</summary>
     public bool CanApproveBrief => Status == DesignStudyStatus.Draft;
+}
+
+/// <summary>One row of the project-level Design list.</summary>
+public sealed record DesignListItem(
+    Guid StudyId,
+    Guid TaskId,
+    Guid ProjectId,
+    string Title,
+    DesignStudyStatus Status,
+    int Round,
+    int MaxRounds,
+    int MaxVariants,
+    int CurrentVariantCount,
+    string? OwnerName,
+    Guid? SelectedVariantId,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>One rendered variant as the studio card reads it.</summary>
+public sealed record DesignVariantView(
+    Guid Id,
+    int Round,
+    int Index,
+    string Name,
+    string Rationale,
+    DesignVariantStatus Status,
+    string? RenderPath,
+    string? ContentHash)
+{
+    /// <summary>Only a rendered or approved variant has a static preview to embed.</summary>
+    public bool IsPreviewable =>
+        Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected
+        && !string.IsNullOrWhiteSpace(RenderPath);
+}
+
+/// <summary>One persisted comment with the author label the studio displays.</summary>
+public sealed record DesignCommentView(
+    Guid Id,
+    Guid? VariantId,
+    int Round,
+    string? AuthorName,
+    DesignCommentAuthorKind AuthorKind,
+    string Body,
+    DateTimeOffset CreatedAt);
+
+/// <summary>
+/// The full Design Studio read model: the study, every round's variants and the comments. The page
+/// derives its own permissions from <see cref="IProjectAccess"/>; this record never grants one.
+/// </summary>
+public sealed record DesignStudioView(
+    DesignStudyView Study,
+    IReadOnlyList<DesignVariantView> Variants,
+    IReadOnlyList<DesignCommentView> Comments)
+{
+    public IReadOnlyList<DesignVariantView> CurrentRoundVariants =>
+        Variants.Where(variant => variant.Round == Study.Round)
+            .OrderBy(variant => variant.Index)
+            .ToArray();
+
+    public bool RoundLimitReached => Study.Round >= Study.MaxRounds;
+
+    public bool IsInReview => Study.Status == DesignStudyStatus.Review;
+
+    public bool CanRequestRevision => IsInReview && !RoundLimitReached;
+
+    public DesignVariantView? SelectedVariant => Study.SelectedVariantId is { } id
+        ? Variants.FirstOrDefault(variant => variant.Id == id)
+        : null;
+
+    public IReadOnlyList<DesignCommentView> CommentsFor(Guid? variantId) =>
+        Comments.Where(comment => comment.VariantId == variantId)
+            .OrderBy(comment => comment.CreatedAt)
+            .ThenBy(comment => comment.Id)
+            .ToArray();
 }
 
 /// <summary>The fields a direct form or intake supplies to open a design study.</summary>
@@ -186,6 +261,31 @@ public interface IDesignService
     Task<DesignStudyView?> GetByTaskAsync(
         Guid projectId,
         Guid taskId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Project-level Design list, newest update first. A non-member gets an empty list.</summary>
+    Task<IReadOnlyList<DesignListItem>> ListAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The studio read model for one study: variants, comments and author labels. A study the
+    /// caller cannot read is indistinguishable from a missing study.
+    /// </summary>
+    Task<DesignStudioView?> GetStudioAsync(
+        Guid studyId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Adds a human comment, optionally scoped to one variant. Reading the project is enough to
+    /// comment; only approve, reject and revision stay behind <see cref="ProjectCapability.ManageProject"/>.
+    /// </summary>
+    Task<DesignOperationResult> AddCommentAsync(
+        Guid projectId,
+        Guid studyId,
+        string body,
+        Guid? variantId = null,
+        Guid? actorAccountId = null,
         CancellationToken cancellationToken = default);
 }
 
@@ -753,6 +853,179 @@ public sealed class DesignService(
                 cancellationToken);
 
         return study is null ? null : ToView(study);
+    }
+
+    public async Task<IReadOnlyList<DesignListItem>> ListAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return [];
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.DesignStudies
+            .AsNoTracking()
+            .Where(study => study.ProjectId == projectId)
+            .OrderByDescending(study => study.UpdatedAt)
+            .ThenBy(study => study.Id)
+            .Select(study => new
+            {
+                study.Id,
+                study.TaskId,
+                study.ProjectId,
+                study.Title,
+                study.Status,
+                study.Round,
+                study.MaxRounds,
+                study.VariantCount,
+                CurrentVariantCount = study.Variants.Count(variant => variant.Round == study.Round),
+                OwnerName = study.Task.OwnerAccount != null
+                    ? study.Task.OwnerAccount.DisplayName
+                    : null,
+                study.SelectedVariantId,
+                study.UpdatedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .Select(row => new DesignListItem(
+                row.Id,
+                row.TaskId,
+                row.ProjectId,
+                row.Title,
+                row.Status,
+                row.Round,
+                row.MaxRounds,
+                row.VariantCount,
+                row.CurrentVariantCount,
+                row.OwnerName,
+                row.SelectedVariantId,
+                row.UpdatedAt))
+            .ToArray();
+    }
+
+    public async Task<DesignStudioView?> GetStudioAsync(
+        Guid studyId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var study = await db.DesignStudies
+            .AsNoTracking()
+            .Include(row => row.Variants)
+            .Include(row => row.Comments)
+            .SingleOrDefaultAsync(row => row.Id == studyId, cancellationToken);
+
+        if (study is null
+            || !await access.AllowsAsync(study.ProjectId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
+        var authorIds = study.Comments
+            .Where(comment => comment.AuthorAccountId is not null)
+            .Select(comment => comment.AuthorAccountId!.Value)
+            .Distinct()
+            .ToArray();
+
+        var authorNames = authorIds.Length == 0
+            ? new Dictionary<Guid, string>()
+            : await db.Accounts
+                .AsNoTracking()
+                .Where(account => authorIds.Contains(account.Id))
+                .Select(account => new { account.Id, account.DisplayName })
+                .ToDictionaryAsync(row => row.Id, row => row.DisplayName, cancellationToken);
+
+        var variants = study.Variants
+            .OrderBy(variant => variant.Round)
+            .ThenBy(variant => variant.Index)
+            .Select(variant => new DesignVariantView(
+                variant.Id,
+                variant.Round,
+                variant.Index,
+                variant.Name,
+                variant.Rationale,
+                variant.Status,
+                variant.RenderPath,
+                variant.ContentHash))
+            .ToArray();
+
+        var comments = study.Comments
+            .OrderBy(comment => comment.CreatedAt)
+            .ThenBy(comment => comment.Id)
+            .Select(comment => new DesignCommentView(
+                comment.Id,
+                comment.VariantId,
+                comment.Round,
+                comment.AuthorAccountId is { } authorId
+                    ? authorNames.GetValueOrDefault(authorId)
+                    : null,
+                comment.AuthorKind,
+                comment.Body,
+                comment.CreatedAt))
+            .ToArray();
+
+        return new DesignStudioView(ToView(study), variants, comments);
+    }
+
+    public async Task<DesignOperationResult> AddCommentAsync(
+        Guid projectId,
+        Guid studyId,
+        string body,
+        Guid? variantId = null,
+        Guid? actorAccountId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return NotFound();
+        }
+
+        var normalized = (body ?? string.Empty).Trim();
+        if (normalized.Length == 0)
+        {
+            return Failed(DesignError.CommentRequired, UiText.Design.CommentRequired);
+        }
+
+        if (normalized.Length > MaxNoteLength)
+        {
+            return Failed(DesignError.InvalidInput, UiText.Design.NoteTooLong);
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var study = await db.DesignStudies
+            .Include(row => row.Task)
+            .SingleOrDefaultAsync(row => row.Id == studyId && row.ProjectId == projectId, cancellationToken);
+        if (study is null)
+        {
+            return NotFound();
+        }
+
+        if (variantId is { } requestedVariant
+            && !await db.DesignVariants.AnyAsync(
+                variant => variant.Id == requestedVariant && variant.StudyId == study.Id,
+                cancellationToken))
+        {
+            return Failed(DesignError.VariantNotFound, UiText.Design.VariantNotFound);
+        }
+
+        var actor = await ResolveActorAsync(actorAccountId, cancellationToken);
+        var now = time.GetUtcNow();
+        db.DesignComments.Add(new DesignComment
+        {
+            StudyId = study.Id,
+            VariantId = variantId,
+            Round = study.Round,
+            AuthorAccountId = actor,
+            AuthorKind = DesignCommentAuthorKind.Human,
+            Body = normalized,
+            CreatedAt = now
+        });
+        study.UpdatedAt = now;
+        await db.SaveChangesAsync(cancellationToken);
+
+        return DesignOperationResult.Ok(ToView(study));
     }
 
     private async Task<DesignOperationResult> CloseAsync(

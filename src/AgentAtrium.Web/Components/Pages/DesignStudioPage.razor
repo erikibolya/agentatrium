@@ -1,0 +1,726 @@
+@page "/designs/{StudyId:guid}"
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Components.Dashboard
+@using AgentAtrium.Web.Services
+@inject IDesignService Designs
+@inject IProjectAccess Access
+@inject NavigationManager Navigation
+
+@* The Design Studio: the human reviews the project-native variants, comments on them and makes
+   the one decision that unlocks implementation. The page never merges and never starts an
+   implementation task; it records the human decision against the persisted study. *@
+<PageTitle>@PageTitleText</PageTitle>
+
+<div class="flex min-h-screen flex-col bg-[#0b1120]" data-testid="design-studio-page">
+    <AppHeader Current="designs" ProjectId="_studio?.Study.ProjectId" />
+
+    <main class="mx-auto w-full max-w-[1650px] flex-1 px-4 py-6 lg:px-6">
+        @if (_loading)
+        {
+            <p data-testid="design-studio-loading" class="rounded-2xl border border-[#334155] bg-[#111827] p-6 text-[14px] text-[#94a3b8]">@UiText.Design.StudioLoading</p>
+        }
+        else if (_studio is not { } studio)
+        {
+            <section data-testid="design-studio-missing" class="rounded-2xl border border-amber-300/25 bg-amber-300/[0.06] p-6">
+                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-amber-200/80">@UiText.Design.StudioKicker</p>
+                <h1 class="mt-3 text-[22px] font-semibold text-white">@UiText.Design.StudioNotFound</h1>
+                <p role="alert" class="mt-2 text-[13px] leading-5 text-amber-100">@(_error ?? UiText.Design.StudioNotFound)</p>
+                <a href="/designs" class="mt-4 inline-flex rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#cbd5e1] transition hover:text-white">@UiText.Design.AllDesigns</a>
+            </section>
+        }
+        else
+        {
+            <section class="rounded-2xl border border-[#c084fc]/25 bg-[#111827] p-5 lg:p-6">
+                <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2 font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">
+                            <a href="@($"/designs?project={studio.Study.ProjectId}")" data-testid="design-studio-back" class="rounded-lg border border-[#334155] px-2 py-1 text-[#cbd5e1] transition hover:border-[#c084fc]/50 hover:text-white">← @UiText.Design.AllDesigns</a>
+                            <a href="@($"/?project={studio.Study.ProjectId}")" class="rounded-lg border border-[#334155] px-2 py-1 transition hover:border-[#c084fc]/50 hover:text-white">@UiText.Design.BackToBoard</a>
+                        </div>
+                        <p class="mt-3 font-mono text-[11px] uppercase tracking-[0.24em] text-[#c084fc]">@UiText.Design.StudioKicker</p>
+                        <h1 class="mt-1.5 truncate text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@studio.Study.Title</h1>
+                        <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">
+                            <span data-testid="design-studio-status"
+                                  data-design-status="@studio.Study.Status"
+                                  class="inline-flex items-center rounded-full border px-2 py-0.5 font-semibold @StatusTone(studio.Study.Status)">@UiText.Design.StatusLabel(studio.Study.Status)</span>
+                            <span data-testid="design-studio-round" data-round="@studio.Study.Round" data-max-rounds="@studio.Study.MaxRounds">@string.Format(CultureInfo.CurrentCulture, UiText.Design.RoundOf, studio.Study.Round, studio.Study.MaxRounds)</span>
+                            <span data-testid="design-studio-variant-count">@string.Format(CultureInfo.CurrentCulture, UiText.Design.VariantCountLabel, studio.CurrentRoundVariants.Count, studio.Study.VariantCount)</span>
+                            <span>@UiText.Design.UpdatedLabel: @studio.Study.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)</span>
+                        </div>
+                    </div>
+                    @if (!_canManage)
+                    {
+                        <p data-testid="design-member-notice" class="max-w-md rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-2 text-[11px] leading-5 text-[#bae6fd]">@UiText.Design.DecisionAdminOnly</p>
+                    }
+                </div>
+
+                @if (_message is not null)
+                {
+                    <p data-testid="design-studio-message" role="status" aria-live="polite" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_message</p>
+                }
+                @if (_error is not null)
+                {
+                    <p data-testid="design-studio-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_error</p>
+                }
+            </section>
+
+            <section class="mt-4" data-testid="design-brief-section">
+                <h2 class="mb-2 font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Design.BriefSection</h2>
+                <DesignBriefPanel ProjectId="studio.Study.ProjectId"
+                                  TaskId="studio.Study.TaskId"
+                                  CanManage="_canManage"
+                                  OnChanged="ReloadAsync" />
+            </section>
+
+            <section class="mt-6" data-testid="design-variants-section">
+                <div class="flex flex-wrap items-end justify-between gap-2">
+                    <div>
+                        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Design.VariantsSection</h2>
+                        <p class="mt-1 text-[12px] leading-5 text-[#64748b]">@UiText.Design.VariantsHint</p>
+                    </div>
+                    @if (studio.RoundLimitReached)
+                    {
+                        <p data-testid="design-round-limit" role="status" class="rounded-xl border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-3 py-2 text-[11px] leading-4 text-[#fde68a]">@UiText.Design.RoundLimitReached</p>
+                    }
+                </div>
+
+                @if (studio.CurrentRoundVariants.Count == 0)
+                {
+                    <p data-testid="design-variants-empty" class="mt-3 rounded-2xl border border-dashed border-[#334155] bg-[#111827]/60 px-6 py-10 text-center text-[13px] text-[#94a3b8]">@UiText.Design.NoVariants</p>
+                }
+                else
+                {
+                    <div class="mt-3 grid gap-4 xl:grid-cols-3" role="list">
+                        @foreach (var variant in studio.CurrentRoundVariants)
+                        {
+                            <article data-testid="design-variant"
+                                     data-variant-id="@variant.Id"
+                                     data-variant-index="@variant.Index"
+                                     data-variant-round="@variant.Round"
+                                     data-variant-status="@variant.Status"
+                                     data-viewport="@ViewportFor(variant.Id)"
+                                     data-selected="@(_selectedVariantId == variant.Id ? "true" : "false")"
+                                     role="listitem"
+                                     class="flex min-w-0 flex-col rounded-2xl border p-4 @(studio.SelectedVariant?.Id == variant.Id ? "border-[#34d399]/45 bg-[#34d399]/[0.05]" : _selectedVariantId == variant.Id ? "border-[#c084fc]/55 bg-[#c084fc]/[0.07]" : "border-[#334155] bg-[#111827]/80")">
+                                <div class="flex items-start justify-between gap-2">
+                                    <div class="min-w-0">
+                                        <h3 data-testid="design-variant-name" class="truncate text-[15px] font-semibold text-white" title="@variant.Name">@variant.Name</h3>
+                                        <p class="mt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">
+                                            <span data-testid="design-variant-round">@string.Format(CultureInfo.CurrentCulture, UiText.Design.VariantRound, variant.Round)</span>
+                                        </p>
+                                    </div>
+                                    <span data-testid="design-variant-status"
+                                          data-variant-status="@variant.Status"
+                                          class="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @VariantTone(variant.Status)">@UiText.Design.VariantStatusLabel(variant.Status)</span>
+                                </div>
+                                <p data-testid="design-variant-rationale" class="mt-2 min-h-[3rem] whitespace-pre-wrap break-words text-[12px] leading-5 text-[#cbd5e1]">@variant.Rationale</p>
+
+                                <div class="mt-3 flex flex-wrap items-center gap-2" role="group" aria-label="@UiText.Design.ViewportLabel">
+                                    <span class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Design.ViewportLabel</span>
+                                    <button type="button"
+                                            data-testid="design-viewport-desktop-@variant.Index"
+                                            data-viewport-option="desktop"
+                                            aria-pressed="@(ViewportFor(variant.Id) == "desktop" ? "true" : "false")"
+                                            class="@ViewportButtonClass(ViewportFor(variant.Id) == "desktop")"
+                                            @onclick="() => SetViewport(variant.Id, DesktopViewport)">@UiText.Design.ViewportDesktop</button>
+                                    <button type="button"
+                                            data-testid="design-viewport-tablet-@variant.Index"
+                                            data-viewport-option="tablet"
+                                            aria-pressed="@(ViewportFor(variant.Id) == "tablet" ? "true" : "false")"
+                                            class="@ViewportButtonClass(ViewportFor(variant.Id) == "tablet")"
+                                            @onclick="() => SetViewport(variant.Id, TabletViewport)">@UiText.Design.ViewportTablet</button>
+                                    <button type="button"
+                                            data-testid="design-viewport-mobile-@variant.Index"
+                                            data-viewport-option="mobile"
+                                            aria-pressed="@(ViewportFor(variant.Id) == "mobile" ? "true" : "false")"
+                                            class="@ViewportButtonClass(ViewportFor(variant.Id) == "mobile")"
+                                            @onclick="() => SetViewport(variant.Id, MobileViewport)">@UiText.Design.ViewportMobile</button>
+                                </div>
+
+                                @if (variant.IsPreviewable)
+                                {
+                                    <div data-testid="design-variant-preview"
+                                         data-viewport="@ViewportFor(variant.Id)"
+                                         class="mt-3 overflow-hidden rounded-xl border border-[#334155] bg-[#0b1120]"
+                                         style="@PreviewStyle(variant.Id)">
+                                        <iframe src="@PreviewUrl(studio, variant)"
+                                                title="@string.Format(CultureInfo.CurrentCulture, UiText.Design.PreviewFrameTitle, variant.Name, variant.Round)"
+                                                sandbox=""
+                                                loading="lazy"
+                                                class="h-full w-full border-0 bg-white"></iframe>
+                                    </div>
+                                    <button type="button"
+                                            data-testid="design-fullscreen-@variant.Index"
+                                            class="mt-2 inline-flex items-center gap-1 self-start rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#cbd5e1] transition hover:border-[#c084fc]/50 hover:text-white"
+                                            @onclick="() => _fullscreen = variant">@UiText.Design.FullScreen</button>
+                                }
+                                else
+                                {
+                                    <p data-testid="design-variant-preview-missing" class="mt-3 rounded-xl border border-dashed border-[#334155] bg-[#0b1120]/60 px-3 py-6 text-center text-[11px] leading-4 text-[#94a3b8]">@UiText.Design.PreviewUnavailable</p>
+                                }
+
+                                @if (_canManage && studio.IsInReview)
+                                {
+                                    <button type="button"
+                                            data-testid="design-select-@variant.Index"
+                                            aria-pressed="@(_selectedVariantId == variant.Id ? "true" : "false")"
+                                            class="mt-3 rounded-xl border px-3 py-2 text-[11px] font-semibold transition @(_selectedVariantId == variant.Id ? "border-[#c084fc]/60 bg-[#c084fc]/15 text-[#e9d5ff]" : "border-[#334155] text-[#cbd5e1] hover:border-[#c084fc]/50 hover:text-white")"
+                                            @onclick="() => SelectVariant(variant.Id)">@(_selectedVariantId == variant.Id ? UiText.Design.SelectedForApproval : UiText.Design.SelectForApproval)</button>
+                                }
+                                else if (studio.SelectedVariant?.Id == variant.Id)
+                                {
+                                    <p data-testid="design-approved-variant-badge" class="mt-3 rounded-xl border border-[#34d399]/35 bg-[#34d399]/10 px-3 py-2 text-[11px] font-semibold text-[#a7f3d0]">@UiText.Design.ApprovedVariant</p>
+                                }
+
+                                <section class="mt-4 border-t border-[#334155] pt-3" data-testid="design-variant-comments">
+                                    <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Design.CommentsForVariant</p>
+                                    @if (CommentsFor(variant.Id).Count == 0)
+                                    {
+                                        <p data-testid="design-variant-comments-empty" class="mt-1 text-[11px] text-[#64748b]">@UiText.Design.NoComments</p>
+                                    }
+                                    else
+                                    {
+                                        <ul class="mt-2 space-y-2">
+                                            @foreach (var comment in CommentsFor(variant.Id))
+                                            {
+                                                <li data-testid="design-comment"
+                                                    data-variant-id="@variant.Id"
+                                                    data-comment-round="@comment.Round"
+                                                    data-author-kind="@comment.AuthorKind"
+                                                    class="rounded-lg border border-[#334155] bg-[#0b1120]/60 px-2.5 py-2">
+                                                    <p class="font-mono text-[9px] uppercase tracking-[0.1em] text-[#94a3b8]">@string.Format(CultureInfo.CurrentCulture, UiText.Design.AuthorLine, CommentAuthor(comment), comment.Round)</p>
+                                                    <p class="mt-1 whitespace-pre-wrap break-words text-[11px] leading-4 text-[#e2e8f0]">@comment.Body</p>
+                                                </li>
+                                            }
+                                        </ul>
+                                    }
+                                    <label class="mt-2 grid gap-1">
+                                        <span class="sr-only">@UiText.Design.CommentPlaceholder</span>
+                                        <textarea data-testid="design-variant-comment-input-@variant.Index"
+                                                  rows="2"
+                                                  maxlength="4000"
+                                                  value="@VariantDraft(variant.Id)"
+                                                  placeholder="@UiText.Design.CommentPlaceholder"
+                                                  class="resize-y rounded-lg border border-[#334155] bg-[#0b1120] px-2 py-1.5 text-[11px] leading-4 text-[#e2e8f0] outline-none focus:border-[#c084fc]/60"
+                                                  @onchange="args => SetVariantDraft(variant.Id, args)"></textarea>
+                                    </label>
+                                    <button type="button"
+                                            data-testid="design-variant-comment-submit-@variant.Index"
+                                            disabled="@_busy"
+                                            class="mt-1.5 rounded-lg border border-[#334155] px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#cbd5e1] transition hover:border-[#c084fc]/50 hover:text-white disabled:opacity-40"
+                                            @onclick="() => AddVariantCommentAsync(variant.Id)">@(_busy ? UiText.Design.AddingComment : UiText.Design.AddComment)</button>
+                                </section>
+                            </article>
+                        }
+                    </div>
+                }
+            </section>
+
+            <section class="mt-6 rounded-2xl border border-[#334155] bg-[#111827]/80 p-4 lg:p-5" data-testid="design-comments-section">
+                <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Design.CommentsForStudy</h2>
+                <p class="mt-1 text-[12px] leading-5 text-[#64748b]">@UiText.Design.CommentsHint</p>
+                @if (CommentsFor(null).Count == 0)
+                {
+                    <p data-testid="design-comments-empty" class="mt-2 text-[12px] text-[#64748b]">@UiText.Design.NoComments</p>
+                }
+                else
+                {
+                    <ul class="mt-2 space-y-2">
+                        @foreach (var comment in CommentsFor(null))
+                        {
+                            <li data-testid="design-comment"
+                                data-comment-round="@comment.Round"
+                                data-author-kind="@comment.AuthorKind"
+                                class="rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2">
+                                <p class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8]">@string.Format(CultureInfo.CurrentCulture, UiText.Design.AuthorLine, CommentAuthor(comment), comment.Round)</p>
+                                <p class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[#e2e8f0]">@comment.Body</p>
+                            </li>
+                        }
+                    </ul>
+                }
+                <label class="mt-3 grid gap-1">
+                    <span class="sr-only">@UiText.Design.CommentPlaceholder</span>
+                    <textarea data-testid="design-comment-input"
+                              rows="2"
+                              maxlength="4000"
+                              @bind="_commentBody"
+                              placeholder="@UiText.Design.CommentPlaceholder"
+                              class="resize-y rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] leading-5 text-[#e2e8f0] outline-none focus:border-[#c084fc]/60"></textarea>
+                </label>
+                <button type="button"
+                        data-testid="design-comment-submit"
+                        disabled="@_busy"
+                        class="mt-2 rounded-xl border border-[#c084fc]/45 bg-[#c084fc]/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#e9d5ff] transition hover:border-[#c084fc]/80 disabled:opacity-40"
+                        @onclick="AddStudyCommentAsync">@(_busy ? UiText.Design.AddingComment : UiText.Design.AddComment)</button>
+            </section>
+
+            @if (_canManage)
+            {
+                <section class="mt-6 rounded-2xl border border-[#c084fc]/25 bg-[#111827] p-4 lg:p-5" data-testid="design-decision-section">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#c084fc]">@UiText.Design.DecisionSection</h2>
+                        <span class="font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">@string.Format(CultureInfo.CurrentCulture, UiText.Design.RoundOf, studio.Study.Round, studio.Study.MaxRounds)</span>
+                    </div>
+
+                    @if (studio.IsInReview)
+                    {
+                        @if (studio.RoundLimitReached)
+                        {
+                            <p class="mt-3 rounded-xl border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-3 py-2 text-[11px] leading-4 text-[#fde68a]">@UiText.Design.RoundLimitReached</p>
+                        }
+
+                        <label class="mt-3 grid gap-1">
+                            <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Design.RevisionNoteLabel</span>
+                            <textarea data-testid="design-revision-note"
+                                      rows="3"
+                                      maxlength="4000"
+                                      @bind="_revisionNote"
+                                      placeholder="@UiText.Design.RevisionNotePlaceholder"
+                                      class="resize-y rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] leading-5 text-[#e2e8f0] outline-none focus:border-[#c084fc]/60"></textarea>
+                        </label>
+                        <p class="mt-1 text-[10px] leading-4 text-[#64748b]">@UiText.Design.RevisionHint</p>
+
+                        <div class="mt-3 flex flex-wrap items-center gap-2">
+                            <button type="button"
+                                    data-testid="design-revision-submit"
+                                    disabled="@(_busy || studio.RoundLimitReached)"
+                                    class="rounded-xl border border-[#fbbf24]/35 bg-[#fbbf24]/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fde68a] transition hover:border-[#fbbf24]/70 disabled:opacity-40"
+                                    @onclick="RequestRevisionAsync">@(_busy ? UiText.Design.RequestingRevision : UiText.Design.RequestRevision)</button>
+
+                            <button type="button"
+                                    data-testid="design-approve"
+                                    disabled="@(_busy || _selectedVariantId is null)"
+                                    title="@UiText.Design.ApproveHint"
+                                    class="rounded-xl border border-[#34d399]/40 bg-[#34d399]/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#a7f3d0] transition hover:border-[#34d399]/70 disabled:opacity-40"
+                                    @onclick="ApproveAsync">@(_busy ? UiText.Design.Approving : UiText.Design.ApproveSelected)</button>
+
+                            @if (!_rejecting)
+                            {
+                                <button type="button"
+                                        data-testid="design-reject"
+                                        disabled="@_busy"
+                                        class="ml-auto rounded-xl border border-[#f87171]/35 bg-[#f87171]/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 disabled:opacity-40"
+                                        @onclick="() => _rejecting = true">@UiText.Design.RejectStudy</button>
+                            }
+                        </div>
+
+                        @if (_rejecting)
+                        {
+                            <div data-testid="design-reject-panel" class="mt-3 rounded-xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-3">
+                                <label class="grid gap-1">
+                                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#fecaca]">@UiText.Design.RejectNoteLabel</span>
+                                    <textarea data-testid="design-reject-note"
+                                              rows="2"
+                                              maxlength="4000"
+                                              @bind="_rejectNote"
+                                              placeholder="@UiText.Design.RejectNotePlaceholder"
+                                              class="resize-y rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] leading-5 text-[#e2e8f0] outline-none focus:border-[#f87171]/60"></textarea>
+                                </label>
+                                <div class="mt-2 flex flex-wrap items-center gap-2">
+                                    <button type="button"
+                                            data-testid="design-reject-confirm"
+                                            disabled="@_busy"
+                                            class="rounded-xl border border-[#f87171]/45 bg-[#f87171]/15 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/80 disabled:opacity-40"
+                                            @onclick="RejectAsync">@(_busy ? UiText.Design.Rejecting : UiText.Design.ConfirmReject)</button>
+                                    <button type="button"
+                                            data-testid="design-reject-cancel"
+                                            class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#cbd5e1] transition hover:text-white"
+                                            @onclick="() => _rejecting = false">@UiText.Design.CancelReject</button>
+                                </div>
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <p data-testid="design-decision-notice" class="mt-3 rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2 text-[12px] leading-5 text-[#cbd5e1]">@DecisionNotice(studio.Study.Status)</p>
+                    }
+                </section>
+            }
+        }
+    </main>
+
+    @if (_fullscreen is { } fullscreen)
+    {
+        <div data-testid="design-fullscreen-preview"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="design-fullscreen-title"
+             tabindex="-1"
+             class="fixed inset-0 z-50 flex flex-col bg-black/80 p-4 backdrop-blur-sm"
+             @onkeydown="OnFullScreenKeyDown">
+            <div class="mx-auto flex w-full max-w-[1600px] items-center justify-between gap-3 pb-3">
+                <h2 id="design-fullscreen-title" class="truncate text-[15px] font-semibold text-white">@string.Format(CultureInfo.CurrentCulture, UiText.Design.FullScreenTitle, fullscreen.Name)</h2>
+                <button type="button"
+                        data-testid="design-fullscreen-close"
+                        autofocus
+                        class="rounded-xl border border-[#334155] bg-[#111827] px-3 py-2 text-[11px] text-[#cbd5e1] transition hover:border-[#c084fc]/50 hover:text-white"
+                        @onclick="() => _fullscreen = null">@UiText.Design.ClosePreview</button>
+            </div>
+            <div class="mx-auto min-h-0 w-full max-w-[1600px] flex-1 overflow-hidden rounded-2xl border border-[#334155] bg-white">
+                @if (_studio is { } fullStudio)
+                {
+                    <iframe src="@PreviewUrl(fullStudio, fullscreen)"
+                            title="@string.Format(CultureInfo.CurrentCulture, UiText.Design.PreviewFrameTitle, fullscreen.Name, fullscreen.Round)"
+                            sandbox=""
+                            class="h-full w-full border-0 bg-white"></iframe>
+                }
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>The study selected by the route.</summary>
+    [Parameter]
+    public Guid StudyId { get; set; }
+
+    private const string DesktopViewport = "desktop";
+    private const string TabletViewport = "tablet";
+    private const string MobileViewport = "mobile";
+
+    private DesignStudioView? _studio;
+    private Guid? _loadedStudyId;
+    private bool _loading = true;
+    private bool _canManage;
+    private bool _busy;
+    private bool _rejecting;
+    private Guid? _selectedVariantId;
+    private DesignVariantView? _fullscreen;
+    private string _commentBody = string.Empty;
+    private string _revisionNote = string.Empty;
+    private string _rejectNote = string.Empty;
+    private string? _message;
+    private string? _error;
+    private readonly Dictionary<Guid, string> _variantDrafts = [];
+    private readonly Dictionary<Guid, string> _viewports = [];
+
+    /// <summary>Test seam: the loaded studio exactly as persisted.</summary>
+    public DesignStudioView? Studio => _studio;
+
+    /// <summary>Test seam: whether the page believes the viewer is a project administrator.</summary>
+    public bool CanManage => _canManage;
+
+    private string PageTitleText => _studio is { } studio
+        ? studio.Study.Title + " — " + UiText.Design.StudioPageTitle
+        : UiText.Design.StudioPageTitle;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // A test renderer and the real router both re-apply the root parameters after an event.
+        // Reloading on every re-apply would erase a validation error the handler just rendered, so
+        // the page reads the persisted study once per route (and explicitly after each decision).
+        if (_loadedStudyId == StudyId && _studio is not null)
+        {
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        _loadedStudyId = StudyId;
+        try
+        {
+            _studio = await Designs.GetStudioAsync(StudyId);
+            _canManage = false;
+            if (_studio is { } studio)
+            {
+                _canManage = (await Access.CheckAsync(
+                    studio.Study.ProjectId,
+                    ProjectCapability.ManageProject)).Allowed;
+
+                if (_selectedVariantId is { } selected
+                    && studio.CurrentRoundVariants.All(variant => variant.Id != selected))
+                {
+                    _selectedVariantId = null;
+                }
+
+                if (_selectedVariantId is null && studio.SelectedVariant is { } approved)
+                {
+                    _selectedVariantId = approved.Id;
+                }
+            }
+            else
+            {
+                _error = UiText.Design.StudioNotFound;
+            }
+        }
+        catch (Exception)
+        {
+            _studio = null;
+            _error = UiText.Design.StudioLoadFailed;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        await LoadAsync();
+    }
+
+    private IReadOnlyList<DesignCommentView> CommentsFor(Guid? variantId) =>
+        _studio?.CommentsFor(variantId) ?? [];
+
+    private string CommentAuthor(DesignCommentView comment) =>
+        comment.AuthorName
+        ?? (comment.AuthorKind == DesignCommentAuthorKind.Agent
+            ? UiText.Design.AgentAuthor
+            : UiText.Design.UnknownAuthor);
+
+    private static string PreviewUrl(DesignStudioView studio, DesignVariantView variant) =>
+        $"/api/designs/{studio.Study.Id}/variants/{variant.Id}/preview";
+
+    private string ViewportFor(Guid variantId) =>
+        _viewports.GetValueOrDefault(variantId, "desktop");
+
+    private void SetViewport(Guid variantId, string viewport)
+    {
+        _viewports[variantId] = viewport;
+    }
+
+    private string PreviewStyle(Guid variantId) => ViewportFor(variantId) switch
+    {
+        "tablet" => "width:820px;max-width:100%;height:420px;margin:0 auto",
+        "mobile" => "width:390px;max-width:100%;height:520px;margin:0 auto",
+        _ => "width:100%;height:340px"
+    };
+
+    private string VariantDraft(Guid variantId) =>
+        _variantDrafts.GetValueOrDefault(variantId, string.Empty);
+
+    private void SetVariantDraft(Guid variantId, ChangeEventArgs args) =>
+        _variantDrafts[variantId] = args.Value?.ToString() ?? string.Empty;
+
+    private void SelectVariant(Guid variantId) =>
+        _selectedVariantId = variantId;
+
+    private void OnFullScreenKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            _fullscreen = null;
+        }
+    }
+
+    private async Task AddStudyCommentAsync()
+    {
+        await AddCommentAsync(null, _commentBody, () => _commentBody = string.Empty);
+    }
+
+    private async Task AddVariantCommentAsync(Guid variantId)
+    {
+        await AddCommentAsync(variantId, VariantDraft(variantId), () => _variantDrafts[variantId] = string.Empty);
+    }
+
+    private async Task AddCommentAsync(Guid? variantId, string body, Action clear)
+    {
+        if (_busy || _studio is not { } studio)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            _error = UiText.Design.CommentRequired;
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Designs.AddCommentAsync(
+                studio.Study.ProjectId,
+                studio.Study.Id,
+                body,
+                variantId);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? UiText.Design.CommentFailed;
+                return;
+            }
+
+            clear();
+            _message = UiText.Design.CommentAdded;
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.CommentFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RequestRevisionAsync()
+    {
+        if (_busy || _studio is not { } studio)
+        {
+            return;
+        }
+
+        if (studio.RoundLimitReached)
+        {
+            _message = null;
+            _error = UiText.Design.RoundLimitReached;
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_revisionNote))
+        {
+            _message = null;
+            _error = UiText.Design.RevisionNoteRequired;
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Designs.RequestRevisionAsync(
+                studio.Study.ProjectId,
+                studio.Study.Id,
+                _revisionNote,
+                _selectedVariantId);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? UiText.Design.RevisionNoteRequired;
+                return;
+            }
+
+            _revisionNote = string.Empty;
+            _selectedVariantId = null;
+            _message = UiText.Design.RevisionRequested;
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.RevisionNoteRequired;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ApproveAsync()
+    {
+        if (_busy || _studio is not { } studio || _selectedVariantId is not { } variantId)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Designs.ApproveVariantAsync(
+                studio.Study.ProjectId,
+                studio.Study.Id,
+                variantId);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? UiText.Design.ApproveVariantFailed;
+                return;
+            }
+
+            _message = UiText.Design.ApproveSucceeded;
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.ApproveVariantFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RejectAsync()
+    {
+        if (_busy || _studio is not { } studio)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Designs.RejectAsync(
+                studio.Study.ProjectId,
+                studio.Study.Id,
+                _rejectNote);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? UiText.Design.RejectFailed;
+                return;
+            }
+
+            _rejecting = false;
+            _rejectNote = string.Empty;
+            _message = UiText.Design.RejectSucceeded;
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.RejectFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string DecisionNotice(DesignStudyStatus status) => status switch
+    {
+        DesignStudyStatus.Draft => UiText.Design.DraftNotice,
+        DesignStudyStatus.BriefApproved => UiText.Design.GeneratingNotice,
+        DesignStudyStatus.Generating => UiText.Design.GeneratingNotice,
+        DesignStudyStatus.RevisionRequested => UiText.Design.RevisionRequestedNotice,
+        DesignStudyStatus.Approved => UiText.Design.ApprovedNotice,
+        DesignStudyStatus.Rejected => UiText.Design.RejectedNotice,
+        DesignStudyStatus.Cancelled => UiText.Design.CancelledNotice,
+        _ => UiText.Design.DecisionNotInReview
+    };
+
+    private static string ViewportButtonClass(bool active) => active
+        ? "rounded-lg border border-[#c084fc]/60 bg-[#c084fc]/15 px-2 py-1 font-mono text-[9px] uppercase tracking-[0.08em] text-[#e9d5ff]"
+        : "rounded-lg border border-[#334155] px-2 py-1 font-mono text-[9px] uppercase tracking-[0.08em] text-[#94a3b8] transition hover:border-[#c084fc]/40 hover:text-white";
+
+    private static string StatusTone(DesignStudyStatus status) => status switch
+    {
+        DesignStudyStatus.Draft => "border-[#c084fc]/35 bg-[#c084fc]/10 text-[#e9d5ff]",
+        DesignStudyStatus.BriefApproved => "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#bae6fd]",
+        DesignStudyStatus.Generating => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
+        DesignStudyStatus.Review => "border-[#f472b6]/35 bg-[#f472b6]/10 text-[#fbcfe8]",
+        DesignStudyStatus.RevisionRequested => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        DesignStudyStatus.Approved => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        DesignStudyStatus.Rejected => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        DesignStudyStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+    };
+
+    private static string VariantTone(DesignVariantStatus status) => status switch
+    {
+        DesignVariantStatus.Rendered => "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#bae6fd]",
+        DesignVariantStatus.Selected => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        DesignVariantStatus.Invalid => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        DesignVariantStatus.Rejected => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+        _ => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]"
+    };
+}

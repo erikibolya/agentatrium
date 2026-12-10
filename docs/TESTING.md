@@ -1850,43 +1850,21 @@ renderer is tested with a real throwaway Razor project, so every render exercise
 | A design task prompt names the one writable Design Lab folder, the manifest contract and the renderer, and forbids running the verify command | `TaskPromptRendererTests.Render_DesignTaskNamesTheDesignLabAndReplacesTheVerifyInstruction` / `DesignRunExecutorTests.DS05_DesignRunUsesTheAdapterNotVerifyAndNeverMergesOrReviews` | ✅ |
 | A normal implementation prompt is unchanged (the design block is rendered only when `TaskPromptInput.DesignLab` is set) | `TaskPromptRendererTests` (byte-identical normal prompt cases) | ✅ |
 
-## 13. Parent-goal status reconciliation
+## 13. Design Studio UI, comments and decisions (D3)
 
-A goal is a top-level `TaskItem` whose children are the delegated steps. Its persisted status is a
-derived projection of those children, not an independently editable field:
-
-- a child is closed when it is `Done` or `Cancelled`; every other status is open;
-- while any child is open the goal must not be `Done` (`Backlog` is the open projection);
-- when every child is closed the goal becomes `Done` with `CompletedAt`;
-- a task with no children is not a goal and is never rewritten;
-- deleting the last open child counts exactly like closing it: the tick sweep sees the remaining
-  closed children and completes the goal;
-- the rule is idempotent and is applied by the supervisor tick, the run lifecycle, review
-  decisions, retries, blocked-child cancellations, remediation-child creation and autonomy
-  cancellations.
-
-The board and the API read the persisted status directly. `TaskRowView`, `TaskSearchDialog`,
-`Home` and the MCP read model no longer derive a separate `Delegated` display status or move a
-terminal goal between tabs; the `Goal n/m` badge still shows child progress. A conditional row
-update guarded by both the read status and the child state makes a racing tick harmless: if a
-child opens or closes between the read and the write, the update matches no row and the next tick
-re-evaluates it. A repeated tick does not bump the completion timestamp.
+D3 adds the project-level Design list, the Design Studio page, sandboxed variant previews, the
+viewport and full-screen controls, variant and study comments, the required revision note, the
+round limit and the admin-only decision bar. The UI is rendered through `ComponentTestRenderer`
+against the real page components; the comment path is also rendered against PostgreSQL through the
+real `DesignService`, so a reload reads persisted rows instead of component state.
 
 | Feature | Test | Status |
 |---|---|---|
-| The pure rule keeps a goal open for every open child status, closes it for Done/Cancelled children, treats cancelled as closed and leaves a childless task alone | `ParentGoalStatusRuleTests.Derive_WithAnyOpenChild_KeepsTheGoalOpen` / `Derive_WhenEveryChildIsDone_CompletesTheGoal` / `Derive_WhenEveryChildIsCancelled_CompletesTheGoal` / `Derive_MixingDoneAndCancelledChildren_CountsBothAsClosed` / `Derive_WithNoChildren_ReturnsNullSoAPlainTaskIsNeverRewritten` | ✅ |
-| `Next` is idempotent, reopens a Done goal with an open child and completes a non-Done goal whose children are all closed | `ParentGoalStatusRuleTests.Next_ReopensADoneGoalWhileAChildIsOpen` / `Next_CompletesANonDoneGoalWhenEveryChildIsClosed` / `Next_IsIdempotentForAGoalThatAlreadyAgrees` / `Next_WithNoChildren_LeavesTheTaskAlone` | ✅ |
-| The last Done child closes the persisted parent with `CompletedAt`; an open child reopens a stale Done parent; only cancelled children close it | `GoalStatusReconcilerTests.ReconcileForTaskAsync_WhenTheLastChildReachesDone_ClosesTheParentWithCompletedAt` / `ReconcileForTaskAsync_WhileAChildIsOpen_ReopensAStaleDoneParent` / `ReconcileGoalAsync_WhenOnlyCancelledChildrenRemain_ClosesTheParent` | ✅ |
-| Deleting the last open child lets the tick sweep close the parent | `GoalStatusReconcilerTests.ReconcileAllAsync_WhenTheLastOpenChildIsDeleted_ClosesTheParent` | ✅ |
-| Reopening a child reopens the parent and completing it again closes the parent | `GoalStatusReconcilerTests.ReconcileForTaskAsync_WhenAChildIsReopened_ReopensTheParentAndClosesItAgain` | ✅ |
-| Creating a new Ready child under a Done goal reopens the parent | `GoalStatusReconcilerTests.ReconcileForTaskAsync_WhenANewChildIsCreatedUnderADoneGoal_ReopensTheParent` | ✅ |
-| Repeated sweeps are idempotent and never bump `CompletedAt`; a childless task is untouched | `GoalStatusReconcilerTests.ReconcileAllAsync_RepeatedTicksAreIdempotentAndDoNotBumpCompletedAt` / `ReconcileGoalAsync_WithNoChildren_LeavesTheTaskAlone` | ✅ |
-| The dashboard read model and the task API return the reconciled parent status and the child counts | `GoalStatusReconcilerTests.BoardRead_AfterReconciliation_ShowsThePersistedParentStatusAndChildCounts` | ✅ |
-| The supervisor tick sweeps the rule before it claims work, and a repeated tick is a no-op | `SupervisorWorkerTests.TickAsync_ReconcilesAGoalWhoseLastChildIsDone` | ✅ |
-| A successful child run through the run lifecycle closes its Done parent | `RunLifecycleTests.Apply_LastChildDone_ClosesItsParentGoal` | ✅ |
-| Delegation leaves the goal Backlog while its new Ready children are open | `RunLifecycleTests.Apply_Delegation_LeavesTheOpenGoalBacklogInsertsChildrenAndAddsCostOnce` | ✅ |
-| A human retry of a blocked child reopens a stale Done parent | `TaskRetryServiceTests.RetryBlocked_ReopensAStaleDoneParent` | ✅ |
-| Cancelling the last open blocked child closes the parent immediately, before any tick | `TaskRetryServiceTests.CancelBlocked_ClosesTheParentWhenTheCancelledChildWasTheLastOpenOne` | ✅ |
-| A goal row renders its persisted status instead of a UI-derived `Delegated` label, and a completed goal lives only on Done | `GoalRowViewRenderingTests.CollapsedGoal_HidesTheStepsAndShowsThePersistedOpenStatus` / `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` / `HomeLiveRenderingTests.Home_BoardTabs_GoalUsesItsPersistedReconciledStatus` / `HomeLiveRenderingTests.Home_BoardTabs_ProgressKeepsTheRunningGoalInTheRunningBandAndDoneGoalOnDone` / `TaskPriorityRenderingTests.Home_TerminalGoalStaysReadOnlyOnTheDoneTab` | ✅ |
-
-
+| DS-13 — the studio renders the three current-round variants with names, rationales, round and status, sandboxed preview iframes, desktop/tablet/mobile switches and a full-screen modal; approval stays disabled until exactly one variant is selected | `DesignStudioUiTests.DS13_StudioRendersThreeVariantsNamesRationalesRoundViewportsAndFullScreen` | ✅ |
+| DS-13 — the project Design list shows status, round, variant count, owner, update time and the next action, and links each row into the studio; the list and studio projections translate against PostgreSQL | `DesignStudioUiTests.DS13_DesignListShowsStatusRoundVariantCountOwnerAndNextAction` / `DesignStudioPagePersistenceTests.DS13_ListAndStudioProjectionsTranslateAgainstPostgres` | ✅ |
+| DS-14 — a study comment is stored with its author and round and reappears when the studio is rendered again; a variant comment persists with its variant id | `DesignStudioUiTests.DS14_CommentIsSavedAndReappearsAfterAReload` / `DesignStudioPagePersistenceTests.DS14_CommentPersistsAcrossAReloadWithAuthorAndRound` / `DesignStudioPagePersistenceTests.DS14_VariantCommentPersistsWithItsVariantId` | ✅ |
+| DS-14 — an empty revision note never reaches the service and shows the required-note error; a note starts the next round; at round 3 the revision action is disabled and the studio explains the limit | `DesignStudioUiTests.DS14_RevisionRequiresANoteAndTheNoteStartsTheNextRound` / `DesignStudioUiTests.DS14_RoundLimitDisablesRevisionAndExplainsWhy` | ✅ |
+| DS-15 — a non-admin sees the studio and both comment composers but no decision section, approve, reject, revision or variant-selection control | `DesignStudioUiTests.DS15_MemberSeesTheStudioAndCommentsButNoDecisionControls` | ✅ |
+| DS-16 — a board design task links to its studio and an implementation task links back to the approved study, with the Design review / From design badges | `DesignStudioUiTests.DS16_BoardRowsLinkDesignTasksToTheStudioAndImplementationTasksBack` | ✅ |
+| DS-17 — the brief panel is editable in Draft and read-only after approval on the same studio page | `DesignStudioUiTests.DS17_BriefIsEditableInDraftAndReadOnlyAfterApproval` / `DesignBriefPanelTests` | ✅ |
+| The studio labels are in the EN/CS catalog, and the Czech catalog overrides every new key | `LocalizationCatalogTests` / `LocalizationRenderingTests` | ✅ |

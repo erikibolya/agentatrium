@@ -28,6 +28,11 @@
        @onclick="OnOffice"
        @onclick:preventDefault="OnOffice.HasDelegate">@UiText.Nav.Office</a>
 
+    <a href="@DesignsHref"
+       data-testid="nav-designs"
+       aria-current="@(Current == "designs" ? "page" : null)"
+       class="@ItemClass(Current == "designs")">@UiText.Nav.Designs</a>
+
     <a href="@RunsHref"
        data-testid="nav-runs"
        aria-current="@(Current == "runs" ? "page" : null)"
@@ -134,6 +139,8 @@
     private string BoardHref => ProjectHref("/");
 
     private string OfficeHref => ProjectHref("/office");
+
+    private string DesignsHref => ProjectHref("/designs");
 
     private string RunsHref => ProjectHref("/runs");
 
