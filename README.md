@@ -108,9 +108,9 @@ A green `dev` merge publishes `ghcr.io/erikibolya/agentatrium:dev`. Publishing i
 
 **Before the first publish of an image with the authenticated maintenance API**, set **both** sides of the deploy key: the GitHub Actions secret `ATRIUM_MAINTENANCE_KEY` and the app environment `Maintenance__ApiKey`. `/api/maintenance/*` returns `401` without it, and the CI drain fails closed with an explicit error instead of publishing an image it cannot drain. See `docs/AUTH.md` section 6.
 
-### Read-only MCP server
+### MCP server with one knowledge-proposal write
 
-The app hosts a read-only MCP endpoint at `/mcp` (Streamable HTTP, stateless) for external AI clients and humans. It exposes projects, tasks, the board snapshot, queue state, runs and events, agents, loop status, task transitions and metrics. It has **no** create, update, delete, approve, start, pause, resume, stop, retry, merge or loop-control tool; the supervisor remains the only writer.
+The app hosts an MCP endpoint at `/mcp` (Streamable HTTP, stateless) for external AI clients and humans. It exposes projects, tasks, the board snapshot, queue state, runs and events, agents, loop status, task transitions, metrics and active project knowledge. Every tool is read-only except `knowledge.propose`, which can only create a **Proposed** knowledge entry for human curation; it can never activate or approve anything. There is **no** create-task, update-task, delete, approve, reject, start, pause, resume, stop, retry, merge or loop-control tool; the supervisor remains the only writer of task, run and project state.
 
 Configure `Atrium__Mcp__Token` with at least 24 characters for remote clients, or leave it unset for loopback-only local use. Client examples for OpenCode V2, Claude Code and Codex, the full tool catalog, auth boundary, limits and limitations are in [`docs/MCP.md`](docs/MCP.md).
 

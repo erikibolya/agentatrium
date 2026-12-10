@@ -195,6 +195,12 @@ public static class DependencyInjection
         services.AddSingleton<KnowledgeService>();
         services.AddSingleton<IKnowledgeService>(provider => provider.GetRequiredService<KnowledgeService>());
 
+        // Post-run extraction is deterministic, opt-in and idempotent. It is a singleton for the
+        // same reason: the executor and the reviewer gate are resolved from the supervisor loop.
+        services.Configure<KnowledgeExtractionOptions>(
+            configuration.GetSection(KnowledgeExtractionOptions.SectionName));
+        services.AddSingleton<IKnowledgeProposalExtractor, KnowledgeProposalExtractor>();
+
         return services;
     }
 }

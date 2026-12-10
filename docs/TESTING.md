@@ -1845,6 +1845,26 @@ it before returning or mutating anything.
 | A body with a token or a private URL is rejected and nothing is persisted | `KnowledgeCurationServiceTests.BodyWithTokenOrPrivateUrl_IsRejected` | ✅ |
 | Markdown is sanitized before it reaches the entry and version rows | `KnowledgeCurationServiceTests.Propose_SanitizesMarkdownBeforeStorage` | ✅ |
 
+### 10.1 Curation API, MCP proposal and post-run extraction
+
+The curation HTTP API is exercised through the real authenticated web host; the MCP proposal is
+exercised through the real Streamable HTTP transport; the extractor runs against the real EF
+curation service on PostgreSQL. Proposed rows are checked in the database and through every
+active/injection read.
+
+| Feature | Test | Status |
+|---|---|---|
+| A member proposes; active list, search and active-get exclude the Proposed row; the inbox returns it | `KnowledgeCurationApiTests.ProposeApproveRejectEditPinArchiveSupersedeAndHistory_AreAuditedAndScoped` | ✅ |
+| Approve, reject, edit, pin, archive and supersede are audited with the server-side actor and approval identity, and history returns the version/audit trail | `KnowledgeCurationApiTests.ProposeApproveRejectEditPinArchiveSupersedeAndHistory_AreAuditedAndScoped` | ✅ |
+| A member of project A gets 404 on every list/inbox/search/read/history/edit/decide/pin/archive/supersede endpoint for project B and a foreign entry id, and the foreign row is unchanged | `KnowledgeCurationApiTests.MemberOfProjectA_GetsNoRowOrAuthorizationErrorForProjectBOnEveryEndpoint` | ✅ |
+| Anonymous callers get 401, a member without review rights gets 403 for approve/reject, and the admin approval identity is the authenticated account, not the request body | `KnowledgeCurationApiTests.MemberOfProjectA_GetsNoRowOrAuthorizationErrorForProjectBOnEveryEndpoint` | ✅ |
+| The MCP catalog exposes `knowledge.propose` with the documented schema, and only that tool is non-read-only | `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist` / `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` | ✅ |
+| A `knowledge.propose` call persists exactly one Proposed row with author `agent:mcp`; `knowledge.list`, `knowledge.search` and `knowledge.get` never return it | `McpServerTests.KnowledgePropose_IsTheOnlyWrite_AndAlwaysPersistsProposed` | ✅ |
+| A successful run summary, reviewer findings, an incident fix and a docs change produce one deduped proposal per finding, each linked to the source task/run and classified into the task's role | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation` | ✅ |
+| A re-run over the same task/run proposes nothing new; every extracted row stays Proposed and no active/injection read returns it | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation` | ✅ |
+| Extraction never classifies a proposal into another project or another role, even when the source text mentions it | `KnowledgeProposalExtractorTests.Extraction_ClassifiesProposalsOnlyIntoTheRunsOwnProject` | ✅ |
+| Extraction is disabled by configuration and writes nothing when off | `KnowledgeProposalExtractorTests.DisabledExtractor_WritesNothing` | ✅ |
+
 ## 11. Independent temporary-boost runtime verification (2026-12-10)
 
 This pass exercised duration, task-set, expiry, stop, worker caps, fair share, restart recovery and
