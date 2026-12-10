@@ -51,8 +51,12 @@ public sealed class ResolveBlockedTaskDialogRenderingTests
         Assert.Contains("Programmer", rendered);
         Assert.Contains("Milo", rendered);
         Assert.Contains("agent attempts 3 / 3", rendered);
-        Assert.Contains(description[..240] + "…", rendered);
-        Assert.Contains(acceptance[..160] + "…", rendered);
+        // The full technical instructions are available, but collapsed; the plain goal is visible.
+        Assert.Contains(description, rendered);
+        Assert.Contains(acceptance, rendered);
+        Assert.Contains("data-testid=\"resolve-task-instructions\"", html);
+        Assert.Contains("data-testid=\"resolve-task-goal\"", html);
+        Assert.Contains("Merge the parser fix", rendered);
         Assert.Contains("Failed · attempt 3", rendered);
         Assert.Contains("reviewer approved", rendered);
         Assert.Contains("dev", rendered);
@@ -60,9 +64,9 @@ public sealed class ResolveBlockedTaskDialogRenderingTests
 
         // The dialog explains what the supervisor tried and why it stopped, without paths.
         Assert.Contains("data-testid=\"resolve-what-happened\"", html);
-        Assert.Contains("automatic merge into dev", rendered);
-        Assert.Contains("could not produce a passing build", rendered);
-        Assert.Contains("stopped after 3 of 3 agent attempts", rendered);
+        Assert.Contains("The task was: Merge the parser fix.", rendered);
+        Assert.Contains("tried 3 of 3 times", rendered);
+        Assert.Contains("merging into 'dev' did not produce a passing build", rendered);
         // A worktree path may exist only inside the collapsed technical details.
         var technicalIndex = html.IndexOf("resolve-technical-details", StringComparison.Ordinal);
         Assert.True(technicalIndex > 0);
@@ -92,6 +96,38 @@ public sealed class ResolveBlockedTaskDialogRenderingTests
         Assert.True(
             html.IndexOf("resolve-technical-details", StringComparison.Ordinal) <
             html.IndexOf("resolve-discuss", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Dialog_WorktreeFailure_ExplainsTheBranchMismatchWithoutPaths()
+    {
+        const string stopDetail =
+            "Attempt 5 of 4 ended Failed (WorktreeFailed); Worktree path 'D:\\worktrees\\blocked' " +
+            "is on branch 'feat/integration-remediation-v4', not 'atrium/01a25a5f'. (DuplicatePath)";
+        var explanation = Explanation(
+            FailureClassification.Branch,
+            "worktree_failed",
+            "The run worktree could not be created or reused.",
+            TaskStopReason.WorktreeFailed,
+            verdict: null,
+            stopDetail: stopDetail);
+        await using var host = await DialogHost.StartAsync(
+            BuildTask() with { StopReason = TaskStopReason.WorktreeFailed, StopDetail = stopDetail },
+            explanation);
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+        var technicalIndex = html.IndexOf("resolve-technical-details", StringComparison.Ordinal);
+
+        Assert.Contains("data-testid=\"resolve-what-happened-narrative\"", html);
+        Assert.Contains("feat/integration-remediation-v4", rendered);
+        Assert.Contains("atrium/01a25a5f", rendered);
+        Assert.Contains("will not reuse", rendered);
+        Assert.True(technicalIndex > 0);
+        // The generic classification sentence and the path may survive only inside the collapsed
+        // technical details; the visible narrative must be specific and path-free.
+        Assert.DoesNotContain("The run worktree could not be created or reused", html[..technicalIndex]);
+        Assert.DoesNotContain(@"D:\worktrees\blocked", html[..technicalIndex]);
     }
 
     [Theory]
@@ -227,7 +263,8 @@ public sealed class ResolveBlockedTaskDialogRenderingTests
         ReviewVerdict? verdict,
         int agentAttempts = 3,
         int maxAttempts = 3,
-        int infrastructureAttempts = 0)
+        int infrastructureAttempts = 0,
+        string? stopDetail = null)
     {
         var review = verdict is { } value
             ? new FailureReviewEvidence(value, "Review summary", "Reviewer feedback", [], "Nova", null, null)
@@ -259,7 +296,7 @@ public sealed class ResolveBlockedTaskDialogRenderingTests
             "Merge the parser fix",
             WorkItemStatus.Blocked,
             stopReason,
-            "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked.",
+            stopDetail ?? "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked.",
             classification,
             classification.ToString(),
             cause,

@@ -59,32 +59,41 @@
                         </dd>
                     </div>
                     <div class="sm:col-span-2">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveTaskGoal</dt>
+                        <dd data-testid="resolve-task-goal" class="mt-0.5 break-words text-[#e2e8f0]">@Goal</dd>
+                    </div>
+                </dl>
+            </section>
+
+            <details data-testid="resolve-task-instructions"
+                     class="rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2">
+                <summary class="cursor-pointer font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Failure.ResolveInstructionsTitle</summary>
+                <p class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.Failure.ResolveInstructionsHint</p>
+                <dl class="mt-2 grid gap-2 text-[11px] leading-5">
+                    <div>
                         <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveDescriptionLabel</dt>
-                        <dd data-testid="resolve-context-description" class="mt-0.5 break-words text-[#e2e8f0]">
-                            @(TaskResolutionPlan.Excerpt(Task.Description, 240) is { Length: > 0 } description
+                        <dd data-testid="resolve-context-description" class="mt-0.5 whitespace-pre-wrap break-words text-[#e2e8f0]">
+                            @(TaskResolutionPlan.Excerpt(Task.Description, DescriptionExcerptChars) is { Length: > 0 } description
                                 ? description
                                 : UiText.Failure.ResolveNoDescription)
                         </dd>
                     </div>
-                    <div class="sm:col-span-2">
+                    <div>
                         <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveAcceptanceLabel</dt>
-                        <dd data-testid="resolve-context-acceptance" class="mt-0.5 break-words text-[#e2e8f0]">
-                            @(TaskResolutionPlan.Excerpt(Task.AcceptanceCriteria, 160) is { Length: > 0 } acceptance
+                        <dd data-testid="resolve-context-acceptance" class="mt-0.5 whitespace-pre-wrap break-words text-[#e2e8f0]">
+                            @(TaskResolutionPlan.Excerpt(Task.AcceptanceCriteria, AcceptanceExcerptChars) is { Length: > 0 } acceptance
                                 ? acceptance
                                 : UiText.Failure.ResolveNoAcceptance)
                         </dd>
                     </div>
                 </dl>
-            </section>
+            </details>
 
             <section data-testid="resolve-what-happened"
                      class="rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.06] px-3 py-3">
                 <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fecaca]">@UiText.Failure.ResolveWhatHappened</p>
-                <p data-testid="resolve-what-happened-summary" class="mt-1.5 text-[12px] leading-5 text-[#f1f5f9]">
-                    @(string.IsNullOrWhiteSpace(Explanation?.Summary) ? UiText.Failure.DialogNoExplanation : Explanation.Summary)
-                </p>
-                <p data-testid="resolve-what-happened-history" class="mt-1.5 text-[11px] leading-5 text-[#fca5a5]">
-                    @HistoryText
+                <p data-testid="resolve-what-happened-narrative" class="mt-1.5 text-[12px] leading-5 text-[#f1f5f9]">
+                    @Narrative
                 </p>
             </section>
 
@@ -209,11 +218,11 @@
 @code {
     public const int MaxGuidanceChars = 1000;
 
-    /// <summary>The longest task description excerpt shown in the context block.</summary>
-    public const int DescriptionExcerptChars = 240;
+    /// <summary>The longest task description excerpt shown in the collapsed technical instructions.</summary>
+    public const int DescriptionExcerptChars = 1200;
 
-    /// <summary>The longest acceptance-criteria excerpt shown in the context block.</summary>
-    public const int AcceptanceExcerptChars = 160;
+    /// <summary>The longest acceptance-criteria excerpt shown in the collapsed technical instructions.</summary>
+    public const int AcceptanceExcerptChars = 800;
 
     [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
 
@@ -264,7 +273,9 @@
 
     private IReadOnlyList<TaskResolutionOption> Options => TaskResolutionPlan.Options(Explanation);
 
-    private string HistoryText => TaskResolutionPlan.History(Explanation);
+    private string Goal => TaskResolutionPlan.Goal(Task);
+
+    private string Narrative => TaskResolutionPlan.Narrative(Task, Explanation);
 
     private string RunBranch =>
         Explanation?.Branch.RunBranch
