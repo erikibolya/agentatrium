@@ -1008,6 +1008,7 @@ public class ProjectPanelText
     public virtual string Project => "Project";
     public virtual string Agents => "Agents";
     public virtual string Tasks => "Tasks";
+    public virtual string RailMeta => "{0} agents · {1} tasks";
     public virtual string Team => "Team";
     public virtual string HireAgent => "Hire agent";
     public virtual string StatusRings => "Status rings";
