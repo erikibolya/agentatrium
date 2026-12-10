@@ -416,6 +416,8 @@ public sealed class ReviewFeedbackSplitTests(PostgresFixture fixture) : Database
         {
             var goal = await db.TaskItems.AsNoTracking().SingleAsync(row =>
                 row.ProjectId == scenario.Project.Id && row.Title.StartsWith("Split:"));
+            Assert.Equal(scenario.Run.BranchName, goal.BaseBranch);
+            Assert.Equal(scenario.Run.CommitSha, goal.BaseCommit);
 
             var factory = Database.CreateFactory();
             var queue = new DapperTaskQueue(factory, clock);
@@ -496,7 +498,12 @@ public sealed class ReviewFeedbackSplitTests(PostgresFixture fixture) : Database
                 .ThenBy(row => row.Id)
                 .ToListAsync();
             Assert.Equal(2, children.Count);
-            Assert.All(children, child => Assert.Equal(WorkItemStatus.Ready, child.Status));
+            Assert.All(children, child =>
+            {
+                Assert.Equal(WorkItemStatus.Ready, child.Status);
+                Assert.Equal(goal.BaseBranch, child.BaseBranch);
+                Assert.Equal(goal.BaseCommit, child.BaseCommit);
+            });
 
             var splitEvents = await db.RunEvents.AsNoTracking()
                 .Where(row => row.RunId == run.Id && row.Type == ReviewDecisionCoordinator.SplitEventType)
