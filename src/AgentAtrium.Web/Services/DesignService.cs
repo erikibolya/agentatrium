@@ -22,7 +22,8 @@ public enum DesignError
     InvalidInput,
     DesignerUnavailable,
     ProgrammerUnavailable,
-    DesignBranchMissing
+    DesignBranchMissing,
+    PreviewUnavailable
 }
 
 public static class DesignErrorCodes
@@ -44,6 +45,7 @@ public static class DesignErrorCodes
         DesignError.DesignerUnavailable => "designer_unavailable",
         DesignError.ProgrammerUnavailable => "programmer_unavailable",
         DesignError.DesignBranchMissing => "design_branch_missing",
+        DesignError.PreviewUnavailable => "preview_unavailable",
         _ => "unknown"
     };
 }

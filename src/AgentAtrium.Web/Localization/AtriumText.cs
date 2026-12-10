@@ -477,6 +477,39 @@ public class DesignText
     public virtual string RevisionRequestedNotice => "A revision was requested. The next round is queued.";
     public virtual string RoundOf => "Round {0} of {1}";
     public virtual string NextActionLabel => "Next action";
+    public virtual string LivePreviewSection => "Live preview";
+    public virtual string LivePreviewHint => "The static snapshot is the default and the fallback. A live preview runs the final variant in an isolated instance with a preview-only database; it expires automatically.";
+    public virtual string LivePreviewAction => "Live preview";
+    public virtual string LivePreviewStarting => "Starting…";
+    public virtual string LivePreviewStop => "Stop live preview";
+    public virtual string LivePreviewStopping => "Stopping…";
+    public virtual string LivePreviewOpen => "Open live preview";
+    public virtual string LivePreviewReady => "Live preview ready";
+    public virtual string LivePreviewExpires => "Expires {0}";
+    public virtual string LivePreviewExpired => "Expired; the static snapshot is the fallback.";
+    public virtual string LivePreviewSelectFirst => "Select the final variant before starting a live preview.";
+    public virtual string LivePreviewUnavailable => "Live preview is not available for this deployment. The static snapshot is still the source of truth.";
+    public virtual string LivePreviewStaticFallback => "Static snapshot";
+    public virtual string LivePreviewStopped => "Live preview stopped; the static snapshot stays available.";
+    public virtual string LivePreviewStartFailed => "The live preview could not start. The static snapshot stays available.";
+    public virtual string LivePreviewStopFailed => "The live preview could not be stopped. The TTL cleanup will stop it.";
+    public virtual string LivePreviewMemberNotice => "Only a project administrator can start or stop a live preview.";
+    public virtual string LivePreviewStatusLabel(DesignPreviewStatus status) => status switch
+    {
+        DesignPreviewStatus.Starting => "Starting",
+        DesignPreviewStatus.Ready => "Ready",
+        DesignPreviewStatus.Failed => "Failed",
+        DesignPreviewStatus.Stopped => "Stopped",
+        _ => status.ToString()
+    };
+    public virtual string LivePreviewExpiredStatus => "Stopped by cleanup";
+    public virtual string KnowledgeProposalNotice => "The approved direction and the rejected reasons were captured as a knowledge proposal. A human must approve it before it becomes project knowledge.";
+    public virtual string MetricsCycle => "Avg cycle";
+    public virtual string MetricsRounds => "Avg rounds";
+    public virtual string MetricsCost => "Design cost";
+    public virtual string MetricsApproved => "Approved";
+    public virtual string MetricsActivePreviews => "Live previews";
+    public virtual string MetricsHint => "Derived from persisted studies, design runs and sessions.";
 
     public virtual string NextAction(DesignStudyStatus status, bool roundLimitReached) => status switch
     {

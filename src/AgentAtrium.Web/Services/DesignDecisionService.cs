@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
@@ -60,10 +61,12 @@ public sealed class DesignDecisionService(
     IWorktreeService? worktrees = null,
     IRunEventSink? events = null,
     IProjectAccess? access = null,
-    ILogger<DesignDecisionService>? logger = null) : IDesignDecisionService
+    ILogger<DesignDecisionService>? logger = null,
+    IKnowledgeService? knowledge = null) : IDesignDecisionService
 {
     public const string ApprovedEventType = "design.approved";
     public const string ImplementationCreatedEventType = "design.implementation_created";
+    public const string KnowledgeProposedEventType = "design.knowledge_proposed";
     private const int MaxNoteLength = 4000;
     private const int ImplementationTaskMaxAttempts = 3;
 
@@ -93,6 +96,8 @@ public sealed class DesignDecisionService(
             .Include(row => row.Project)
             .Include(row => row.Task)
             .Include(row => row.Variants)
+            .Include(row => row.Comments)
+            .Include(row => row.Decisions)
             .SingleOrDefaultAsync(row => row.Id == studyId && row.ProjectId == projectId, cancellationToken);
         if (study is null)
         {
@@ -265,6 +270,7 @@ public sealed class DesignDecisionService(
 
         await PruneDesignWorktreeAsync(study, designRun, cancellationToken);
         await EmitDecisionEventsAsync(study, variant, implementationTask, designRun, cancellationToken);
+        await ProposeKnowledgeAsync(study, variant, contentHash, designRun, cancellationToken);
 
         logger?.LogInformation(
             "Design study {StudyId} approved variant {VariantId} with hash {Hash}; implementation task {TaskId} starts at {BaseBranch}@{BaseCommit}.",
@@ -448,6 +454,112 @@ public sealed class DesignDecisionService(
 
     private async Task<Guid?> ResolveActorAsync(Guid? actorAccountId, CancellationToken cancellationToken) =>
         actorAccountId ?? (access is null ? null : await access.GetAccountIdAsync(cancellationToken));
+
+    private async Task ProposeKnowledgeAsync(
+        DesignStudy study,
+        DesignVariant approved,
+        string contentHash,
+        Run? designRun,
+        CancellationToken cancellationToken)
+    {
+        if (knowledge is null)
+        {
+            return;
+        }
+
+        var key = DesignKnowledgeProposal.BuildKey(study.Id);
+        try
+        {
+            await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+            {
+                if (await db.KnowledgeDocuments
+                        .AsNoTracking()
+                        .AnyAsync(
+                            document => document.ProjectId == study.ProjectId && document.Key == key,
+                            cancellationToken))
+                {
+                    // Approval is idempotent and one direction proposes one entry; a re-run must
+                    // not create a second proposal for the same study.
+                    return;
+                }
+            }
+
+            var rejected = study.Variants
+                .Where(variant => variant.Id != approved.Id)
+                .OrderBy(variant => variant.Round)
+                .ThenBy(variant => variant.Index)
+                .Select(variant =>
+                    $"{variant.Name} (round {variant.Round}): {variant.Rationale}")
+                .Take(10)
+                .ToArray();
+
+            var feedback = study.Decisions
+                .Where(decision => decision.Decision == DesignDecisionKind.RequestRevision
+                    && !string.IsNullOrWhiteSpace(decision.Note))
+                .OrderBy(decision => decision.CreatedAt)
+                .Select(decision => $"Revision round {decision.Round}: {decision.Note}")
+                .Concat(study.Comments
+                    .Where(comment => comment.VariantId != approved.Id
+                        && !string.IsNullOrWhiteSpace(comment.Body))
+                    .OrderBy(comment => comment.CreatedAt)
+                    .Select(comment => $"Comment round {comment.Round}: {comment.Body}"))
+                .Take(20)
+                .ToArray();
+
+            var body = DesignKnowledgeProposal.BuildBody(new DesignKnowledgeInputs(
+                study.Title,
+                study.Brief,
+                study.Round,
+                approved.Name,
+                approved.Rationale,
+                contentHash,
+                rejected,
+                feedback));
+
+            var proposal = await knowledge.ProposeAsync(
+                study.ProjectId,
+                new KnowledgeProposalInput(
+                    DesignKnowledgeProposal.BuildTitle(study.Title),
+                    body,
+                    KnowledgeScope.Project,
+                    DesignKnowledgeProposal.Actor,
+                    Key: key),
+                cancellationToken);
+
+            if (!proposal.Succeeded)
+            {
+                logger?.LogInformation(
+                    "The design knowledge proposal for study {StudyId} was refused by the knowledge policy ({Error}).",
+                    study.Id,
+                    proposal.Error);
+                return;
+            }
+
+            if (events is not null && designRun is not null && proposal.DocumentId is { } documentId)
+            {
+                await events.EmitAsync(
+                    designRun.Id,
+                    KnowledgeProposedEventType,
+                    new
+                    {
+                        projectId = study.ProjectId,
+                        studyId = study.Id,
+                        documentId,
+                        status = proposal.Status?.ToString()
+                    },
+                    cancellationToken);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Knowledge capture is a durable preference signal, not a condition of approval. The
+            // approval already committed; a capture failure is logged and never rolled back.
+            logger?.LogWarning(
+                ex,
+                "The design knowledge proposal for study {StudyId} could not be written.",
+                study.Id);
+        }
+    }
 
     private static bool TryMove(
         TaskItem task,

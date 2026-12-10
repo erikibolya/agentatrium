@@ -1,0 +1,144 @@
+# Design Studio D5 — hybrid live preview and design knowledge
+
+Status: implemented 2026-12-10. This is the D5 delivery note for
+[`DESIGN_STUDIO.md`](DESIGN_STUDIO.md) (the approved Design Studio contract lives on the
+`docs/design-studio` branch until it is merged).
+
+D5 adds two things to the static design review:
+
+1. an **on-demand live preview** of the final variant in an isolated instance, and
+2. a **durable design-preference signal** written as a project knowledge proposal after approval.
+
+The static HTML snapshot stays the default and the fallback. A live preview is optional: without
+a fully configured host, the studio behaves exactly as it did after D4.
+
+## Live preview lifecycle
+
+| Step | Behaviour |
+|---|---|
+| Start | `POST /api/designs/{studyId}/live-preview` with `{ "variantId": "…" }`. Requires `ManageProject`; a member gets `403`, a non-member `404`. |
+| Row | One `DesignPreviewSessions` row per start: `Starting`, then `Ready` or `Failed`. Only one active (`Starting`/`Ready`) session per study, enforced by a filtered unique index. |
+| URL | `<base>/api/designs/{studyId}/live-preview/{sessionId}?token=…`, HMAC-SHA256 signed over the session id and expiry. The database stores only the SHA-256 hash of the token. |
+| Open | The signed URL requires project `Read` membership **and** a valid, unexpired token. The platform proxies to a loopback-only instance; the container address never reaches the browser. |
+| Expiry | The TTL is `DesignStudio:PreviewRetentionHours`, clamped to 1–24 hours. An expired session returns `410 preview_expired`; the studio falls back to the static snapshot. |
+| Stop | `DELETE /api/designs/{studyId}/live-preview` stops the instance and keeps the row as audit history. It is idempotent. |
+| Cleanup | `DesignPreviewReaper` runs `ExpireAsync` every minute and stops every session past its TTL. A start also expires a stale active row before creating a new one. |
+
+The proxy accepts the token on the root document only. The root response sets an HttpOnly,
+`SameSite=Strict` cookie scoped to that session path so relative assets load; every asset call
+still re-checks project membership, `Ready` state and the TTL.
+
+## Isolation
+
+`DockerDesignPreviewHost` starts a preview-only container. Its plan is deliberately inspectable
+(`DockerDesignPreviewHost.BuildPlan`) and asserts:
+
+- `--network <DesignStudio:PreviewNetwork>` created with `--internal` (no outbound/egress traffic);
+- `--publish 127.0.0.1:<random>:8080` (loopback ingress only);
+- `--read-only` root, a bounded `/tmp` tmpfs, `--cap-drop ALL`,
+  `--security-opt no-new-privileges`, non-root `--user 65534:65534`;
+- bounded memory, CPU and pid limits;
+- a **preview-only** database name (`atrium_dp_<sessionId>`) and connection template;
+- a read-only bind mount of that variant's artifact folder at `/preview`
+  (`ATRIUM_PREVIEW_ARTIFACT`) so the instance serves the frozen static output;
+- no production connection string, API key, token or workspace mount.
+
+`DesignStudio:PreviewDatabaseConnection` must contain a `{database}` placeholder. The host refuses
+to start when that template is empty or exactly the application connection string
+(`ConnectionStrings:Atrium`); the deployment then keeps the static snapshot.
+
+The preview image (`DesignStudio:PreviewImage`) is built from the design branch and must serve the
+variant with the preview database. The repository ships no production preview image; an operator
+builds and pins it.
+
+## Configuration
+
+```jsonc
+{
+  "DesignStudio": {
+    "LivePreviewEnabled": true,
+    "PreviewRetentionHours": 4,
+    "PreviewImage": "agentatrium-design-preview:dev",
+    "PreviewNetwork": "atrium-design-preview",
+    "PreviewBindAddress": "127.0.0.1",
+    "PreviewDatabaseConnection": "Host=preview-db;Database={database};Username=preview;Password=…",
+    "PreviewSigningKey": "at-least-32-random-characters",
+    "PreviewPublicBaseUrl": "https://atrium.example"
+  }
+}
+```
+
+`PreviewSigningKey` and the preview database password are secrets: set them through the deployment
+secret store, never in the repository or an `.env` file that is committed. `PreviewPublicBaseUrl` is
+optional; without it the signed URL is relative to the current origin.
+
+## Studio UI
+
+The `Live preview` section is rendered **only when the feature and host are configured**. A project
+administrator sees:
+
+- the start action on the selected/final variant (disabled until a variant is selected),
+- the current status (`Starting`, `Ready`, `Failed`, `Stopped`), the signed expiry time,
+- an `Open live preview` link and a `Stop live preview` action.
+
+A project member sees the section and the member notice but no start/stop controls. When the
+session is expired, failed or stopped, the section says so and keeps the static snapshot as the
+fallback.
+
+## Knowledge proposal after approval
+
+The approval transaction (`DesignDecisionService`) still writes the decision, moves the design task
+to `Done` and creates exactly one implementation task. After the commit it proposes one project
+knowledge document:
+
+- key `design-direction-<studyId>`, title `Design direction: <study title>`;
+- the approved variant name, rationale and content hash;
+- the brief;
+- every rejected variant with its rationale;
+- revision notes and comments that shaped the decision.
+
+It is created with `ProposeAsync`, so its status is `Proposed`. It is never injected into a prompt
+until a human activates it through the existing knowledge policy; an agent cannot activate it. A
+duplicate approval writes no second document. A capture failure is logged and never rolls back the
+approval.
+
+## Metrics and events
+
+`DesignMetricsService` derives, per project, from persisted rows only:
+
+- studies and approved studies;
+- average cycle time (`ApprovedAt − CreatedAt` for approved studies);
+- average rounds for approved studies;
+- design cost (`Run.CostUsd + Run.ReviewCostUsd` for `TaskKind.DesignStudy` runs);
+- active live previews.
+
+The Design list shows them in a `design-metrics` strip. Events:
+
+- `design.preview_started` and `design.preview_stopped` (with a `reason`, for example
+  `preview_expired`);
+- `design.knowledge_proposed` with the proposed document id and status.
+
+## Thumbnails
+
+Thumbnails/screenshots for variant cards remain optional and are not part of D5. Static HTML is the
+source of truth and the existing iframe preview is the card. A live container is too slow to turn
+into a thumbnail on every render; a future capture step can store screenshots in the artifact
+store without changing the approval contract.
+
+## Tests
+
+| ID | Coverage |
+|---|---|
+| `DS-18` | `DesignLivePreviewTests.DS18_LivePreviewRequiresManagerIsIsolatedExpiresAndStopsCleanly` |
+| `DS-18` | `DesignLivePreviewTests.DS18_AnUnconfiguredHostKeepsTheStaticSnapshotAndRefusesToStart` |
+| `DS-18` | `DesignLivePreviewTests.DS18_ApprovalProposesKnowledgeThatOnlyAHumanCanActivate` |
+| `DS-18` | `DesignLivePreviewTests.DS18_DesignMetricsReportCycleTimeRoundsAndCost` |
+| `DS-18` | `DesignLivePreviewApiTests.DS18_LivePreviewApiRequiresMembershipAndEnforcesTokenExpiryAndStop` |
+| `DS-18` | `DesignLivePreviewApiTests.DS18_StartIsRefusedWhenTheHostIsNotConfigured` |
+| `DS-18` | `DesignPreviewHostTests.DS18_PlanHasNoProductionSecretsNoOutboundNetworkAndALoopbackPort` |
+| `DS-18` | `DesignPreviewHostTests.DS18_PreviewDatabaseMustBeSeparateFromProduction` |
+| `DS-18` | `DesignPreviewHostTests.DS18_HostCreatesTheInternalNetworkStartsAndStopsTheInstance` |
+| `DS-18` | `DesignPreviewSchemaTests.FreshDatabase_AppliesPreviewMigrationWithoutPendingMigrations` |
+| `DS-18` | `DesignPreviewSchemaTests.PreviewMigration_RollsBackToTheD4SchemaAndReapplies` |
+| `DS-18` | `DesignStudioUiTests.DS18_LivePreviewIsHiddenWhenDisabledAndShownOnlyWhenEnabled` |
+| `DS-18` | `DesignStudioUiTests.DS18_MemberSeesTheLivePreviewButCannotStartOrStopIt` |

@@ -364,6 +364,33 @@ image from `deploy/design-renderer/Dockerfile` with a Docker socket. That mode g
 a sibling container with `--network none`, a read-only root, and CPU/memory/pids limits. Never set
 `DesignStudio:AllowUnsandboxedRenderer=true` in a deployment.
 
+## Design live preview (D5)
+
+The on-demand live preview is disabled unless every preview key is configured. It starts a
+preview-only container on an `--internal` network, publishes only a loopback port, runs read-only
+with a non-root user and a dedicated preview database, and is stopped by its TTL or by the studio
+`Stop live preview` action. The static snapshot remains the default and the fallback.
+
+```yaml
+environment:
+  DesignStudio__LivePreviewEnabled: "true"
+  DesignStudio__PreviewRetentionHours: "4"
+  DesignStudio__PreviewImage: agentatrium-design-preview:dev
+  DesignStudio__PreviewNetwork: atrium-design-preview
+  DesignStudio__PreviewBindAddress: 127.0.0.1
+  DesignStudio__PreviewDatabaseConnection: "Host=preview-db;Database={database};Username=preview;Password=${PREVIEW_DB_PASSWORD}"
+  DesignStudio__PreviewSigningKey: ${PREVIEW_SIGNING_KEY}
+```
+
+`PREVIEW_SIGNING_KEY` must be at least 32 random characters, and `PREVIEW_DB_PASSWORD` belongs to a
+preview-only database. Both come from the deployment secret store; never commit them. The preview
+image must be built from the design branch and must serve the selected variant against the preview
+database. Without a Docker socket or a configured preview host, leave `LivePreviewEnabled` off:
+the studio then shows no live action and keeps the static preview.
+
+See [`docs/DESIGN_PREVIEW.md`](../../docs/DESIGN_PREVIEW.md) for the lifecycle, isolation flags,
+knowledge proposal and test inventory.
+
 ## Operating rules
 
 - **Komodo owns the real deployment.** Create/refresh the application stack in Komodo with the

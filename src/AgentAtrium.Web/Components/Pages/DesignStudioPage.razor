@@ -4,6 +4,7 @@
 @using AgentAtrium.Web.Components.Dashboard
 @using AgentAtrium.Web.Services
 @inject IDesignService Designs
+@inject IDesignPreviewService Previews
 @inject IProjectAccess Access
 @inject NavigationManager Navigation
 
@@ -62,6 +63,10 @@
                 @if (_error is not null)
                 {
                     <p data-testid="design-studio-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_error</p>
+                }
+                @if (studio.Study.Status == DesignStudyStatus.Approved)
+                {
+                    <p data-testid="design-knowledge-proposal" class="mt-4 rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-2 text-[11px] leading-4 text-[#bae6fd]">@UiText.Design.KnowledgeProposalNotice</p>
                 }
             </section>
 
@@ -255,6 +260,73 @@
                         @onclick="AddStudyCommentAsync">@(_busy ? UiText.Design.AddingComment : UiText.Design.AddComment)</button>
             </section>
 
+            @if (_previewEnabled)
+            {
+            <section class="mt-6 rounded-2xl border border-[#334155] bg-[#111827]/80 p-4 lg:p-5" data-testid="design-live-preview">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Design.LivePreviewSection</h2>
+                    @if (_preview is { } session)
+                    {
+                        <span data-testid="design-live-preview-status"
+                              data-preview-status="@session.Status"
+                              class="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @PreviewTone(session)">
+                            @(session.IsExpired(DateTimeOffset.UtcNow) ? UiText.Design.LivePreviewExpiredStatus : UiText.Design.LivePreviewStatusLabel(session.Status))
+                        </span>
+                    }
+                </div>
+                <p class="mt-1 text-[12px] leading-5 text-[#64748b]">@UiText.Design.LivePreviewHint</p>
+
+                @if (_preview is { } live && live.IsActive(DateTimeOffset.UtcNow))
+                {
+                    <p data-testid="design-live-preview-ready" class="mt-2 text-[11px] leading-4 text-[#a7f3d0]">@UiText.Design.LivePreviewReady</p>
+                    <div class="mt-2 flex flex-wrap items-center gap-2">
+                        @if (live.Url is { Length: > 0 } liveUrl)
+                        {
+                            <a href="@liveUrl"
+                               target="_blank"
+                               rel="noopener noreferrer"
+                               data-testid="design-live-preview-open"
+                               class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-2 text-[11px] font-semibold text-[#bae6fd] transition hover:border-[#38bdf8]/70">@UiText.Design.LivePreviewOpen</a>
+                        }
+                        @if (_canManage)
+                        {
+                            <button type="button"
+                                    data-testid="design-live-preview-stop"
+                                    disabled="@_previewBusy"
+                                    class="rounded-xl border border-[#f87171]/35 bg-[#f87171]/10 px-3 py-2 text-[11px] font-semibold text-[#fecaca] transition hover:border-[#f87171]/70 disabled:opacity-40"
+                                    @onclick="StopLivePreviewAsync">@(_previewBusy ? UiText.Design.LivePreviewStopping : UiText.Design.LivePreviewStop)</button>
+                        }
+                    </div>
+                    <p data-testid="design-live-preview-expiry" data-expires-at="@live.ExpiresAt.ToString("O", CultureInfo.InvariantCulture)" class="mt-2 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8]">
+                        @string.Format(CultureInfo.CurrentCulture, UiText.Design.LivePreviewExpires, live.ExpiresAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
+                    </p>
+                }
+                else
+                {
+                    <p data-testid="design-live-preview-fallback" class="mt-2 rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2 text-[11px] leading-4 text-[#94a3b8]">
+                        @(_preview is { } previous && previous.IsExpired(DateTimeOffset.UtcNow) ? UiText.Design.LivePreviewExpired : UiText.Design.LivePreviewStaticFallback)
+                    </p>
+                    @if (_canManage)
+                    {
+                        <button type="button"
+                                data-testid="design-live-preview-start"
+                                disabled="@(_previewBusy || _selectedVariantId is null)"
+                                title="@(_selectedVariantId is null ? UiText.Design.LivePreviewSelectFirst : UiText.Design.LivePreviewHint)"
+                                class="mt-2 rounded-xl border border-[#c084fc]/45 bg-[#c084fc]/10 px-3 py-2 text-[11px] font-semibold text-[#e9d5ff] transition hover:border-[#c084fc]/80 disabled:opacity-40"
+                                @onclick="StartLivePreviewAsync">@(_previewBusy ? UiText.Design.LivePreviewStarting : UiText.Design.LivePreviewAction)</button>
+                        @if (_selectedVariantId is null)
+                        {
+                            <p data-testid="design-live-preview-select-hint" class="mt-1 text-[10px] leading-4 text-[#64748b]">@UiText.Design.LivePreviewSelectFirst</p>
+                        }
+                    }
+                    else
+                    {
+                        <p data-testid="design-live-preview-member-notice" class="mt-1 text-[10px] leading-4 text-[#64748b]">@UiText.Design.LivePreviewMemberNotice</p>
+                    }
+                }
+            </section>
+            }
+
             @if (_canManage)
             {
                 <section class="mt-6 rounded-2xl border border-[#c084fc]/25 bg-[#111827] p-4 lg:p-5" data-testid="design-decision-section">
@@ -385,6 +457,9 @@
     private bool _canManage;
     private bool _busy;
     private bool _rejecting;
+    private DesignPreviewSessionView? _preview;
+    private bool _previewEnabled;
+    private bool _previewBusy;
     private Guid? _selectedVariantId;
     private DesignVariantView? _fullscreen;
     private string _commentBody = string.Empty;
@@ -442,6 +517,19 @@
                 if (_selectedVariantId is null && studio.SelectedVariant is { } approved)
                 {
                     _selectedVariantId = approved.Id;
+                }
+
+                // The live preview is optional. A host failure or an unconfigured deployment must
+                // never break the studio: the static snapshot stays the source of truth.
+                try
+                {
+                    _previewEnabled = Previews.Enabled;
+                    _preview = await Previews.GetLatestAsync(studio.Study.ProjectId, StudyId);
+                }
+                catch (Exception)
+                {
+                    _previewEnabled = false;
+                    _preview = null;
                 }
             }
             else
@@ -685,6 +773,86 @@
             _busy = false;
         }
     }
+
+    private async Task StartLivePreviewAsync()
+    {
+        if (_previewBusy || _studio is not { } studio || _selectedVariantId is not { } variantId)
+        {
+            return;
+        }
+
+        _previewBusy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Previews.StartAsync(
+                studio.Study.ProjectId,
+                studio.Study.Id,
+                variantId);
+            if (!result.Succeeded || result.Session is null)
+            {
+                _error = result.Error == DesignError.PreviewUnavailable
+                    ? UiText.Design.LivePreviewUnavailable
+                    : (result.Message ?? UiText.Design.LivePreviewStartFailed);
+                return;
+            }
+
+            _preview = result.Session;
+            _message = UiText.Design.LivePreviewReady;
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.LivePreviewStartFailed;
+        }
+        finally
+        {
+            _previewBusy = false;
+        }
+    }
+
+    private async Task StopLivePreviewAsync()
+    {
+        if (_previewBusy || _studio is not { } studio)
+        {
+            return;
+        }
+
+        _previewBusy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Previews.StopAsync(studio.Study.ProjectId, studio.Study.Id);
+            if (!result.Succeeded || result.Session is null)
+            {
+                _error = result.Message ?? UiText.Design.LivePreviewStopFailed;
+                return;
+            }
+
+            _preview = result.Session;
+            _message = UiText.Design.LivePreviewStopped;
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.LivePreviewStopFailed;
+        }
+        finally
+        {
+            _previewBusy = false;
+        }
+    }
+
+    private static string PreviewTone(DesignPreviewSessionView session) => session.Status switch
+    {
+        DesignPreviewStatus.Ready when session.ExpiresAt > DateTimeOffset.UtcNow =>
+            "border-[#34d399]/35 bg-[#34d399]/10 text-[#a7f3d0]",
+        DesignPreviewStatus.Starting =>
+            "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#bae6fd]",
+        DesignPreviewStatus.Failed =>
+            "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+    };
 
     private static string DecisionNotice(DesignStudyStatus status) => status switch
     {
