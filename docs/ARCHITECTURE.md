@@ -378,6 +378,42 @@ design approval and the auto-curator are the writes that can later reach a promp
 the config keys, the retrieval rules and the known gaps are specified in
 [KNOWLEDGE.md](KNOWLEDGE.md).
 
+### 3.16 Project audits (read-only report and remediation)
+
+A project audit is one `TaskItems` row with `Kind = Audit` plus one `ProjectAudits` report and its
+`AuditFindings`. The task role is the project's Orchestrator, its run is read-only and it never
+enters Review. `RunExecutor` dispatches `Kind == Audit` before the role-based orchestrator path,
+prepares the existing planning worktree (or the worker's mapped path), renders one bounded
+`AuditPromptRenderer` prompt with the scope checklist, active project/role knowledge and a bounded
+persisted dossier, starts one OpenCode session and parses exactly one fenced/raw JSON report with
+the pure Core `AuditReportParser`. The parser enforces the 50-finding cap, field bounds and
+case-insensitive severity/role normalization, and redacts credential-shaped text with the shared
+knowledge scanner. The app, never the agent, writes the report and creates tasks. The run is
+marked Succeeded with no commit, verify, reviewer, merge or review.pending event;
+`RunLifecycle` moves the audit task `Running -> Done` through the dedicated
+`TaskStateMachine.CompleteAudit` path. A malformed/oversized report fails the run as
+`AuditReportInvalid`, persists the typed error and blocks the task with `AuditFailed`; an
+infrastructure/timeout failure uses the existing requeue path.
+
+`AuditRemediationService` is shared by auto-create and the human report page. It resolves the
+finding's suggested role case-insensitively against staffed project roles (fallback Programmer,
+then Orchestrator), maps severity to priority, creates a normal Ready `Implementation` task with
+the audit/finding ids, evidence, impact, fix and test gap in its description, and is idempotent per
+finding. Report-only leaves findings `Open`; auto-create takes Open findings at or above the
+persisted threshold, ordered by severity then report order, up to the persisted max, and marks the
+report `Completed` when at least one task exists (otherwise `ReportReady`). Findings beyond the
+max and no-role findings stay Open for manual selection. Manual creation/dismissal uses the same
+service; dismissal is allowed only for Open findings and never deletes a created task. The
+explicit finding->task transaction runs through the EF execution strategy with a fresh context per
+attempt, matching the production `EnableRetryOnFailure` policy.
+
+`AuditService`/`AuditApi` own start, history, report detail, selected-create and dismiss, with
+project-scoped reads and `ManageProject` writes; a foreign audit is 404. The report page is the
+human surface (findings table, selection, dismiss, task links); the raw agent summary is collapsed
+and redacted. The audit summary/findings are never promoted into project/role knowledge or another
+prompt-injection spine. Scheduling, non-code dossiers, a dedicated Auditor role and MCP tools are
+phase 2/3 and are not in this slice.
+
 ## 4. Key decisions
 
 ### ADR-001: Blazor Server, not Blazor WASM

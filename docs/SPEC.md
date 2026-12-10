@@ -356,6 +356,8 @@ Core tables:
 | `Approvals` | `Id`, `RunId`, `Kind`, `PayloadJson`, `Status`, `CreatedAt`, `DecidedAt` — stores the reviewer verdict (`Kind="review"`) and the human or supervisor decision (`Kind="review.decision"`) without a schema change |
 | `Workers` | `Id`, `Name` (unique), `TokenHash` (unique, SHA-256), `MachineName`, `OperatingSystem`, `AppVersion`, `RepositoriesJson`, `CapabilitiesJson`, `PathMappingsJson`, `LastSeenAt`, `CreatedAt`, `RevokedAt` — worker registry; online for 180 s after the last heartbeat |
 | `WorkerCommands` | `Id`, `WorkerId`, `Kind`, `PayloadJson`, `Status`, `ResultJson`, `Error`, `CreatedAt`, `StartedAt`, `CompletedAt`, `LeaseUntil` — reverse-RPC queue for OpenCode calls |
+| `ProjectAudits` | `Id`, `ProjectId`, `AuditTaskId` (unique), `Title`, `Scope` (`Code`/`Docs`/`All`), `Mode` (`ReportOnly`/`AutoCreate`), `Status`, `Summary`, `FocusNote`, `AutoThreshold`, `AutoMaxTasks`, `FindingCount`, `Error`, `CreatedByAccountId`, `CreatedBy`, `CreatedAt`, `StartedAt`, `CompletedAt`, `UpdatedAt` — one read-only report per `Kind=Audit` task |
+| `AuditFindings` | `Id`, `ProjectId`, `ProjectAuditId`, `ReportOrder`, `Severity`, `Area`, `Title`, `Evidence`, `Impact`, `SuggestedFix`, `TestGap`, `SuggestedRole`, `Priority`, `Status` (`Open`/`Created`/`Dismissed`), `RemediationTaskId` (unique, `SetNull`), `DismissReason`, `DismissedAt`, `CreatedAt`, `UpdatedAt` — a proposal, never an action by itself |
 
 Queue claim (Postgres):
 
@@ -482,6 +484,24 @@ The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with ti
 - `/office-preview` is a standalone preview of the same `PixelOfficeView` with the same `IDashboardService` read policy, empty state and paused last-good behaviour. It is a documented alias/preview route, not a second office implementation.
 - Limitations: the floor draws the full roster and wraps into more rows; very large rosters will eventually make the fitted scene small, and a paged/overflow view is a later improvement. The sidebar is hidden below the `lg` breakpoint. Wider viewports constrain the 16:9 scene by height and pillarbox it with side margins; taller/narrower viewports letterbox it with top and bottom margins.
 
+
+### Audits (first slice)
+
+- The board and the Audits page show a manager-only **Run audit** dialog: scope (`Code`, `Docs`,
+  `All`), mode (`Report only` default / `Auto-create tasks`), threshold (`Critical`/`High` default/
+  `Medium`), max auto tasks (1-20, default 8), optional budget and focus note.
+- The project **Audits** navigation entry and `/audits?project=<id>` host the history. Start
+  creates the `Kind=Audit` task in Ready plus a `Queued` report and signals the supervisor; a
+  project without a staffed Orchestrator gets a typed error and no rows.
+- `/audits/{id}` shows the read-only banner, report summary, audit task status/link, per-severity
+  counts and the findings table (severity, area, title, evidence, impact, suggested fix, test gap,
+  status, linked task). The raw agent summary is collapsed. Managers can select findings,
+  create ordinary remediation tasks, or dismiss Open findings with an optional reason;
+  non-managers read the same report without action controls.
+- The audit task card shows its report status and links to the report. The report and every finding
+  are project-scoped; a foreign audit is 404. Findings are proposals and never knowledge.
+- Phase 2 scheduling is specified in `docs/AUDIT_FEATURE.md` §9.1 and is **not** in this slice; it
+  depends on working hours and the PR-01/PR-02 audit blockers.
 
 ### Runs (M2.15 read-only history, M3 review actions)
 
