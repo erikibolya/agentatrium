@@ -40,6 +40,18 @@ read-only agent guarantee: a deployment that wants a stronger reviewer should ma
 to a genuinely read-only OpenCode agent (for example `plan` or `explore` when its prompt and
 permissions fit) instead of sharing `build`.
 
+## AI role assistant agent in the preview
+
+The role-library **Draft with AI** control runs a read-only OpenCode session with the neutral
+`atrium-role-assistant` agent. The agent file is committed at
+`deploy/opencode/agents/atrium-role-assistant.md`; the preview compose mounts that directory
+read-only at `/etc/opencode/agents`, and the Komodo override repeats the mount so the live stack
+gets it too. A runtime without the file rejects agent selection and the dialog shows the typed
+unavailable state instead of creating a session. The assistant drafts into
+`<project.RepoPath>/.atrium/role-assistant/<uuid>`, which the app and the dedicated OpenCode service
+share at `/workspace`; review it once with a disabled `Atrium:RoleAssistant` configuration before
+enabling it, then confirm a test draft through **Create role**.
+
 ## Why OpenCode is isolated
 
 The shared `opencode` container on Holly mounts `/mnt/user`, the Docker socket and the shared

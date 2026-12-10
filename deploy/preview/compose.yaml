@@ -160,6 +160,10 @@ services:
     volumes:
       # The only repository the preview agent can see. No whole-/mnt/user mount, no Docker socket.
       - /mnt/user/Development/repos/AgentAtrium-preview:/workspace
+      # System-wide neutral agent used by the read-only AI role assistant. The app and OpenCode
+      # share this checkout, but the system agent directory is what makes the agent discoverable
+      # from every project location. Keep it read-only in the runtime.
+      - ../../deploy/opencode/agents:/etc/opencode/agents:ro
       # Dedicated state for this server (providers may write caches/session state here).
       - agentatrium-preview-opencode-data:/home/ubuntu/.local/share/opencode
       # Read-only model auth file. Do NOT mount the shared OpenCode config directory: it contains
