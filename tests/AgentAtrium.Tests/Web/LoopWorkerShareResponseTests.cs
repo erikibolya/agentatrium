@@ -52,7 +52,10 @@ public sealed class LoopWorkerShareResponseTests
                         "default",
                         "abc1234",
                         Now,
-                        TimeSpan.FromSeconds(100))
+                        TimeSpan.FromSeconds(100),
+                        "new1234",
+                        nameof(WorkerBuildState.Stale),
+                        nameof(WorkerBuildDriftReason.CommitMismatch))
                 ],
                 ClaimsBlocked: true));
 
@@ -66,6 +69,10 @@ public sealed class LoopWorkerShareResponseTests
         var worker = Assert.Single(response.PlatformHealth.Workers);
         Assert.Equal(workerId, worker.WorkerId);
         Assert.Equal("abc1234", worker.BuildCommit);
+        Assert.Equal("new1234", worker.ExpectedBuildCommit);
+        Assert.Equal(nameof(WorkerBuildState.Stale), worker.BuildState);
+        Assert.Equal(nameof(WorkerBuildDriftReason.CommitMismatch), worker.BuildDriftReason);
+        Assert.True(worker.IsStaleWorker);
         Assert.Equal(100, worker.HeartbeatAge!.Value.TotalSeconds);
         Assert.Equal(nameof(WorkerHealthState.Stale), worker.Health);
     }

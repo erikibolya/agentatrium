@@ -22,24 +22,33 @@ public sealed class WorkerCommandDispatcher : IWorkerCommandExecutor, IDisposabl
 {
     private readonly WorkerOpenCodeExecutor _openCode;
     private readonly WorkerGitExecutor _git;
+    private readonly WorkerUpdateExecutor _update;
 
     public WorkerCommandDispatcher(WorkerConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
         _openCode = new WorkerOpenCodeExecutor(config);
         _git = new WorkerGitExecutor(config);
+        _update = new WorkerUpdateExecutor(config);
     }
 
     public Task<string> ExecuteAsync(
         string kind,
         string payloadJson,
-        CancellationToken cancellationToken = default) =>
-        WorkerCommandLanes.Resolve(kind) is WorkerCommandLane.OpenCode
+        CancellationToken cancellationToken = default)
+    {
+        if (kind == WorkerCommandKinds.WorkerUpdate)
+        {
+            return _update.ExecuteAsync(kind, payloadJson, cancellationToken);
+        }
+
+        return WorkerCommandLanes.Resolve(kind) is WorkerCommandLane.OpenCode
             or WorkerCommandLane.OpenCodeReview
             or WorkerCommandLane.OpenCodeLive
             or WorkerCommandLane.OpenCodeChat
             ? _openCode.ExecuteAsync(kind, payloadJson, cancellationToken)
             : _git.ExecuteAsync(kind, payloadJson, cancellationToken);
+    }
 
     public void Dispose() => _openCode.Dispose();
 }

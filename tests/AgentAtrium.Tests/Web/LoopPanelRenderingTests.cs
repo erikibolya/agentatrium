@@ -780,6 +780,7 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             clock,
             Options.Create(new SupervisorOptions()),
             NullLogger<PlatformMaintenanceCoordinator>.Instance,
+            new FixedBuildIdentity("new1234"),
             new DapperTaskQueue(factory, clock));
 
         await using var host = await LoopPanelHost.StartAsync(
@@ -792,6 +793,11 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("data-testid=\"loop-worker-health-row\"", host.Html);
         Assert.Contains($"data-worker-id=\"{workerId}\"", host.Html);
         Assert.Contains("data-health=\"Stale\"", host.Html);
+        Assert.Contains("data-build-commit=\"abc1234\"", host.Html);
+        Assert.Contains("data-expected-build-commit=\"new1234\"", host.Html);
+        Assert.Contains("data-build-state=\"Stale\"", host.Html);
+        Assert.Contains("data-stale-worker=\"true\"", host.Html);
+        Assert.Contains("Stale build", host.Html);
         Assert.Contains("abc1234", host.Html);
         Assert.Contains("stale-pc", host.Html);
     }
@@ -1045,8 +1051,9 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             clock,
             Options.Create(new SupervisorOptions()),
             NullLogger<PlatformMaintenanceCoordinator>.Instance,
-            new DapperTaskQueue(factory, clock),
-            maintenanceGate);
+            buildIdentity: null,
+            queue: new DapperTaskQueue(factory, clock),
+            maintenanceGate: maintenanceGate);
     }
 
     private async Task<Account> SeedAccountAsync()

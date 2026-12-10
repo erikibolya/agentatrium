@@ -9,6 +9,10 @@
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
+# The build context excludes .git, so the SDK cannot derive the source revision on its own. CI
+# passes the pushed commit here so the assembly informational version carries the same commit the
+# worker checkouts report; without it the platform correctly reports every worker build as unknown.
+ARG SOURCE_COMMIT=
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1
 
@@ -28,7 +32,8 @@ COPY . .
 RUN dotnet publish src/AgentAtrium.Web/AgentAtrium.Web.csproj \
         -c Release \
         -o /app/publish \
-        /p:UseAppHost=false
+        /p:UseAppHost=false \
+        ${SOURCE_COMMIT:+/p:SourceRevisionId=$SOURCE_COMMIT}
 RUN dotnet publish src/AgentAtrium.DesignRenderer/AgentAtrium.DesignRenderer.csproj \
         -c Release \
         -o /app/renderer \

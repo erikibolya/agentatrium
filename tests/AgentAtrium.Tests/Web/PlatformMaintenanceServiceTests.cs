@@ -96,7 +96,8 @@ public sealed class PlatformMaintenanceServiceTests(PostgresFixture fixture) : D
             clock,
             Options.Create(new SupervisorOptions { MaxConsecutiveFailures = 3 }),
             NullLogger<PlatformMaintenanceCoordinator>.Instance,
-            new DapperTaskQueue(factory, clock));
+            buildIdentity: null,
+            queue: new DapperTaskQueue(factory, clock));
     }
 
     private async Task<Guid> SeedQueueEmptyProjectWithWorkAsync()

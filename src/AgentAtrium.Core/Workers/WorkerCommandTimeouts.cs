@@ -69,6 +69,13 @@ public static class WorkerCommandTimeouts
     /// <summary>Pushing an auto-sync branch and opening or closing its pull request on the worker.</summary>
     public static readonly TimeSpan Forge = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// A self-update publishes the worker from source. Building and publishing a clean checkout is
+    /// slower than a run's verify, but it is still bounded so a hung dotnet process is reported as a
+    /// failed command rather than wedging the update lane forever.
+    /// </summary>
+    public static readonly TimeSpan WorkerUpdate = TimeSpan.FromMinutes(20);
+
     /// <summary>Fallback for a command kind without a more specific deadline.</summary>
     public static readonly TimeSpan Default = TimeSpan.FromMinutes(5);
 
@@ -77,6 +84,14 @@ public static class WorkerCommandTimeouts
     /// running command whose lease passes this deadline is failed by platform maintenance.
     /// </summary>
     public static readonly TimeSpan CommandLease = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// How long a worker stays unavailable for new bridge work after a <c>worker.update</c> was
+    /// scheduled. The worker completes the command as soon as the detached applier is started, so
+    /// the row alone cannot prove the process restarted: the guard lasts until the worker sends a
+    /// heartbeat after that completion, and this window bounds a worker that never comes back.
+    /// </summary>
+    public static readonly TimeSpan UpdateGuardWindow = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// The default and minimum silence before a worker's pending and running commands count as
@@ -123,6 +138,7 @@ public static class WorkerCommandTimeouts
             WorkerCommandKinds.FileWrite => FileWrite,
             WorkerCommandKinds.FilePrepareEvidence or WorkerCommandKinds.FileCaptureEvidence => Evidence,
             WorkerCommandKinds.ForgePublishAutoSync or WorkerCommandKinds.ForgeSupersedeAutoSync => Forge,
+            WorkerCommandKinds.WorkerUpdate => WorkerUpdate,
             _ when kind.StartsWith("git.", StringComparison.Ordinal) => Git,
             _ => Default
         };

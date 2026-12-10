@@ -146,6 +146,8 @@ jobs:
           load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            SOURCE_COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -184,3 +186,32 @@ jobs:
             echo
             echo "Runbook: deploy/komodo/holly-deploy-gate.md"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Build the image on every pull request without pushing it. The Dockerfile is the deployment
+  # unit, but the publish job above only runs after a merge to dev/main: a broken stage (for
+  # example a merge that leaves two `dotnet publish` blocks in one RUN, or a stamp that loses the
+  # SOURCE_COMMIT argument) would otherwise reach the publish job first. Building the same image
+  # here fails the PR instead and keeps the gha cache warm for the publish.
+  dockerfile:
+    needs: build-test
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image without pushing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: false
+          build-args: |
+            SOURCE_COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+

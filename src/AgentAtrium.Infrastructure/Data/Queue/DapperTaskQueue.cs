@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using Dapper;
 using Microsoft.EntityFrameworkCore;
@@ -120,6 +121,14 @@ public sealed class DapperTaskQueue(
         """GREATEST(COALESCE(NULLIF(cap_worker."EffectiveSessionCapacity", 0), NULLIF(cap_worker."RecommendedSessionCapacity", 0), 2), 1)""";
 
     /// <summary>
+    /// The self-update guard window in seconds, embedded into the claim predicate below so the
+    /// SQL and <see cref="AgentAtrium.Core.Workers.WorkerCommandTimeouts.UpdateGuardWindow"/> agree.
+    /// </summary>
+    private static readonly string WorkerUpdateGuardSeconds =
+        ((long)WorkerCommandTimeouts.UpdateGuardWindow.TotalSeconds).ToString(
+            System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
     /// Blocks a candidate when the worker its agent targets already has its effective session
     /// capacity fully claimed. The load is the project's <c>Running</c> tasks (the claim sets that
     /// state in the same transaction) whose agent resolves to the same worker, plus any active run
@@ -139,6 +148,7 @@ public sealed class DapperTaskQueue(
                        WHERE cap_project."Id" = t."ProjectId"))
               AND cap_worker."RevokedAt" IS NULL
               AND (
+                  (
                   SELECT COUNT(*)
                   FROM "TaskItems" AS busy_task
                   JOIN "Agents" AS busy_agent
@@ -151,6 +161,26 @@ public sealed class DapperTaskQueue(
                              WHERE busy_project."Id" = busy_task."ProjectId"))
                         = cap_worker."Id"
               ) >= {WorkerEffectiveCapacitySql}
+              OR EXISTS (
+                  SELECT 1
+                  FROM "WorkerCommands" AS update_command
+                  WHERE update_command."WorkerId" = cap_worker."Id"
+                    AND update_command."Kind" = 'worker.update'
+                    AND (
+                        update_command."Status" IN ('Pending', 'Running')
+                        OR (
+                            update_command."Status" = 'Completed'
+                            AND update_command."CompletedAt" IS NOT NULL
+                            AND update_command."CompletedAt" >= @now
+                                - interval '{WorkerUpdateGuardSeconds} seconds'
+                            AND (
+                                cap_worker."LastSeenAt" IS NULL
+                                OR cap_worker."LastSeenAt" <= update_command."CompletedAt"
+                            )
+                        )
+                    )
+              )
+          )
         )
         """;
 

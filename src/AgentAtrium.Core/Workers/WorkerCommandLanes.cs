@@ -1,4 +1,3 @@
-using System.Text.Json;
 
 namespace AgentAtrium.Core.Workers;
 
@@ -27,7 +26,13 @@ public enum WorkerCommandLane
 
     Git,
     CommandRun,
-    FileWrite
+    FileWrite,
+
+    /// <summary>
+    /// The self-update lane. A publish can take minutes, so it never occupies the git or verify lane
+    /// and cannot serialize project work behind a rebuild.
+    /// </summary>
+    WorkerUpdate
 }
 
 /// <summary>
@@ -38,10 +43,10 @@ public enum WorkerCommandLane
 public static class WorkerCommandLanes
 {
     /// <summary>The payload flag the server sets on every command of a reviewer session.</summary>
-    public const string ReviewerPayloadFlag = "reviewer";
+    public const string ReviewerPayloadFlag = WorkerCommandPayloadFlags.Reviewer;
 
     /// <summary>The payload flag the server sets on every command of a remediation chat session.</summary>
-    public const string ChatPayloadFlag = "chat";
+    public const string ChatPayloadFlag = WorkerCommandPayloadFlags.Chat;
 
     public static WorkerCommandLane Resolve(string kind, string? payloadJson = null)
     {
@@ -70,35 +75,16 @@ public static class WorkerCommandLanes
             WorkerCommandKinds.FileWrite => WorkerCommandLane.FileWrite,
             WorkerCommandKinds.FilePrepareEvidence => WorkerCommandLane.FileWrite,
             WorkerCommandKinds.FileCaptureEvidence => WorkerCommandLane.FileWrite,
+            WorkerCommandKinds.WorkerUpdate => WorkerCommandLane.WorkerUpdate,
             _ => WorkerCommandLane.Git
         };
     }
 
     /// <summary>True when the server marked the command as belonging to a reviewer session.</summary>
     public static bool IsReviewerPayload(string? payloadJson) =>
-        HasTrueFlag(payloadJson, ReviewerPayloadFlag);
+        WorkerCommandPayloadFlags.HasTrueFlag(payloadJson, ReviewerPayloadFlag);
 
     /// <summary>True when the server marked the command as belonging to a remediation chat session.</summary>
     public static bool IsChatPayload(string? payloadJson) =>
-        HasTrueFlag(payloadJson, ChatPayloadFlag);
-
-    private static bool HasTrueFlag(string? payloadJson, string flagName)
-    {
-        if (string.IsNullOrWhiteSpace(payloadJson))
-        {
-            return false;
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(payloadJson);
-            return document.RootElement.ValueKind == JsonValueKind.Object &&
-                   document.RootElement.TryGetProperty(flagName, out var flag) &&
-                   flag.ValueKind == JsonValueKind.True;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
+        WorkerCommandPayloadFlags.HasTrueFlag(payloadJson, ChatPayloadFlag);
 }

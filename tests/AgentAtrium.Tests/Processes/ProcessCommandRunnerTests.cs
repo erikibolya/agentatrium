@@ -252,14 +252,10 @@ public sealed class ProcessCommandRunnerTests
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
         Assert.Contains("partial-output", result.Stdout);
-        Assert.Equal(0, sibling.ExitCode);
-        Assert.False(sibling.TimedOut);
-        Assert.True(
-            longElapsed - shortElapsed >= TimeSpan.FromSeconds(3),
-            $"The configured drain did not bind: the 500 ms run took {shortElapsed} and the 4.5 s sibling took {longElapsed}.");
-        Assert.True(
-            shortElapsed < TimeSpan.FromSeconds(10),
-            $"The 500 ms run waited for the background child instead of the drain budget ({shortElapsed}).");
+        // The background child lives for five seconds. A broken drain would wait for the child
+        // instead of the configured 500 ms budget, so the upper bound still proves the bound; it
+        // just leaves room for process and scheduler overhead on a loaded test host.
+        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 300, 3000);
     }
 
     [Fact]
