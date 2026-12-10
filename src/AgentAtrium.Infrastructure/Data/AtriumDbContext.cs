@@ -18,6 +18,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AgentInstance> Agents => Set<AgentInstance>();
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
     public DbSet<ProjectLoop> ProjectLoops => Set<ProjectLoop>();
+    public DbSet<ProjectSupervisorSchedule> ProjectSupervisorSchedules => Set<ProjectSupervisorSchedule>();
     public DbSet<Run> Runs => Set<Run>();
     public DbSet<RunReviewCost> RunReviewCosts => Set<RunReviewCost>();
     public DbSet<ReviewAttempt> ReviewAttempts => Set<ReviewAttempt>();
@@ -454,6 +455,51 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasOne(x => x.Project)
                 .WithOne(x => x.Loop)
                 .HasForeignKey<ProjectLoop>(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProjectSupervisorSchedule>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Enabled).HasDefaultValue(false);
+            entity.Property(x => x.TimeZoneId)
+                .HasMaxLength(SupervisorScheduleLimits.MaxTimeZoneIdLength)
+                .HasDefaultValue(SupervisorScheduleLimits.DefaultTimeZoneId)
+                .IsRequired();
+            entity.Property(x => x.FinishInProgress).HasDefaultValue(true);
+            entity.Property(x => x.UpdatedBy).HasMaxLength(200).IsRequired();
+            entity.HasIndex(x => x.ProjectId)
+                .IsUnique()
+                .HasDatabaseName("ux_project_supervisor_schedules_project");
+
+            // Overlapping windows are allowed and merged by the calculator. The comparer is
+            // structural so an in-place list edit is noticed by EF.
+            var windows = new ValueConverter<List<SupervisorWorkingWindow>, string>(
+                value => JsonSerializer.Serialize(value, SupervisorScheduleJson.Options),
+                json => JsonSerializer.Deserialize<List<SupervisorWorkingWindow>>(
+                    json,
+                    SupervisorScheduleJson.Options) ?? new List<SupervisorWorkingWindow>());
+            var windowsComparer = new ValueComparer<List<SupervisorWorkingWindow>>(
+                (left, right) => left != null && right != null && left.SequenceEqual(right),
+                value => value.Aggregate(
+                    0,
+                    (hash, window) => HashCode.Combine(
+                        hash,
+                        window.Days,
+                        window.Start,
+                        window.End)),
+                value => value.ToList());
+
+            entity.Property(x => x.Windows)
+                .HasColumnName("WindowsJson")
+                .HasColumnType("jsonb")
+                .HasConversion(windows, windowsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

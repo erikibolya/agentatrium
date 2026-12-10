@@ -153,6 +153,19 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Concurrent pauses have exactly one winner and persist that actor | `ProjectLoopStoreTests.ConcurrentPauses_OnlyOneActorWinsAndTheRowKeepsTheWinner` | ✅ |
 | A conditional update that loses to another actor returns `Conflict` with the winner's row | `ProjectLoopStoreTests.Pause_WhenAnotherActorCommitsBeforeTheConditionalUpdate_ReturnsConflict` | ✅ |
 | An empty actor is rejected without touching the row | `ProjectLoopStoreTests.Start_WithAnEmptyActor_ThrowsWithoutTouchingTheRow` | ✅ |
+| Pausing by working hours writes `PausedBySchedule` and keeps the deadline | `ProjectLoopStoreTests.PauseBySchedule_PausesARunningLoopWithTheScheduleReason` | ✅ |
+| Resuming by working hours only resumes its own pause and shifts the deadline | `ProjectLoopStoreTests.ResumeBySchedule_OnlyResumesASchedulePauseAndShiftsTheDeadline` | ✅ |
+| Keep-alive never restarts a schedule pause with work waiting | `SupervisorKeepAliveTests.RestartAsync_SchedulePauseWithWork_IsRespected` | ✅ |
+| Working-hours calculator handles multiple windows, day masks, time zones and end-exclusive boundaries | `SupervisorScheduleCalculatorTests.*` | ✅ |
+| Working-hours calculator merges overlapping windows and handles spring-forward/fall-back deterministically | `SupervisorScheduleCalculatorTests.OverlappingWindows_AreMergedAndDoNotProduceAFalseStop` / `SpringForward_*` / `FallBack_*` | ✅ |
+| Working-hours validation rejects empty enabled schedules, bad times, overnight windows, an unknown zone and a hard stop | `SupervisorScheduleCalculatorTests.Validation_*` | ✅ |
+| Scheduler starts a `QueueEmpty` loop inside a window and resumes its own pause | `SupervisorScheduleServiceTests.InsideWindow_*` | ✅ |
+| Scheduler pauses a Running loop outside a window and leaves in-flight runs untouched | `SupervisorScheduleServiceTests.OutsideWindow_PausesRunningLoopAndLeavesTheInFlightRunAlone` | ✅ |
+| Scheduler never overrides human/safety stops, maintenance or the disabled-schedule rules | `SupervisorScheduleServiceTests.*` | ✅ |
+| Manual override holds a pause until it expires and Run now opens/resumes it | `SupervisorScheduleServiceTests.ManualOverride_*` / `TaskRunNowServiceTests.RunNowOutsideWorkingHours_*` | ✅ |
+| Starting/resuming outside working hours writes the override; starting inside does not; Pause clears it | `LoopControlServiceTests.StartOutsideWorkingHours_*` / `StartInsideWorkingHours_*` | ✅ |
+| Working-hours settings render, validate and persist through the real settings page | `ProjectSettingsServiceTests.UpdateScheduleAsync_*` / `SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` | ✅ |
+| Working-hours rows are one per project, jsonb and cascade with the project | `SupervisorScheduleSchemaTests.*` | ✅ |
 | A fresh seed creates one loop per project | `ProjectLoopStoreTests.Seed_CreatesOneLoopPerSeededProject` | ✅ |
 | Supervisor without a project stays idle | `SupervisorLoopTests.ExecuteOnce_WithoutAProject_ReturnsIdle` | ✅ |
 | A stopped or paused loop stays idle and never asks for work | `SupervisorLoopTests.ExecuteOnce_WhenTheLoopIsStoppedOrPaused_ReturnsIdleWithoutAskingForWork` | ✅ |

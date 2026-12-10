@@ -45,6 +45,20 @@ public sealed class SupervisorKeepAliveTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
+    public async Task RestartAsync_SchedulePauseWithWork_IsRespected()
+    {
+        var graph = await SeedAsync(LoopStatus.Paused, LoopStopReason.PausedBySchedule);
+        var keepAlive = CreateService();
+
+        Assert.Equal(0, await keepAlive.RestartAsync());
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Equal(LoopStatus.Paused, loop.Status);
+        Assert.Equal(LoopStopReason.PausedBySchedule, loop.StopReason);
+    }
+
+    [Fact]
     public async Task RestartAsync_QueueEmptyWithoutWork_StaysStopped()
     {
         var graph = await SeedAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty);

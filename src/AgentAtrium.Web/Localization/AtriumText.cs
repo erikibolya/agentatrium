@@ -26,6 +26,7 @@ public abstract class AtriumText
     public abstract LoopText Loop { get; }
     public abstract ProjectPanelText ProjectPanel { get; }
     public abstract AutonomyText Autonomy { get; }
+    public abstract WorkingHoursText WorkingHours { get; }
     public abstract OfficeText Office { get; }
     public abstract DeskText Desk { get; }
     public abstract RunsText Runs { get; }
@@ -69,6 +70,7 @@ public static class UiText
     public static LoopText Loop => Current.Loop;
     public static ProjectPanelText ProjectPanel => Current.ProjectPanel;
     public static AutonomyText Autonomy => Current.Autonomy;
+    public static WorkingHoursText WorkingHours => Current.WorkingHours;
     public static OfficeText Office => Current.Office;
     public static DeskText Desk => Current.Desk;
     public static RunsText Runs => Current.Runs;
@@ -692,6 +694,7 @@ public class LoopText
     public virtual string PausedByHuman => "Paused by human";
     public virtual string StoppedByHuman => "Stopped by human";
     public virtual string PausedForDeploy => "Paused for deploy";
+    public virtual string PausedBySchedule => "Paused by working hours";
     public virtual string NoProgress => "No progress";
     public virtual string HumansOnly => "Human approval";
     public virtual string FullAutonomy => "Full autonomy";
@@ -777,6 +780,7 @@ public class LoopText
         "PausedByHuman" => PausedByHuman,
         "StoppedByHuman" => StoppedByHuman,
         "PausedForDeploy" => PausedForDeploy,
+        "PausedBySchedule" => PausedBySchedule,
         "NoProgress" => NoProgress,
         "OpenCodeUnavailable" => OpenCodeUnavailable,
         "UnexpectedError" => UnexpectedError,
@@ -795,6 +799,50 @@ public class LoopText
         "resume" => "resume",
         "stop" => "stop",
         _ => action
+    };
+}
+
+public class WorkingHoursText
+{
+    public virtual string Heading => "Working hours";
+    public virtual string Subtitle => "Run this project's supervisor only inside configured local time windows.";
+    public virtual string Enabled => "Enable working hours";
+    public virtual string EnabledHint => "Inside a window the supervisor starts a stopped loop with claimable work. Outside every window it pauses a running loop; already-running runs and reviews finish.";
+    public virtual string TimeZone => "Time zone";
+    public virtual string Windows => "Windows";
+    public virtual string AddWindow => "Add window";
+    public virtual string RemoveWindow => "Remove";
+    public virtual string Start => "Start";
+    public virtual string End => "End";
+    public virtual string Monday => "Mon";
+    public virtual string Tuesday => "Tue";
+    public virtual string Wednesday => "Wed";
+    public virtual string Thursday => "Thu";
+    public virtual string Friday => "Fri";
+    public virtual string Saturday => "Sat";
+    public virtual string Sunday => "Sun";
+    public virtual string FinishInProgress => "Finish in progress";
+    public virtual string FinishInProgressHint => "Runs and reviews already in flight finish at the window end. A hard stop or cancel is not available yet.";
+    public virtual string SafetyNote => "The schedule never overrides a human pause or stop, a deployment drain, a budget, repeated-failure or no-progress stop. It only starts a stopped loop when claimable work exists.";
+    public virtual string NextStart => "Next start";
+    public virtual string NextStop => "Next stop";
+    public virtual string NotScheduled => "not scheduled";
+    public virtual string ManualOverride => "Manual override until {0}: the schedule will not pause the loop until it expires.";
+    public virtual string PausedBySchedule => "The loop is paused outside working hours. In-flight runs finish and the schedule resumes it at the next window.";
+    public virtual string NoRow => "No working-hours row is stored yet. Saving creates one.";
+    public virtual string LastSaved => "Last saved {0} by {1}.";
+    public virtual string Saved => "Working hours saved.";
+    public virtual string ValidationMsg(SupervisorScheduleError error) => error switch
+    {
+        SupervisorScheduleError.NoWindows => "Add at least one window when working hours are enabled.",
+        SupervisorScheduleError.TooManyWindows => $"At most {SupervisorScheduleLimits.MaxWindows} windows are allowed.",
+        SupervisorScheduleError.InvalidDayMask => "Every window needs at least one valid day.",
+        SupervisorScheduleError.InvalidStartTime => "A start time must be written as HH:mm.",
+        SupervisorScheduleError.InvalidEndTime => "An end time must be written as HH:mm.",
+        SupervisorScheduleError.StartNotBeforeEnd => "A window must end after it starts; overnight windows are not supported.",
+        SupervisorScheduleError.InvalidTimeZone => "Choose a valid IANA time zone.",
+        SupervisorScheduleError.HardStopNotSupported => "A hard stop or cancel is not available yet; in-progress runs always finish.",
+        _ => "The working hours were not saved."
     };
 }
 

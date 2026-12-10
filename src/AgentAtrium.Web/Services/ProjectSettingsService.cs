@@ -21,7 +21,8 @@ public sealed class ProjectSettingsService(
     SupervisorEvents events,
     IOptions<SupervisorOptions> supervisorOptions,
     TimeProvider time,
-    IProjectAccess? access = null)
+    IProjectAccess? access = null,
+    SupervisorScheduleStore? schedules = null)
 {
     private const int MaxNameLength = 160;
     private const int MaxRepoPathLength = 1024;
@@ -34,6 +35,9 @@ public sealed class ProjectSettingsService(
     private const int MaxColorLength = 16;
     private const int MaxAvatarLength = 32;
     private const int MaxModelLength = 200;
+
+    private readonly SupervisorScheduleStore _schedules =
+        schedules ?? new SupervisorScheduleStore(factory, time);
 
     public async Task<ProjectSettingsView?> GetAsync(
         Guid? projectId = null,
@@ -165,6 +169,56 @@ public sealed class ProjectSettingsService(
         project.DefaultWorkerId = update.DefaultWorkerId;
 
         await db.SaveChangesAsync(cancellationToken);
+        return await ReloadAsync(projectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Saves the project's working hours. The same admin/system gate as the rest of the project
+    /// configuration applies. Validation is pure and typed; a hard-stop request is refused with
+    /// <see cref="SupervisorScheduleError.HardStopNotSupported"/> because run cancellation is not
+    /// implemented. The returned view is re-read from the database.
+    /// </summary>
+    public async Task<ProjectSettingsResult> UpdateScheduleAsync(
+        Guid projectId,
+        SupervisorScheduleInput input,
+        string actor = SupervisorScheduleActors.Human,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
+        if (input.Windows is null || input.Windows.Any(window => window is null))
+        {
+            return Failure(UiText.WorkingHours.ValidationMsg(SupervisorScheduleError.InvalidDayMask));
+        }
+
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            if (!await db.Projects.AnyAsync(row => row.Id == projectId, cancellationToken))
+            {
+                return Failure(UiText.Messages.ProjectGone);
+            }
+        }
+
+        var update = input.ToUpdate();
+        var validation = SupervisorScheduleRules.Validate(update);
+        if (!validation.IsValid)
+        {
+            return Failure(UiText.WorkingHours.ValidationMsg(validation.Error));
+        }
+
+        var now = time.GetUtcNow();
+        await _schedules.SaveAsync(
+            projectId,
+            update,
+            string.IsNullOrWhiteSpace(actor) ? SupervisorScheduleActors.Human : actor.Trim(),
+            now,
+            cancellationToken);
+
         return await ReloadAsync(projectId, cancellationToken);
     }
 
@@ -672,6 +726,8 @@ public sealed class ProjectSettingsService(
             agent.TemporaryBoostId != null,
             agent.TemporaryBoostId);
 
+        var schedule = await LoadScheduleViewAsync(db, project.Id, now, cancellationToken);
+
         return new ProjectSettingsView(
             project.Id,
             project.Name,
@@ -698,7 +754,66 @@ public sealed class ProjectSettingsService(
             project.DefaultWorkerId,
             workerOptions,
             project.ArchivedAt,
-            temporaryAgents.Select(ToSettingsAgent).ToArray());
+            temporaryAgents.Select(ToSettingsAgent).ToArray(),
+            schedule);
+    }
+
+    /// <summary>
+    /// Reads the schedule row and computes the display-only next start/stop. A row with an invalid
+    /// timezone or window is still returned so the settings panel can show and repair it; the
+    /// next boundaries are simply unknown.
+    /// </summary>
+    private static async Task<SupervisorScheduleView> LoadScheduleViewAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var row = await db.ProjectSupervisorSchedules
+            .AsNoTracking()
+            .SingleOrDefaultAsync(schedule => schedule.ProjectId == projectId, cancellationToken);
+        var loopReason = await db.ProjectLoops
+            .AsNoTracking()
+            .Where(loop => loop.ProjectId == projectId)
+            .Select(loop => loop.StopReason)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (row is null)
+        {
+            return SupervisorScheduleView.Empty with
+            {
+                PausedBySchedule = loopReason == LoopStopReason.PausedBySchedule
+            };
+        }
+
+        DateTimeOffset? nextStart = null;
+        DateTimeOffset? nextStop = null;
+        if (row.Enabled)
+        {
+            try
+            {
+                nextStart = SupervisorScheduleCalculator.NextStart(now, row.Windows, row.TimeZoneId);
+                nextStop = SupervisorScheduleCalculator.NextStop(now, row.Windows, row.TimeZoneId);
+            }
+            catch (ArgumentException)
+            {
+                // Keep the row visible; the typed validation message is produced when it is saved.
+            }
+        }
+
+        return new SupervisorScheduleView(
+            HasRow: true,
+            row.Enabled,
+            row.TimeZoneId,
+            row.Windows,
+            row.FinishInProgress,
+            row.ManualOverrideUntil,
+            row.IsManualOverrideActive(now),
+            nextStart,
+            nextStop,
+            loopReason == LoopStopReason.PausedBySchedule,
+            row.UpdatedBy,
+            row.UpdatedAt);
     }
 
     private static ProjectSettingsResult Failure(string message) => new(null, message);

@@ -268,6 +268,22 @@ builder.Services.AddOptions<PlatformMaintenanceOptions>()
 builder.Services.AddSingleton<PlatformMaintenanceCoordinator>();
 builder.Services.AddHostedService<PlatformMaintenanceService>();
 
+// Per-project working hours: a deterministic DB poll that starts/pauses loops at the window
+// boundaries. It never cancels an in-flight run and never overrides a human or safety stop.
+builder.Services.AddOptions<SupervisorScheduleOptions>()
+    .Bind(builder.Configuration.GetSection(SupervisorScheduleOptions.SectionName))
+    .Validate(
+        options => options.PollSeconds > 0,
+        "SupervisorSchedule:PollSeconds must be positive.")
+    .Validate(
+        options => options.InitialDelaySeconds >= 0,
+        "SupervisorSchedule:InitialDelaySeconds must not be negative.")
+    .Validate(
+        options => options.ManualOverrideMinutes > 0,
+        "SupervisorSchedule:ManualOverrideMinutes must be positive.")
+    .ValidateOnStart();
+builder.Services.AddHostedService<SupervisorScheduleService>();
+
 // Read-only MCP surface for external AI clients. It reuses the dashboard, run, task, queue and
 // metrics read services and is guarded by the bearer-token/loopback middleware below.
 builder.Services.AddAtriumMcp(builder.Configuration);

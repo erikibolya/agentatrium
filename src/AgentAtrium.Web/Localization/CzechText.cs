@@ -26,6 +26,7 @@ public sealed class CzechText : EnglishText
     public override LoopText Loop { get; } = new CzechLoopText();
     public override ProjectPanelText ProjectPanel { get; } = new CzechProjectPanelText();
     public override AutonomyText Autonomy { get; } = new CzechAutonomyText();
+    public override WorkingHoursText WorkingHours { get; } = new CzechWorkingHoursText();
     public override OfficeText Office { get; } = new CzechOfficeText();
     public override DeskText Desk { get; } = new CzechDeskText();
     public override RunsText Runs { get; } = new CzechRunsText();
@@ -884,6 +885,7 @@ public sealed class CzechLoopText : LoopText
     public override string PausedByHuman => "Pozastaveno člověkem";
     public override string StoppedByHuman => "Zastaveno člověkem";
     public override string PausedForDeploy => "Pozastaveno kvůli nasazení";
+    public override string PausedBySchedule => "Pozastaveno pracovní dobou";
     public override string NoProgress => "Bez pokroku";
     public override string HumansOnly => "Lidské schválení";
     public override string FullAutonomy => "Plná autonomie";
@@ -966,6 +968,7 @@ public sealed class CzechLoopText : LoopText
         "PausedByHuman" => PausedByHuman,
         "StoppedByHuman" => StoppedByHuman,
         "PausedForDeploy" => PausedForDeploy,
+        "PausedBySchedule" => PausedBySchedule,
         "NoProgress" => NoProgress,
         "OpenCodeUnavailable" => OpenCodeUnavailable,
         "UnexpectedError" => UnexpectedError,
@@ -983,6 +986,50 @@ public sealed class CzechLoopText : LoopText
         "resume" => "pokračování",
         "stop" => "zastavení",
         _ => action
+    };
+}
+
+public sealed class CzechWorkingHoursText : WorkingHoursText
+{
+    public override string Heading => "Pracovní doba";
+    public override string Subtitle => "Spouštět supervizora tohoto projektu jen v nastavených místních časových oknech.";
+    public override string Enabled => "Zapnout pracovní dobu";
+    public override string EnabledHint => "V okně supervizor spustí zastavenou smyčku, pokud čeká práce. Mimo všechna okna pozastaví běžící smyčku; již spuštěné běhy a recenze se dokončí.";
+    public override string TimeZone => "Časové pásmo";
+    public override string Windows => "Okna";
+    public override string AddWindow => "Přidat okno";
+    public override string RemoveWindow => "Odebrat";
+    public override string Start => "Začátek";
+    public override string End => "Konec";
+    public override string Monday => "Po";
+    public override string Tuesday => "Út";
+    public override string Wednesday => "St";
+    public override string Thursday => "Čt";
+    public override string Friday => "Pá";
+    public override string Saturday => "So";
+    public override string Sunday => "Ne";
+    public override string FinishInProgress => "Dokončit rozdělanou práci";
+    public override string FinishInProgressHint => "Běhy a recenze, které už běží, se na konci okna dokončí. Tvrdé zastavení ani zrušení zatím není k dispozici.";
+    public override string SafetyNote => "Pracovní doba nikdy nepřekoná lidské pozastavení ani zastavení, nasazovací drain, rozpočet, opakované selhání ani zastavení kvůli absenci pokroku. Zastavenou smyčku spustí jen tehdy, když existuje přidělitelná práce.";
+    public override string NextStart => "Další začátek";
+    public override string NextStop => "Další konec";
+    public override string NotScheduled => "není naplánováno";
+    public override string ManualOverride => "Ruční výjimka do {0}: pracovní doba smyčku do vypršení nepozastaví.";
+    public override string PausedBySchedule => "Smyčka je pozastavena mimo pracovní dobu. Rozdělané běhy se dokončí a pracovní doba ji spustí v dalším okně.";
+    public override string NoRow => "Záznam pracovní doby zatím není uložen. Uložením se vytvoří.";
+    public override string LastSaved => "Naposledy uloženo {0}, autor {1}.";
+    public override string Saved => "Pracovní doba uložena.";
+    public override string ValidationMsg(SupervisorScheduleError error) => error switch
+    {
+        SupervisorScheduleError.NoWindows => "Když je pracovní doba zapnutá, přidejte alespoň jedno okno.",
+        SupervisorScheduleError.TooManyWindows => $"Nejvýše {SupervisorScheduleLimits.MaxWindows} oken.",
+        SupervisorScheduleError.InvalidDayMask => "Každé okno potřebuje alespoň jeden platný den.",
+        SupervisorScheduleError.InvalidStartTime => "Začátek zapište ve tvaru HH:mm.",
+        SupervisorScheduleError.InvalidEndTime => "Konec zapište ve tvaru HH:mm.",
+        SupervisorScheduleError.StartNotBeforeEnd => "Okno musí končit po začátku; okna přes půlnoc nejsou podporována.",
+        SupervisorScheduleError.InvalidTimeZone => "Vyberte platné IANA časové pásmo.",
+        SupervisorScheduleError.HardStopNotSupported => "Tvrdé zastavení ani zrušení zatím není k dispozici; rozdělané běhy se vždy dokončí.",
+        _ => "Pracovní doba nebyla uložena."
     };
 }
 
