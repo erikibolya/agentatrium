@@ -1,6 +1,11 @@
 namespace AgentAtrium.Core.OpenCode;
 
-/// <summary>The session created by OpenCode and the directory it was created in.</summary>
+/// <summary>
+/// The session created by OpenCode and the directory it actually used. <see cref="Directory"/> is
+/// the real directory OpenCode reports, never the requested one: a worker sends its local path and
+/// the server reverse-maps it. It is null or empty only in a response from a legacy worker that does
+/// not report a directory; the server then keeps the requested path as the documented fallback.
+/// </summary>
 public sealed record OpenCodeCreatedSession(string Id, string Directory, string? Title);
 
 /// <summary>OpenCode's <c>Model.Ref</c>: a model id and provider id, with an optional variant.</summary>

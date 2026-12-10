@@ -111,6 +111,7 @@ public sealed class TaskFailureExplanationService(
         "worktree.retained",
         "task.transitioned",
         "task.retried",
+        "task.cancelled",
         "session.created",
         "session.interrupt",
         "permission.requested"
@@ -182,6 +183,7 @@ public sealed class TaskFailureExplanationService(
                 run.WorktreePath,
                 run.CommitSha,
                 run.CostUsd,
+                run.ReviewCostUsd,
                 run.Tokens,
                 run.StartedAt,
                 run.EndedAt,
@@ -235,7 +237,7 @@ public sealed class TaskFailureExplanationService(
         var taskSpend = await db.Runs
             .AsNoTracking()
             .Where(run => run.TaskId == taskId && run.Task.ProjectId == projectId)
-            .Select(run => (decimal?)run.CostUsd)
+            .Select(run => (decimal?)(run.CostUsd + run.ReviewCostUsd))
             .SumAsync(cancellationToken) ?? 0m;
 
         var reviewEvidence = latestRun?.Review is null
@@ -268,7 +270,7 @@ public sealed class TaskFailureExplanationService(
                 Redact(latestRun.BranchName, 240),
                 Redact(latestRun.WorktreePath, 400),
                 Redact(latestRun.CommitSha, 80),
-                latestRun.CostUsd,
+                latestRun.CostUsd + latestRun.ReviewCostUsd,
                 latestRun.Tokens,
                 latestRun.StartedAt,
                 latestRun.EndedAt,

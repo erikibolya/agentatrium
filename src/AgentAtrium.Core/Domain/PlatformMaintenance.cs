@@ -13,7 +13,32 @@ public enum WorkerCommandFailureReason
     WorkerOffline,
 
     /// <summary>The running command's lease expired before the worker posted a result.</summary>
-    CommandLeaseExpired
+    CommandLeaseExpired,
+
+    /// <summary>
+    /// The command's absolute deadline passed before a worker claimed it. The waiter that enqueued
+    /// it is gone (for example after a server restart), so the command must not run later.
+    /// </summary>
+    WorkerCommandExpired,
+
+    /// <summary>
+    /// The worker instance that claimed the command no longer reports it as active. The worker
+    /// restarted, lost the claim response or shut down between the claim and the result.
+    /// </summary>
+    WorkerInstanceAbandoned,
+
+    /// <summary>
+    /// A newer live read replaced a Pending live poll before a worker claimed it. The old poll's
+    /// waiter is gone or no longer needs it; keeping the stale read would only grow the queue.
+    /// </summary>
+    WorkerCommandSuperseded,
+
+    /// <summary>
+    /// The worker was revoked. Pending commands are failed immediately by the revocation kill
+    /// switch; a Running command is not renewed and is failed by the lease/maintenance path
+    /// because a revoked token can no longer signal the worker.
+    /// </summary>
+    WorkerRevoked
 }
 
 /// <summary>
@@ -53,4 +78,7 @@ public static class PlatformMaintenanceActionKinds
     public const string LoopRecovered = "loop.recovered";
     public const string LoopNeedsAttention = "loop.needs-attention";
     public const string StaleWorkerCommandFailed = "worker-command.stale";
+
+    /// <summary>A command was failed because its worker was revoked (the kill switch).</summary>
+    public const string WorkerCommandRevoked = "worker-command.revoked";
 }

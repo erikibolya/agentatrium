@@ -75,6 +75,7 @@ public sealed class Project
     public List<TaskItem> Tasks { get; set; } = [];
     public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
     public List<ProjectMembership> Memberships { get; set; } = [];
+    public List<DesignStudy> DesignStudies { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
 
@@ -190,6 +191,29 @@ public sealed class TaskItem
     public Project Project { get; set; } = null!;
     public Guid? RoleId { get; set; }
     public Role? Role { get; set; }
+
+    /// <summary>
+    /// Normal delivery work or a Design Studio study. The default keeps every existing task an
+    /// implementation task, so the queue behaves exactly as before.
+    /// </summary>
+    public TaskKind Kind { get; set; } = TaskKind.Implementation;
+
+    /// <summary>
+    /// On an implementation task created by an approved design, the study that produced it. Null
+    /// for every normal task and for the design task itself.
+    /// </summary>
+    public Guid? SourceDesignStudyId { get; set; }
+    public DesignStudy? SourceDesignStudy { get; set; }
+
+    /// <summary>
+    /// The branch the run worktree starts from. Null keeps the project default branch, which is
+    /// today's behaviour; an approved design sets it to the retained design branch.
+    /// </summary>
+    public string? BaseBranch { get; set; }
+
+    /// <summary>The commit the design branch was frozen at when the variant was approved.</summary>
+    public string? BaseCommit { get; set; }
+
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string AcceptanceCriteria { get; set; } = string.Empty;
@@ -234,6 +258,40 @@ public sealed class TaskItem
 
     public TaskStopReason? StopReason { get; set; }
     public string? StopDetail { get; set; }
+
+    /// <summary>
+    /// Optional human guidance attached to the retry that made this task claimable again. It is
+    /// injected into the next run prompt as advice only; it never replaces the task or its
+    /// acceptance criteria and cannot bypass verify, review, budget or safety rules.
+    /// </summary>
+    public string? RetryGuidance { get; set; }
+
+    /// <summary>The actor that supplied <see cref="RetryGuidance"/>; the retry surface writes a human.</summary>
+    public string? RetryGuidanceActor { get; set; }
+
+    /// <summary>When the current guidance note was recorded.</summary>
+    public DateTimeOffset? RetryGuidanceUpdatedAt { get; set; }
+
+    /// <summary>
+    /// True between a retry that carried a note and the next claim that renders it into the run
+    /// prompt. The board shows this as the note's pending state; the executor clears it after the
+    /// prompt is persisted, so the note is applied exactly once.
+    /// </summary>
+    public bool RetryGuidancePending { get; set; }
+
+    /// <summary>When the pending guidance was rendered into a run prompt; null while pending.</summary>
+    public DateTimeOffset? RetryGuidanceAppliedAt { get; set; }
+
+    /// <summary>
+    /// The durable review-decision claim currently applying to this task. A decision must acquire
+    /// the claim before it merges or transitions the task, so a concurrent reject or request
+    /// changes cannot win the status CAS while a merge is in flight. The claim is cleared on every
+    /// terminal decision path; an expired claim is reclaimable after a crash.
+    /// </summary>
+    public Guid? DecisionClaimToken { get; set; }
+
+    /// <summary>When <see cref="DecisionClaimToken"/> stops blocking another decision. Null means no claim.</summary>
+    public DateTimeOffset? DecisionClaimUntil { get; set; }
 
     /// <summary>
     /// Optional hard budget in USD for this task. Null disables the per-task cap; zero allows no
@@ -292,7 +350,49 @@ public sealed class TaskItem
     public Guid? AutonomyProposalId { get; set; }
     public AutonomyProposal? AutonomyProposal { get; set; }
 
+    /// <summary>The study this task is the design task of; null for implementation tasks.</summary>
+    public DesignStudy? DesignStudy { get; set; }
+
     public List<Run> Runs { get; set; } = [];
+}
+
+/// <summary>
+/// Durable audit of one human retry decision and the guidance state before and after it. It exists
+/// independently of the run timeline because a blocked task can be retried before it has any run;
+/// the <c>task.retried</c> run event remains the per-run view, and this row keeps the old and new
+/// note plus both actors even when there is no run to attach the event to.
+/// </summary>
+public sealed class RetryGuidanceAudit
+{
+    /// <summary>Time-ordered UUIDv7 so audit rows sort with their creation time.</summary>
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid TaskId { get; set; }
+    public TaskItem Task { get; set; } = null!;
+
+    /// <summary>The latest run at retry time, when one exists; null for a task blocked before any run.</summary>
+    public Guid? RunId { get; set; }
+    public Run? Run { get; set; }
+
+    /// <summary>The actor that performed the retry.</summary>
+    public string Actor { get; set; } = string.Empty;
+
+    public string? PreviousGuidance { get; set; }
+    public string? PreviousGuidanceActor { get; set; }
+    public DateTimeOffset? PreviousGuidanceUpdatedAt { get; set; }
+    public bool PreviousGuidancePending { get; set; }
+    public DateTimeOffset? PreviousGuidanceAppliedAt { get; set; }
+
+    /// <summary>The guidance state after the retry; equal to the previous note when no note was supplied.</summary>
+    public string? Guidance { get; set; }
+    public string? GuidanceActor { get; set; }
+    public DateTimeOffset? GuidanceUpdatedAt { get; set; }
+    public bool GuidancePending { get; set; }
+    public DateTimeOffset? GuidanceAppliedAt { get; set; }
+
+    /// <summary>True when this retry replaced an existing note with a new one.</summary>
+    public bool GuidanceReplaced { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 public sealed class Run
@@ -326,11 +426,36 @@ public sealed class Run
     public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? EndedAt { get; set; }
     public decimal CostUsd { get; set; }
+
+    /// <summary>
+    /// Reviewer spend attributed to this run, accumulated from <see cref="ReviewCosts"/>. It is
+    /// separate from <see cref="CostUsd"/> so the builder's own spend is never counted twice; the
+    /// budget gates sum both columns. The review approval payload keeps the per-session evidence.
+    /// </summary>
+    public decimal ReviewCostUsd { get; set; }
+
     public long Tokens { get; set; }
     public string? Summary { get; set; }
     public List<RunEvent> Events { get; set; } = [];
     public List<Approval> Approvals { get; set; } = [];
     public List<KnowledgeCitation> KnowledgeCitations { get; set; } = [];
+    public List<RunReviewCost> ReviewCosts { get; set; } = [];
+}
+
+/// <summary>
+/// One reviewer session's durable cost. The unique <c>(RunId, SessionId)</c> key makes a repeated
+/// write for the same session idempotent; distinct reviewer attempts accumulate on
+/// <see cref="Run.ReviewCostUsd"/>. This is the ledger behind that column, not a second budget input.
+/// </summary>
+public sealed class RunReviewCost
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid RunId { get; set; }
+    public Run Run { get; set; } = null!;
+    public string SessionId { get; set; } = string.Empty;
+    public decimal CostUsd { get; set; }
+    public long Tokens { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 public sealed class RunEvent
@@ -416,6 +541,15 @@ public sealed class WorkerCommand
     public WorkerCommandFailureReason? FailureReason { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Absolute deadline for the command to be claimed and executed. The enqueueing waiter and the
+    /// worker claim share it, so a command left behind by a crashed server cannot run after its
+    /// caller is gone. Null is a legacy row enqueued before the deadline was persisted; such a row
+    /// stays claimable and is covered by the heartbeat and lease sweep instead.
+    /// </summary>
+    public DateTimeOffset? ExpiresAt { get; set; }
+
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset? LeaseUntil { get; set; }

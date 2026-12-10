@@ -7,9 +7,14 @@
 <div class="inline-flex items-center gap-2">
     <button type="button"
             data-testid="autonomy-open"
-            class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-violet-300/40 bg-violet-300/10 px-3.5 py-2 text-[12px] font-semibold text-violet-100 transition hover:border-violet-300/70 hover:bg-violet-300/15"
+            aria-label="@UiText.Autonomy.AutonomousDevelopment"
+            title="@UiText.Autonomy.AutonomousDevelopment"
+            class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-violet-300/40 bg-violet-300/10 px-2.5 py-2 text-[12px] font-semibold text-violet-100 transition hover:border-violet-300/70 hover:bg-violet-300/15 sm:px-3.5"
             @onclick="OpenAsync">
-        <span aria-hidden="true" class="text-[15px] leading-none">∞</span> @UiText.Autonomy.AutonomousDevelopment
+        <span aria-hidden="true" class="text-[15px] leading-none">∞</span>
+        @* The header keeps a fixed 64 px height on a phone. The visible label collapses to the
+           infinity mark below sm so the right cluster never overflows; the accessible name stays. *@
+        <span class="hidden sm:inline">@UiText.Autonomy.AutonomousDevelopment</span>
     </button>
     @if (!_open && !string.IsNullOrWhiteSpace(_message))
     {

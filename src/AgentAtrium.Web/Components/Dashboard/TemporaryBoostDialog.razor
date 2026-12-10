@@ -1,23 +1,33 @@
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Models
 @using AgentAtrium.Web.Services
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
 
 <div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
-     data-testid="temporary-boost-dialog">
+     data-testid="temporary-boost-dialog"
+     @onclick="BackdropCloseAsync"
+     @onkeydown="HandleKeyDownAsync">
         <div role="dialog"
              aria-modal="true"
              aria-labelledby="temporary-boost-title"
-             class="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#334155] bg-[#111827] p-5 shadow-2xl scrollbar-thin">
+             aria-describedby="temporary-boost-description"
+             tabindex="-1"
+             @ref="DialogElement"
+             @onclick:stopPropagation="true"
+             class="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#334155] bg-[#111827] p-5 shadow-2xl outline-none scrollbar-thin">
             <div class="flex items-start justify-between gap-4">
                 <div>
                     <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-amber-200">Temporary capacity</p>
                     <h2 id="temporary-boost-title" class="mt-1 text-[22px] font-semibold text-white">Temporary boost</h2>
-                    <p class="mt-1 text-[13px] leading-5 text-slate-400">
+                    <p id="temporary-boost-description" class="mt-1 text-[13px] leading-5 text-slate-400">
                         Add externalists for @ProjectName for a deadline or a task burst. They expire automatically, never change the permanent roster or its cost baseline, and never take the reviewer lane or another project's share.
                     </p>
                 </div>
                 <button type="button"
                         data-testid="temporary-boost-close"
+                        aria-label="Close the temporary boost dialog"
                         class="rounded-lg border border-[#334155] px-2 py-1 text-[12px] text-slate-300 hover:border-slate-400"
                         @onclick="CloseAsync">×</button>
             </div>
@@ -55,9 +65,35 @@
                         <button type="button"
                                 data-testid="temporary-boost-stop"
                                 disabled="@Busy"
+                                aria-label="Stop the temporary boost"
                                 class="shrink-0 rounded-xl border border-red-300/40 bg-red-300/10 px-3 py-1.5 text-[11px] font-semibold text-red-200 transition hover:border-red-300/70 disabled:opacity-50"
-                                @onclick="StopAsync">@((ActiveBoost.Boosts?.Count ?? 1) > 1 ? "Stop all" : "Stop now")</button>
+                                @onclick="RequestStop">@((ActiveBoost.Boosts?.Count ?? 1) > 1 ? "Stop all" : "Stop now")</button>
                     </div>
+                    @if (_confirmStop)
+                    {
+                        <div data-testid="temporary-boost-stop-confirm"
+                             role="alertdialog"
+                             aria-labelledby="temporary-boost-stop-confirm-title"
+                             class="mt-2 rounded-lg border border-red-300/35 bg-red-300/[0.07] px-3 py-2">
+                            <p id="temporary-boost-stop-confirm-title" class="text-[12px] font-semibold text-red-100">
+                                Stop the temporary boost?
+                            </p>
+                            <p class="mt-0.5 text-[11px] leading-4 text-red-100/80">
+                                The temporary externalists stop claiming work and leave the floor. The permanent roster, its hiring projection and its cost baseline stay unchanged. In-flight runs may finish.
+                            </p>
+                            <div class="mt-2 flex flex-wrap justify-end gap-2">
+                                <button type="button"
+                                        data-testid="temporary-boost-keep"
+                                        class="rounded-lg border border-[#334155] px-2.5 py-1 text-[11px] text-slate-300 hover:border-slate-400"
+                                        @onclick="CancelStop">Keep running</button>
+                                <button type="button"
+                                        data-testid="temporary-boost-stop-confirm-button"
+                                        disabled="@Busy"
+                                        class="rounded-lg border border-red-300/50 bg-red-300/15 px-2.5 py-1 text-[11px] font-semibold text-red-100 transition hover:border-red-300/80 disabled:opacity-50"
+                                        @onclick="ConfirmStopAsync">Confirm stop</button>
+                            </div>
+                        </div>
+                    }
                 </div>
             }
 
@@ -300,7 +336,12 @@
     private int _ceiling = 4;
     private int _minutes = 30;
     private bool _useSnapshot = true;
+    private bool _confirmStop;
     private readonly HashSet<Guid> _selectedTaskIds = [];
+    private IJSObjectReference? _focusModule;
+    private bool _focusTrapArmed;
+
+    public ElementReference DialogElement { get; set; }
 
     private TemporaryBoostMode Mode { get; set; } = TemporaryBoostMode.Duration;
 
@@ -398,10 +439,116 @@
             _roleId = Roles[0].Id;
         }
 
+        if (ActiveBoost is null)
+        {
+            _confirmStop = false;
+        }
+
         if (_useSnapshot)
         {
             _selectedTaskIds.Clear();
         }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // The modal declares aria-modal, so Tab must stay inside it and closing must return focus
+        // to the Boost button that opened it. The JS bridge owns both; the C# focus call is only a
+        // fallback for a browser where the module could not load.
+        var trapped = await ArmFocusTrapAsync();
+
+        try
+        {
+            if (!trapped && RendererInfo.IsInteractive)
+            {
+                await DialogElement.FocusAsync();
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or JSException)
+        {
+            // Static prerendering and a closed circuit have no focus target; Escape and the close
+            // button still work once the dialog is interactive.
+        }
+    }
+
+    private async Task<bool> ArmFocusTrapAsync()
+    {
+        if (_focusTrapArmed)
+        {
+            return true;
+        }
+
+        try
+        {
+            _focusModule ??= await JS.InvokeAsync<IJSObjectReference>(
+                "import",
+                "./js/boost-dialog.js");
+            await _focusModule.InvokeVoidAsync("open", DialogElement);
+            _focusTrapArmed = true;
+            return true;
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException
+            or ObjectDisposedException
+            or JSException
+            or InvalidOperationException)
+        {
+            // A prerender has no JS runtime and a closed circuit has no document. The dialog still
+            // closes through Escape or the close button; only the trap is unavailable.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Releases the trap and returns focus to the opening button before the parent removes the
+    /// dialog from the render tree.
+    /// </summary>
+    private async Task ReleaseFocusTrapAsync()
+    {
+        if (!_focusTrapArmed || _focusModule is null)
+        {
+            _focusTrapArmed = false;
+            return;
+        }
+
+        _focusTrapArmed = false;
+        try
+        {
+            await _focusModule.InvokeVoidAsync("close");
+        }
+        catch (Exception exception) when (exception is JSDisconnectedException
+            or ObjectDisposedException
+            or JSException
+            or InvalidOperationException)
+        {
+            // The circuit or the document is already gone; there is no focus left to restore.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await ReleaseFocusTrapAsync();
+
+        if (_focusModule is not null)
+        {
+            try
+            {
+                await _focusModule.DisposeAsync();
+            }
+            catch (Exception exception) when (exception is JSDisconnectedException
+                or ObjectDisposedException
+                or JSException
+                or InvalidOperationException)
+            {
+                // The module was already released with the circuit.
+            }
+        }
+
+        _focusModule = null;
     }
 
     private static string DurationLabel(int minutes) => minutes switch
@@ -420,7 +567,40 @@
         _useSnapshot ? null : _selectedTaskIds.ToArray(),
         Math.Clamp(_ceiling, 1, TemporaryBoostService.MaxAgents));
 
-    private Task CloseAsync() => OnClose.InvokeAsync();
+    private async Task CloseAsync()
+    {
+        await ReleaseFocusTrapAsync();
+        await OnClose.InvokeAsync();
+    }
+
+    private Task BackdropCloseAsync() => Busy ? Task.CompletedTask : CloseAsync();
+
+    private async Task HandleKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (!string.Equals(args.Key, "Escape", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        // Escape backs out of the destructive confirmation first, then closes the dialog.
+        if (_confirmStop)
+        {
+            _confirmStop = false;
+            return;
+        }
+
+        await CloseAsync();
+    }
+
+    private void RequestStop() => _confirmStop = true;
+
+    private void CancelStop() => _confirmStop = false;
+
+    private async Task ConfirmStopAsync()
+    {
+        _confirmStop = false;
+        await OnStop.InvokeAsync();
+    }
 
     private async Task ChangeModeAsync(TemporaryBoostMode mode)
     {
@@ -499,6 +679,4 @@
             || (Mode == TemporaryBoostMode.TaskSet && !_useSnapshot && _selectedTaskIds.Count == 0)
             ? Task.CompletedTask
             : OnStart.InvokeAsync(BuildInput());
-
-    private Task StopAsync() => OnStop.InvokeAsync();
 }

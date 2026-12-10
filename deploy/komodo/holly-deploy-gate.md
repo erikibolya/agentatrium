@@ -36,8 +36,11 @@ The gate is fail-closed and performs these steps in order:
    turned off again on the next tick.
 1. **Resolve the GHCR digest** for `ATRIUM_GATE_IMAGE` (default
    `ghcr.io/erikibolya/agentatrium:dev`).
-2. **Compare with the state file.** When the digest equals the last successfully deployed digest,
-   nothing happens. `--force` redeploys the same digest.
+2. **Compare with the state file and the running container.** When the digest equals the last
+   successfully deployed digest, nothing happens. When it is new to the state file but the same
+   digest already runs (a manual rollout, or a state file written before the image was deployed),
+   the gate records it as deployed without draining: a no-op compose would never restart the old
+   process, so the normal verification would fail. `--force` redeploys the same digest.
 3. **Snapshot the app.** The gate logs the current drain state and the drain row's `instanceId`
    from `GET /api/maintenance/status`. `instanceId` is the row's creator and does not change when
    the process restarts; it is diagnostic only. An unreachable app is a hard stop: no drain, no

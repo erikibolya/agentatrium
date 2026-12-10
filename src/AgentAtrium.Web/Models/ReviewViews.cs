@@ -84,9 +84,13 @@ public sealed record ReviewDecisionEvidence(
     string? ReviewerErrorCode = null,
     string? ReviewerError = null,
     string? ErrorCode = null,
-    string? Error = null)
+    string? Error = null,
+    Guid? AccountId = null)
 {
     public bool IsAutomatic => string.Equals(Actor, ReviewActors.Supervisor, StringComparison.Ordinal);
+
+    /// <summary>The stable acting account when the payload has one; legacy rows keep their actor.</summary>
+    public string ActorLabel => AccountId is { } accountId ? accountId.ToString("N") : Actor;
 
     public string DecisionLabel => ReviewDisplay.DecisionLabel(Decision, Actor);
 
@@ -125,7 +129,8 @@ public sealed record ReviewDecisionEvidence(
             payload.ReviewerErrorCode,
             payload.ReviewerError,
             payload.ErrorCode,
-            payload.Error);
+            payload.Error,
+            payload.AccountId);
     }
 }
 

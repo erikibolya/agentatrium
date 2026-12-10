@@ -11,6 +11,17 @@ public enum WorkItemStatus
     Cancelled
 }
 
+/// <summary>
+/// What a task produces. <see cref="Implementation"/> is the normal delivery task. A
+/// <see cref="DesignStudy"/> task belongs to the Design Studio: it is created in Backlog, is not
+/// claimable until its brief is approved, and never merges into the application.
+/// </summary>
+public enum TaskKind
+{
+    Implementation,
+    DesignStudy
+}
+
 public enum RunStatus
 {
     Starting,
@@ -98,8 +109,23 @@ public enum TaskStopReason
     /// </summary>
     ReviewCheckoutNotReady,
 
+    /// <summary>
+    /// The reviewer never ran because its configuration or the run evidence is invalid: a missing
+    /// or unusable reviewer role, an unparsable reviewer model, or a succeeded run without a
+    /// worktree, branch or commit. A builder retry cannot repair the cause, so the task is blocked
+    /// for a human without spending another normal agent attempt.
+    /// </summary>
+    ReviewerConfigFailed,
+
     /// <summary>An autonomy goal returned a multi-task plan; the proposal was rejected.</summary>
     AutonomyMultiTaskRejected,
+
+    /// <summary>
+    /// The autonomy session that owns the task is already terminal (completed, failed, cancelled
+    /// or skipped). The stopped session must not create new runs, so a reassignment, child plan or
+    /// requested change is refused and the task is blocked for a human instead of requeued.
+    /// </summary>
+    AutonomySessionEnded,
 
     /// <summary>
     /// A task or loop budget was reached. The run is stopped and the task is blocked; it is never

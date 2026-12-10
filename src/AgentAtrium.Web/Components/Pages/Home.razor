@@ -56,8 +56,10 @@ else
                 {
                     <button type="button"
                             data-testid="boost-button-header"
+                            aria-label="Temporary boost"
+                            title="Add temporary externalists that expire and never change the permanent roster"
                             class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
-                            @onclick="OpenBoostAsync">Boost</button>
+                            @onclick="OpenBoostAsync"><span class="hidden sm:inline">Temporary boost</span><span class="sm:hidden">Boost</span></button>
                     <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
                 }
             </Actions>
@@ -136,6 +138,18 @@ else
                         </div>
                     </section>
 
+                    @if (CanManage && ActiveBoosts.Count > 0)
+                    {
+                        <div class="mt-4">
+                            <ActiveBoostBadge Boosts="ActiveBoosts"
+                                              CanManage="CanManage"
+                                              Busy="_boostBusy"
+                                              Prefix="board-"
+                                              OnManage="OpenBoostAsync"
+                                              OnStop="StopBoostAsync" />
+                        </div>
+                    }
+
                     <section class="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
                         @foreach (var stat in Stats)
                         {
@@ -166,11 +180,53 @@ else
                     {
                         <div class="mt-4">
                             <NeedsAttentionView Tasks="AttentionTasks"
-                                                 Busy="_retryBusy"
+                                                 Busy="_resolveBusy"
                                                  Explanations="@_failureExplanations"
                                                  ExplanationError="@_failureExplanationError"
-                                                 OnRetry="OpenRetryDialog" />
+                                                 CanResolve="CanManage"
+                                                 OnResolve="OpenResolveDialog" />
                         </div>
+                    }
+
+                    @* A retry with a note moves the task out of Blocked, so the needs-attention
+                       panel disappears. This banner is the pending state's real home: it follows
+                       the task while it is Ready (or running) and clears only when the next claim
+                       has rendered the note into the prompt. *@
+                    @if (PendingGuidanceTasks.Count > 0)
+                    {
+                        <section data-testid="retry-guidance-pending"
+                                 class="mt-4 rounded-2xl border border-[#38bdf8]/30 bg-[#38bdf8]/[0.06] p-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <span class="h-2 w-2 rounded-full bg-[#38bdf8]"></span>
+                                    <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#7dd3fc]">@UiText.Task.RetryGuidancePendingTitle</p>
+                                    <span data-testid="retry-guidance-pending-count"
+                                          class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#bae6fd]">@PendingGuidanceTasks.Count</span>
+                                </div>
+                                <p class="text-[11px] text-[#7dd3fc]/80">@UiText.Task.RetryGuidancePendingHint</p>
+                            </div>
+
+                            <ul class="mt-3 space-y-2">
+                                @foreach (var task in PendingGuidanceTasks)
+                                {
+                                    <li data-testid="retry-guidance-pending-item"
+                                        data-task-id="@task.Id"
+                                        data-guidance-pending="true"
+                                        class="rounded-xl border border-[#38bdf8]/20 bg-[#0b1120]/50 px-3 py-2.5">
+                                        <p class="truncate text-[13px] font-semibold text-white" title="@task.Title">@task.Title</p>
+                                        <p class="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[10px] uppercase tracking-[0.08em] text-[#7dd3fc]">
+                                            <span data-testid="retry-guidance-pending-state">@UiText.Task.RetryGuidancePending</span>
+                                            @if (!string.IsNullOrWhiteSpace(task.RetryGuidanceActor))
+                                            {
+                                                <span>@string.Format(CultureInfo.CurrentCulture, UiText.Task.RetryGuidanceBy, task.RetryGuidanceActor)</span>
+                                            }
+                                        </p>
+                                        <p data-testid="retry-guidance-pending-text"
+                                           class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[#e2e8f0]">@task.RetryGuidance</p>
+                                    </li>
+                                }
+                            </ul>
+                        </section>
                     }
 
                     <section class="mt-4 space-y-2" data-testid="board">
@@ -284,8 +340,12 @@ else
                                      SnapshotAt="_lastGoodAt"
                                      LiveState="@LiveState"
                                      SelectedAgentId="_selectedAgentId"
+                                     CanManage="CanManage"
+                                     BoostBusy="_boostBusy"
                                      OnSelectAgent="SelectAgentFromOffice"
                                      OnHire="OpenHireAsync"
+                                     OnBoost="OpenBoostAsync"
+                                     OnStopBoost="StopBoostAsync"
                                      OnBackToBoard="ShowBoardAsync"
                                      OnOpenBoardReview="OpenBoardReviewAsync" />
                 </main>
@@ -320,6 +380,13 @@ else
                         @if (!string.IsNullOrWhiteSpace(selectedTask.Description))
                         {
                             <p class="mt-3 text-[13px] leading-5 text-[#94a3b8]">@selectedTask.Description</p>
+                        }
+                        @if (selectedTask.IsDesignTask)
+                        {
+                            <DesignBriefPanel ProjectId="@Snapshot.ProjectId!.Value"
+                                              TaskId="@selectedTask.Id"
+                                              CanManage="@CanManage"
+                                              OnChanged="OnDesignChangedAsync" />
                         }
                         @if (selectedTask.ParentTaskId is { } parentId &&
                              Snapshot.Tasks.FirstOrDefault(task => task.Id == parentId) is { } parent)
@@ -568,6 +635,17 @@ else
                         <span class="text-[10px] leading-4 text-[#64748b]">@UiText.Board.BudgetHint</span>
                     </div>
 
+                    <label class="mt-2 flex cursor-pointer items-start gap-2 rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2" data-testid="new-task-visual-change-row">
+                        <input data-testid="new-task-visual-change"
+                               type="checkbox"
+                               @bind="_intakeVisualChange"
+                               class="mt-0.5 h-3.5 w-3.5 rounded border-[#475569] bg-[#0b1120] text-[#c084fc] focus:ring-[#c084fc]/40" />
+                        <span class="min-w-0">
+                            <span class="block text-[11px] font-semibold text-[#e2e8f0]">@UiText.Design.VisualChange</span>
+                            <span class="block text-[10px] leading-4 text-[#94a3b8]">@UiText.Design.VisualChangeHint</span>
+                        </span>
+                    </label>
+
                     @if (_taskError is not null)
                     {
                         <p data-testid="new-task-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_taskError</p>
@@ -655,15 +733,16 @@ else
             </div>
         }
 
-        @if (_retryDialogTask is not null)
+        @if (_resolveDialogTask is not null && CanManage)
         {
-            <RetryBlockedTaskDialog Task="_retryDialogTask"
-                                    ProjectId="Snapshot.ProjectId ?? Guid.Empty"
-                                    Explanation="ExplanationFor(_retryDialogTask.Id)"
-                                    Busy="_retryBusy"
-                                    Error="@_boardError"
-                                    OnRetry="ConfirmRetryAsync"
-                                    OnClose="CloseRetryDialog" />
+            <ResolveBlockedTaskDialog Task="_resolveDialogTask"
+                                      ProjectId="Snapshot.ProjectId ?? Guid.Empty"
+                                      DefaultBranch="Snapshot.Branch"
+                                      Explanation="ExplanationFor(_resolveDialogTask.Id)"
+                                      Busy="_resolveBusy"
+                                      Error="@_boardError"
+                                      OnResolve="ConfirmResolveAsync"
+                                      OnClose="CloseResolveDialog" />
         }
 
         @if (_boostMessage is not null)
@@ -746,13 +825,14 @@ else
     private string? _priorityError;
     private Guid? _priorityBusyTaskId;
     private string? _boardError;
-    private bool _retryBusy;
+    private bool _resolveBusy;
     private IReadOnlyDictionary<Guid, TaskFailureExplanation> _failureExplanations =
         new Dictionary<Guid, TaskFailureExplanation>();
     private string? _failureExplanationError;
-    private TaskCard? _retryDialogTask;
+    private TaskCard? _resolveDialogTask;
     private string _intakeText = string.Empty;
     private decimal? _intakeBudget;
+    private bool _intakeVisualChange;
     private readonly List<IntakeAttachment> _intakeAttachments = [];
     private readonly HashSet<Guid> _expandedGoalIds = [];
     private IJSObjectReference? _intakePasteModule;
@@ -771,6 +851,12 @@ else
 
     /// <summary>Only an administrator may hire, boost or change the loop from the board.</summary>
     private bool CanManage => _snapshot?.CanManage == true;
+
+    /// <summary>
+    /// The active temporary capacity from the same dashboard snapshot as the tasks and roster.
+    /// Only a manager renders it; the boost service still enforces the capability server-side.
+    /// </summary>
+    private IReadOnlyList<TemporaryBoostSummary> ActiveBoosts => _snapshot?.TemporaryBoosts ?? [];
 
     /// <summary>A member may submit a task to a project it can read; the server re-checks it.</summary>
     private bool CanSubmitTask => _snapshot?.CanSubmitTask == true;
@@ -1066,9 +1152,9 @@ else
             ClearRunDetail();
         }
 
-        if (_retryDialogTask is { } retryTask && snapshot.Tasks.All(task => task.Id != retryTask.Id))
+        if (_resolveDialogTask is { } resolveTask && snapshot.Tasks.All(task => task.Id != resolveTask.Id))
         {
-            _retryDialogTask = null;
+            _resolveDialogTask = null;
         }
 
         if (_selectedTaskId is not { } selectedTaskId)
@@ -1414,6 +1500,9 @@ else
     /// <summary>
     /// Every blocked task, child steps included. The panel is intentionally independent of the
     /// selected board tab: a stopped queue is visible even while a human browses Done work.
+    /// A blocked row is already past the supervisor's automatic repair (the merge/preflight retry
+    /// guard is exhausted before the task is blocked), so the resolve dialog only offers the
+    /// remaining human decisions and never a manual repair trigger.
     /// </summary>
     private IReadOnlyList<TaskCard> AttentionTasks =>
         _snapshot is null
@@ -1423,6 +1512,19 @@ else
                 .OrderBy(task => task.Priority)
                 .ThenBy(task => task.CreatedAt)
                 .ThenBy(task => task.Id)
+                .ToArray();
+
+    /// <summary>
+    /// Every task whose human retry note has not been rendered into a run prompt yet. The task may
+    /// already be Ready, Running or Review; the note follows it until the next claim applies it.
+    /// </summary>
+    private IReadOnlyList<TaskCard> PendingGuidanceTasks =>
+        _snapshot is null
+            ? []
+            : _snapshot.Tasks
+                .Where(task => task.RetryGuidancePending && !string.IsNullOrWhiteSpace(task.RetryGuidance))
+                .OrderBy(task => task.Priority)
+                .ThenBy(task => task.CreatedAt)
                 .ToArray();
 
     private string BoardEmptyText => _boardTab switch
@@ -1592,6 +1694,13 @@ else
     /// </summary>
     public async Task OpenBoostAsync()
     {
+        // The service enforces HireAgent; the page must not even open the dialog for a reader who
+        // cannot manage the instance, so temporary capacity never appears as an invitation.
+        if (!CanManage)
+        {
+            return;
+        }
+
         _boostError = null;
         _boostMessage = null;
         _boostSettings = null;
@@ -1698,7 +1807,7 @@ else
 
     public async Task StartBoostAsync(TemporaryBoostInput input)
     {
-        if (_boostBusy || Snapshot.ProjectId is not { } projectId)
+        if (_boostBusy || !CanManage || Snapshot.ProjectId is not { } projectId)
         {
             return;
         }
@@ -1711,7 +1820,8 @@ else
         {
             var service = Services.GetService<TemporaryBoostService>()
                 ?? throw new InvalidOperationException("Temporary boost is not registered.");
-            var result = await service.StartAsync(projectId, input.ToRequest());
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.StartAsync(projectId, input.ToRequest(), actor);
             if (!result.Succeeded || result.Boost is null)
             {
                 _boostError = result.Error ?? result.Preview.Error;
@@ -1750,7 +1860,7 @@ else
     /// </summary>
     public async Task StopBoostAsync()
     {
-        if (_boostBusy || Snapshot.ProjectId is not { } projectId)
+        if (_boostBusy || !CanManage || Snapshot.ProjectId is not { } projectId)
         {
             return;
         }
@@ -1762,10 +1872,8 @@ else
         {
             var service = Services.GetService<TemporaryBoostService>()
                 ?? throw new InvalidOperationException("Temporary boost is not registered.");
-            var result = await service.StopAsync(
-                projectId,
-                null,
-                AgentAtrium.Core.Domain.TemporaryBoostActors.Human);
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.StopAsync(projectId, null, actor);
             if (!result.Succeeded)
             {
                 _boostError = result.Error;
@@ -2018,6 +2126,13 @@ else
         return Task.CompletedTask;
     }
 
+    /// <summary>Re-reads the board after a design brief save or approval changed task state.</summary>
+    public async Task OnDesignChangedAsync()
+    {
+        await RefreshAsync();
+        StateHasChanged();
+    }
+
     /// <summary>Closes the form, re-reads the board and reports the persisted task.</summary>
     public async Task OnTaskSubmittedAsync(Guid taskId)
     {
@@ -2042,6 +2157,7 @@ else
         _boardError = null;
         _intakeText = string.Empty;
         _intakeBudget = null;
+        _intakeVisualChange = false;
         _intakeAttachments.Clear();
         _showNewTask = true;
         // The textarea is rendered after this batch; the next render moves focus into it.
@@ -2350,7 +2466,8 @@ else
                 projectId,
                 _intakeText,
                 _intakeAttachments,
-                _intakeBudget);
+                _intakeBudget,
+                _intakeVisualChange);
             if (!result.Succeeded)
             {
                 _taskError = result.Error;
@@ -2385,26 +2502,30 @@ else
     }
 
     /// <summary>
-    /// Opens the retry dialog with the same typed explanation the Needs Attention card shows.
+    /// Opens the resolution dialog with the same typed explanation the Needs Attention card uses.
     /// </summary>
-    public void OpenRetryDialog(TaskCard task)
+    public void OpenResolveDialog(TaskCard task)
     {
-        _retryDialogTask = task;
+        _resolveDialogTask = task;
         _boardError = null;
     }
 
-    public void CloseRetryDialog()
+    public void CloseResolveDialog()
     {
-        _retryDialogTask = null;
+        _resolveDialogTask = null;
         _boardError = null;
     }
 
     /// <summary>
-    /// Confirms a retry from the dialog: the typed guidance, when present, is persisted with the
-    /// task so the next builder sees the expected fix.
+    /// Applies the human's resolution. A retry only ever runs because a person chose it here:
+    /// automatic repair belongs to the supervisor and is never triggered from the board.
     /// </summary>
-    public Task ConfirmRetryAsync(RetryTaskRequest request) =>
-        RetryBlockedTaskAsync(request.Task, request.Guidance);
+    public Task ConfirmResolveAsync(TaskResolutionRequest request) => request.Kind switch
+    {
+        TaskResolutionKind.Cancel => CancelBlockedTaskAsync(request.Task),
+        TaskResolutionKind.Retry => ResolveBlockedTaskAsync(request.Task, guidance: null),
+        _ => ResolveBlockedTaskAsync(request.Task, request.Guidance)
+    };
 
     /// <summary>Retries a blocked task without guidance; kept for the direct board action and tests.</summary>
     public Task RetryBlockedTaskAsync(TaskCard task) => RetryBlockedTaskAsync(task, guidance: null);
@@ -2412,16 +2533,59 @@ else
     /// <summary>
     /// Retries one blocked task through the durable retry service, then re-reads the board. The
     /// message is only shown after the persisted update; a failure leaves the task untouched and
-    /// reports the real reason.
+    /// reports the real reason. An optional human guidance note is persisted with the task and
+    /// injected into the next run prompt as advice; it never replaces the task or lifts a gate.
     /// </summary>
-    public async Task RetryBlockedTaskAsync(TaskCard task, string? guidance)
+    public Task RetryBlockedTaskAsync(TaskCard task, string? guidance) =>
+        ResolveBlockedTaskAsync(task, guidance);
+
+    /// <summary>
+    /// Cancels one blocked task through the durable service. The branch and worktree are kept for
+    /// audit; the card stays on screen if the cancellation is refused.
+    /// </summary>
+    public async Task CancelBlockedTaskAsync(TaskCard task)
     {
-        if (_retryBusy)
+        if (_resolveBusy)
         {
             return;
         }
 
-        _retryBusy = true;
+        _resolveBusy = true;
+        _boardError = null;
+        _taskMessage = null;
+
+        try
+        {
+            var result = await TaskRetry.CancelBlockedAsync(task.Id);
+            if (!result.Succeeded)
+            {
+                _boardError = result.Error ?? UiText.Messages.TaskCancelFailed;
+                return;
+            }
+
+            _taskMessage = string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskCancelled, task.Title);
+            _resolveDialogTask = null;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _boardError = string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskCancelFailedDetail, Describe(ex));
+        }
+        finally
+        {
+            _resolveBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ResolveBlockedTaskAsync(TaskCard task, string? guidance)
+    {
+        if (_resolveBusy)
+        {
+            return;
+        }
+
+        _resolveBusy = true;
         _boardError = null;
         _taskMessage = null;
 
@@ -2435,9 +2599,9 @@ else
             }
 
             _taskMessage = result.LoopRestarted
-                ? string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetriedLoop, task.Title)
-                : string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetried, task.Title);
-            _retryDialogTask = null;
+                ? string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskResolvedLoop, task.Title)
+                : string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskResolved, task.Title);
+            _resolveDialogTask = null;
             await RefreshAsync();
         }
         catch (Exception ex)
@@ -2446,10 +2610,17 @@ else
         }
         finally
         {
-            _retryBusy = false;
+            _resolveBusy = false;
             StateHasChanged();
         }
     }
+
+    /// <summary>
+    /// Re-reads the board from PostgreSQL. The live refresh loop and the retry action both use
+    /// this path; it is also the seam a test uses to render a state another writer (the supervisor
+    /// claim) changed out of band.
+    /// </summary>
+    public Task ReloadBoardAsync() => RefreshAsync();
 
     /// <summary>Switches to the board and keeps the address bar addressable.</summary>
     public Task ShowBoardAsync() => SetViewAsync("board");

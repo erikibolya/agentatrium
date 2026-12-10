@@ -1,6 +1,7 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
@@ -70,6 +71,300 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task DrainActive_QueueEmptyWithReadyWork_DoesNotRestartOrWriteTheRecoveryAudit()
+    {
+        // A4: platform maintenance must not start a loop while the deployment drain blocks claims.
+        // Otherwise the loop reads Running on the board during the deploy while nothing can claim.
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Ready);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+        var coordinator = CreateCoordinator(gate);
+
+        var blocked = await coordinator.RunTickAsync();
+
+        Assert.True(blocked.SkippedForDrain);
+        Assert.Equal(0, blocked.ProjectsChecked);
+        Assert.Equal(0, blocked.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+
+        // The drain ends: the next tick recovers exactly like the no-drain path.
+        gate.AllowClaims();
+        var resumed = await coordinator.RunTickAsync();
+
+        Assert.False(resumed.SkippedForDrain);
+        Assert.Equal(1, resumed.LoopsRecovered);
+        Assert.Equal(LoopStatus.Running, await LoopStatusAsync(graph.ProjectId));
+        var action = Assert.Single(await AuditRowsAsync());
+        Assert.Equal(PlatformMaintenanceActionKinds.LoopRecovered, action.Kind);
+        Assert.Equal(LoopStopReason.QueueEmpty.ToString(), action.Reason);
+    }
+
+    [Fact]
+    public async Task DrainActive_InfrastructureStopWithInfrastructureRuns_DoesNotRestart()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.OpenCodeUnavailable,
+            WorkItemStatus.Ready);
+        await AddTerminalRunsAsync(graph, RunFailureReason.Infrastructure);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+        var coordinator = CreateCoordinator(gate);
+
+        var result = await coordinator.RunTickAsync();
+
+        Assert.True(result.SkippedForDrain);
+        Assert.Equal(0, result.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+
+        gate.AllowClaims();
+        var resumed = await coordinator.RunTickAsync();
+
+        Assert.Equal(1, resumed.LoopsRecovered);
+        Assert.Equal(LoopStatus.Running, await LoopStatusAsync(graph.ProjectId));
+    }
+
+    [Fact]
+    public async Task DrainActive_HealthReportsHeldByDrainInsteadOfReadyToRecover()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Ready);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+        var coordinator = CreateCoordinator(gate);
+
+        var blocked = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+
+        Assert.True(blocked.ClaimsBlocked);
+        Assert.Equal(nameof(LoopMaintenanceDisposition.HeldByDrain), blocked.State);
+        Assert.False(blocked.NeedsAttention);
+        Assert.Equal(LoopStopReason.QueueEmpty.ToString(), blocked.Reason);
+        Assert.Contains("drain", blocked.Detail, StringComparison.OrdinalIgnoreCase);
+
+        gate.AllowClaims();
+        var open = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+
+        Assert.False(open.ClaimsBlocked);
+        Assert.Equal(nameof(LoopMaintenanceDisposition.RestartQueueEmpty), open.State);
+    }
+
+    [Fact]
+    public async Task QueueEmptyWithDependencyBlockedWork_StaysStopped()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Ready);
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.ProjectId);
+            var blocker = TestData.NewTask(project, "unfinished-dependency", status: WorkItemStatus.Backlog);
+            db.TaskItems.Add(blocker);
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.TaskId);
+            task.DependsOnTaskIds = [blocker.Id];
+            await db.SaveChangesAsync();
+        }
+
+        var result = await CreateCoordinator().RunTickAsync();
+
+        Assert.Equal(0, result.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+    }
+
+    [Fact]
+    public async Task QueueEmptyWithFutureBackoff_StaysStopped()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Ready);
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.TaskId);
+            task.AvailableAt = Now.AddMinutes(5);
+            await db.SaveChangesAsync();
+        }
+
+        var result = await CreateCoordinator().RunTickAsync();
+
+        Assert.Equal(0, result.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+    }
+
+    [Fact]
+    public async Task QueueEmptyWithUnstaffedRole_StaysStopped()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Ready);
+        await using (var db = Database.CreateDbContext())
+        {
+            var role = new Role
+            {
+                Name = "maintenance-unstaffed-role",
+                AgentName = "maintenance-unstaffed-agent",
+                SystemPrompt = "test",
+                PermissionsJson = "{}"
+            };
+            db.Roles.Add(role);
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.TaskId);
+            task.RoleId = role.Id;
+            await db.SaveChangesAsync();
+        }
+
+        var result = await CreateCoordinator().RunTickAsync();
+
+        Assert.Equal(0, result.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+    }
+
+    [Fact]
+    public async Task QueueEmptyWithWorkerCapacityBlockedWork_StaysStopped()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Ready);
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.ProjectId);
+            var worker = await db.Workers.SingleAsync(row => row.Id == project.DefaultWorkerId!.Value);
+            worker.EffectiveSessionCapacity = 1;
+            worker.RecommendedSessionCapacity = 1;
+
+            var roleId = await db.Agents
+                .Where(row => row.Id == graph.AgentId)
+                .Select(row => row.RoleId)
+                .SingleAsync();
+            var busyAgent = new AgentInstance
+            {
+                ProjectId = graph.ProjectId,
+                RoleId = roleId,
+                DisplayName = "Maintenance Busy Agent",
+                Initials = "MB",
+                Color = "#000000",
+                DeskIndex = 1,
+                WorkerId = worker.Id
+            };
+            db.Agents.Add(busyAgent);
+
+            // The ready task has an idle same-role agent; only the worker's full session cap holds
+            // it back. One running task fills that cap.
+            var busyTask = TestData.NewTask(project, "maintenance-busy-session", status: WorkItemStatus.Running);
+            busyTask.RoleId = roleId;
+            busyTask.ClaimedAgentId = busyAgent.Id;
+            busyTask.StartedAt = Now.AddMinutes(-1);
+            busyTask.LeaseOwner = "seed";
+            busyTask.LeaseUntil = Now.AddMinutes(10);
+            db.TaskItems.Add(busyTask);
+            await db.SaveChangesAsync();
+        }
+
+        var result = await CreateCoordinator().RunTickAsync();
+
+        Assert.Equal(0, result.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+    }
+
+    [Fact]
+    public async Task QueueEmptyWithArchivedProject_DoesNotStart()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Ready);
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.ProjectId);
+            project.ArchivedAt = Now.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var result = await CreateCoordinator().RunTickAsync();
+
+        Assert.Equal(0, result.ProjectsChecked);
+        Assert.Equal(0, result.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+    }
+
+    [Fact]
+    public async Task QueueEmptyWithAnActionableReview_Restarts()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Review);
+        await AddRunAsync(graph, RunStatus.Succeeded);
+
+        var result = await CreateCoordinator().RunTickAsync();
+
+        Assert.Equal(1, result.LoopsRecovered);
+        Assert.Equal(LoopStatus.Running, await LoopStatusAsync(graph.ProjectId));
+    }
+
+    [Fact]
+    public async Task QueueEmptyWithANonActionableReview_StaysStopped()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            WorkItemStatus.Review);
+        await AddRunAsync(graph, RunStatus.Failed);
+
+        var result = await CreateCoordinator().RunTickAsync();
+
+        Assert.Equal(0, result.LoopsRecovered);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+    }
+
+    [Fact]
+    public async Task InfrastructureStopWithNoProgressableWork_StaysStoppedAsAnIdleWait()
+    {
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.OpenCodeUnavailable,
+            WorkItemStatus.Done);
+        await AddTerminalRunsAsync(graph, RunFailureReason.Infrastructure);
+
+        var coordinator = CreateCoordinator();
+        var result = await coordinator.RunTickAsync();
+
+        Assert.Equal(0, result.LoopsRecovered);
+        Assert.Equal(0, result.LoopsNeedingAttention);
+        Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+        Assert.Empty(await AuditRowsAsync());
+
+        var health = await coordinator.GetProjectHealthAsync(graph.ProjectId);
+        Assert.Equal(nameof(LoopMaintenanceDisposition.AwaitingWork), health.State);
+        Assert.False(health.NeedsAttention);
+    }
+
+    [Fact]
     public async Task RepeatedFailureGate_StaysStoppedWithTypedReasonAndDoesNotDuplicateTheAudit()
     {
         var graph = await SeedProjectAsync(
@@ -106,6 +401,33 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         Assert.Equal(0, second.LoopsNeedingAttention);
         Assert.Equal(1, await AuditCountAsync());
         Assert.Equal(LoopStatus.Stopped, await LoopStatusAsync(graph.ProjectId));
+    }
+
+    [Theory]
+    [InlineData(RunFailureReason.LeaseExpired)]
+    [InlineData(RunFailureReason.LeaseLost)]
+    public async Task RepeatedFailureStopWithOnlyLeaseInfrastructureRuns_RestartsInsteadOfNeedingAttention(
+        RunFailureReason reason)
+    {
+        // Under the old classification a worker outage could stop a loop with RepeatedFailure
+        // after lease expiries. The durable run evidence is infrastructure-only, so platform
+        // maintenance must recover the loop instead of raising the attention banner.
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.RepeatedFailure,
+            WorkItemStatus.Ready);
+        await AddTerminalRunsAsync(graph, reason, reason, reason);
+        var coordinator = CreateCoordinator();
+
+        var result = await coordinator.RunTickAsync();
+
+        Assert.Equal(1, result.LoopsRecovered);
+        Assert.Equal(0, result.LoopsNeedingAttention);
+        Assert.Equal(LoopStatus.Running, await LoopStatusAsync(graph.ProjectId));
+        var action = Assert.Single(await AuditRowsAsync());
+        Assert.Equal(PlatformMaintenanceActionKinds.LoopRecovered, action.Kind);
+        Assert.Equal(LoopStopReason.RepeatedFailure.ToString(), action.Reason);
     }
 
     [Fact]
@@ -462,7 +784,7 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
         Assert.InRange(reported.HeartbeatAge!.Value.TotalSeconds, 99, 102);
     }
 
-    private PlatformMaintenanceCoordinator CreateCoordinator()
+    private PlatformMaintenanceCoordinator CreateCoordinator(MaintenanceGate? maintenanceGate = null)
     {
         var factory = Database.CreateFactory();
         var clock = new ManualTimeProvider(Now);
@@ -475,7 +797,9 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock,
             Options.Create(new SupervisorOptions { MaxConsecutiveFailures = 3 }),
-            NullLogger<PlatformMaintenanceCoordinator>.Instance);
+            NullLogger<PlatformMaintenanceCoordinator>.Instance,
+            new DapperTaskQueue(factory, clock),
+            maintenanceGate);
     }
 
     private async Task<ProjectGraph> SeedProjectAsync(
@@ -527,6 +851,9 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
             WorkerId = agentOverride ? workerId : null
         };
         var task = TestData.NewTask(project, $"maint-task-{suffix}", status: taskStatus);
+        task.RoleId = role.Id;
+        task.AvailableAt = Now.AddMinutes(-5);
+        task.CreatedAt = Now.AddMinutes(-5);
         task.StopReason = taskStopReason;
         db.AddRange(project, role, agent, task);
         if (createLoop)
@@ -583,6 +910,22 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
             StartedAt = status == WorkerCommandStatus.Running ? createdAt : null,
             LeaseUntil = leaseUntil
         };
+
+    private async Task AddRunAsync(ProjectGraph graph, RunStatus status)
+    {
+        await using var db = Database.CreateDbContext();
+        db.Runs.Add(new Run
+        {
+            TaskId = graph.TaskId,
+            AgentInstanceId = graph.AgentId,
+            Status = status,
+            FailureReason = status == RunStatus.Failed ? RunFailureReason.VerifyFailed.ToString() : null,
+            Attempt = 1,
+            StartedAt = Now.AddMinutes(-10),
+            EndedAt = Now.AddMinutes(-9)
+        });
+        await db.SaveChangesAsync();
+    }
 
     private async Task AddTerminalRunsAsync(ProjectGraph graph, params RunFailureReason[] reasons)
     {

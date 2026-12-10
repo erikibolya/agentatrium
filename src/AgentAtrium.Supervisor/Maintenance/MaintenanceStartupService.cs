@@ -18,10 +18,12 @@ public sealed class MaintenanceStartupService(
         {
             var status = await coordinator.RecoverAfterRestartAsync(cancellationToken);
             logger.LogInformation(
-                "Deployment drain startup check: state {State}, {ActiveRuns} active run(s), {Reviews} reviewer session(s).",
+                "Deployment drain startup check: state {State}, {ActiveRuns} active run(s), {Reviews} reviewer session(s), {DecisionClaims} review decision(s), {WorkerCommands} live worker command(s).",
                 status.State,
                 status.ActiveRunCount,
-                status.ReviewerSessionCount);
+                status.ReviewerSessionCount,
+                status.DecisionClaimCount,
+                status.WorkerCommandCount);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

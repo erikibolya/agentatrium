@@ -640,7 +640,7 @@ public sealed class ProjectSettingsService(
             worker.Name,
             worker.RevokedAt is null &&
             worker.LastSeenAt is { } seen &&
-            now - seen <= TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))).ToArray();
+            now - seen <= WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds))).ToArray();
 
         // The permanent roster administration, the hiring projection and the role counts are not
         // inflated by a temporary boost. Temporary externalists are exposed separately and only

@@ -21,10 +21,11 @@ namespace AgentAtrium.Supervisor;
 /// </para>
 /// <para>
 /// It runs independently of the project loop status (like lease recovery), once before the first
-/// claim and on every pool pass. It never changes a live <c>Running</c> row: the final allowed
-/// attempt is allowed to finish, and its failure is what applies the block. It also never rewrites
-/// <c>Attempts</c>; that monotonic claim sequence may be above <c>MaxAttempts</c> after
-/// infrastructure retries and is not the agent budget.
+/// claim through <see cref="SupervisorWorker.RunStartupAsync"/> and then from the hosted
+/// <see cref="SupervisorRecoveryTimer"/> and every pool pass. It never changes a live <c>Running</c>
+/// row: the final allowed attempt is allowed to finish, and its failure is what applies the block.
+/// It also never rewrites <c>Attempts</c>; that monotonic claim sequence may be above
+/// <c>MaxAttempts</c> after infrastructure retries and is not the agent budget.
 /// </para>
 /// </remarks>
 public sealed class AttemptBudgetWatchdog(

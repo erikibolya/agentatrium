@@ -65,6 +65,7 @@ public sealed class DashboardService(
             OpenCodeWorkerName = null,
             OpenCodeWorkerFetchedAt = null,
             OpenCodeWorkerStale = false,
+            OpenCodeProbeDelayed = false,
             Supervisor = supervisor.Snapshot()
         };
     }
@@ -150,6 +151,7 @@ public sealed class DashboardService(
             OpenCodeWorkerName = names.Length == 0 ? null : string.Join(", ", names),
             OpenCodeWorkerFetchedAt = lastSeen,
             OpenCodeWorkerStale = staleReads.Length > 0,
+            OpenCodeProbeDelayed = results.Any(result => result.Delayed),
             Supervisor = supervisor.Snapshot()
         };
     }
@@ -272,9 +274,25 @@ public sealed class DashboardService(
                 t.ParentTaskId,
                 t.StopReason,
                 t.StopDetail,
+                t.RetryGuidance,
+                t.RetryGuidanceActor,
+                t.RetryGuidancePending,
+                t.RetryGuidanceUpdatedAt,
+                t.RetryGuidanceAppliedAt,
                 t.Attempts,
                 t.AgentAttempts,
                 t.MaxAttempts,
+                t.Kind,
+                t.SourceDesignStudyId,
+                DesignStudyId = t.Kind == TaskKind.DesignStudy
+                    ? (t.DesignStudy != null ? t.DesignStudy.Id : (Guid?)null)
+                    : t.SourceDesignStudyId,
+                DesignStudyTitle = t.Kind == TaskKind.DesignStudy
+                    ? (t.DesignStudy != null ? t.DesignStudy.Title : null)
+                    : (t.SourceDesignStudy != null ? t.SourceDesignStudy.Title : null),
+                DesignStudyStatus = t.Kind == TaskKind.DesignStudy
+                    ? (t.DesignStudy != null ? t.DesignStudy.Status : (DesignStudyStatus?)null)
+                    : (t.SourceDesignStudy != null ? t.SourceDesignStudy.Status : (DesignStudyStatus?)null),
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
@@ -288,7 +306,7 @@ public sealed class DashboardService(
                         r.VerifyExitCode,
                         r.CommitSha,
                         r.BranchName,
-                        r.CostUsd,
+                        r.CostUsd + r.ReviewCostUsd,
                         r.StartedAt,
                         r.EndedAt,
                         r.Agent.DisplayName,
@@ -332,7 +350,8 @@ public sealed class DashboardService(
                             or WorkItemStatus.Blocked
                             or WorkItemStatus.Cancelled))
                     : null,
-                boost.Warning))
+                boost.Warning,
+                boost.Mode == TemporaryBoostMode.TaskSet ? boost.TaskSetTaskIds.Count : 0))
             .ToArray();
 
         // Child progress is a separate grouped read so the board card can say "2/3 done" and
@@ -418,9 +437,18 @@ public sealed class DashboardService(
                 t.AcceptanceCriteria,
                 t.StopReason,
                 t.StopDetail,
+                t.RetryGuidance,
+                t.RetryGuidanceActor,
+                t.RetryGuidancePending,
+                t.RetryGuidanceUpdatedAt,
+                t.RetryGuidanceAppliedAt,
                 t.Attempts,
                 t.AgentAttempts,
-                t.MaxAttempts)));
+                t.MaxAttempts,
+                t.Kind,
+                t.DesignStudyId,
+                t.DesignStudyTitle,
+                t.DesignStudyStatus)));
 
         var activeWorkers = tasks
             .Where(t => t.LatestRun is { } run &&

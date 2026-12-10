@@ -18,6 +18,7 @@ public abstract class AtriumText
     public abstract HeaderText Header { get; }
     public abstract BoardText Board { get; }
     public abstract TaskText Task { get; }
+    public abstract DesignText Design { get; }
     public abstract PriorityText Priority { get; }
     public abstract SearchText Search { get; }
     public abstract IntakeText Intake { get; }
@@ -59,6 +60,7 @@ public static class UiText
     public static HeaderText Header => Current.Header;
     public static BoardText Board => Current.Board;
     public static TaskText Task => Current.Task;
+    public static DesignText Design => Current.Design;
     public static PriorityText Priority => Current.Priority;
     public static SearchText Search => Current.Search;
     public static IntakeText Intake => Current.Intake;
@@ -301,8 +303,17 @@ public class TaskText
     public virtual string RunStarted => "started {0}";
     public virtual string BranchCommit => "branch {0} · commit {1}";
     public virtual string NeedsAttention => "Needs attention";
-    public virtual string NeedsAttentionHint => "A blocked task needs a human. Retry it to put it back in the ready list.";
+    public virtual string NeedsAttentionHint => "A blocked task needs a decision. Open Resolve to see what happened and choose the next step.";
+    public virtual string Resolve => "Resolve";
     public virtual string Retry => "Retry";
+    public virtual string RetryWithGuidance => "Retry with guidance";
+    public virtual string RetryGuidanceLabel => "Optional note for the next run";
+    public virtual string RetryGuidancePlaceholder => "What should the agent do differently? Advice only; acceptance, review, verify and budgets still apply.";
+    public virtual string RetryGuidancePending => "Guidance pending · applies on the next claim";
+    public virtual string RetryGuidanceApplied => "Guidance applied to an earlier run";
+    public virtual string RetryGuidanceBy => "by {0}";
+    public virtual string RetryGuidancePendingTitle => "Guidance pending for the next run";
+    public virtual string RetryGuidancePendingHint => "A human note will be added to the next run prompt as advice. Acceptance, review, verify and budgets still apply.";
     public virtual string AgentAttemptsUsed => "agent attempts {0} / {1}";
     public virtual string GoalBadge => "Goal {0}/{1}";
     public virtual string GoalDone => "Goal · {0}/{1} done";
@@ -314,6 +325,7 @@ public class TaskText
     public virtual string BlockedMaxAttempts => "Max attempts";
     public virtual string BudgetExhaustedStop => "Budget exhausted";
     public virtual string MaxAttemptsStop => "Max attempts";
+    public virtual string AutonomySessionEnded => "Autonomy session ended";
     public virtual string Assigned => "Assigned {0}";
     public virtual string NotStarted => "Not started";
     public virtual string NotStartedHint => "Not started — no run yet";
@@ -326,6 +338,73 @@ public class TaskText
     public virtual string WaitingAt => "Started {0}; the run is waiting for approval — {1} elapsed (run #{2})";
     public virtual string WorkedFrom => "Worked {0} from {1} to {2} (run #{3})";
     public virtual string EndedNoTime => "Run #{0} ended but no end time was recorded";
+}
+
+public class DesignText
+{
+    public virtual string PanelTitle => "Design brief";
+    public virtual string PanelHint => "The brief is the design contract. It can be edited only while the study is a draft.";
+    public virtual string BriefLabel => "Brief";
+    public virtual string SaveBrief => "Save brief";
+    public virtual string SavingBrief => "Saving…";
+    public virtual string ApproveBriefAction => "Approve brief and generate";
+    public virtual string ApproveBriefHint => "Approval moves the design task to Ready and lets the Designer generate variants.";
+    public virtual string BriefApprovedNotice => "The brief is approved; it is read-only from here on.";
+    public virtual string ReadOnlyNotice => "The brief is read-only after approval.";
+    public virtual string VisualChange => "Visual change";
+    public virtual string VisualChangeHint => "Open a design study instead of an implementation task. It stays in Backlog until its brief is approved.";
+    public virtual string DesignBadge => "Design review";
+    public virtual string FromDesignBadge => "From design";
+    public virtual string DesignBadgeTitle => "Design study: {0}";
+    public virtual string Round => "Round {0} of {1}";
+    public virtual string Variants => "{0} variants";
+    public virtual string StatusDraft => "Draft";
+    public virtual string StatusBriefApproved => "Brief approved";
+    public virtual string StatusGenerating => "Generating";
+    public virtual string StatusReview => "Design review";
+    public virtual string StatusRevisionRequested => "Revision requested";
+    public virtual string StatusApproved => "Approved";
+    public virtual string StatusRejected => "Rejected";
+    public virtual string StatusCancelled => "Cancelled";
+    public virtual string TitleInvalid => "A study title is required and must be at most 200 characters.";
+    public virtual string BriefTooLong => "The brief is too long; shorten it to 20000 characters.";
+    public virtual string BriefRequired => "Write the brief before approving it.";
+    public virtual string BriefLocked => "The brief is read-only after approval.";
+    public virtual string StudyDecided => "This study was already decided.";
+    public virtual string ReviewRequiredForRevision => "A revision can be requested only while the study is in design review.";
+    public virtual string ReviewRequiredForApproval => "A variant can be approved only while the study is in design review.";
+    public virtual string RoundLimit => "The study reached its maximum of three rounds.";
+    public virtual string VariantLimit => "A round can hold at most three variants.";
+    public virtual string VariantNotFound => "The variant was not found in the current round.";
+    public virtual string VariantNotRendered => "Only a rendered variant can be selected.";
+    public virtual string RevisionNoteRequired => "Write a revision note or leave an unresolved comment.";
+    public virtual string VariantNameInvalid => "A variant name is required and must be at most 200 characters.";
+    public virtual string VariantRationaleTooLong => "A variant rationale must be at most 2000 characters.";
+    public virtual string NoteTooLong => "A note must be at most 4000 characters.";
+    public virtual string DesignerUnavailable => "This project has no Designer agent. Hire one before opening a design study.";
+    public virtual string DefaultAcceptanceCriteria => "Three project-native variants are rendered and a human approves one before implementation.";
+    public virtual string NotFound => "The design study no longer exists in this project.";
+    public virtual string BranchAlreadyApproved => "The approved design branch cannot be rejected or cancelled.";
+    public virtual string Saved => "The brief was saved.";
+    public virtual string SaveFailed => "The brief could not be saved. Try again.";
+    public virtual string Approved => "The brief is approved; the design task is Ready.";
+    public virtual string ApproveFailed => "The brief could not be approved. Try again.";
+    public virtual string Loading => "Loading the design brief…";
+    public virtual string LoadFailed => "The design brief could not be read.";
+    public virtual string NoDesignerNote => "No design study exists for this task.";
+
+    public virtual string StatusLabel(DesignStudyStatus status) => status switch
+    {
+        DesignStudyStatus.Draft => StatusDraft,
+        DesignStudyStatus.BriefApproved => StatusBriefApproved,
+        DesignStudyStatus.Generating => StatusGenerating,
+        DesignStudyStatus.Review => StatusReview,
+        DesignStudyStatus.RevisionRequested => StatusRevisionRequested,
+        DesignStudyStatus.Approved => StatusApproved,
+        DesignStudyStatus.Rejected => StatusRejected,
+        DesignStudyStatus.Cancelled => StatusCancelled,
+        _ => status.ToString()
+    };
 }
 
 public class PriorityText
@@ -456,6 +535,7 @@ public class LoopText
     public virtual string ActiveRuns => "{0} / {1} active";
     public virtual string ReviewModeNotChanged => "The review mode was not changed.";
     public virtual string ReviewModeFailed => "The review mode switch failed. Reload and try again.";
+    public virtual string ReviewModeChangedWhileApplying => "The review mode changed while the switch was being applied; it is now {0}. Reload and try again.";
     public virtual string ActionNotApplied => "The {0} action was not applied.";
     public virtual string ActionFailed => "The {0} action failed. Reload and try again.";
     public virtual string CouldNotRead => "Could not read the supervisor loop.";
@@ -483,6 +563,7 @@ public class LoopText
     public virtual string ChangedWhileApplying => "The loop changed while {0} was being applied; it is now {1}. Reload and try again.";
     public virtual string CannotApplyWhile => "Cannot {0} the loop while it is {1}.";
     public virtual string PlatformHealth => "Platform health";
+    public virtual string ClaimsBlocked => "Claims blocked · deployment drain";
     public virtual string NeedsAttention => "Needs attention";
     public virtual string NoAssignedWorker => "No worker is assigned to this project.";
     public virtual string WorkerBuildTitle => "Build commit reported by the worker";
@@ -492,6 +573,7 @@ public class LoopText
     public virtual string AttemptBudgetExhausted => "Attempt budget exhausted";
     public virtual string ReviewMergeFailed => "Review merge failed";
     public virtual string ReviewCheckoutNotReady => "Review checkout not ready";
+    public virtual string ReviewerConfigFailed => "Reviewer configuration blocked";
 
     /// <summary>The user-facing label of a project platform-health state.</summary>
     public virtual string PlatformState(string state) => state switch
@@ -502,6 +584,7 @@ public class LoopText
         "NeedsAttention" => NeedsAttention,
         "StoppedByHuman" => StoppedByHuman,
         "RestartQueueEmpty" or "RestartInfrastructure" => "Ready to recover",
+        "HeldByDrain" => "Held by deployment drain",
         _ => state
     };
 
@@ -533,6 +616,7 @@ public class LoopText
         "MaxAttempts" => AttemptBudgetExhausted,
         "ReviewMergeFailed" => ReviewMergeFailed,
         "ReviewCheckoutNotReady" => ReviewCheckoutNotReady,
+        "ReviewerConfigFailed" => ReviewerConfigFailed,
         _ => reason
     };
 
@@ -589,6 +673,9 @@ public class ProjectPanelText
     public virtual string OpenCodeNotQueried => "OpenCode has not been queried yet.";
     public virtual string WorkerUnreachable => "Worker '{0}' OpenCode is unreachable: {1}";
     public virtual string WorkerProbeLate => "Worker '{0}' OpenCode has not answered the live probe within {1} s.";
+    public virtual string LiveDelayed => "Live view delayed";
+    public virtual string StreamDelayed => "probe delayed";
+    public virtual string WorkerLiveDelayed => "Worker '{0}' is online, but its live OpenCode view is delayed. The last known sessions are shown.";
     public virtual string WorkerEmptyState => "The worker returned an empty live state.";
     public virtual string WorkerProbeFailed => "Worker '{0}' did not return a live OpenCode state: {1}";
     public virtual string RunningTool => "{0} · {1}";
@@ -687,6 +774,7 @@ public class OfficeText
     public virtual string SelectApprovalDesk => "Select approval desk";
     public virtual string OpenBoardReview => "Open board review";
     public virtual string HireAgent => "+ Hire agent";
+    public virtual string TemporaryBoost => "+ Temporary boost";
     public virtual string Fit => "Fit";
     public virtual string AgentLookAria => "{0} look";
     public virtual string ZoomOut => "Zoom out";
@@ -1312,6 +1400,8 @@ public class StatusText
     public virtual string StopSessionDirectory => "Session directory";
     public virtual string StopReviewMergeFailed => "Merge failed";
     public virtual string StopReviewCheckoutNotReady => "Checkout not ready";
+    public virtual string StopReviewerConfigFailed => "Reviewer configuration blocked";
+    public virtual string StopAutonomySessionEnded => "Autonomy session ended";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";
@@ -1418,6 +1508,13 @@ public class MessagesText
     public virtual string TaskRetried => "Retrying \"{0}\" · the task is back in the ready queue.";
     public virtual string TaskRetriedLoop => "Retrying \"{0}\" · the task is back in the ready queue and the project loop restarted.";
     public virtual string TaskRetryFailedDetail => "The task could not be retried: {0}";
+    public virtual string TaskResolved => "Resolved \"{0}\" · the task is back in the ready queue.";
+    public virtual string TaskResolvedLoop => "Resolved \"{0}\" · the task is back in the ready queue and the project loop restarted.";
+    public virtual string TaskCancelled => "Cancelled \"{0}\" · the branch and worktree are kept for audit.";
+    public virtual string TaskCancelFailed => "The task could not be cancelled.";
+    public virtual string TaskCancelFailedDetail => "The task could not be cancelled: {0}";
+    public virtual string TaskCancelOnlyBlocked => "Only a blocked task can be cancelled; this task is {0}.";
+    public virtual string TaskCancelChanged => "The task changed while the cancellation was being applied; reload and try again.";
     public virtual string CouldNotReadProject => "The project could not be read.";
     public virtual string CouldNotReadProjects => "The projects could not be read.";
     public virtual string CouldNotReadRun => "The run could not be read.";
@@ -1459,6 +1556,9 @@ public class MessagesText
     public virtual string WorkerOffline => "The project worker is offline: {0}";
     public virtual string WorkerStoreFailed => "The worker could not store the attachment: {0}";
     public virtual string WorkerTimedOut => "The worker timed out while storing the attachment: {0}";
+    public virtual string OrchestratorWorkerOffline => "The orchestrator's worker is offline: {0}";
+    public virtual string OrchestratorWorkerStoreFailed => "The orchestrator's worker could not store the attachment: {0}";
+    public virtual string OrchestratorWorkerTimedOut => "The orchestrator's worker timed out while storing the attachment: {0}";
     public virtual string AttachmentStoreFailed => "The attachment could not be stored: {0}";
     public virtual string ProjectNameInvalid => "Project name is required and must be at most {0} characters.";
     public virtual string RepositoryPathInvalid => "Repository path is required and must be at most {0} characters.";
@@ -1508,6 +1608,9 @@ public class MessagesText
     public virtual string TaskRetryGone => "The task no longer exists.";
     public virtual string TaskRetryOnlyBlocked => "Only a blocked task can be retried; this task is {0}.";
     public virtual string TaskRetryChanged => "The task changed while the retry was being applied; reload and try again.";
+    public virtual string TaskRetryGuidanceTooLong => "The retry note must be at most {0} characters.";
+    public virtual string TaskRetryGuidanceUnusable => "The retry note has no readable text. Type a note or retry without one.";
+    public virtual string TaskRetryGuidanceRequiresHuman => "Only a human can attach a note to a retry.";
     public virtual string ProjectGoneWithId => "No project exists with id {0}.";
     public virtual string AutonomyAlreadyActive => "A session is already active for this project. Stop it from the banner before starting another one.";
     public virtual string AdminOnly => "Only an administrator can perform this action.";
@@ -1632,9 +1735,66 @@ public class FailureText
     public virtual string ActionInspect => "Inspect the run evidence before retrying.";
     public virtual string ActionRetry => "Retry the task when the cause is addressed.";
 
-    public virtual string RetryDialogTitle => "Retry blocked task";
-    public virtual string RetryDialogHint => "The task returns to Ready with a fresh agent budget. Nothing else about the project changes.";
-    public virtual string GuidanceLabel => "Guidance for the next attempt (optional)";
+    public virtual string ResolveDialogTitle => "Resolve blocked task";
+    public virtual string ResolveDialogHint => "The orchestrator already stopped automatic work on this task. Choose the remaining human action; nothing runs until you confirm.";
+    public virtual string ResolveContextTitle => "Task context";
+    public virtual string ResolveContextAttempts => "Attempt budget";
+    public virtual string ResolveContextLatestRun => "Latest run";
+    public virtual string ResolveReviewerLabel => "Reviewer verdict";
+    public virtual string ResolveDescriptionLabel => "Task description";
+    public virtual string ResolveAcceptanceLabel => "Acceptance criteria";
+    public virtual string ResolveNoDescription => "No description was recorded.";
+    public virtual string ResolveNoAcceptance => "No acceptance criteria were recorded.";
+    public virtual string ResolveNoRun => "No run was recorded.";
+    public virtual string ResolveNoVerdict => "No reviewer verdict was recorded.";
+    public virtual string ResolveBranchValue => "{0} · default {1}";
+    public virtual string ResolveLatestRunValue => "{0} · attempt {1}";
+    public virtual string ResolveWhatHappened => "What happened";
+    public virtual string ResolveHistoryMergeFailed => "The reviewer approved the code, but the automatic merge into {0} could not produce a passing build. The orchestrator stopped after {1} of {2} agent attempts instead of forcing the merge. This usually means {0} changed the same files, or the branch needs a merge that keeps both changes.";
+    public virtual string ResolveHistoryBranch => "The task branch or its checkout could not be prepared for review, so the orchestrator stopped after {0} of {1} attempts. It cannot safely rebuild the branch without a human decision.";
+    public virtual string ResolveHistoryVerify => "The project verify command failed, so the orchestrator stopped after {0} of {1} agent attempts. It will not retry the same code by itself.";
+    public virtual string ResolveHistoryEmptyDiff => "The run finished without a code change, so the orchestrator stopped after {0} of {1} attempts. A retry needs instructions that name the expected change.";
+    public virtual string ResolveHistoryConfiguration => "A required role, model or worker is missing, and the orchestrator cannot fix configuration by retrying. A human must change the project configuration first.";
+    public virtual string ResolveHistoryBudget => "A task, project or daily budget is exhausted. Retrying without raising the limit would keep spending, so the orchestrator stopped.";
+    public virtual string ResolveHistoryInfrastructure => "The worker or OpenCode lane failed before the agent could finish. The orchestrator stopped; check the lane before asking for another run.";
+    public virtual string ResolveHistoryReview => "The reviewer rejected the run and the task reached its attempt limit. The orchestrator stopped after {0} of {1} attempts; the next run must answer the reviewer's findings.";
+    public virtual string ResolveHistoryTimeout => "The run timed out and the orchestrator stopped after {0} of {1} attempts. It will not retry the same oversized step by itself.";
+    public virtual string ResolveHistoryCancelled => "The run was cancelled before it finished. The orchestrator stopped and left the task for a human decision.";
+    public virtual string ResolveHistoryUnknown => "The records do not name a single cause, so the orchestrator stopped instead of guessing. Inspect the technical details or talk it through before choosing a retry.";
+    public virtual string ResolveCardHistoryMergeFailed => "Automatic merge repair stopped after {0} of {1} attempts; the conflict did not resolve.";
+    public virtual string ResolveCardHistoryBranch => "Branch repair stopped after {0} of {1} attempts; a human decision is needed.";
+    public virtual string ResolveCardHistoryVerify => "Automatic retry stopped after {0} of {1} attempts; the verify failure was not resolved.";
+    public virtual string ResolveCardHistoryEmptyDiff => "Automatic retry stopped after {0} of {1} attempts; the run produced no code change.";
+    public virtual string ResolveCardHistoryConfiguration => "Not repairable automatically: a required role, model or worker is missing.";
+    public virtual string ResolveCardHistoryBudget => "Not repairable automatically: a budget limit is exhausted.";
+    public virtual string ResolveCardHistoryInfrastructure => "Automatic retry stopped: the worker or OpenCode lane failed.";
+    public virtual string ResolveCardHistoryReview => "The reviewer rejected it at the attempt limit; a human decision is needed.";
+    public virtual string ResolveCardHistoryTimeout => "Automatic retry stopped after {0} of {1} attempts.";
+    public virtual string ResolveCardHistoryCancelled => "The run was cancelled; a human decision is needed.";
+    public virtual string ResolveCardHistoryUnknown => "A human decision is needed; the records do not name a cause.";
+    public virtual string ResolveChoose => "Choose a resolution";
+    public virtual string ResolveChooseHint => "The selected action is applied only after Resolve.";
+    public virtual string ResolveRecommended => "Recommended";
+    public virtual string ResolveOptionRetryGuidanceTitle => "Retry with my instructions";
+    public virtual string ResolveOptionRetryGuidanceDescription => "The builder runs once more with exactly what you write below. Use this when you know the fix or need to steer the next attempt.";
+    public virtual string ResolveOptionRetryTitle => "Retry";
+    public virtual string ResolveOptionRetryDescription => "Put the task back in the ready queue with a fresh agent budget after the outside condition is healthy.";
+    public virtual string ResolveOptionFixConfigurationTitle => "I fixed the configuration - retry";
+    public virtual string ResolveOptionFixConfigurationDescription => "Choose this after the required role, model or worker is configured. The task returns to Ready.";
+    public virtual string ResolveOptionRaiseBudgetTitle => "I raised the budget - retry";
+    public virtual string ResolveOptionRaiseBudgetDescription => "Choose this after raising the task, project or daily budget in project settings. The task returns to Ready.";
+    public virtual string ResolveOptionReviewTitle => "Retry with instructions for the reviewer's findings";
+    public virtual string ResolveOptionReviewDescription => "Tell the builder exactly how to answer the reviewer. The text below is sent with the next run.";
+    public virtual string ResolveOptionCancelTitle => "Cancel this task";
+    public virtual string ResolveOptionCancelDescription => "Leave the task cancelled. The branch and worktree are kept for audit; nothing is deleted.";
+    public virtual string ResolveTechnicalDetails => "Technical details";
+    public virtual string ResolveTechnicalHint => "Raw stop details, verify output, branches and paths. Collapsed by default and redacted.";
+    public virtual string ResolveDiscussTitle => "Discuss this task";
+    public virtual string ResolveDiscussHint => "Talk the failure through with a read-only agent before choosing. The chat cannot change the task.";
+    public virtual string ResolveGuidanceHint => "This is your own solution. Choose Retry with my instructions to send it.";
+    public virtual string ResolveFallbackSummary => "This task stopped before it passed. Open Resolve to see what happened and choose the next step.";
+    public virtual string ConfirmCancelTask => "Cancel task";
+    public virtual string GuidanceLabel => "Write your own instructions (optional)";
     public virtual string GuidancePlaceholder => "Name the failing check, the branch to use or what to change.";
     public virtual string GuidanceTooLong => "Guidance must be at most {0} characters.";
     public virtual string ConfirmRetry => "Retry task";
@@ -1659,10 +1819,10 @@ public class RemediationChatText
     public virtual string Send => "Send";
     public virtual string Stop => "Stop chat";
     public virtual string NewConversation => "New conversation";
-    public virtual string UseAsGuidance => "Use this as retry guidance";
-    public virtual string GuidanceHandoff => "The agent's last answer is now in the retry guidance below. Review it, then retry.";
+    public virtual string UseAsGuidance => "Use this as my instructions";
+    public virtual string GuidanceHandoff => "The agent's answer is now in the resolution guidance. Review it, then choose Retry with my instructions.";
     public virtual string GuidanceTruncated =>
-        "The agent's answer was longer than the {0}-character retry guidance limit, so only the first {0} characters were copied. Review and trim it below, then retry.";
+        "The agent's answer was longer than the {0}-character guidance limit, so only the first {0} characters were copied. Review and trim it, then choose Retry with my instructions.";
     public virtual string StatusActive => "Ready";
     public virtual string StatusWaiting => "Waiting for the chat lane…";
     public virtual string StatusClosed => "Closed";
@@ -1685,6 +1845,8 @@ public class RemediationChatText
     public virtual string AgentFailed => "The remediation chat could not complete the exchange. Your messages are saved.";
     public virtual string ReadOnlyViolation =>
         "The worktree changed during a read-only exchange, so this chat stopped and the agent's answer was discarded. The task was not changed; start a new conversation.";
+    public virtual string GuardUnavailable =>
+        "The read-only guard could not inspect the worker checkout, so the exchange was not trusted and this chat stopped. No answer was accepted; start a new conversation when the worker is reachable.";
     public virtual string Stopped => "Conversation stopped by the human. The task was not changed.";
     public virtual string UnassignedRole => "Unassigned";
 }

@@ -173,6 +173,19 @@ request without creating an account or signing anyone in. The antiforgery cookie
 The auth pages are plain HTML form posts, not a SignalR-only handler, so the cookie and the
 antiforgery token travel in the same HTTP request and can be tested through the real UI path.
 
+### State-changing API requests
+
+The same cookie protects the JSON API. `SameSite=Lax` already prevents an ordinary cross-site
+top-level POST from carrying the cookie. As a second fence, `AtriumApiCsrfGuard` refuses an unsafe
+(non-GET/HEAD/OPTIONS) `/api` request when its browser provenance headers name another origin: a
+present `Origin` must match the request scheme, host and port exactly, and a present
+`Sec-Fetch-Site` must be `same-origin`. The guard runs after the cookie gate, so an anonymous
+request still gets 401, and it returns `403 {"error":"cross_origin"}` before the handler without
+echoing the supplied origin. Requests with neither header are non-browser first-party callers
+(tests, CLI, the Blazor circuit) and are not required to carry a browser CSRF token. The machine
+surfaces `/api/maintenance` and `/api/worker` are exempt and keep their deployment-key or
+worker-token boundary.
+
 ## 5. First administrator: bootstrap
 
 Open registration cannot create an administrator. On an installation where the account table is
