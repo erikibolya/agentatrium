@@ -63,4 +63,14 @@ public sealed record TaskPromptInput
     /// unchanged; the supervisor passes the persisted setting so a normal run is explicit.
     /// </summary>
     public string? OutputLanguage { get; init; }
+
+    /// <summary>
+    /// Set only for a design task. The prompt then names the one writable Design Lab folder and
+    /// explains that the platform renders the variants instead of running the verify command.
+    /// A normal task leaves it null and its prompt is byte-identical to the pre-design output.
+    /// </summary>
+    public DesignLabPrompt? DesignLab { get; init; }
 }
+
+/// <summary>Design-specific prompt facts derived from the study row.</summary>
+public sealed record DesignLabPrompt(string StudyId, string StudyFolder, string AdapterKey, int VariantCount);

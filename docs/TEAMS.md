@@ -956,7 +956,8 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
   the snapshot and never persists to the server.
 - Inside a group, the existing role grouping is preserved exactly: a role with one agent keeps the
   original single row with its role label; two or more agents of a role collapse into
-  `project-panel-role-group` with `project-panel-role-heading`, whose `id` is
+  `project-panel-agent-group` (whose `data-role` is the localized role display name) with
+  `project-panel-role-heading`, whose `id` is
   `project-panel-role-heading-{teamId}-{index}` and whose `aria-labelledby` points at it, so the
   same role index in two teams never repeats an id. Agent rows keep `project-panel-agent`,
   `data-agent-id`, `data-selected`.
@@ -1613,7 +1614,7 @@ existing `Team.Loading` copy (`Loading teams…` / `Načítání týmů…`).
 Shipped IDs this slice reuses unchanged (do not rename them; existing tests assert them):
 `project-panel`, `project-panel-project`, `project-panel-team` (the outer section that wraps all
 team groups), `project-panel-team-heading` (its `id`), `project-panel-agent`,
-`project-panel-role-group`, `project-panel-role-heading`, `project-panel-supervisor`,
+`project-panel-agent-group`, `project-panel-role-heading`, `project-panel-supervisor`,
 `project-panel-opencode`, `pixel-office`, `office-floor-roster`, `office-desk`,
 `office-approval-desk`, `office-selection`, `ring-legend-trigger`, `hire-button-sidebar`,
 `boost-button-sidebar`, `settings-role-library`, `settings-role`, `hire-role`. The team groups

@@ -95,6 +95,19 @@ services:
       # keeps them in the mounted clone so they survive an app container restart.
       Evidence__RootPath: /workspace/.atrium/evidence
 
+      # Design Studio renderer. Untrusted Razor C# runs inside a bubblewrap namespace with a
+      # read-only source mount, no network, a bounded CPU/address space and only the temp output
+      # writable. The app container needs no Docker socket. The image installs bubblewrap,
+      # Tailwind and the renderer; production never runs it as a plain child process.
+      DesignStudio__Isolation: bubblewrap
+      DesignStudio__AllowUnsandboxedRenderer: "false"
+      DesignStudio__ArtifactRoot: /workspace/.atrium/designs
+
+    # bubblewrap needs to create user namespaces, which Docker's default seccomp profile blocks.
+    # The untrusted Razor C# still runs inside the bwrap namespace (no network, read-only source,
+    # non-root, CPU/memory limits); this only lets the trusted app start that namespace.
+    security_opt:
+      - seccomp=unconfined
     volumes:
       # Read-write on purpose: the supervisor creates worktrees, commits and verify output under
       # this preview clone. The dedicated opencode service mounts the same path, so session
