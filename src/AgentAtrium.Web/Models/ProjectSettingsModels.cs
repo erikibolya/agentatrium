@@ -26,10 +26,10 @@ public sealed record ProjectSettingsView(
     /// administration cannot be affected by a running boost.
     /// </summary>
     IReadOnlyList<AgentSettingsView>? TemporaryAgents = null,
-    /// <summary>The project working-hours schedule, or an empty default when none is configured.</summary>
-    SupervisorScheduleView? SupervisorSchedule = null,
     /// <summary>Every team of the project, default first, then active by name, then archived.</summary>
-    IReadOnlyList<TeamSettingsView>? Teams = null)
+    IReadOnlyList<TeamSettingsView>? Teams = null,
+    /// <summary>The project working-hours schedule, or an empty default when none is configured.</summary>
+    SupervisorScheduleView? SupervisorSchedule = null)
 {
     public bool IsArchived => ArchivedAt is not null;
 }
@@ -71,6 +71,14 @@ public sealed record RoleSettingsView(
     int AgentsInProject,
     Guid? TeamId = null,
     string? TeamName = null);
+
+/// <summary>
+/// Persisted roles and roster placement. A team write refreshes only this slice so the editable
+/// project, agent, role and metrics drafts are never overwritten.
+/// </summary>
+public sealed record TeamRefreshView(
+    IReadOnlyList<RoleSettingsView> Roles,
+    IReadOnlyList<AgentSettingsView> Agents);
 
 /// <summary>Mutable form model for the project section.</summary>
 public sealed class ProjectSettingsUpdate

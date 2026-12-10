@@ -2095,6 +2095,18 @@ localization and intake classes (`DesignImplementationHandoffTests`, `DesignStud
 `DesignDecisionServiceTests`, `DesignPreviewApiTests`, `DesignStudioPagePersistenceTests`,
 `LocalizationCatalogTests`, `LocalizationRenderingTests`, `TaskIntakeServiceTests`) passed 68/68.
 
+### DS-21 focused run evidence (2026-12-10)
+
+Recorded after adding the worker-owned `design.render` path:
+
+```bash
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj \
+  --filter "FullyQualifiedName~DesignRunServiceTests|FullyQualifiedName~DesignRunExecutorTests|FullyQualifiedName~WorkerDesignExecutorTests|FullyQualifiedName~WorkerCommandServiceTests|FullyQualifiedName~WorkerCoreTests|FullyQualifiedName~WorkerRuntimeLivenessTests"
+```
+
+Result: `Passed: 98, Failed: 0, Skipped: 0`. `dotnet build AgentAtrium.slnx` also exits 0.
+No migration was added; the worker path reuses the existing design tables and artifact store.
+
 ## 15. Project teams and team-scoped roles
 
 Teams are a project-scoped grouping of agents, tasks and roles. The schema, service, claim and
@@ -2139,6 +2151,10 @@ PostgreSQL rows; the board and office tests render the real components from a sn
 | The rendered per-agent team picker moves an idle agent and the persisted `Agents.TeamId` changes while the role and desk stay | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
 | Archiving a non-default team persists `ArchivedAt` and the card shows the archived badge and restore action | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
 | A duplicate team name keeps the create dialog open with `team-dialog-error[data-reason=TeamNameTaken]` and writes no row | `SettingsTeamsUiTests.RenderedSettings_DuplicateTeamNameKeepsTheDialogOpenWithATypedError` | ✅ |
+| The team/role read drives `team-roles-loading` and the typed `team-roles-error` / `settings-roles-error` hooks with `role="alert"` and `data-reason`, while the cards keep the last good state | `SettingsTeamsUiTests.RenderedSettings_RoleReadDrivesTypedLoadingAndErrorHooks` | ✅ |
+| A team create and an agent move through the rendered handlers leave dirty project, agent, shared-role and metrics drafts untouched while the team cards and counts update | `SettingsTeamsUiTests.RenderedSettings_TeamCreateAndAgentMoveKeepEveryDirtyDraft` | ✅ |
+| A hire through the rendered add-agent form leaves every dirty draft untouched, persists the agent into the selected team and updates that team card's agent count | `SettingsTeamsUiTests.RenderedSettings_HireKeepsEveryDirtyDraftAndRefreshesTeamCounts` | ✅ |
+| Team-role save/delete and team edit/archive/restore/delete leave every dirty project, agent, shared-role and metrics draft untouched | `SettingsTeamsUiTests.RenderedSettings_TeamRoleAndLifecycleWritesKeepEveryDirtyDraft` | ✅ |
 | The Czech settings render uses the team catalog for the headers, counts and typed errors, with no English team chrome left | `SettingsTeamsUiTests.RenderedSettings_InCzech_RendersEveryTeamLabelFromTheCatalog` | ✅ |
 | The board panel renders the snapshot teams in server order with counts, default/archived badges, the empty team and every agent once | `BoardTeamPanelTests.RendersTeamsInServerOrderWithCountsBadgesAndEmptyTeam` | ✅ |
 | The board team toggle collapses one group, keeps unique `aria-controls`/`aria-labelledby` ids, persists to localStorage and never changes the snapshot | `BoardTeamPanelTests.CollapsePersistsInLocalStorageAndDoesNotChangeTheSnapshot` | ✅ |
@@ -2156,15 +2172,3 @@ PostgreSQL rows; the board and office tests render the real components from a sn
 | The dashboard, board panel and office roster render boost externalists under the persisted team heading with the same count, and the pre-existing single-role layout assertions stay green | `TemporaryBoostTeamTests.ManualBoost_PersistsTheTeamOnTheBoostAndEveryExternalist` / `BoardTeamPanelTests.SingleAgentRoleStillRendersTheOriginalPlainRowAndRoleHeadingsStayUnique` | ✅ |
 | The AddTemporaryBoostTeam migration backfills an existing boost and its externalist into the project's default team | `TemporaryBoostTeamTests.Migration_BackfillsAnExistingBoostAndItsExternalistsIntoTheDefaultTeam` | ✅ |
 | The EN/CS catalog has the team labels, count methods and typed errors in both languages | `LocalizationCatalogTests.TeamCatalog_HasEnglishAndCzechForEveryTeamString` | ✅ |
-
-### DS-21 focused run evidence (2026-12-10)
-
-Recorded after adding the worker-owned `design.render` path:
-
-```bash
-dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj \
-  --filter "FullyQualifiedName~DesignRunServiceTests|FullyQualifiedName~DesignRunExecutorTests|FullyQualifiedName~WorkerDesignExecutorTests|FullyQualifiedName~WorkerCommandServiceTests|FullyQualifiedName~WorkerCoreTests|FullyQualifiedName~WorkerRuntimeLivenessTests"
-```
-
-Result: `Passed: 98, Failed: 0, Skipped: 0`. `dotnet build AgentAtrium.slnx` also exits 0.
-No migration was added; the worker path reuses the existing design tables and artifact store.

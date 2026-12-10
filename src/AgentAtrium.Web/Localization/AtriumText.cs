@@ -2034,7 +2034,6 @@ public class TeamText
         total == 1 ? $"{busy} busy / 1 agent" : $"{busy} busy / {total} agents";
     public virtual string RetainedAgents(int count) =>
         count == 1 ? "1 retained temporary agent" : $"{count} retained temporary agents";
-
 }
 
 /// <summary>Copy for the human knowledge page and its navigation entry.</summary>
