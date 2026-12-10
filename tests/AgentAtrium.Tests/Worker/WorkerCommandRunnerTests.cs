@@ -69,7 +69,107 @@ public sealed class WorkerCommandRunnerTests(PostgresFixture fixture) : Database
                 new JsonSerializerOptions(JsonSerializerDefaults.Web));
             Assert.NotNull(payload);
             Assert.Equal(repo.Path, payload.WorkingDirectory);
+            Assert.False(payload.SweepStaleTestHosts);
             Assert.Equal(WorkerCommandStatus.Completed, command.Status);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await loop;
+        }
+    }
+
+    [Fact]
+    public async Task RunWorktreeCommand_AsksTheWorkerToSweepStaleTestHosts()
+    {
+        using var repo = new ToyRepoFixture();
+        var factory = Database.CreateFactory();
+        var worker = await CreateOnlineWorkerAsync(factory, "runner-run-worker");
+        var worktreePath = Path.Combine(repo.Path, ".atrium", "worktrees", "run-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(worktreePath);
+
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var role = new Role
+            {
+                Name = "runner-role-" + Guid.NewGuid().ToString("N"),
+                AgentName = "runner-agent",
+                SystemPrompt = "test",
+                PermissionsJson = "{}"
+            };
+            var project = new Project
+            {
+                Name = "runner-run-project-" + Guid.NewGuid().ToString("N"),
+                RepoPath = repo.Path,
+                DefaultBranch = ToyRepoFixture.BaseBranch,
+                DefaultWorkerId = worker.Id,
+                VerifyCommand = "true"
+            };
+            var agent = new AgentInstance
+            {
+                Project = project,
+                Role = role,
+                DisplayName = "runner run agent",
+                Initials = "RR",
+                Color = "#ffffff",
+                DeskIndex = 1
+            };
+            var task = new TaskItem
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                Title = "runner run worktree",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Ready,
+                CreatedAt = DateTimeOffset.UtcNow,
+                DependsOnTaskIds = []
+            };
+            db.Projects.Add(project);
+            db.Roles.Add(role);
+            db.Agents.Add(agent);
+            db.TaskItems.Add(task);
+            await db.SaveChangesAsync();
+
+            db.Runs.Add(new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = agent.Id,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                WorktreePath = worktreePath,
+                WorkerId = worker.Id
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var commands = new WorkerCommandService(
+            factory,
+            TimeProvider.System,
+            new PlatformMaintenanceAuditStore(factory));
+        using var stop = new CancellationTokenSource();
+        var executor = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var loop = Task.Run(() => WorkerCommandPump.RunAsync(commands, worker.Id, executor, stop.Token));
+
+        try
+        {
+            var runner = new WorkerCommandRunner(factory, commands, new ProcessCommandRunner());
+            await runner.RunAsync(
+                "git --version",
+                worktreePath,
+                TimeSpan.FromSeconds(30),
+                environment: null,
+                CancellationToken.None);
+
+            await using var db = await factory.CreateDbContextAsync();
+            var command = await db.WorkerCommands.AsNoTracking()
+                .SingleAsync(row => row.WorkerId == worker.Id);
+            var payload = JsonSerializer.Deserialize<WorkerProcessRequest>(
+                command.PayloadJson,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            Assert.NotNull(payload);
+            Assert.Equal(worktreePath, payload.WorkingDirectory);
+            Assert.True(payload.SweepStaleTestHosts);
         }
         finally
         {

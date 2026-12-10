@@ -120,7 +120,16 @@ public sealed record WorkerProcessRequest(
     string CommandLine,
     string WorkingDirectory,
     int TimeoutMilliseconds,
-    IReadOnlyDictionary<string, string>? Environment);
+    IReadOnlyDictionary<string, string>? Environment)
+{
+    /// <summary>
+    /// True when the command runs in a run worktree and the worker should first terminate test
+    /// hosts that a finished agent session left behind. An orphaned <c>testhost</c> keeps the
+    /// worktree's <c>bin</c> DLLs locked, so the verify build fails with MSB3026/MSB3027. Older
+    /// workers ignore the field; they simply keep the old behaviour.
+    /// </summary>
+    public bool SweepStaleTestHosts { get; init; }
+}
 
 /// <summary>Write one attachment into a worker-local path.</summary>
 public sealed record WorkerFileWriteRequest(string Path, string Base64, bool Overwrite);

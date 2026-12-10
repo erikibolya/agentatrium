@@ -26,13 +26,15 @@ public sealed class WorkerCommandRunner(
         CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var workerId = await db.Runs
+        var runWorkerId = await db.Runs
             .AsNoTracking()
             .Where(run => run.WorktreePath == workingDirectory && run.WorkerId != null)
             .OrderByDescending(run => run.Attempt)
             .ThenByDescending(run => run.StartedAt)
             .Select(run => run.WorkerId)
             .FirstOrDefaultAsync(cancellationToken);
+        var workerId = runWorkerId;
+        var isRunWorktree = runWorkerId is not null;
 
         if (workerId is not { } id)
         {
@@ -68,7 +70,12 @@ public sealed class WorkerCommandRunner(
             var result = await commands.EnqueueAndWaitAsync(
                 id,
                 WorkerCommandKinds.CommandRun,
-                new WorkerProcessRequest(commandLine, workingDirectory, timeoutMs, environment),
+                new WorkerProcessRequest(commandLine, workingDirectory, timeoutMs, environment)
+                {
+                    // Run worktrees (verify builds) must not inherit test hosts an agent session
+                    // left behind. Shared checkouts and project-level reads are not swept.
+                    SweepStaleTestHosts = isRunWorktree
+                },
                 WorkerCommandTimeouts.CommandRun(timeoutMs),
                 cancellationToken);
             var process = System.Text.Json.JsonSerializer.Deserialize<WorkerProcessResult>(
