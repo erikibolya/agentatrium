@@ -25,6 +25,7 @@
 │  loops, tasks, leases       │
 │  runs, evidence, events     │
 │  approvals, budgets         │
+│  knowledge, citations       │
 └─────────────────────────────┘
 ```
 
@@ -342,6 +343,41 @@ loopback boundary. The middleware refuses before the transport. Run detail omits
 paths, and event payloads are scrubbed and bounded. Deployment, client configs and limits are in
 `docs/MCP.md`; metric definitions stay in `docs/METRICS.md`.
 
+### 3.15 Knowledge store (project and role)
+
+Knowledge is durable, project-scoped state with two persisted lanes. The **injection spine**
+(`KnowledgeDocuments`, `KnowledgeCitations`, `IKnowledgeService`/`KnowledgeService`, migration
+`AddKnowledge`) is the only lane a prompt can read; it owns the 4 KiB/8 KiB caps, the
+`[knowledge truncated]` marker, run citations and the optional embedding search.
+`RunExecutor` and `ReviewGate` read it and persist citations. The **curation ledger**
+(`KnowledgeEntries`, `KnowledgeEntryVersions`, `KnowledgeEntryAudits`,
+`IKnowledgeCurationService`/`KnowledgeCurationService`, migration `AddKnowledgeCuration`) owns
+dedupe, revision proposals, append-only versions/audits and the scope-dependent approval matrix. It
+is written by `/api/knowledge/{projectId}/entries…`, MCP `knowledge.propose` and
+`KnowledgeProposalExtractor`, and read by the curation API and `knowledge.list`/`search`/`get`.
+
+The one deliberate non-human writer of the injection spine is the trusted **Orchestrator
+auto-curator** (`IKnowledgeAutoCurator`/`KnowledgeAutoCurator`). It owns only the stable keys
+`project-guidelines`, `role-guidelines-programmer`, `role-guidelines-reviewer` and
+`role-guidelines-orchestrator`; it validates caps and secrets, writes active superseding rows with
+the `orchestrator:auto-curator` actor, and never calls the human approval methods. The supervisor
+triggers it on a reviewer rejection, a task reaching Done and an already-done orchestrated goal.
+
+`AgentAtrium.Core.Knowledge` owns the entities, contracts, options, `KnowledgeSecretScanner`,
+`KnowledgeContent`, `KnowledgeText`, caps and typed errors. `AgentAtrium.Infrastructure.Knowledge`
+owns the EF services, the trusted auto-curator, the deterministic extractor and
+`HttpEmbeddingProvider`. The Supervisor composes prompt reads, citations, post-run extraction and
+the bounded auto-curation triggers; it never lets a model write arbitrary knowledge policy. The Web
+project owns the HTTP/MCP composition, the human knowledge page (read/edit/disable) and the
+run-detail citation render. Every query and mutation is filtered by the caller's project id;
+another project's id is a 404, not a leaked row.
+
+The general two lanes are **still not bridged**: an active curated entry is not copied into
+`KnowledgeDocuments`, so general curation approval is not yet injection. The document API, the
+design approval and the auto-curator are the writes that can later reach a prompt. This boundary,
+the config keys, the retrieval rules and the known gaps are specified in
+[KNOWLEDGE.md](KNOWLEDGE.md).
+
 ## 4. Key decisions
 
 ### ADR-001: Blazor Server, not Blazor WASM
@@ -369,6 +405,10 @@ Coding agents write files. Two agents in one checkout corrupt each other. Every 
 ### ADR-006: The loop is not a prompt
 
 A prompt like "keep going until the tasks are done" is not a loop. It cannot enforce budgets, recover from a crash, verify output or stop reliably. The outer loop lives in `SupervisorWorker`; the agent only owns the inner task.
+
+### ADR-007: Shared, human-approved project and role knowledge
+
+Agent memory is shared, durable and project-scoped, not private to an agent or a run. There are two scopes, `Project` and `Role`; role knowledge is per project and role, never global. An agent or MCP client may propose, but only a human activates, so no agent can bootstrap its own instruction layer. Knowledge is framed as untrusted reference data and is capped, cited and project-isolated. The merge has two persisted lanes (an injection spine and a curation ledger) with different guarantees; the boundary is recorded in `docs/KNOWLEDGE.md`, including the known gap that curation approval does not yet reach a prompt.
 
 ## 5. Failure modes
 
@@ -475,4 +515,5 @@ and the metrics query indexes; `AddMetricsHiringEconomics` adds the two break-ev
 - Replay of a finished run and a remote PR/CI merge gate; M3's review decision uses a local merge.
 - The live OpenCode event pump and permission approvals.
 - A container or cgroup per run; command containment today is a Unix process group and a Windows job object, not an OS sandbox.
+- Agent-private memory; knowledge is shared project/role state that a human must activate (`docs/KNOWLEDGE.md`).
 - 3D, office editor, furniture catalog and pets.

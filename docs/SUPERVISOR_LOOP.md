@@ -280,9 +280,11 @@ The task row plus the run/approval row remain primary.
 **Task stop reasons.** When a task leaves the queue for a reason other than success,
 `TaskItems.StopReason` (`TaskStopReason`) and `StopDetail` are written. The current reasons are
 `MaxAttempts`, `VerifyFailed`, `WorktreeFailed`, `OpenCodeFailed`, `Timeout`, `Cancelled`,
-`HumanBlocked`, `EmptyDiff`, `SessionDirectory`, `InfrastructureFailed` and
-`ReviewMergeFailed`; `None` means no stop reason. The detail is capped at 4 KB by the lifecycle
-and review policy.
+`HumanBlocked`, `EmptyDiff`, `SessionDirectory`, `InfrastructureFailed`,
+`ReviewMergeFailed`, `ReviewCheckoutNotReady`, `ReviewerConfigFailed`,
+`AutonomyMultiTaskRejected`, `AutonomySessionEnded`, `BudgetExhausted`,
+`ReviewFeedbackSplit` and `ReviewFeedbackStalled`; `None` means no stop reason. The detail is
+capped at 4 KB by the lifecycle and review policy.
 
 #### Goal delegation and the `Delegated` projection
 
@@ -412,10 +414,12 @@ idempotent, a different decision is a conflict, and only one decision row is exp
 |---|---|---|---|---|
 | no decision | reviewer `Approve` + `Human` mode | no decision, waits | remains `Review` | `review.pending`/existing review approval |
 | no decision | reviewer `Approve` + `Autonomous` mode | `Approved` | `Review -> Done` after merge | `review.decision`, merge, prune evidence |
-| no decision | reviewer `Reject` | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, `review.auto_retry` |
+| no decision | reviewer `Reject` with a new/changed feedback signature | `Rejected` | `Review -> Ready` or `Review -> Blocked` at the agent budget | `review.decision` with the signature/repeat counters, `review.auto_retry` |
+| no decision | reviewer `Reject`/output `Error` with the same signature beyond the limit, or two independent blockers | `Rejected` | `Review -> Blocked` (`ReviewFeedbackSplit`) | `review.decision` with the signature/repeat and goal id, `task.split` (`goal_created`), one Ready Orchestrator remediation goal |
+| no decision | the same stall but a safe split cannot be created | `Rejected` | `Review -> Blocked` (`ReviewFeedbackStalled`) | `review.decision` with the typed stalled error, `review.feedback_stalled`; no goal, no loop |
 | no decision | reviewer `Error` (configuration: role/model/worktree/branch/commit) | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `review.configuration_failed`; attempts unchanged |
 | no decision | stored `review` approval payload unreadable | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `MalformedApprovalPayload` in `StopDetail`, `review.payload_unreadable`; attempts unchanged |
-| no decision | reviewer `Error` (output) | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, reviewer error snapshot |
+| no decision | reviewer `Error` (output, new/changed signature) | `Rejected` | `Review -> Ready` or `Review -> Blocked` at the agent budget | `review.decision`, reviewer error snapshot |
 | no decision | reviewer `Error` (infrastructure) | no decision | remains `Review` | infrastructure counter/backoff, `review.infrastructure_failure` |
 | no decision | autonomous merge/verify failure, repairable and under the auto-repair limits | no decision | `Review -> Ready` with merge guidance | `review.auto_repair` (repair key, attempt/limits, error summary, conflicts, verify exit code); next builder run reuses the branch/worktree |
 | no decision | autonomous merge exhausted or not repairable | `Rejected` with `ErrorCode = AutoMergeFailed`/typed code | `Review -> Blocked` | `review.decision`, `review.auto_merge_failed` (or `review.preflight_failed`); `StopDetail` names the repeated signature or the backstop |
@@ -435,6 +439,58 @@ reviewer outcome through the coordinator. A crash before the policy step leaves 
 
 Source: `ReviewDecisionCoordinator.cs`, `ReviewPolicyGate.cs`, `ReviewModels.cs`,
 `src/AgentAtrium.Web/Services/ReviewService.cs`.
+
+### 2.6 Reviewer feedback signature and automatic split
+
+A reviewer reject or output error is retried only while the feedback is actually changing.
+`ReviewFeedbackSignature` computes a lower-case SHA-256 over the verdict, typed error code/message,
+the reviewer summary and feedback, and the blocker/major findings sorted by severity, file, line
+and message. Timestamps, approval/run ids and the model's finding order are excluded; whitespace is
+normalized. The signature is written to the `review.decision/v1` payload and every
+`review.auto_retry`, `review.feedback_stalled`, `task.split` and `task.transitioned` payload. Prior
+automatic reject decisions for the task are read newest first; a human decision is a boundary, and
+an older payload without the field is re-hashed from its reviewer snapshot.
+
+`ReviewFeedbackPolicy.Decide` is pure and deterministic. Its inputs are the signature, the
+consecutive repeat count, the number of distinct signatures, the number of blocker findings on
+distinct files, the hard `AgentAttempts >= MaxAttempts` state and the configured limits. The action
+order is: multiple independent blockers -> split; repeat beyond the same-signature limit -> split;
+distinct signatures beyond the cap -> split; hard budget -> block; otherwise retry.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `Supervisor:ReviewFeedbackSameSignatureLimit` | `1` | One repeated signature is tolerated; the next identical one stalls and splits. `0` splits on the first occurrence, negative disables the guard. |
+| `Supervisor:ReviewFeedbackMaxDistinctAttempts` | `4` | Maximum distinct signatures before the task is split. Non-positive disables the cap. The hard `AgentAttempts` budget still applies when it is smaller. |
+| `Supervisor:ReviewFeedbackMultipleBlockerLimit` | `2` | Blocker findings on distinct files that split immediately. `0` disables this trigger. |
+| `Supervisor:ReviewFeedbackMaxSplitDepth` | `1` | Maximum split depth. A normal task is depth 0; its remediation goal is depth 1. At the limit the stalled task blocks instead of splitting again. `0` disables splitting. |
+
+A split is one transaction that CAS-stops the original task (`Review -> Blocked`,
+`TaskStopReason.ReviewFeedbackSplit`, lease/claim cleared), inserts the `review.decision` row with
+the signature/repeat/distinct counters, goal id and reason, inserts one `Ready` Orchestrator
+remediation goal, and writes `task.split` with `stage = "goal_created"`. The goal description
+carries the original task id/title/description/acceptance criteria, the latest run/commit/branch/
+worktree, every reviewer finding/feedback, the signature/repeat count and a
+`[atrium:review-split source=... depth=... signature=...]` marker. The goal is a top-level Ready
+task (`ParentTaskId` is null) so the parent-goal projection cannot later mark the blocked original
+`Done`. The existing delegation lifecycle creates the `Ready` children with
+`ParentTaskId = goal`; it emits `task.split` with `stage = "children_created"` and the child ids,
+and the normal `task.delegated` event remains the goal's plan evidence.
+
+A stalled task that cannot be split safely (depth at the limit, splitting disabled, no eligible
+Orchestrator agent, an autonomy-session feature, or an invalid plan returned by the split goal)
+becomes `Blocked` with `TaskStopReason.ReviewFeedbackStalled`, a typed `review.feedback_stalled`
+event and no goal. The branch, worktree, reviewed run and reviewer evidence are kept in every case.
+The hard agent budget, S10 review attempts, R4 configuration classification, S9 review cost, budget
+reservation, protected-branch, merge/verify auto-repair and human review rules are unchanged.
+
+The Resolve read model (`TaskFailureExplanation`) exposes the signature/repeat/distinct counters,
+the split reason, the goal and its current child tasks. The dialog shows the reviewer requirement
+that kept repeating, the child work and the retained original branch; it does not offer a
+"let the orchestrator repair" action.
+
+Source: `ReviewFeedbackSignature.cs`, `ReviewFeedbackPolicy.cs`, `ReviewSplitMarker.cs`,
+`ReviewDecisionCoordinator.cs` (`SplitOrBlockStalledAsync`, `SplitAfterReviewAsync`),
+`RunLifecycle.cs` (`CompleteDelegationAsync`), `TaskFailureExplanationService.cs`.
 
 ## 3. Claim -> run -> verify -> review pipeline
 
