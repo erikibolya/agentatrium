@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Guidance;
 
 namespace AgentAtrium.Core.Prompts;
@@ -70,6 +71,7 @@ public static class TaskPromptRenderer
         AddAutonomyGuardrails(lines, input.AutonomyRules);
         AddVisualEvidence(lines, evidence);
         AddDesignLab(lines, input.DesignLab);
+        AddApprovedDesign(lines, input.ApprovedDesign);
         Add(lines);
         if (input.DesignLab is null)
         {
@@ -232,6 +234,33 @@ public static class TaskPromptRenderer
         Add(lines, "## Rendering");
         Add(lines);
         Add(lines, "The platform compiles the project and renders every variant after this run; do not run the verify command yourself. A failed render returns the exact validation reason as the next attempt's feedback.");
+    }
+
+    private static void AddApprovedDesign(List<string> lines, ApprovedDesignContract? design)
+    {
+        if (design is null)
+        {
+            return;
+        }
+
+        Add(lines, "## Approved design contract");
+        Add(lines);
+        Add(lines, "This implementation task was created by approving one Design Studio variant. The approved component is the starting point: reuse its structure and Tailwind classes and integrate it into the real page. Do not redesign it.");
+        Add(lines);
+        Add(lines, $"- Study: `{design.StudyTitle}` (`{design.StudyId:N}`)");
+        Add(lines, $"- Approved variant: `{design.VariantName}` (`{design.VariantId:N}`)");
+        Add(lines, $"- Rationale: {design.VariantRationale}");
+        Add(lines, $"- Component on the design branch: `{design.ComponentPath ?? "(not recorded)"}`");
+        Add(lines, $"- Approved content hash: `{design.ContentHash}`");
+        Add(lines, $"- Design base: branch `{design.BaseBranch ?? "(not recorded)"}`, commit `{design.BaseCommit ?? "(not recorded)"}`");
+        Add(lines, $"- Reference copy in this worktree: `{design.ReferencePath}` (component source, rendered HTML, stylesheet, manifest and content hash). It is ignored by git; do not commit it.");
+        Add(lines);
+        Add(lines, "Requirements:");
+        Add(lines);
+        Add(lines, "- Integrate the approved variant into the real page with the real data, bindings and services. The variant's mock values are references, not a substitute for production data.");
+        Add(lines, "- Remove the Design Lab wrapper and every unselected variant. The final diff must not contain any file under `src/AgentAtrium.Web/Components/DesignLab/`.");
+        Add(lines, "- Keep the approved visual direction. A deliberate visual departure must be called out in the run summary.");
+        Add(lines);
     }
 
     private static void AddVerifyCommand(List<string> lines, string? verifyCommand)

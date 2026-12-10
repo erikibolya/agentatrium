@@ -202,7 +202,13 @@ builder.Services.AddSingleton<AgentAtrium.Supervisor.IAutoBoostScheduler>(
     services => services.GetRequiredService<TemporaryBoostAutoScheduler>());
 builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
-builder.Services.AddScoped<IDesignService, DesignService>();
+builder.Services.AddScoped<DesignDecisionService>();
+builder.Services.AddScoped<IDesignDecisionService>(services => services.GetRequiredService<DesignDecisionService>());
+builder.Services.AddScoped<IDesignService>(services => new DesignService(
+    services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<AtriumDbContext>>(),
+    services.GetRequiredService<TimeProvider>(),
+    services.GetService<IProjectAccess>(),
+    services.GetRequiredService<IDesignDecisionService>()));
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();
@@ -224,6 +230,7 @@ builder.Services.AddSingleton<WorkerCommandService>();
 builder.Services.AddSingleton<IWorkerCommandBridge>(services => services.GetRequiredService<WorkerCommandService>());
 builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveService>();
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
+builder.Services.AddSingleton<AgentAtrium.Core.Workers.IWorkerDesignFiles, WorkerCommandDesignFiles>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
 builder.Services.AddSingleton<AgentAtrium.Core.Queue.IRecoveredRunSessionInterrupter>(

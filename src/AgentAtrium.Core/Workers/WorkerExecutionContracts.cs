@@ -20,7 +20,9 @@ public sealed record WorkerTaskRef(
     string Description,
     string AcceptanceCriteria,
     int Attempts,
-    int MaxAttempts);
+    int MaxAttempts,
+    string? BaseBranch = null,
+    string? BaseCommit = null);
 
 /// <summary>Project/task pair for resolve/ensure.</summary>
 public sealed record WorkerWorktreeRequest(

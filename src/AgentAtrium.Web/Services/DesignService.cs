@@ -20,7 +20,9 @@ public enum DesignError
     RevisionNoteRequired,
     CommentRequired,
     InvalidInput,
-    DesignerUnavailable
+    DesignerUnavailable,
+    ProgrammerUnavailable,
+    DesignBranchMissing
 }
 
 public static class DesignErrorCodes
@@ -40,6 +42,8 @@ public static class DesignErrorCodes
         DesignError.CommentRequired => "comment_required",
         DesignError.InvalidInput => "validation",
         DesignError.DesignerUnavailable => "designer_unavailable",
+        DesignError.ProgrammerUnavailable => "programmer_unavailable",
+        DesignError.DesignBranchMissing => "design_branch_missing",
         _ => "unknown"
     };
 }
@@ -293,7 +297,8 @@ public interface IDesignService
 public sealed class DesignService(
     IDbContextFactory<AtriumDbContext> factory,
     TimeProvider time,
-    IProjectAccess? access = null) : IDesignService
+    IProjectAccess? access = null,
+    IDesignDecisionService? decisions = null) : IDesignService
 {
     public const int DefaultMaxRounds = 3;
     public const int DefaultVariantCount = 3;
@@ -741,6 +746,23 @@ public sealed class DesignService(
         Guid? actorAccountId = null,
         CancellationToken cancellationToken = default)
     {
+        // When the D4 decision service is composed (every production host), approval owns the full
+        // handoff: decision, Done transition, design-branch retention and one implementation task.
+        // The D1 state-only path remains for an isolated slice without a handoff service.
+        if (decisions is not null)
+        {
+            var decision = await decisions.ApproveVariantAsync(
+                projectId,
+                studyId,
+                variantId,
+                note: null,
+                actorAccountId,
+                cancellationToken);
+            return decision.Succeeded
+                ? DesignOperationResult.Ok(decision.Study!)
+                : DesignOperationResult.Failed(decision.Error, decision.Message ?? UiText.Design.ApproveVariantFailed);
+        }
+
         if (!await access.AllowsAsync(projectId, ProjectCapability.ManageProject, cancellationToken))
         {
             return NotFound();

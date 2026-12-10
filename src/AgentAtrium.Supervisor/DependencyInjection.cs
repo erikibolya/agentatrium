@@ -143,6 +143,9 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorLoop>();
         services.AddSingleton<AutonomySessionRunner>();
         services.TryAddSingleton<IDesignRunService, DesignRunService>();
+        services.TryAddSingleton<IDesignHandoffService, DesignHandoffService>();
+        services.TryAddSingleton<IDesignBranchCleanupService, DesignBranchCleanupService>();
+        services.AddHostedService<DesignBranchCleanupWorker>();
         services.TryAddSingleton<MaintenanceDrainStore>();
         services.AddSingleton<AtriumInstance>();
         services.AddSingleton<MaintenanceGate>();
