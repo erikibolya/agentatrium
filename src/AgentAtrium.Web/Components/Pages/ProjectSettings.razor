@@ -329,7 +329,7 @@
                 </details>
             </section>
 
-            <section class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+            <section data-testid="settings-role-library" class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div>
                         <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">@UiText.Settings.RoleLibrary</p>
@@ -381,6 +381,147 @@
                         </details>
                     }
                 </div>
+
+                <div data-testid="settings-role-new" class="mt-4 rounded-2xl border border-[#334155] bg-[#172033] p-3">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h3 class="text-[14px] font-semibold text-white">@UiText.Settings.NewRole</h3>
+                            <p class="mt-1 max-w-2xl text-[11px] leading-5 text-slate-500">@UiText.Settings.NewRoleHint</p>
+                        </div>
+                        <button type="button"
+                                data-testid="role-ai-draft"
+                                class="@SmallButtonClass"
+                                @onclick="OpenRoleAssistant">
+                            @UiText.Settings.DraftWithAi
+                        </button>
+                    </div>
+                    <form data-testid="role-new-form" class="mt-3 grid gap-3 md:grid-cols-2" @onsubmit="CreateNewRoleAsync" @onsubmit:preventDefault>
+                        <label>
+                            <span class="@LabelClass">@UiText.Settings.RoleName</span>
+                            <input data-testid="role-new-name" class="@InputClass" placeholder="@UiText.Settings.RoleNamePlaceholder" @bind="_newRole.Name" />
+                        </label>
+                        <label>
+                            <span class="@LabelClass">@UiText.Settings.OpenCodeAgentName</span>
+                            <input data-testid="role-new-agent-name" class="@InputClass" @bind="_newRole.AgentName" />
+                        </label>
+                        <label>
+                            <span class="@LabelClass">@UiText.Settings.Model</span>
+                            <input data-testid="role-new-model" class="@InputClass" placeholder="@UiText.Settings.ProviderModel" @bind="_newRole.Model" />
+                        </label>
+                        <label class="md:col-span-2">
+                            <span class="@LabelClass">@UiText.Settings.SystemPrompt</span>
+                            <textarea data-testid="role-new-prompt" class="@InputClass min-h-20" @bind="_newRole.SystemPrompt"></textarea>
+                        </label>
+                        <label class="md:col-span-2">
+                            <span class="@LabelClass">@UiText.Settings.PermissionsJson</span>
+                            <input data-testid="role-new-permissions" class="@InputClass font-mono" @bind="_newRole.PermissionsJson" />
+                        </label>
+                        <div class="md:col-span-2">
+                            <button type="submit" data-testid="role-new-save" class="@SmallButtonClass">@UiText.Settings.CreateRole</button>
+                        </div>
+                    </form>
+                </div>
+
+                @if (_roleAiOpen)
+                {
+                    <section data-testid="role-ai-dialog" data-scope="shared" role="dialog" aria-labelledby="role-ai-title" class="mt-4 rounded-2xl border border-sky-300/30 bg-[#0b1220] p-4">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <h3 id="role-ai-title" class="text-[15px] font-semibold text-white">@UiText.RoleAssistant.Title</h3>
+                                <p class="mt-1 text-[11px] text-sky-200/80">@UiText.RoleAssistant.Subtitle</p>
+                            </div>
+                            <button type="button" data-testid="role-ai-cancel" class="@SmallButtonClass" @onclick="CloseRoleAssistant">@UiText.RoleAssistant.Cancel</button>
+                        </div>
+                        <p class="mt-2 text-[10px] leading-4 text-slate-500">@UiText.RoleAssistant.ReadOnlyNotice</p>
+
+                        <div class="mt-3 grid gap-3 lg:grid-cols-2">
+                            <label>
+                                <span class="@LabelClass">@UiText.RoleAssistant.Brief</span>
+                                <textarea data-testid="role-ai-brief"
+                                          class="@InputClass min-h-24"
+                                          maxlength="@RoleAssistantMaxBrief"
+                                          disabled="@_roleAiBusy"
+                                          @bind="_roleAiBrief"
+                                          @bind:event="oninput"></textarea>
+                                <span data-testid="role-ai-brief-count" class="mt-1 block font-mono text-[9px] text-slate-500">@UiText.RoleAssistant.CharacterCount(_roleAiBrief.Length, RoleAssistantMaxBrief)</span>
+                                <span class="mt-1 block text-[10px] text-slate-500">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.BriefHint, RoleAssistantMaxBrief)</span>
+                            </label>
+                            <div data-testid="role-ai-context" class="rounded-xl border border-white/10 bg-black/20 p-3 text-[10px] leading-5 text-slate-400">
+                                <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.RoleAssistant.Context</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextProject, _settings.Name, _settings.DefaultBranch, _settings.ReviewMode == ReviewMode.Human ? UiText.Settings.HumanReview : UiText.Settings.AutonomousReview)</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextTeam, UiText.Settings.RoleLibrary)</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextLanguage, System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "cs" ? "cs" : "en")</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextRoles, string.Join(", ", _settings.Roles.Select(role => role.Name)))</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextAgents, string.Join(", ", _settings.Agents.Select(agent => agent.DisplayName)))</p>
+                            </div>
+                        </div>
+
+                        @if (_roleAiUnavailable)
+                        {
+                            <p data-testid="role-ai-unavailable" role="status" class="mt-3 rounded-xl border border-amber-300/25 bg-amber-300/[0.06] px-3 py-2 text-[11px] text-amber-100">@_roleAiError</p>
+                        }
+                        else if (_roleAiError is not null)
+                        {
+                            <p data-testid="role-ai-error" data-reason="@_roleAiErrorCode" role="alert" class="mt-3 rounded-xl border border-red-300/25 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_roleAiError</p>
+                        }
+
+                        @if (_roleAiBusy)
+                        {
+                            <p data-testid="role-ai-busy" aria-busy="true" role="status" class="mt-3 rounded-xl border border-sky-300/25 bg-sky-300/[0.06] px-3 py-2 text-[11px] text-sky-100">@UiText.RoleAssistant.Generating</p>
+                        }
+                        else if (_roleAiDraft is null)
+                        {
+                            <p data-testid="role-ai-idle" class="mt-3 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2 text-[11px] text-slate-400">@UiText.RoleAssistant.Idle</p>
+                        }
+
+                        @if (_roleAiDraft is { } draft)
+                        {
+                            <div data-testid="role-ai-preview" class="mt-3 rounded-xl border border-lime-300/25 bg-lime-300/[0.04] p-3">
+                                <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-lime-200/80">@UiText.RoleAssistant.Preview</p>
+                                <div class="mt-2 grid gap-2 md:grid-cols-2">
+                                    <label>
+                                        <span class="@LabelClass">@UiText.RoleAssistant.DisplayName</span>
+                                        <input data-testid="role-ai-display-name" class="@InputClass" @bind="draft.DisplayName" />
+                                    </label>
+                                    <label>
+                                        <span class="@LabelClass">@UiText.RoleAssistant.AgentName</span>
+                                        <input data-testid="role-ai-agent-name" class="@InputClass" @bind="draft.AgentName" />
+                                    </label>
+                                    <label>
+                                        <span class="@LabelClass">@UiText.RoleAssistant.Model</span>
+                                        <input data-testid="role-ai-model" class="@InputClass" @bind="draft.Model" />
+                                    </label>
+                                    <label class="md:col-span-2">
+                                        <span class="@LabelClass">@UiText.RoleAssistant.Prompt</span>
+                                        <textarea data-testid="role-ai-prompt" class="@InputClass min-h-24" @bind="draft.SystemPrompt"></textarea>
+                                    </label>
+                                    <label class="md:col-span-2">
+                                        <span class="@LabelClass">@UiText.RoleAssistant.Permissions</span>
+                                        <input data-testid="role-ai-permissions" class="@InputClass font-mono" @bind="draft.PermissionsJson" />
+                                    </label>
+                                </div>
+                            </div>
+                        }
+
+                        <div class="mt-3 flex flex-wrap items-center gap-2">
+                            <button type="button"
+                                    data-testid="role-ai-generate"
+                                    class="@ButtonClass"
+                                    disabled="@(_roleAiBusy || _roleAiUnavailable)"
+                                    @onclick="GenerateRoleAsync">
+                                @(_roleAiBusy ? UiText.RoleAssistant.Generating : UiText.RoleAssistant.Generate)
+                            </button>
+                            @if (_roleAiDraft is not null || _roleAiError is not null)
+                            {
+                                <button type="button" data-testid="role-ai-discard" class="@SmallButtonClass" disabled="@_roleAiBusy" @onclick="DiscardRoleDraft">@UiText.RoleAssistant.Discard</button>
+                            }
+                            @if (_roleAiDraft is not null)
+                            {
+                                <button type="button" data-testid="role-ai-apply" class="@ButtonClass" disabled="@_roleAiBusy" @onclick="ApplyRoleDraft">@UiText.RoleAssistant.Apply</button>
+                            }
+                        </div>
+                    </section>
+                }
             </section>
 
             <section id="metrics-thresholds" class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
@@ -657,15 +798,39 @@
     /// <summary>Test/automation seam for the add-agent form; the page binds the same object.</summary>
     public AgentSettingsInput NewAgentDraft => _newAgent;
 
+    /// <summary>Test/automation seam for the new-role form; the AI draft only prefills these values.</summary>
+    public RoleSettingsInput NewRoleDraft => _newRole;
+
+    /// <summary>The visible assistant draft, exposed for interaction tests.</summary>
+    public RolePromptDraft? RoleAssistantDraft => _roleAiDraft?.ToDraft();
+
+    /// <summary>Test seam for the assistant brief; the page binds the same value.</summary>
+    public string RoleAssistantBriefDraft
+    {
+        get => _roleAiBrief;
+        set => _roleAiBrief = value;
+    }
+
+    /// <summary>Stable maximum the assistant brief field renders and the service enforces.</summary>
+    public const int RoleAssistantMaxBrief = 1000;
+
     /// <summary>Test/automation seam for the metrics threshold form.</summary>
     public MetricsSettingsUpdate MetricsDraft => _metrics;
 
     private ProjectSettingsView? _settings;
     private ProjectSettingsUpdate _project = new();
     private AgentSettingsInput _newAgent = new();
+    private RoleSettingsInput _newRole = new() { PermissionsJson = "{}" };
     private MetricsSettingsUpdate _metrics = new();
     private readonly List<AgentDraft> _agents = [];
     private readonly List<RoleDraft> _roles = [];
+    private bool _roleAiOpen;
+    private bool _roleAiBusy;
+    private bool _roleAiUnavailable;
+    private string _roleAiBrief = string.Empty;
+    private string? _roleAiError;
+    private string? _roleAiErrorCode;
+    private RoleDraftForm? _roleAiDraft;
     private string? _message;
     private string? _error;
     private string? _metricsMessage;
@@ -1132,6 +1297,128 @@
         _busy = false;
     }
 
+    /// <summary>Opens the read-only draft dialog from the New role form. It writes no row.</summary>
+    public void OpenRoleAssistant()
+    {
+        _roleAiOpen = true;
+        _roleAiError = null;
+        _roleAiErrorCode = null;
+        _roleAiUnavailable = false;
+        _roleAiDraft = null;
+    }
+
+    private void CloseRoleAssistant()
+    {
+        _roleAiOpen = false;
+        _roleAiBusy = false;
+    }
+
+    private void DiscardRoleDraft()
+    {
+        _roleAiDraft = null;
+        _roleAiError = null;
+        _roleAiErrorCode = null;
+        _roleAiUnavailable = false;
+    }
+
+    /// <summary>
+    /// Runs the bounded assistant and keeps the typed draft in dialog state only. A failure is
+    /// rendered as the typed code; no partial role row is created on any path.
+    /// </summary>
+    public async Task GenerateRoleAsync()
+    {
+        if (_settings is null || _roleAiBusy)
+        {
+            return;
+        }
+
+        _roleAiBusy = true;
+        _roleAiError = null;
+        _roleAiErrorCode = null;
+        _roleAiUnavailable = false;
+        _roleAiDraft = null;
+        try
+        {
+            var result = await Settings.DraftRoleAsync(_settings.ProjectId, _roleAiBrief);
+            if (result.Succeeded && result.Draft is not null)
+            {
+                _roleAiDraft = new RoleDraftForm(result.Draft);
+                return;
+            }
+
+            var code = result.Code ?? RolePromptAssistantFailureCode.ProtocolError;
+            _roleAiErrorCode = code.ToString();
+            _roleAiError = RoleAssistantErrorText(code);
+            _roleAiUnavailable = code is RolePromptAssistantFailureCode.Disabled
+                or RolePromptAssistantFailureCode.AdminOnly;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The role assistant call failed.");
+            _roleAiErrorCode = RolePromptAssistantFailureCode.ProtocolError.ToString();
+            _roleAiError = UiText.RoleAssistant.ProtocolError;
+        }
+        finally
+        {
+            _roleAiBusy = false;
+        }
+    }
+
+    /// <summary>Copies the reviewed draft into the ordinary create-role form; it still saves nothing.</summary>
+    private void ApplyRoleDraft()
+    {
+        if (_roleAiDraft is not { } draft)
+        {
+            return;
+        }
+
+        _newRole.Name = draft.DisplayName;
+        _newRole.AgentName = draft.AgentName;
+        _newRole.Model = draft.Model;
+        _newRole.SystemPrompt = draft.SystemPrompt;
+        _newRole.PermissionsJson = draft.PermissionsJson;
+        _roleAiOpen = false;
+        _message = UiText.RoleAssistant.Applied;
+    }
+
+    /// <summary>The only write path: the human-confirmed create-role form.</summary>
+    public async Task CreateNewRoleAsync()
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        await RunAsync(
+            () => Settings.CreateRoleAsync(_settings.ProjectId, _newRole),
+            UiText.Settings.RoleCreated);
+        if (string.IsNullOrWhiteSpace(_error))
+        {
+            _newRole = new RoleSettingsInput { PermissionsJson = "{}" };
+            _roleAiDraft = null;
+            _roleAiOpen = false;
+        }
+
+        _busy = false;
+    }
+
+    private static string RoleAssistantErrorText(RolePromptAssistantFailureCode code) => code switch
+    {
+        RolePromptAssistantFailureCode.AdminOnly => UiText.RoleAssistant.AdminOnly,
+        RolePromptAssistantFailureCode.Disabled => UiText.RoleAssistant.Disabled,
+        RolePromptAssistantFailureCode.BriefRequired => UiText.RoleAssistant.BriefRequired,
+        RolePromptAssistantFailureCode.BriefTooLong => UiText.RoleAssistant.BriefTooLong,
+        RolePromptAssistantFailureCode.Busy => UiText.RoleAssistant.Busy,
+        RolePromptAssistantFailureCode.ProjectGone => UiText.RoleAssistant.ProjectGone,
+        RolePromptAssistantFailureCode.Timeout => UiText.RoleAssistant.Timeout,
+        RolePromptAssistantFailureCode.Cancelled => UiText.RoleAssistant.Cancelled,
+        RolePromptAssistantFailureCode.EmptyOutput => UiText.RoleAssistant.EmptyOutput,
+        RolePromptAssistantFailureCode.OutputTooLarge => UiText.RoleAssistant.OutputTooLarge,
+        RolePromptAssistantFailureCode.InvalidOutput => UiText.RoleAssistant.InvalidOutput,
+        _ => UiText.RoleAssistant.ProtocolError
+    };
+
     public async Task SaveMetricsAsync()
     {
         if (_metricsBusy)
@@ -1219,6 +1506,7 @@
             View = view;
             Input = new RoleSettingsInput
             {
+                Name = view.Name,
                 AgentName = view.AgentName,
                 Model = view.Model,
                 SystemPrompt = view.SystemPrompt,
@@ -1229,5 +1517,27 @@
         public RoleSettingsView View { get; }
 
         public RoleSettingsInput Input { get; }
+    }
+
+    /// <summary>Editable dialog copy of a validated draft. It is never written until Apply and Save.</summary>
+    private sealed class RoleDraftForm
+    {
+        public RoleDraftForm(RolePromptDraft draft)
+        {
+            DisplayName = draft.DisplayName;
+            AgentName = draft.AgentName;
+            Model = draft.Model;
+            SystemPrompt = draft.SystemPrompt;
+            PermissionsJson = draft.PermissionsJson;
+        }
+
+        public string DisplayName { get; set; }
+        public string AgentName { get; set; }
+        public string? Model { get; set; }
+        public string SystemPrompt { get; set; }
+        public string PermissionsJson { get; set; }
+
+        public RolePromptDraft ToDraft() =>
+            new(DisplayName, AgentName, Model, SystemPrompt, PermissionsJson);
     }
 }
