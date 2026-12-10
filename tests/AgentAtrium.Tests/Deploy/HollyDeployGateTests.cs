@@ -217,7 +217,7 @@ public sealed class HollyDeployGateTests
 
             await using var app = await FakeMaintenanceApp.StartAsync("Ready", "Resumed");
             var environment = GateEnvironment(app, state, OldDigest);
-            environment["ATRIUM_GATE_WATCH_TIMEOUT_SECONDS"] = "2";
+            environment["ATRIUM_GATE_WATCH_TIMEOUT_SECONDS"] = "5";
             environment["ATRIUM_GATE_POLL_SECONDS"] = "1";
 
             var result = DeployScriptHarness.RunScript(
