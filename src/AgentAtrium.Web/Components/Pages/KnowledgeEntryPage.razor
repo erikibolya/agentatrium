@@ -163,7 +163,7 @@
             @if (!IsHistorical && _project is { IsArchived: false } && (_access is { CanCreate: true } || _access is { CanCurate: true }))
             {
                 <div class="mt-4 flex flex-wrap items-center gap-2">
-                    @if (detail.Entry.IsApproved && _access is { CanCreate: true })
+                    @if (detail.Entry.IsApproved && !detail.Entry.IsStale && _access is { CanCreate: true })
                     {
                         <button type="button" data-testid="knowledge-entry-edit" class="inline-flex min-h-11 items-center rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc]" @onclick="OpenEditorAsync">@UiText.Knowledge.ProposeEdit</button>
                     }
@@ -283,7 +283,7 @@
                         {
                             <p class="mt-1 text-[11px] text-[#64748b]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.DecidedAt, KnowledgeDisplay.Timestamp(reviewedAt), detail.LastReviewedBy)</p>
                         }
-                        @if (_access is { CanCurate: true } && detail.Entry.IsApproved && !IsHistorical)
+                        @if (_access is { CanCurate: true } && detail.Entry.IsApproved && !detail.Entry.IsStale && !IsHistorical)
                         {
                             <button type="button" data-testid="knowledge-entry-confirm-review" class="mt-2 inline-flex rounded-xl border border-[#334155] px-3 py-1.5 text-[11px] text-[#cbd5e1]" @onclick="OpenReview">@UiText.Knowledge.ConfirmReview</button>
                         }
@@ -292,7 +292,7 @@
                     @if (_access is { CanAdminister: true } && !IsHistorical)
                     {
                         <section data-testid="knowledge-entry-curation" class="rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.04] p-4">
-                            <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#fecaca]">@UiText.Knowledge.AdminOnly</h2>
+                            <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#fecaca]">@UiText.Knowledge.Curation</h2>
                             <p class="mt-1 text-[10px] text-[#94a3b8]">@UiText.Knowledge.AdminOnly</p>
                             <div class="mt-2 flex flex-wrap gap-2">
                                 @if (detail.Entry.IsApproved)
@@ -713,7 +713,7 @@
                     await ReloadAsync();
                     break;
                 case "supersede":
-                    await Curation.SupersedeAsync(ProjectId, EntryId, _successorId!.Value);
+                    await Curation.SupersedeAsync(ProjectId, EntryId, _successorId!.Value, _reason);
                     _dialog = null;
                     _actionMessage = UiText.Knowledge.SupersedeDone;
                     Navigation.NavigateTo($"/knowledge/{ProjectId}/entries/{_successorId}");

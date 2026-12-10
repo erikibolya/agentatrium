@@ -487,7 +487,11 @@ public sealed class RunQueryService(
                 citation.Document.SupersededByDocumentId,
                 null,
                 null,
-                citation.Document.UpdatedAt > citation.CreatedAt))
+                citation.Document.UpdatedAt > citation.CreatedAt,
+                db.KnowledgeDocuments
+                    .Where(document => document.Id == citation.Document.SupersededByDocumentId)
+                    .Select(document => document.Title)
+                    .FirstOrDefault()))
             .ToListAsync(cancellationToken);
 
         return new RunDetail(

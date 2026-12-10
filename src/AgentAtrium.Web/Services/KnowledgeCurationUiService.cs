@@ -188,6 +188,7 @@ public sealed class KnowledgeCurationUiService(
         Guid projectId,
         Guid entryId,
         Guid successorEntryId,
+        string? reason = null,
         CancellationToken cancellationToken = default)
     {
         var access = await RequireAdminAsync(projectId, cancellationToken);
@@ -197,6 +198,7 @@ public sealed class KnowledgeCurationUiService(
             entryId,
             successorEntryId,
             actor,
+            reason,
             cancellationToken);
     }
 

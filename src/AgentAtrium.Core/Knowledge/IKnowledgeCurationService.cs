@@ -135,6 +135,7 @@ public interface IKnowledgeCurationService
         Guid entryId,
         Guid replacementEntryId,
         KnowledgeActor actor,
+        string? reason = null,
         CancellationToken cancellationToken = default);
 
     Task<KnowledgeHistory> GetHistoryAsync(

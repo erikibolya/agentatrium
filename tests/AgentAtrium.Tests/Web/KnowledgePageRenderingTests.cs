@@ -435,7 +435,60 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"knowledge-entry-curation\"", html);
         Assert.Contains("data-testid=\"knowledge-entry-archive\"", html);
         Assert.Contains("data-testid=\"knowledge-entry-supersede\"", html);
+        Assert.Contains("Curation", WebUtility.HtmlDecode(html));
         Assert.Contains("Only an administrator can do that", WebUtility.HtmlDecode(html));
+        // The card has its own heading; the denial copy is the explanation, never the title.
+        Assert.DoesNotContain(
+            ">Only an administrator can do that.</h2>",
+            html);
+    }
+
+    [Fact]
+    public async Task EntryDetail_StaleEntryRendersEachMutationControlOnce()
+    {
+        var seed = await SeedAsync();
+        await using var provider = KnowledgeUiTestSupport.CreateProvider(
+            Database.CreateFactory(),
+            new StubKnowledgeAccess { IsAdmin = true, CanReview = true, AccountId = seed.Admin.Id });
+
+        var html = await KnowledgeUiTestSupport.RenderAsync<KnowledgeEntryPage>(
+            provider,
+            new Dictionary<string, object?>
+            {
+                ["ProjectId"] = seed.Graph.ProjectId,
+                ["EntryId"] = seed.RoleEntryId
+            });
+        var text = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"knowledge-entry-stale-banner\"", html);
+        Assert.Contains("Review due on", text);
+        Assert.Equal(1, CountOccurrences(html, "data-testid=\"knowledge-entry-edit\""));
+        Assert.Equal(1, CountOccurrences(html, "data-testid=\"knowledge-entry-confirm-review\""));
+    }
+
+    [Fact]
+    public async Task EntryDetail_MemberWithoutReviewSeesNoDestructiveOrCuratorControls()
+    {
+        var seed = await SeedAsync();
+        await using var provider = KnowledgeUiTestSupport.CreateProvider(
+            Database.CreateFactory(),
+            new StubKnowledgeAccess { IsAdmin = false, CanReview = false, AccountId = seed.Member.Id });
+
+        var html = await KnowledgeUiTestSupport.RenderAsync<KnowledgeEntryPage>(
+            provider,
+            new Dictionary<string, object?>
+            {
+                ["ProjectId"] = seed.Graph.ProjectId,
+                ["EntryId"] = seed.ApprovedEntryId
+            });
+
+        Assert.Contains("data-testid=\"knowledge-entry-edit\"", html);
+        Assert.DoesNotContain("data-testid=\"knowledge-entry-pin\"", html);
+        Assert.DoesNotContain("data-testid=\"knowledge-entry-confirm-review\"", html);
+        Assert.DoesNotContain("data-testid=\"knowledge-entry-curation\"", html);
+        Assert.DoesNotContain("data-testid=\"knowledge-entry-archive\"", html);
+        Assert.DoesNotContain("data-testid=\"knowledge-entry-supersede\"", html);
+        Assert.DoesNotContain("data-testid=\"knowledge-entry-restore\"", html);
     }
 
     [Fact]
@@ -593,6 +646,7 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
         var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
         var previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
         string projectHtml;
+        string roleHtml;
         string inboxHtml;
         string entryHtml;
         string proposalHtml;
@@ -604,6 +658,13 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
             projectHtml = await KnowledgeUiTestSupport.RenderAsync<ProjectKnowledge>(
                 provider,
                 new Dictionary<string, object?> { ["ProjectId"] = seed.Graph.ProjectId });
+            roleHtml = await KnowledgeUiTestSupport.RenderAsync<RoleKnowledge>(
+                provider,
+                new Dictionary<string, object?>
+                {
+                    ["ProjectId"] = seed.Graph.ProjectId,
+                    ["RoleId"] = seed.Graph.BuilderRoleId
+                });
             inboxHtml = await KnowledgeUiTestSupport.RenderAsync<KnowledgeInbox>(
                 provider,
                 new Dictionary<string, object?> { ["ProjectId"] = seed.Graph.ProjectId });
@@ -641,6 +702,16 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"knowledge-stat-approved\"", projectHtml);
         Assert.Contains("data-testid=\"knowledge-card\"", projectHtml);
 
+        var roleText = WebUtility.HtmlDecode(roleHtml);
+        Assert.Contains("Znalosti role", roleText);
+        Assert.Contains("Doporučení vkládaná jen agentům s vybranou rolí", roleText);
+        Assert.Contains("Nový záznam role", roleText);
+        Assert.Contains("Agentů:", roleText);
+        Assert.DoesNotContain(">Role knowledge<", roleText);
+        Assert.Contains("data-testid=\"knowledge-role-select\"", roleHtml);
+        Assert.Contains("data-testid=\"knowledge-new-role-entry\"", roleHtml);
+        Assert.Contains("data-testid=\"knowledge-list\"", roleHtml);
+
         Assert.Contains("Schránka návrhů", inboxText);
         Assert.Contains("Čeká na revizi", inboxText);
         Assert.Contains("data-testid=\"knowledge-inbox\"", inboxHtml);
@@ -665,6 +736,19 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"knowledge-proposal\"", proposalHtml);
         Assert.Contains("data-testid=\"knowledge-proposal-current\"", proposalHtml);
         Assert.Contains("data-testid=\"knowledge-proposal-proposed\"", proposalHtml);
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
     }
 
     private async Task<KnowledgeSeed> SeedAsync()
@@ -726,7 +810,7 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
             ReviewAfter = DateTimeOffset.UtcNow.AddDays(-1),
             Actor = Extractor
         });
-        await service.ApproveAsync(graph.ProjectId, roleEntry.Entry.Id, adminActor);
+        var approvedRoleEntry = await service.ApproveAsync(graph.ProjectId, roleEntry.Entry.Id, adminActor);
 
         var pending = await service.ProposeAsync(new KnowledgeProposeRequest
         {
@@ -790,7 +874,8 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
             archived.Entry.Id,
             superseded.Entry.Id,
             pending.Entry.Id,
-            editProposal.Entry.Id);
+            editProposal.Entry.Id,
+            approvedRoleEntry.Id);
     }
 
     private sealed record KnowledgeSeed(
@@ -802,5 +887,6 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
         Guid ArchivedEntryId,
         Guid SupersededEntryId,
         Guid PendingProposalId,
-        Guid EditProposalId);
+        Guid EditProposalId,
+        Guid RoleEntryId);
 }

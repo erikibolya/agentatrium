@@ -2258,6 +2258,7 @@ public class KnowledgeText
     public virtual string StaleProposal =>
         "This entry changed after the proposal was written. Update the proposal before deciding.";
     public virtual string Forbidden => "You do not have permission to do that.";
+    public virtual string Curation => "Curation";
     public virtual string AdminOnly => "Only an administrator can do that.";
     public virtual string ReviewerOnly => "Only a reviewer or administrator can decide proposals.";
     public virtual string AgentNoDecision => "Agents cannot approve or reject knowledge proposals.";

@@ -73,8 +73,8 @@ public sealed class KnowledgeRunDetailRenderingTests(PostgresFixture fixture) : 
         Assert.Contains("run-the-suite", rendered);
         Assert.Contains("deploy-through-the-gate", rendered);
         Assert.Contains("data-testid=\"run-knowledge-citation\"", html);
-        Assert.Contains("data-marker=\"K1\"", html);
-        Assert.Contains("data-marker=\"K2\"", html);
+        Assert.DoesNotContain("data-version=", html);
+        Assert.DoesNotContain("data-marker=", html);
         Assert.Equal(2, CountOccurrences(html, "data-testid=\"run-knowledge-citation\""));
 
         // The persisted document id is part of the visible evidence, not just the read model.
@@ -83,6 +83,59 @@ public sealed class KnowledgeRunDetailRenderingTests(PostgresFixture fixture) : 
         Assert.Contains(roleDocumentId.ToString("N")[..8], rendered);
         Assert.Contains(projectDocumentId.ToString("N")[..8], rendered);
         Assert.Equal(2, CountOccurrences(html, "data-testid=\"run-knowledge-citation-id\""));
+    }
+
+    [Fact]
+    public async Task RunDetail_SupersededCitationNamesTheSuccessorAndRendersNoLiteralFormatPlaceholder()
+    {
+        KnowledgeGraph graph;
+        await using (var seed = Database.CreateDbContext())
+        {
+            graph = await KnowledgeTestSupport.SeedGraphAsync(seed);
+        }
+
+        var service = KnowledgeTestSupport.CreateService(Database.CreateFactory());
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            service,
+            graph.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Retired deploy rule",
+            "The retired deploy excerpt.");
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            service,
+            graph.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Replacement deploy rule",
+            "The replacement deploy excerpt.");
+
+        var context = await service.BuildPromptContextAsync(graph.ProjectId, null);
+        await service.RecordCitationsAsync(graph.RunId, graph.ProjectId, context);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var docs = await db.KnowledgeDocuments
+                .Where(doc => doc.ProjectId == graph.ProjectId)
+                .OrderBy(doc => doc.Title)
+                .ToListAsync();
+            var retired = docs.Single(doc => doc.Title == "Retired deploy rule");
+            var replacement = docs.Single(doc => doc.Title == "Replacement deploy rule");
+            retired.Status = KnowledgeStatus.Superseded;
+            retired.SupersededByDocumentId = replacement.Id;
+            await db.SaveChangesAsync();
+        }
+
+        var html = await RenderAsync<RunDetailPage>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Id"] = graph.RunId });
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"run-knowledge-citation-superseded\"", html);
+        Assert.Contains("Superseded since this run by Replacement deploy rule", rendered);
+        Assert.DoesNotContain("{0}", rendered);
+        Assert.DoesNotContain("data-version=", html);
+        Assert.DoesNotContain("data-marker=", html);
     }
 
     [Fact]

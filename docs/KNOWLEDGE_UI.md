@@ -1767,9 +1767,10 @@ and before the status timeline. It renders for every run.
 - Not recorded (old run): `run-knowledge-empty` with `Knowledge.CitationNotRecorded`.
 - Error: `run-knowledge-error` red inline panel with `Knowledge.CitationLoadFailed` and
   `Knowledge.CitationRetry`; the rest of the run page remains.
-- Each citation row `data-testid="run-knowledge-citation"` with `data-entry-id`, `data-version`,
-  `data-marker`.
-  - Marker: `[K1]` mono cyan, `aria-label` `Knowledge.CitationMarker`.
+- Each citation row `data-testid="run-knowledge-citation"` with `data-entry-id` and `data-scope`. A
+  version or prompt marker attribute is rendered only when the persisted citation holds that
+  snapshot; the current `KnowledgeCitation` row does not, so the view never invents them.
+  - Marker: omitted until the citation row persists one; the title link and scope chip identify the row.
   - Title: link to `/knowledge/{projectId}/entries/{entryId}?version={EntryVersion}`;
     `data-testid="run-knowledge-citation-open"`.
   - Scope/role chip.
@@ -1992,6 +1993,7 @@ every row; do not leave an English string in the Czech catalog.
 | Key | EN | CS |
 | --- | --- | --- |
 | `Knowledge.EntryEyebrow` | Knowledge entry | Záznam znalostí |
+| `Knowledge.Curation` | Curation | Kurátorství |
 | `Knowledge.Scope` | Scope | Rozsah |
 | `Knowledge.ScopeProject` | Project | Projekt |
 | `Knowledge.ScopeRole` | Role | Role |

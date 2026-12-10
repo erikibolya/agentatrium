@@ -192,7 +192,8 @@ public sealed record KnowledgeCitationView(
     Guid? SupersededByDocumentId = null,
     Guid? SourceTaskId = null,
     Guid? SourceRunId = null,
-    bool Changed = false)
+    bool Changed = false,
+    string? SupersededByTitle = null)
 {
     public bool IsStale => ReviewAfter is { } due && due <= DateTimeOffset.UtcNow;
 

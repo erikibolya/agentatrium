@@ -430,6 +430,7 @@ public sealed class KnowledgeCurationService(
         Guid entryId,
         Guid replacementEntryId,
         KnowledgeActor actor,
+        string? reason = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(actor);
@@ -456,7 +457,15 @@ public sealed class KnowledgeCurationService(
             return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
         }
 
-        SupersedeRow(db, entry, replacement, actor, now, $"Superseded by {replacement.Id}");
+        SupersedeRow(
+            db,
+            entry,
+            replacement,
+            actor,
+            now,
+            string.IsNullOrWhiteSpace(reason)
+                ? $"Superseded by {replacement.Id}"
+                : $"Superseded by {replacement.Id}: {reason.Trim()}");
         await db.SaveChangesAsync(cancellationToken);
         return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
     }

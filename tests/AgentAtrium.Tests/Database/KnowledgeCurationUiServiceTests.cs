@@ -189,6 +189,84 @@ public sealed class KnowledgeCurationUiServiceTests(PostgresFixture fixture) : D
     }
 
     [Fact]
+    public async Task SupersedeWithReason_PersistsTheReasonOnTheAuditedSupersedeRow()
+    {
+        KnowledgeGraph graph;
+        await using (var seed = Database.CreateDbContext())
+        {
+            graph = await KnowledgeTestSupport.SeedGraphAsync(seed);
+        }
+
+        var factory = Database.CreateFactory();
+        var admin = await KnowledgeUiTestSupport.AddAccountAsync(factory, AccountRole.Admin, "Ui Supersede Admin");
+        var proposer = await KnowledgeUiTestSupport.AddAccountAsync(factory, AccountRole.User, "Ui Supersede Proposer");
+        await using (var seedMembership = await factory.CreateDbContextAsync())
+        {
+            seedMembership.ProjectMemberships.Add(new ProjectMembership
+            {
+                ProjectId = graph.ProjectId,
+                AccountId = proposer.Id,
+                CanReview = false
+            });
+            await seedMembership.SaveChangesAsync();
+        }
+
+        var access = new StubKnowledgeAccess
+        {
+            IsAdmin = false,
+            CanReview = false,
+            AccountId = proposer.Id
+        };
+        var current = new StubCurrentAccount(proposer.Id);
+        var service = new KnowledgeCurationUiService(
+            new KnowledgeCurationService(factory, TimeProvider.System),
+            new KnowledgeAccessService(factory, access),
+            factory,
+            current);
+
+        var oldEntry = await service.ProposeAsync(
+            graph.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Old supersede target",
+            "The old body.",
+            ["old"]);
+        var replacement = await service.ProposeAsync(
+            graph.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Supersede replacement",
+            "The replacement body.",
+            ["new"]);
+
+        access.IsAdmin = true;
+        access.CanReview = true;
+        access.AccountId = admin.Id;
+        current.AccountId = admin.Id;
+        var approvedOld = await service.ApproveAsync(graph.ProjectId, oldEntry.Entry.Id);
+        var approvedReplacement = await service.ApproveAsync(graph.ProjectId, replacement.Entry.Id);
+
+        await service.SupersedeAsync(
+            graph.ProjectId,
+            approvedOld.Id,
+            approvedReplacement.Id,
+            "The release process changed.");
+
+        await using var db = await factory.CreateDbContextAsync();
+        var supersededRow = await db.KnowledgeEntries
+            .AsNoTracking()
+            .Include(entry => entry.Audits)
+            .SingleAsync(entry => entry.Id == approvedOld.Id);
+
+        Assert.Equal(KnowledgeStatus.Superseded, supersededRow.Status);
+        var audit = Assert.Single(
+            supersededRow.Audits,
+            row => row.Action == KnowledgeAuditAction.Superseded);
+        Assert.Contains("The release process changed.", audit.Detail);
+        Assert.Equal("Ui Supersede Admin", audit.Actor);
+    }
+
+    [Fact]
     public async Task MemberWithoutReviewCannotSeeProposalsAsDecidable_AndReviewerCanDecideRoleKnowledge()
     {
         KnowledgeGraph graph;

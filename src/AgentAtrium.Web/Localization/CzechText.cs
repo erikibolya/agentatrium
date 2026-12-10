@@ -2338,6 +2338,7 @@ public sealed class CzechKnowledgeText : KnowledgeText
     public override string StaleProposal =>
         "Tento záznam se změnil po napsání návrhu. Před rozhodnutím návrh aktualizujte.";
     public override string Forbidden => "K této akci nemáte oprávnění.";
+    public override string Curation => "Kurátorství";
     public override string AdminOnly => "Tuto akci může provést jen administrátor.";
     public override string ReviewerOnly => "O návrzích může rozhodnout jen recenzent nebo administrátor.";
     public override string AgentNoDecision

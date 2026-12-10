@@ -143,19 +143,13 @@
                     </div>
                     <p class="mt-2 text-[12px] leading-5 text-[#64748b]">@UiText.Knowledge.CitationsHint</p>
                     <ol class="mt-4 space-y-3">
-                        @for (var index = 0; index < citations.Count; index++)
+                        @foreach (var citation in citations)
                         {
-                            var citation = citations[index];
-                            var marker = "K" + (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
                             <li data-testid="run-knowledge-citation"
                                 data-entry-id="@citation.DocumentId"
-                                data-marker="@marker"
-                                data-version="1"
                                 data-scope="@citation.Scope"
                                 class="rounded-2xl border border-[#334155] bg-black/20 p-4">
                                 <div class="flex flex-wrap items-center gap-2">
-                                    <span aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Knowledge.CitationMarker, marker)"
-                                          class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#7dd3fc]">[@marker]</span>
                                     <a data-testid="run-knowledge-citation-open"
                                        href="@($"/knowledge/{_detail.ProjectId}/entries/{citation.DocumentId}")"
                                        class="text-[13px] font-semibold text-[#e2e8f0] underline-offset-2 transition hover:text-[#7dd3fc] hover:underline">@citation.Title</a>
@@ -170,7 +164,14 @@
                                     }
                                     @if (citation.IsSuperseded)
                                     {
-                                        <span data-testid="run-knowledge-citation-superseded" class="rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#fbcfe8]">@UiText.Knowledge.CitationSuperseded</span>
+                                        <span data-testid="run-knowledge-citation-superseded" class="rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#fbcfe8]">
+                                            @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Knowledge.CitationSuperseded, citation.SupersededByTitle ?? citation.SupersededByDocumentId?.ToString("N")[..8] ?? UiText.Knowledge.VersionCurrentBadge)
+                                        </span>
+                                        @if (citation.SupersededByDocumentId is { } successorId)
+                                        {
+                                            <a href="@($"/knowledge/{_detail.ProjectId}/entries/{successorId}")"
+                                               class="text-[11px] text-[#fbcfe8] underline underline-offset-2">@UiText.Knowledge.OpenEntry</a>
+                                        }
                                     }
                                     @if (citation.IsArchived)
                                     {
