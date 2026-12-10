@@ -70,6 +70,14 @@ public sealed record RoleSettingsView(
     Guid? TeamId = null,
     string? TeamName = null);
 
+/// <summary>
+/// Persisted roles and roster placement. A team write refreshes only this slice so the editable
+/// project, agent, role and metrics drafts are never overwritten.
+/// </summary>
+public sealed record TeamRefreshView(
+    IReadOnlyList<RoleSettingsView> Roles,
+    IReadOnlyList<AgentSettingsView> Agents);
+
 /// <summary>Mutable form model for the project section.</summary>
 public sealed class ProjectSettingsUpdate
 {

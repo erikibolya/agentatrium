@@ -515,31 +515,50 @@
                                                         @onclick="() => OpenTeamRoleEditor(team.Id, null)">@UiText.Team.NewRole</button>
                                             }
                                         </div>
-                                        @if (teamRoles.Count == 0)
+                                        @if (_rolesLoading)
                                         {
-                                            <p data-testid="team-roles-empty" class="mt-2 text-[11px] text-slate-500">@UiText.Team.RolesEmpty</p>
+                                            <p data-testid="team-roles-loading"
+                                               aria-busy="true"
+                                               class="mt-2 text-[11px] text-slate-500">@UiText.Team.RolesLoading</p>
                                         }
                                         else
                                         {
-                                            <ul class="mt-2 space-y-1.5">
-                                                @foreach (var role in teamRoles)
+                                            @if (_rolesError is not null)
+                                            {
+                                                <p data-testid="team-roles-error"
+                                                   role="alert"
+                                                   data-reason="@_rolesErrorCode"
+                                                   class="mt-2 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_rolesError</p>
+                                            }
+                                            @if (teamRoles.Count == 0)
+                                            {
+                                                @if (_rolesError is null)
                                                 {
-                                                    <li>
-                                                        <button type="button"
-                                                                data-testid="team-role"
-                                                                data-role-id="@role.Id"
-                                                                data-team-id="@team.Id"
-                                                                data-scope="team"
-                                                                class="flex w-full flex-wrap items-center gap-2 rounded-lg border border-white/5 px-2 py-1.5 text-left transition hover:border-[#38bdf8]/40"
-                                                                @onclick="() => OpenTeamRoleEditor(team.Id, role.Id)">
-                                                            <span class="min-w-0 flex-1 truncate text-[12px] text-white">@role.Name</span>
-                                                            <span class="truncate font-mono text-[10px] text-slate-400">@role.AgentName</span>
-                                                            <span class="font-mono text-[10px] text-slate-500">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentsInProject, AgentsForRole(role.Id))</span>
-                                                            <span data-testid="role-scope" class="rounded-full border border-violet-300/25 bg-violet-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-violet-200">@UiText.Team.ScopeTeam</span>
-                                                        </button>
-                                                    </li>
+                                                    <p data-testid="team-roles-empty" class="mt-2 text-[11px] text-slate-500">@UiText.Team.RolesEmpty</p>
                                                 }
-                                            </ul>
+                                            }
+                                            else
+                                            {
+                                                <ul class="mt-2 space-y-1.5">
+                                                    @foreach (var role in teamRoles)
+                                                    {
+                                                        <li>
+                                                            <button type="button"
+                                                                    data-testid="team-role"
+                                                                    data-role-id="@role.Id"
+                                                                    data-team-id="@team.Id"
+                                                                    data-scope="team"
+                                                                    class="flex w-full flex-wrap items-center gap-2 rounded-lg border border-white/5 px-2 py-1.5 text-left transition hover:border-[#38bdf8]/40"
+                                                                    @onclick="() => OpenTeamRoleEditor(team.Id, role.Id)">
+                                                                <span class="min-w-0 flex-1 truncate text-[12px] text-white">@role.Name</span>
+                                                                <span class="truncate font-mono text-[10px] text-slate-400">@role.AgentName</span>
+                                                                <span class="font-mono text-[10px] text-slate-500">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentsInProject, AgentsForRole(role.Id))</span>
+                                                                <span data-testid="role-scope" class="rounded-full border border-violet-300/25 bg-violet-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-violet-200">@UiText.Team.ScopeTeam</span>
+                                                            </button>
+                                                        </li>
+                                                    }
+                                                </ul>
+                                            }
                                         }
                                         @if (_roleEditorTeamId == team.Id)
                                         {
@@ -682,9 +701,19 @@
                 <p class="mt-1 text-[11px] leading-5 text-slate-500">@UiText.Team.SharedLibraryHint</p>
 
                 <div class="mt-4 space-y-2">
+                    @if (_rolesError is not null)
+                    {
+                        <p data-testid="settings-roles-error"
+                           role="alert"
+                           data-reason="@_rolesErrorCode"
+                           class="rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_rolesError</p>
+                    }
                     @if (SharedRoles.Count == 0)
                     {
-                        <p data-testid="settings-roles-empty" class="text-[11px] text-slate-500">@UiText.Team.SharedRolesEmpty</p>
+                        @if (_rolesError is null)
+                        {
+                            <p data-testid="settings-roles-empty" class="text-[11px] text-slate-500">@UiText.Team.SharedRolesEmpty</p>
+                        }
                     }
                     @foreach (var role in SharedRoles)
                     {
@@ -1040,6 +1069,10 @@
     private string? _teamsMessage;
     private string? _teamsWriteError;
     private string? _teamsWriteErrorCode;
+    private bool _rolesLoaded;
+    private bool _rolesLoading;
+    private string? _rolesError;
+    private string? _rolesErrorCode;
     private bool _teamDialogOpen;
     private string _teamDialogMode = "create";
     private Guid? _editingTeamId;
@@ -1089,6 +1122,20 @@
 
     /// <summary>True once the first team read has completed; drives the loading state.</summary>
     public bool TeamsLoaded => _teamsLoaded;
+
+    /// <summary>True once the per-team role read has completed; drives the role loading state.</summary>
+    public bool RolesLoaded => _rolesLoaded;
+
+    /// <summary>The typed reason of the last failed team/role read, exposed for interaction tests.</summary>
+    public string? RolesErrorCode => _rolesErrorCode;
+
+    /// <summary>Test seam for an existing agent's inline form; the page binds the same input.</summary>
+    public AgentSettingsInput? AgentInputFor(Guid agentId) =>
+        _agents.FirstOrDefault(draft => draft.View.Id == agentId)?.Input;
+
+    /// <summary>Test seam for a shared role's inline form; the page binds the same input.</summary>
+    public RoleSettingsInput? SharedRoleInputFor(Guid roleId) =>
+        _roles.FirstOrDefault(draft => draft.View.Id == roleId && draft.View.TeamId is null)?.Input;
 
     /// <summary>Test seam for the create/edit dialog; the page binds the same object.</summary>
     public TeamCreateInput TeamDraft => _teamDraft;
@@ -1536,8 +1583,35 @@
         }
 
         _busy = true;
-        await RunAsync(() => Settings.AddAgentAsync(_settings.ProjectId, _newAgent), UiText.Settings.AgentAdded);
-        _busy = false;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Settings.AddAgentAsync(_settings.ProjectId, _newAgent);
+            if (!result.Succeeded)
+            {
+                _error = result.Error ?? UiText.Settings.ChangeNotApplied;
+                return;
+            }
+
+            // Hiring changes the roster placement only. Refresh the persisted agent/role views and
+            // the team cards, but never re-apply the project, agent, shared-role or metrics drafts.
+            if (result.Settings is { } refreshed)
+            {
+                MergeTeamData(new TeamRefreshView(refreshed.Roles, refreshed.Agents));
+            }
+            await LoadTeamsAsync();
+            _message = UiText.Settings.AgentAdded;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "A project settings write failed.");
+            _error = UiText.Settings.WriteFailedHint;
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private async Task RemoveAgentAsync(AgentDraft draft)
@@ -1602,14 +1676,21 @@
         }
     }
 
-    /// <summary>Reads the persisted team list; a failure keeps the last good list and the typed code.</summary>
+    /// <summary>Reads the persisted team list and the team/role state; a failure keeps the last good list and the typed code.</summary>
     public async Task LoadTeamsAsync()
     {
         _teamSettings = Services.GetService<TeamSettingsService>();
+        _rolesLoaded = false;
+        _rolesLoading = true;
+        _rolesError = null;
+        _rolesErrorCode = null;
+
         if (_settings is null || _teamSettings is null)
         {
             _teams.Clear();
             _teamsLoaded = _settings is not null;
+            _rolesLoaded = _settings is not null;
+            _rolesLoading = false;
             return;
         }
 
@@ -1621,13 +1702,14 @@
             {
                 _teamsError = ReasonText(result.Code, result.Error);
                 _teamsErrorCode = result.Code;
-                return;
             }
-
-            _teams.Clear();
-            _teams.AddRange(result.Teams ?? []);
-            _teamsError = null;
-            _teamsErrorCode = null;
+            else
+            {
+                _teams.Clear();
+                _teams.AddRange(result.Teams ?? []);
+                _teamsError = null;
+                _teamsErrorCode = null;
+            }
         }
         catch (Exception ex)
         {
@@ -1636,6 +1718,125 @@
             _teamsError = UiText.Settings.CouldNotReadDb;
             _teamsErrorCode = TeamErrorCodes.TeamInvariantBroken;
         }
+
+        await LoadTeamRoleStateAsync();
+    }
+
+    /// <summary>
+    /// The team/role read behind the per-team role hooks. It is separate from the page-wide
+    /// settings read, so a role failure never renders as the generic settings error.
+    /// </summary>
+    private async Task LoadTeamRoleStateAsync()
+    {
+        if (_settings is null || _teamSettings is null)
+        {
+            _rolesLoaded = _settings is not null;
+            _rolesLoading = false;
+            return;
+        }
+
+        try
+        {
+            var scopeTeamId = _teams.FirstOrDefault()?.Id;
+            var result = await _teamSettings.GetRoleOptionsAsync(_settings.ProjectId, scopeTeamId);
+            if (!result.Succeeded)
+            {
+                _rolesError = ReasonText(result.Code, result.Error);
+                _rolesErrorCode = result.Code ?? TeamErrorCodes.TeamInvariantBroken;
+            }
+            else
+            {
+                _rolesError = null;
+                _rolesErrorCode = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The project roles could not be read.");
+            _rolesError = UiText.Settings.CouldNotReadDb;
+            _rolesErrorCode = TeamErrorCodes.TeamInvariantBroken;
+        }
+        finally
+        {
+            _rolesLoaded = true;
+            _rolesLoading = false;
+        }
+    }
+
+    /// <summary>
+    /// Refreshes the persisted team, role and roster-placement data after a team write while
+    /// keeping every unsaved form draft. It never calls <see cref="LoadAsync"/>.
+    /// </summary>
+    private async Task RefreshTeamDataAsync()
+    {
+        if (_settings is null)
+        {
+            await LoadTeamsAsync();
+            return;
+        }
+
+        try
+        {
+            var fresh = await Settings.GetTeamRefreshAsync(_settings.ProjectId);
+            if (fresh is not null)
+            {
+                MergeTeamData(fresh);
+            }
+        }
+        catch (Exception ex)
+        {
+            // A failed read keeps the last good cards and all drafts; LoadTeamsAsync surfaces the
+            // typed read failure on the team/role hooks.
+            Logger.LogError(ex, "The team cards could not be refreshed after a write.");
+        }
+
+        await LoadTeamsAsync();
+    }
+
+    /// <summary>
+    /// Replaces the persisted role and roster views but keeps each existing draft input object, so
+    /// an unsaved project, agent, shared-role or metrics edit survives a team write.
+    /// </summary>
+    private void MergeTeamData(TeamRefreshView fresh)
+    {
+        if (_settings is not null)
+        {
+            _settings = _settings with { Roles = fresh.Roles, Agents = fresh.Agents };
+        }
+
+        var agentDrafts = new List<AgentDraft>(fresh.Agents.Count);
+        foreach (var view in fresh.Agents)
+        {
+            var existing = _agents.FirstOrDefault(draft => draft.View.Id == view.Id);
+            if (existing is null)
+            {
+                agentDrafts.Add(new AgentDraft(view));
+            }
+            else
+            {
+                existing.UpdateView(view);
+                agentDrafts.Add(existing);
+            }
+        }
+        _agents.Clear();
+        _agents.AddRange(agentDrafts);
+
+        var roleDrafts = new List<RoleDraft>(fresh.Roles.Count);
+        foreach (var view in fresh.Roles)
+        {
+            var existing = _roles.FirstOrDefault(draft => draft.View.Id == view.Id);
+            if (existing is null)
+            {
+                roleDrafts.Add(new RoleDraft(view));
+            }
+            else
+            {
+                existing.UpdateView(view);
+                roleDrafts.Add(existing);
+            }
+        }
+        _roles.Clear();
+        _roles.AddRange(roleDrafts);
     }
 
     /// <summary>Opens the create dialog on the default preset values.</summary>
@@ -1728,7 +1929,7 @@
                 ? UiText.Messages.TeamSaved
                 : UiText.Messages.TeamCreated;
             _teamDialogOpen = false;
-            await LoadAsync();
+            await RefreshTeamDataAsync();
         }
         catch (Exception ex)
         {
@@ -1812,7 +2013,7 @@
             _teamsMessage = UiText.Messages.TeamDeleted;
             _teamDeleteOpen = false;
             _deletingTeam = null;
-            await LoadAsync();
+            await RefreshTeamDataAsync();
         }
         catch (Exception ex)
         {
@@ -1881,7 +2082,7 @@
 
             _teamsMessage = UiText.Messages.RoleSaved;
             CloseTeamRoleEditor();
-            await LoadAsync();
+            await RefreshTeamDataAsync();
         }
         catch (Exception ex)
         {
@@ -1917,7 +2118,7 @@
 
             _teamsMessage = UiText.Messages.RoleDeleted;
             CloseTeamRoleEditor();
-            await LoadAsync();
+            await RefreshTeamDataAsync();
         }
         catch (Exception ex)
         {
@@ -2006,7 +2207,7 @@
                 System.Globalization.CultureInfo.CurrentCulture,
                 UiText.Messages.AgentMoved,
                 targetName);
-            await LoadAsync();
+            await RefreshTeamDataAsync();
         }
         catch (Exception ex)
         {
@@ -2036,7 +2237,7 @@
             }
 
             _teamsMessage = success;
-            await LoadAsync();
+            await RefreshTeamDataAsync();
         }
         catch (Exception ex)
         {
@@ -2135,9 +2336,11 @@
             };
         }
 
-        public AgentSettingsView View { get; }
+        public AgentSettingsView View { get; private set; }
 
         public AgentSettingsInput Input { get; }
+
+        public void UpdateView(AgentSettingsView view) => View = view;
     }
 
     private sealed class RoleDraft
@@ -2154,8 +2357,10 @@
             };
         }
 
-        public RoleSettingsView View { get; }
+        public RoleSettingsView View { get; private set; }
 
         public RoleSettingsInput Input { get; }
+
+        public void UpdateView(RoleSettingsView view) => View = view;
     }
 }
