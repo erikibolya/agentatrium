@@ -94,7 +94,84 @@ public sealed class DesignDecisionService(
 
         string? normalizedNote = trimmedNote.Length == 0 ? null : trimmedNote;
 
+        // The provider uses EnableRetryOnFailure in production. Every transaction must run through
+        // its execution strategy with a fresh context per attempt; the old direct BeginTransaction
+        // threw before the approval could commit. The per-study advisory lock is acquired inside the
+        // transaction so concurrent approvals, rejects and revisions serialize on the study row.
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        var execution = await strategy.ExecuteAsync(
+            async token => await ApproveOnceAsync(
+                projectId,
+                studyId,
+                variantId,
+                normalizedNote,
+                actorAccountId,
+                token),
+            cancellationToken);
+
+        if (!execution.Committed)
+        {
+            return execution.Result;
+        }
+
+        // The durable decision is committed. Re-read the graph for the post-commit side effects so
+        // a retried attempt never carries an aborted context into the worktree/event writers.
+        await using var sideEffectsDb = await factory.CreateDbContextAsync(cancellationToken);
+        var approved = await sideEffectsDb.DesignStudies
+            .Include(row => row.Project)
+            .Include(row => row.Task)
+            .Include(row => row.Variants)
+            .Include(row => row.Comments)
+            .Include(row => row.Decisions)
+            .SingleAsync(row => row.Id == studyId && row.ProjectId == projectId, cancellationToken);
+        var approvedTask = await sideEffectsDb.TaskItems
+            .SingleAsync(row => row.Id == approved.ImplementationTaskId, cancellationToken);
+        var approvedVariant = approved.Variants.Single(row => row.Id == approved.SelectedVariantId);
+        var approvedRun = await sideEffectsDb.Runs.AsNoTracking()
+            .Where(run => run.TaskId == approved.TaskId && run.Status == RunStatus.Succeeded)
+            .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
+            .ThenByDescending(run => run.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        signal?.Signal();
+        supervisorEvents?.NotifyChanged();
+
+        await PruneDesignWorktreeAsync(approved, approvedRun, cancellationToken);
+        await EmitDecisionEventsAsync(approved, approvedVariant, approvedTask, approvedRun, cancellationToken);
+        await ProposeKnowledgeAsync(
+            approved,
+            approvedVariant,
+            approved.SelectedVariantHash ?? string.Empty,
+            approvedRun,
+            cancellationToken);
+
+        logger?.LogInformation(
+            "Design study {StudyId} approved variant {VariantId} with hash {Hash}; implementation task {TaskId} starts at {BaseBranch}@{BaseCommit}.",
+            approved.Id,
+            approvedVariant.Id,
+            approved.SelectedVariantHash,
+            approvedTask.Id,
+            approved.BranchName,
+            approved.BaseCommit);
+
+        return execution.Result;
+    }
+
+    private sealed record ApproveExecution(DesignDecisionResult Result, bool Committed);
+
+    private async Task<ApproveExecution> ApproveOnceAsync(
+        Guid projectId,
+        Guid studyId,
+        Guid variantId,
+        string? normalizedNote,
+        Guid? actorAccountId,
+        CancellationToken cancellationToken)
+    {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await AcquireStudyLockAsync(db, studyId, cancellationToken);
+
         var study = await db.DesignStudies
             .Include(row => row.Project)
             .Include(row => row.Task)
@@ -104,41 +181,49 @@ public sealed class DesignDecisionService(
             .SingleOrDefaultAsync(row => row.Id == studyId && row.ProjectId == projectId, cancellationToken);
         if (study is null)
         {
-            return NotFound();
+            return new ApproveExecution(NotFound(), false);
         }
 
         // The implementation task id is the idempotency key: one study, one task, one decision.
         if (study.ImplementationTaskId is { } existingTaskId)
         {
-            return DesignDecisionResult.Ok(ToView(study), existingTaskId);
+            return new ApproveExecution(DesignDecisionResult.Ok(ToView(study), existingTaskId), false);
         }
 
         if (study.Status == DesignStudyStatus.Approved)
         {
-            return DesignDecisionResult.Failed(
-                DesignError.AlreadyDecided,
-                UiText.Design.StudyDecided);
+            return new ApproveExecution(
+                DesignDecisionResult.Failed(DesignError.AlreadyDecided, UiText.Design.StudyDecided),
+                false);
         }
 
         if (study.Status is DesignStudyStatus.Rejected or DesignStudyStatus.Cancelled)
         {
-            return DesignDecisionResult.Failed(DesignError.AlreadyDecided, UiText.Design.StudyDecided);
+            return new ApproveExecution(
+                DesignDecisionResult.Failed(DesignError.AlreadyDecided, UiText.Design.StudyDecided),
+                false);
         }
 
         if (study.Status != DesignStudyStatus.Review)
         {
-            return DesignDecisionResult.Failed(DesignError.InvalidInput, UiText.Design.ReviewRequiredForApproval);
+            return new ApproveExecution(
+                DesignDecisionResult.Failed(DesignError.InvalidInput, UiText.Design.ReviewRequiredForApproval),
+                false);
         }
 
         var variant = study.Variants.FirstOrDefault(row => row.Id == variantId && row.Round == study.Round);
         if (variant is null)
         {
-            return DesignDecisionResult.Failed(DesignError.VariantNotFound, UiText.Design.VariantNotFound);
+            return new ApproveExecution(
+                DesignDecisionResult.Failed(DesignError.VariantNotFound, UiText.Design.VariantNotFound),
+                false);
         }
 
         if (variant.Status is not (DesignVariantStatus.Rendered or DesignVariantStatus.Selected))
         {
-            return DesignDecisionResult.Failed(DesignError.VariantNotRendered, UiText.Design.VariantNotRendered);
+            return new ApproveExecution(
+                DesignDecisionResult.Failed(DesignError.VariantNotRendered, UiText.Design.VariantNotRendered),
+                false);
         }
 
         var contentHash = string.IsNullOrWhiteSpace(variant.ContentHash)
@@ -146,7 +231,9 @@ public sealed class DesignDecisionService(
             : variant.ContentHash;
         if (string.IsNullOrWhiteSpace(contentHash))
         {
-            return DesignDecisionResult.Failed(DesignError.VariantNotRendered, UiText.Design.VariantNotRendered);
+            return new ApproveExecution(
+                DesignDecisionResult.Failed(DesignError.VariantNotRendered, UiText.Design.VariantNotRendered),
+                false);
         }
 
         var programmerRoleId = await db.Agents.AsNoTracking()
@@ -157,9 +244,11 @@ public sealed class DesignDecisionService(
             .FirstOrDefaultAsync(cancellationToken);
         if (programmerRoleId is null)
         {
-            return DesignDecisionResult.Failed(
-                DesignError.ProgrammerUnavailable,
-                UiText.Design.ProgrammerUnavailable);
+            return new ApproveExecution(
+                DesignDecisionResult.Failed(
+                    DesignError.ProgrammerUnavailable,
+                    UiText.Design.ProgrammerUnavailable),
+                false);
         }
 
         // The design commit is the run that produced the rendered round. The study may already
@@ -174,9 +263,11 @@ public sealed class DesignDecisionService(
         var baseCommit = FirstNonBlank(study.BaseCommit, designRun?.CommitSha);
         if (baseBranch is null || baseCommit is null)
         {
-            return DesignDecisionResult.Failed(
-                DesignError.DesignBranchMissing,
-                UiText.Design.DesignBranchMissing);
+            return new ApproveExecution(
+                DesignDecisionResult.Failed(
+                    DesignError.DesignBranchMissing,
+                    UiText.Design.DesignBranchMissing),
+                false);
         }
 
         var actor = await ResolveActorAsync(actorAccountId, cancellationToken);
@@ -216,7 +307,9 @@ public sealed class DesignDecisionService(
 
         if (!TryMove(study.Task, WorkItemStatus.Done, now, out var transitionError))
         {
-            return DesignDecisionResult.Failed(DesignError.InvalidInput, transitionError);
+            return new ApproveExecution(
+                DesignDecisionResult.Failed(DesignError.InvalidInput, transitionError),
+                false);
         }
 
         study.Status = DesignStudyStatus.Approved;
@@ -245,52 +338,32 @@ public sealed class DesignDecisionService(
             CreatedAt = now
         });
 
-        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
+        try
         {
-            try
-            {
-                await db.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-            }
-            catch (DbUpdateException)
-            {
-                await transaction.RollbackAsync(cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
 
-                // A concurrent approval won the unique ImplementationTaskId fence. Return the
-                // winner's task instead of creating a second one.
-                await using var reload = await factory.CreateDbContextAsync(cancellationToken);
-                var existing = await reload.DesignStudies
-                    .AsNoTracking()
-                    .SingleOrDefaultAsync(row => row.Id == studyId, cancellationToken);
-                if (existing?.ImplementationTaskId is { } winner)
-                {
-                    return DesignDecisionResult.Ok(ToView(existing), winner);
-                }
-
-                throw;
+            // The per-study lock makes this a backstop, not the normal path. A concurrent approval
+            // that won the unique fence returns its task instead of creating a second one.
+            await using var reload = await factory.CreateDbContextAsync(cancellationToken);
+            var existing = await reload.DesignStudies
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == studyId, cancellationToken);
+            if (existing?.ImplementationTaskId is { } winner)
+            {
+                return new ApproveExecution(DesignDecisionResult.Ok(ToView(existing), winner), false);
             }
+
+            throw;
         }
 
-        // The implementation task is Ready in the committed transaction. Wake the supervisor and
-        // the board now so a busy pool with a free slot claims it without waiting for an unrelated
-        // in-flight pipeline, and the office/board stop showing the pre-approval state.
-        signal?.Signal();
-        supervisorEvents?.NotifyChanged();
-
-        await PruneDesignWorktreeAsync(study, designRun, cancellationToken);
-        await EmitDecisionEventsAsync(study, variant, implementationTask, designRun, cancellationToken);
-        await ProposeKnowledgeAsync(study, variant, contentHash, designRun, cancellationToken);
-
-        logger?.LogInformation(
-            "Design study {StudyId} approved variant {VariantId} with hash {Hash}; implementation task {TaskId} starts at {BaseBranch}@{BaseCommit}.",
-            study.Id,
-            variant.Id,
-            contentHash,
-            implementationTask.Id,
-            baseBranch,
-            baseCommit);
-
-        return DesignDecisionResult.Ok(ToView(study), implementationTask.Id);
+        return new ApproveExecution(
+            DesignDecisionResult.Ok(ToView(study), implementationTask.Id),
+            true);
     }
 
     public async Task<DesignDecisionResult> RejectAsync(
@@ -314,7 +387,39 @@ public sealed class DesignDecisionService(
 
         string? normalizedNote = trimmedNote.Length == 0 ? null : trimmedNote;
 
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        var result = await strategy.ExecuteAsync(
+            async token => await RejectOnceAsync(
+                projectId,
+                studyId,
+                variantId,
+                normalizedNote,
+                actorAccountId,
+                token),
+            cancellationToken);
+
+        if (result.Succeeded)
+        {
+            // A rejection does not create work, but it changes what the board must show.
+            supervisorEvents?.NotifyChanged();
+        }
+
+        return result;
+    }
+
+    private async Task<DesignDecisionResult> RejectOnceAsync(
+        Guid projectId,
+        Guid studyId,
+        Guid? variantId,
+        string? normalizedNote,
+        Guid? actorAccountId,
+        CancellationToken cancellationToken)
+    {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await AcquireStudyLockAsync(db, studyId, cancellationToken);
+
         var study = await db.DesignStudies
             .Include(row => row.Task)
             .SingleOrDefaultAsync(row => row.Id == studyId && row.ProjectId == projectId, cancellationToken);
@@ -364,12 +469,23 @@ public sealed class DesignDecisionService(
         });
 
         await db.SaveChangesAsync(cancellationToken);
-
-        // A rejection does not create work, but it changes what the board must show.
-        supervisorEvents?.NotifyChanged();
+        await transaction.CommitAsync(cancellationToken);
 
         return DesignDecisionResult.Ok(ToView(study), study.ImplementationTaskId);
     }
+
+    /// <summary>
+    /// Serializes approve/reject/revision decisions on one study row. The lock is transaction
+    /// scoped, so it is released by the commit or by the aborted attempt; it is the same key for
+    /// every decision path.
+    /// </summary>
+    private static Task AcquireStudyLockAsync(
+        AtriumDbContext db,
+        Guid studyId,
+        CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({"design-study:" + studyId.ToString("N")}, 0))",
+            cancellationToken);
 
     private async Task PruneDesignWorktreeAsync(
         DesignStudy study,

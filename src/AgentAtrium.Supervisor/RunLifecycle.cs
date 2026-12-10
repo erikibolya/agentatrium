@@ -603,6 +603,10 @@ public sealed class RunLifecycle(
                         Title = spec.Title,
                         Description = spec.Description,
                         AcceptanceCriteria = spec.AcceptanceCriteria,
+                        // Delegated work inherits the goal's reviewed base, so a split child
+                        // continues from the retained branch/commit instead of the default branch.
+                        BaseBranch = claim.Task.BaseBranch,
+                        BaseCommit = claim.Task.BaseCommit,
                         Status = WorkItemStatus.Ready,
                         Priority = spec.Priority,
                         Attempts = 0,
@@ -1195,6 +1199,18 @@ public sealed class RunLifecycle(
         var maxAttempts = claim.Attempt + spec.MaxAttempts;
         var detail = $"Orchestrator run {outcome.RunId} assigned the goal to {spec.RoleName}; the goal moved {fromName} -> {toName} as the specialist task.";
 
+        // Reassignment replaces the description with the specialist plan. Keep the machine-readable
+        // split marker at the front so a later rejection still knows the split depth instead of
+        // starting a fresh, unbounded chain.
+        var reassignedDescription = spec.Description;
+        if (ReviewSplitMarker.TryParse(claim.Task.Description, out var splitMarker))
+        {
+            reassignedDescription =
+                ReviewSplitMarker.Build(splitMarker.SourceTaskId, splitMarker.Depth, splitMarker.Signature) +
+                "\n\n" +
+                reassignedDescription;
+        }
+
         var completion = await ExecuteInTransactionAsync(
             async (db, ct) =>
             {
@@ -1204,7 +1220,7 @@ public sealed class RunLifecycle(
                     SET "Status" = {ready},
                         "RoleId" = {spec.RoleId},
                         "Title" = {spec.Title},
-                        "Description" = {spec.Description},
+                        "Description" = {reassignedDescription},
                         "AcceptanceCriteria" = {spec.AcceptanceCriteria},
                         "Priority" = {spec.Priority},
                         "MaxAttempts" = {maxAttempts},

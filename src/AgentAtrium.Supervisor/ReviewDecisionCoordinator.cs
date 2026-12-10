@@ -3263,6 +3263,11 @@ public sealed class ReviewDecisionCoordinator(
             AcceptanceCriteria = goalAcceptance,
             Status = WorkItemStatus.Ready,
             Priority = task.Priority,
+            // The split exists to finish the reviewed work, not to recreate it. The goal and its
+            // delegated children start at the reviewed branch/commit, exactly like a design
+            // handoff; without these fields every child starts at the project default branch.
+            BaseBranch = run.BranchName,
+            BaseCommit = run.CommitSha,
             Attempts = 0,
             AgentAttempts = 0,
             InfrastructureAttempts = 0,
