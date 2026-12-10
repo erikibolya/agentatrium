@@ -177,9 +177,19 @@ public sealed class DesignStudioOptions
     /// <summary>Docker CLI executable used by the preview host.</summary>
     public string PreviewDockerPath { get; set; } = "docker";
 
+    /// <summary>
+    /// Wall-clock budget for one container start. The launch uses a server-owned token with this
+    /// timeout, so a browser abort cannot cancel the launch after the container was created.
+    /// </summary>
+    public int PreviewLaunchTimeoutSeconds { get; set; } = 120;
+
     /// <summary>Effective TTL, bounded so a typo cannot keep a preview alive indefinitely.</summary>
     public TimeSpan ResolvePreviewRetention() =>
         TimeSpan.FromHours(Math.Clamp(PreviewRetentionHours, 1, 24));
+
+    /// <summary>Effective start budget, bounded so a bad value cannot hang a request thread.</summary>
+    public TimeSpan ResolvePreviewLaunchTimeout() =>
+        TimeSpan.FromSeconds(Math.Clamp(PreviewLaunchTimeoutSeconds, 10, 600));
 
     /// <summary>True only when every preview prerequisite is configured.</summary>
     public bool IsLivePreviewConfigured =>

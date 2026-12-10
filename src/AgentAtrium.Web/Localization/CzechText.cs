@@ -664,11 +664,13 @@ public sealed class CzechDesignText : DesignText
         DesignPreviewStatus.Starting => "Spouští se",
         DesignPreviewStatus.Ready => "Připraveno",
         DesignPreviewStatus.Failed => "Selhalo",
+        DesignPreviewStatus.StopFailed => "Zastavení selhalo",
         DesignPreviewStatus.Stopped => "Zastaveno",
         _ => status.ToString()
     };
     public override string LivePreviewExpiredStatus => "Zastaveno úklidem";
     public override string KnowledgeProposalNotice => "Schválený směr a důvody odmítnutí byly zachyceny jako návrh znalosti. Než se stanou znalostí projektu, musí je schválit člověk.";
+    public override string KnowledgeProposalActive => "Schválený směr a důvody odmítnutí jsou aktivní znalostí projektu.";
     public override string MetricsCycle => "Průměrný cyklus";
     public override string MetricsRounds => "Průměrná kola";
     public override string MetricsCost => "Náklady na design";

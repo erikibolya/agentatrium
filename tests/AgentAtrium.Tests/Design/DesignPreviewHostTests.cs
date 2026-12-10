@@ -86,6 +86,12 @@ public sealed class DesignPreviewHostTests
         Assert.False(DockerDesignPreviewHost.IsPreviewDatabaseIsolated(
             "Host=preview-db;Database=agentatrium;Username=preview;Password=preview-only",
             configuration));
+
+        // Reusing the production password under another database name is still a production
+        // secret leak and is refused.
+        Assert.False(DockerDesignPreviewHost.IsPreviewDatabaseIsolated(
+            "Host=production-db;Database={database};Username=preview;Password=production-secret",
+            configuration));
         Assert.False(DockerDesignPreviewHost.IsPreviewDatabaseIsolated(null, configuration));
 
         // A host configured with the production string is not available at all.
@@ -127,13 +133,41 @@ public sealed class DesignPreviewHostTests
         Assert.Contains(runner.Calls, call => call.Contains("network create --internal"));
         Assert.Contains(runner.Calls, call => call.Contains("run"));
 
-        await host.StopAsync(started.InstanceId);
+        var stopped = await host.StopAsync(started.InstanceId);
+        Assert.True(stopped.Succeeded);
         Assert.Contains(runner.Calls, call => call.Contains("rm --force atrium-design-preview-test"));
 
         // An instance id that could be an argument injection is never passed to the CLI.
         var before = runner.Calls.Count;
-        await host.StopAsync("; rm -rf /");
+        var refused = await host.StopAsync("; rm -rf /");
+        Assert.False(refused.Succeeded);
         Assert.Equal(before, runner.Calls.Count);
+    }
+
+    [Fact]
+    public async Task DS18_AStopFailureIsReportedSoTheReaperCanRetry()
+    {
+        var runner = new FakeRunner { ExitCodes = { ["rm"] = 1 } };
+        var host = new DockerDesignPreviewHost(
+            Options.Create(PreviewOptions()),
+            Configuration(),
+            runner);
+
+        var failed = await host.StopAsync("atrium-design-preview-test");
+        Assert.False(failed.Succeeded);
+        Assert.False(string.IsNullOrWhiteSpace(failed.Error));
+
+        // An already removed container is the desired state, not a failed cleanup.
+        var alreadyGone = new FakeRunner
+        {
+            ExitCodes = { ["rm"] = 1 },
+            StandardError = "Error response from daemon: No such container: atrium-design-preview-test"
+        };
+        var goneHost = new DockerDesignPreviewHost(
+            Options.Create(PreviewOptions()),
+            Configuration(),
+            alreadyGone);
+        Assert.True((await goneHost.StopAsync("atrium-design-preview-test")).Succeeded);
     }
 
     private static DesignStudioOptions PreviewOptions() => new()
@@ -178,6 +212,7 @@ public sealed class DesignPreviewHostTests
     {
         public List<string> Calls { get; } = [];
         public Dictionary<string, int> ExitCodes { get; } = new(StringComparer.Ordinal);
+        public string StandardError { get; set; } = string.Empty;
 
         public Task<DesignPreviewProcessResult> RunAsync(
             string executable,
@@ -188,7 +223,10 @@ public sealed class DesignPreviewHostTests
             Calls.Add(call);
             var key = ExitCodes.Keys.FirstOrDefault(candidate => call.Contains(candidate, StringComparison.Ordinal));
             var exitCode = key is null ? 0 : ExitCodes[key];
-            return Task.FromResult(new DesignPreviewProcessResult(exitCode, string.Empty, string.Empty));
+            return Task.FromResult(new DesignPreviewProcessResult(
+                exitCode,
+                string.Empty,
+                exitCode == 0 ? string.Empty : StandardError));
         }
     }
 }

@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
@@ -26,10 +28,15 @@ public sealed class DesignLivePreviewApiTests(PostgresFixture fixture) : IAsyncL
 
     private readonly PostgresFixture _fixture = fixture;
     private readonly FakePreviewHost _host = new();
+    private LoopbackPreviewServer _previewServer = null!;
     private AtriumWebFactory _factory = null!;
 
     public async Task InitializeAsync()
     {
+        // A real loopback HTTP server stands in for the isolated container. The proxy therefore
+        // exercises its real loopback address check, request forwarding and response headers.
+        _previewServer = new LoopbackPreviewServer();
+        _host.InstanceUrl = _previewServer.BaseUrl;
         _factory = new AtriumWebFactory(
             _fixture.ConnectionString,
             new Dictionary<string, string?>
@@ -49,10 +56,10 @@ public sealed class DesignLivePreviewApiTests(PostgresFixture fixture) : IAsyncL
         await _fixture.ResetAsync();
     }
 
-    public Task DisposeAsync()
+    public async Task DisposeAsync()
     {
         _factory.Dispose();
-        return Task.CompletedTask;
+        await _previewServer.DisposeAsync();
     }
 
     [Fact]
@@ -87,6 +94,27 @@ public sealed class DesignLivePreviewApiTests(PostgresFixture fixture) : IAsyncL
         Assert.NotNull(url);
         Assert.Contains("token=", url, StringComparison.Ordinal);
         Assert.Single(_host.Requests);
+
+        // The valid signed URL opens the isolated instance through the proxy. The document is
+        // served in an opaque-origin sandbox: no same-origin scripts, no network and no forms, so
+        // agent-authored preview code cannot reach production APIs with the viewer's session.
+        var opened = await adminClient.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
+        Assert.Contains("Live compact rail", await opened.Content.ReadAsStringAsync());
+        var csp = opened.Headers.GetValues("Content-Security-Policy").Single();
+        Assert.Contains("sandbox allow-scripts", csp, StringComparison.Ordinal);
+        Assert.DoesNotContain("allow-same-origin", csp, StringComparison.Ordinal);
+        Assert.Contains("connect-src 'none'", csp, StringComparison.Ordinal);
+        Assert.Contains("form-action 'none'", csp, StringComparison.Ordinal);
+        Assert.DoesNotContain("script-src 'self'", csp, StringComparison.Ordinal);
+        Assert.Equal("nosniff", opened.Headers.GetValues("X-Content-Type-Options").Single());
+
+        // The root response sets a scoped HttpOnly cookie, and relative assets load through it
+        // without putting the signed token in every URL.
+        var asset = await adminClient.GetAsync(
+            $"/api/designs/{seeded.StudyId}/live-preview/{sessionId}/app.css");
+        Assert.Equal(HttpStatusCode.OK, asset.StatusCode);
+        Assert.Contains("color: #111", await asset.Content.ReadAsStringAsync());
 
         // The signed URL is a project read; an outsider and a forged token never reach the proxy.
         Assert.Equal(
@@ -264,6 +292,7 @@ public sealed class DesignLivePreviewApiTests(PostgresFixture fixture) : IAsyncL
     private sealed class FakePreviewHost : IProjectDesignPreviewHost
     {
         public bool IsAvailable { get; set; } = true;
+        public string? InstanceUrl { get; set; }
         public List<DesignPreviewLaunchRequest> Requests { get; } = [];
 
         public Task<DesignPreviewHostResult> StartAsync(
@@ -273,10 +302,120 @@ public sealed class DesignLivePreviewApiTests(PostgresFixture fixture) : IAsyncL
             Requests.Add(request);
             return Task.FromResult(DesignPreviewHostResult.Ok(
                 request.ContainerName,
-                $"http://127.0.0.1:{request.HostPort}"));
+                InstanceUrl ?? $"http://127.0.0.1:{request.HostPort}"));
         }
 
-        public Task StopAsync(string? instanceId, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
+        public Task<DesignPreviewStopResult> StopAsync(
+            string? instanceId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignPreviewStopResult.Ok());
+    }
+
+    /// <summary>
+    /// A minimal loopback HTTP server for the proxy happy path. It never touches production data:
+    /// it only serves the frozen static document and its stylesheet.
+    /// </summary>
+    private sealed class LoopbackPreviewServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Task _loop;
+
+        public LoopbackPreviewServer()
+        {
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _loop = Task.Run(AcceptAsync);
+        }
+
+        public int Port { get; }
+
+        public string BaseUrl => $"http://127.0.0.1:{Port}";
+
+        private async Task AcceptAsync()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+                catch (SocketException)
+                {
+                    return;
+                }
+
+                _ = Task.Run(() => HandleAsync(client));
+            }
+        }
+
+        private static async Task HandleAsync(TcpClient client)
+        {
+            using (client)
+            {
+                var stream = client.GetStream();
+                using var reader = new StreamReader(
+                    stream,
+                    Encoding.ASCII,
+                    detectEncodingFromByteOrderMarks: false,
+                    bufferSize: 4096,
+                    leaveOpen: true);
+                var requestLine = await reader.ReadLineAsync();
+                string? header;
+                while (!string.IsNullOrEmpty(header = await reader.ReadLineAsync()))
+                {
+                }
+
+                var path = requestLine?.Split(' ') is { Length: >= 2 } parts ? parts[1] : "/";
+                path = path.Split('?')[0];
+                var (status, contentType, body) = path switch
+                {
+                    "/" => (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        "<html><body>Live compact rail</body></html>"),
+                    "/app.css" => (
+                        "200 OK",
+                        "text/css; charset=utf-8",
+                        "body { color: #111; }"),
+                    _ => ("404 Not Found", "text/plain; charset=utf-8", "missing")
+                };
+
+                var bytes = Encoding.UTF8.GetBytes(body);
+                var headers =
+                    $"HTTP/1.1 {status}\r\n"
+                    + $"Content-Type: {contentType}\r\n"
+                    + $"Content-Length: {bytes.Length}\r\n"
+                    + "Connection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(headers));
+                await stream.WriteAsync(bytes);
+                await stream.FlushAsync();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _stop.Cancel();
+            _listener.Stop();
+            try
+            {
+                await _loop;
+            }
+            catch (Exception)
+            {
+                // The listener is stopped; a cancelled accept is the expected shutdown.
+            }
+
+            _stop.Dispose();
+        }
     }
 }

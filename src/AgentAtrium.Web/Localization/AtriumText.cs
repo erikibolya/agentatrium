@@ -499,11 +499,13 @@ public class DesignText
         DesignPreviewStatus.Starting => "Starting",
         DesignPreviewStatus.Ready => "Ready",
         DesignPreviewStatus.Failed => "Failed",
+        DesignPreviewStatus.StopFailed => "Stop failed",
         DesignPreviewStatus.Stopped => "Stopped",
         _ => status.ToString()
     };
     public virtual string LivePreviewExpiredStatus => "Stopped by cleanup";
     public virtual string KnowledgeProposalNotice => "The approved direction and the rejected reasons were captured as a knowledge proposal. A human must approve it before it becomes project knowledge.";
+    public virtual string KnowledgeProposalActive => "The approved direction and the rejected reasons are active project knowledge.";
     public virtual string MetricsCycle => "Avg cycle";
     public virtual string MetricsRounds => "Avg rounds";
     public virtual string MetricsCost => "Design cost";

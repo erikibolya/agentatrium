@@ -315,10 +315,7 @@ public static class DesignLivePreviewApi
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             context.Response.Headers["X-Frame-Options"] = "SAMEORIGIN";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
-            context.Response.Headers["Content-Security-Policy"] =
-                "default-src 'self' data:; script-src 'self' 'unsafe-inline'; "
-                + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                + "connect-src 'self' ws: wss:; frame-ancestors 'self'; base-uri 'none'";
+            context.Response.Headers["Content-Security-Policy"] = BuildPreviewCsp(context);
 
             if (response.Content.Headers.ContentType is { } contentType)
             {
@@ -330,6 +327,26 @@ public static class DesignLivePreviewApi
         }
 
         return Results.Empty;
+    }
+
+    /// <summary>
+    /// The live preview is agent-authored code on the platform origin, so the document is served
+    /// in an opaque-origin sandbox without <c>allow-same-origin</c>. It cannot read the platform
+    /// cookies or session, <c>connect-src 'none'</c> blocks every fetch/XHR/WebSocket, and
+    /// <c>form-action 'none'</c> blocks form posts. Scripts may still run for a preview app, but
+    /// they can only reach production through the CSP-free platform page, not from this document.
+    /// </summary>
+    private static string BuildPreviewCsp(HttpContext context)
+    {
+        var origin = $"{context.Request.Scheme}://{context.Request.Host}";
+        return "default-src 'none'; "
+            + $"script-src 'unsafe-inline' {origin}; "
+            + $"style-src 'unsafe-inline' {origin}; "
+            + $"img-src {origin} data: blob:; "
+            + $"font-src {origin} data:; "
+            + $"media-src {origin} data:; "
+            + "connect-src 'none'; form-action 'none'; frame-ancestors 'self'; base-uri 'none'; "
+            + "sandbox allow-scripts";
     }
 
     private static bool IsAllowedAssetPath(string? path)
@@ -378,6 +395,7 @@ public static class DesignLivePreviewApi
             DesignError.DesignNotFound => StatusCodes.Status404NotFound,
             DesignError.VariantNotFound => StatusCodes.Status404NotFound,
             DesignError.PreviewUnavailable => StatusCodes.Status409Conflict,
+            DesignError.PreviewStopFailed => StatusCodes.Status409Conflict,
             _ => StatusCodes.Status400BadRequest
         };
         return Results.Json(

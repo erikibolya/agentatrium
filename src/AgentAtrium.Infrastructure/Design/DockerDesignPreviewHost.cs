@@ -167,11 +167,20 @@ public sealed partial class DockerDesignPreviewHost(
         }
     }
 
-    public async Task StopAsync(string? instanceId, CancellationToken cancellationToken = default)
+    public async Task<DesignPreviewStopResult> StopAsync(
+        string? instanceId,
+        CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(instanceId) || !SafeInstanceId.IsMatch(instanceId))
+        if (string.IsNullOrWhiteSpace(instanceId))
         {
-            return;
+            return DesignPreviewStopResult.Ok();
+        }
+
+        if (!SafeInstanceId.IsMatch(instanceId))
+        {
+            // The name is never passed to the CLI, so it cannot become an argument injection. A
+            // row with a corrupt instance id cannot own a container this host started.
+            return DesignPreviewStopResult.Failed("The preview instance id is not valid.");
         }
 
         try
@@ -180,22 +189,34 @@ public sealed partial class DockerDesignPreviewHost(
                 _options.PreviewDockerPath,
                 ["rm", "--force", instanceId],
                 cancellationToken);
-            if (!removed.Succeeded)
+            if (removed.Succeeded || IsAlreadyGone(removed))
             {
-                // An instance that is already gone is the desired state.
-                logger?.LogDebug(
-                    "The design preview container {Container} was already gone when stopped.",
-                    instanceId);
+                return DesignPreviewStopResult.Ok();
             }
+
+            logger?.LogWarning(
+                "Stopping the design preview container {Container} failed with exit code {ExitCode}; the reaper retries.",
+                instanceId,
+                removed.ExitCode);
+            return DesignPreviewStopResult.Failed("The isolated preview instance could not be stopped.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger?.LogWarning(
                 ex,
-                "The design preview container {Container} could not be stopped; the TTL pass retries.",
+                "The design preview container {Container} could not be stopped; the reaper retries.",
                 instanceId);
+            return DesignPreviewStopResult.Failed("The isolated preview instance could not be stopped.");
         }
     }
+
+    /// <summary>
+    /// Docker reports an already removed container as a CLI error. That is the desired state, not a
+    /// failed cleanup, so the row can be closed instead of being retried forever.
+    /// </summary>
+    private static bool IsAlreadyGone(DesignPreviewProcessResult result) =>
+        result.StandardError.Contains("no such container", StringComparison.OrdinalIgnoreCase)
+        || result.StandardOutput.Contains("no such container", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The isolated Docker invocation. Public so a security test can assert every flag.</summary>
     public static DesignPreviewPlan BuildPlan(
@@ -298,9 +319,32 @@ public sealed partial class DockerDesignPreviewHost(
         }
 
         var production = configuration.GetConnectionString("Atrium");
-        return !string.Equals(
-            previewConnection.Trim(),
-            production?.Trim(),
-            StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(previewConnection.Trim(), production?.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // A template that reuses the production password is a production secret leak even when
+        // it names a different database. A preview-only user/password pair is required.
+        try
+        {
+            var preview = new Npgsql.NpgsqlConnectionStringBuilder(previewConnection);
+            if (!string.IsNullOrEmpty(preview.Password)
+                && !string.IsNullOrWhiteSpace(production))
+            {
+                var app = new Npgsql.NpgsqlConnectionStringBuilder(production);
+                if (string.Equals(preview.Password, app.Password, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+        }
+        catch (ArgumentException)
+        {
+            // A malformed connection string can never be a safe preview template.
+            return false;
+        }
+
+        return true;
     }
 }

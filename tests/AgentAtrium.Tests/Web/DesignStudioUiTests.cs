@@ -389,6 +389,42 @@ public sealed class DesignStudioUiTests
         Assert.DoesNotContain("data-testid=\"design-live-preview-stop\"", html);
     }
 
+    [Fact]
+    public async Task DS18_KnowledgeNoticeIsShownOnlyWhenTheProposalExistsAndReflectsItsStatus()
+    {
+        var approved = Studio(DesignStudyStatus.Approved);
+
+        await using (var missing = CreateStudioRenderer(
+            new FakeDesignService(approved with { KnowledgeProposalStatus = null }),
+            canManage: true))
+        {
+            var page = await missing.RenderAsync<DesignStudioPage>(StudioParameters());
+            Assert.DoesNotContain("data-testid=\"design-knowledge-proposal\"", missing.GetHtml(page.ComponentId));
+        }
+
+        await using (var proposed = CreateStudioRenderer(
+            new FakeDesignService(approved with { KnowledgeProposalStatus = KnowledgeStatus.Proposed }),
+            canManage: true))
+        {
+            var page = await proposed.RenderAsync<DesignStudioPage>(StudioParameters());
+            var html = proposed.GetHtml(page.ComponentId);
+            Assert.Contains("data-testid=\"design-knowledge-proposal\"", html);
+            Assert.Contains("data-knowledge-status=\"Proposed\"", html);
+            Assert.Contains("A human must approve it", html);
+        }
+
+        await using (var active = CreateStudioRenderer(
+            new FakeDesignService(approved with { KnowledgeProposalStatus = KnowledgeStatus.Active }),
+            canManage: true))
+        {
+            var page = await active.RenderAsync<DesignStudioPage>(StudioParameters());
+            var html = active.GetHtml(page.ComponentId);
+            Assert.Contains("data-knowledge-status=\"Active\"", html);
+            Assert.Contains("active project knowledge", html);
+            Assert.DoesNotContain("A human must approve it", html);
+        }
+    }
+
     private static DesignStudioView Studio(DesignStudyStatus status) => new(
         new DesignStudyView(
             StudyId,

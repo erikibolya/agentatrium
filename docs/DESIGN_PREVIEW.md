@@ -17,16 +17,33 @@ a fully configured host, the studio behaves exactly as it did after D4.
 | Step | Behaviour |
 |---|---|
 | Start | `POST /api/designs/{studyId}/live-preview` with `{ "variantId": "…" }`. Requires `ManageProject`; a member gets `403`, a non-member `404`. |
-| Row | One `DesignPreviewSessions` row per start: `Starting`, then `Ready` or `Failed`. Only one active (`Starting`/`Ready`) session per study, enforced by a filtered unique index. |
-| URL | `<base>/api/designs/{studyId}/live-preview/{sessionId}?token=…`, HMAC-SHA256 signed over the session id and expiry. The database stores only the SHA-256 hash of the token. |
+| Row | One `DesignPreviewSessions` row per start: `Starting`, then `Ready` or `Failed`. Only one active (`Starting`/`Ready`/`StopFailed`) session per study, enforced by a filtered unique index. |
+| URL | `<base>/api/designs/{studyId}/live-preview/{sessionId}?token=…`, HMAC-SHA256 signed over the session id and expiry. The database stores only the SHA-256 hash of the token; the signed URL is rebuilt from the session id, expiry and signing key when the studio renders it, so a database copy cannot replay a preview. |
 | Open | The signed URL requires project `Read` membership **and** a valid, unexpired token. The platform proxies to a loopback-only instance; the container address never reaches the browser. |
 | Expiry | The TTL is `DesignStudio:PreviewRetentionHours`, clamped to 1–24 hours. An expired session returns `410 preview_expired`; the studio falls back to the static snapshot. |
-| Stop | `DELETE /api/designs/{studyId}/live-preview` stops the instance and keeps the row as audit history. It is idempotent. |
-| Cleanup | `DesignPreviewReaper` runs `ExpireAsync` every minute and stops every session past its TTL. A start also expires a stale active row before creating a new one. |
+| Stop | `DELETE /api/designs/{studyId}/live-preview` stops the instance and keeps the row as audit history. It is idempotent. A stop the host does not confirm returns `409 preview_stop_failed` and leaves a `StopFailed` row. |
+| Cleanup | `DesignPreviewReaper` runs `ExpireAsync` every minute and stops every session past its TTL. It also retries `StopFailed` rows and reaps a `Starting` row that never reached `Ready` within ten minutes. A start also stops a stale active row before creating a new one. The deterministic container name is recorded before the launch, so a crashed or cancelled start can still be stopped by the reaper. The launch uses a server-owned timeout (`PreviewLaunchTimeoutSeconds`), never the HTTP request token, so a browser abort cannot cancel the start after the container exists. |
 
 The proxy accepts the token on the root document only. The root response sets an HttpOnly,
 `SameSite=Strict` cookie scoped to that session path so relative assets load; every asset call
 still re-checks project membership, `Ready` state and the TTL.
+
+## Preview origin security
+
+The live preview is agent-authored code, so it must not run with the platform session:
+
+- every proxied response carries `Content-Security-Policy: … sandbox allow-scripts` **without**
+  `allow-same-origin`, so the preview document has an opaque origin and cannot read platform
+  cookies, `localStorage` or a session;
+- `connect-src 'none'` blocks fetch/XHR/WebSocket calls and `form-action 'none'` blocks form posts,
+  so the document cannot call production APIs even if a script runs;
+- `default-src 'none'` with explicit `script-src`/`style-src`/`img-src`/`font-src` origins keeps the
+  surface to the preview assets; `base-uri 'none'` and `frame-ancestors 'self'` close the rest;
+- `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options:
+  SAMEORIGIN` and `Referrer-Policy: no-referrer` are always set.
+
+The proxy only accepts a loopback `http` instance address; a stored foreign URL is refused with
+`502`.
 
 ## Isolation
 
@@ -63,7 +80,8 @@ builds and pins it.
     "PreviewBindAddress": "127.0.0.1",
     "PreviewDatabaseConnection": "Host=preview-db;Database={database};Username=preview;Password=…",
     "PreviewSigningKey": "at-least-32-random-characters",
-    "PreviewPublicBaseUrl": "https://atrium.example"
+    "PreviewPublicBaseUrl": "https://atrium.example",
+    "PreviewLaunchTimeoutSeconds": 120
   }
 }
 ```
@@ -78,7 +96,7 @@ The `Live preview` section is rendered **only when the feature and host are conf
 administrator sees:
 
 - the start action on the selected/final variant (disabled until a variant is selected),
-- the current status (`Starting`, `Ready`, `Failed`, `Stopped`), the signed expiry time,
+- the current status (`Starting`, `Ready`, `Failed`, `StopFailed`, `Stopped`), the signed expiry time,
 - an `Open live preview` link and a `Stop live preview` action.
 
 A project member sees the section and the member notice but no start/stop controls. When the
@@ -129,16 +147,32 @@ store without changing the approval contract.
 
 | ID | Coverage |
 |---|---|
-| `DS-18` | `DesignLivePreviewTests.DS18_LivePreviewRequiresManagerIsIsolatedExpiresAndStopsCleanly` |
+| `DS-18` | `DesignLivePreviewTests.DS18_LivePreviewRequiresManagerIsIsolatedExpiresAndStopsCleanly` (valid URL, only the hash is stored, no `Url` column) |
+| `DS-18` | `DesignLivePreviewTests.DS18_AStopFailureKeepsTheRowActiveUntilTheReaperConfirmsTheInstanceIsGone` |
+| `DS-18` | `DesignLivePreviewTests.DS18_ACancelledStartIsReapedByTheContainerIdRecordedBeforeTheLaunch` |
 | `DS-18` | `DesignLivePreviewTests.DS18_AnUnconfiguredHostKeepsTheStaticSnapshotAndRefusesToStart` |
 | `DS-18` | `DesignLivePreviewTests.DS18_ApprovalProposesKnowledgeThatOnlyAHumanCanActivate` |
 | `DS-18` | `DesignLivePreviewTests.DS18_DesignMetricsReportCycleTimeRoundsAndCost` |
-| `DS-18` | `DesignLivePreviewApiTests.DS18_LivePreviewApiRequiresMembershipAndEnforcesTokenExpiryAndStop` |
+| `DS-18` | `DesignLivePreviewApiTests.DS18_LivePreviewApiRequiresMembershipAndEnforcesTokenExpiryAndStop` (valid open, scoped asset cookie, opaque-origin CSP, 410 after expiry, stop) |
 | `DS-18` | `DesignLivePreviewApiTests.DS18_StartIsRefusedWhenTheHostIsNotConfigured` |
 | `DS-18` | `DesignPreviewHostTests.DS18_PlanHasNoProductionSecretsNoOutboundNetworkAndALoopbackPort` |
 | `DS-18` | `DesignPreviewHostTests.DS18_PreviewDatabaseMustBeSeparateFromProduction` |
 | `DS-18` | `DesignPreviewHostTests.DS18_HostCreatesTheInternalNetworkStartsAndStopsTheInstance` |
-| `DS-18` | `DesignPreviewSchemaTests.FreshDatabase_AppliesPreviewMigrationWithoutPendingMigrations` |
+| `DS-18` | `DesignPreviewHostTests.DS18_AStopFailureIsReportedSoTheReaperCanRetry` |
+| `DS-18` | `DesignPreviewSchemaTests.FreshDatabase_AppliesPreviewMigrationWithoutPendingMigrations` (no `Url` column, `StopFailed` fence) |
 | `DS-18` | `DesignPreviewSchemaTests.PreviewMigration_RollsBackToTheD4SchemaAndReapplies` |
 | `DS-18` | `DesignStudioUiTests.DS18_LivePreviewIsHiddenWhenDisabledAndShownOnlyWhenEnabled` |
 | `DS-18` | `DesignStudioUiTests.DS18_MemberSeesTheLivePreviewButCannotStartOrStopIt` |
+| `DS-18` | `DesignStudioUiTests.DS18_KnowledgeNoticeIsShownOnlyWhenTheProposalExistsAndReflectsItsStatus` |
+
+### Focused run evidence
+
+Command (worktree root):
+
+```bash
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj \
+  --filter "FullyQualifiedName~DesignLivePreviewTests|FullyQualifiedName~DesignLivePreviewApiTests|FullyQualifiedName~DesignPreviewHostTests|FullyQualifiedName~DesignPreviewSchemaTests|FullyQualifiedName~DesignStudioUiTests"
+```
+
+Result: **25 focused DS-18 tests passed, 0 failed** (the same evidence is recorded in
+`docs/TESTING.md`). `dotnet build AgentAtrium.slnx` also exits 0.

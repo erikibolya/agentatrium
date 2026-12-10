@@ -380,13 +380,17 @@ environment:
   DesignStudio__PreviewBindAddress: 127.0.0.1
   DesignStudio__PreviewDatabaseConnection: "Host=preview-db;Database={database};Username=preview;Password=${PREVIEW_DB_PASSWORD}"
   DesignStudio__PreviewSigningKey: ${PREVIEW_SIGNING_KEY}
+  DesignStudio__PreviewLaunchTimeoutSeconds: "120"
 ```
 
 `PREVIEW_SIGNING_KEY` must be at least 32 random characters, and `PREVIEW_DB_PASSWORD` belongs to a
 preview-only database. Both come from the deployment secret store; never commit them. The preview
 image must be built from the design branch and must serve the selected variant against the preview
-database. Without a Docker socket or a configured preview host, leave `LivePreviewEnabled` off:
-the studio then shows no live action and keeps the static preview.
+database. The platform proxies the running instance as an opaque-origin sandbox (`sandbox
+allow-scripts`, no `allow-same-origin`, `connect-src 'none'`, `form-action 'none'`), so
+agent-authored preview code cannot read the platform session or call production APIs. Without a
+Docker socket or a configured preview host, leave `LivePreviewEnabled` off: the studio then shows no
+live action and keeps the static preview.
 
 See [`docs/DESIGN_PREVIEW.md`](../../docs/DESIGN_PREVIEW.md) for the lifecycle, isolation flags,
 knowledge proposal and test inventory.

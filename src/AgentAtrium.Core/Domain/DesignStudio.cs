@@ -165,13 +165,20 @@ public enum DesignPreviewStatus
     /// <summary>Starting failed; the studio falls back to the static snapshot.</summary>
     Failed,
 
+    /// <summary>
+    /// A stop was attempted but the host did not confirm that the instance is gone. The row stays
+    /// active for the reaper, which retries the stop instead of leaking a running container.
+    /// </summary>
+    StopFailed,
+
     /// <summary>Stopped by a human, by the TTL or by cleanup. The row stays as audit history.</summary>
     Stopped
 }
 
 /// <summary>
-/// One live preview of a design variant. The row records the signed short-lived URL, the hash of
-/// the access token (never the token itself), the host instance id, the expiry and the last error.
+/// One live preview of a design variant. The row records only the hash of the access token, never
+/// the token or the signed URL: the URL is rebuilt from the session id, the expiry and the signing
+/// key when it is displayed. It also records the host instance id, the expiry and the last error.
 /// Only one session per study may be active; the filtered unique index is the durable fence.
 /// </summary>
 public sealed class DesignPreviewSession
@@ -185,10 +192,10 @@ public sealed class DesignPreviewSession
 
     public DesignPreviewStatus Status { get; set; } = DesignPreviewStatus.Starting;
 
-    /// <summary>The signed, short-lived URL the studio opens. It never contains production data.</summary>
-    public string? Url { get; set; }
-
-    /// <summary>SHA-256 of the access token. The raw token is only ever part of the signed URL.</summary>
+    /// <summary>
+    /// SHA-256 of the access token. The raw token and the signed URL are never persisted; a
+    /// database copy cannot replay a preview. The URL is rebuilt from the id, expiry and key.
+    /// </summary>
     public string? TokenHash { get; set; }
 
     /// <summary>The container/instance id at the preview host, so cleanup can stop it.</summary>

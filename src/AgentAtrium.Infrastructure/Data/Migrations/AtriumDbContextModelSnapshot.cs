@@ -712,10 +712,6 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
-                    b.Property<string>("Url")
-                        .HasMaxLength(1000)
-                        .HasColumnType("character varying(1000)");
-
                     b.Property<Guid>("VariantId")
                         .HasColumnType("uuid");
 
@@ -724,7 +720,7 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("StudyId")
                         .IsUnique()
                         .HasDatabaseName("ux_design_preview_sessions_study_active")
-                        .HasFilter("\"Status\" IN ('Starting', 'Ready')");
+                        .HasFilter("\"Status\" IN ('Starting', 'Ready', 'StopFailed')");
 
                     b.HasIndex("VariantId");
 

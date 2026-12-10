@@ -53,19 +53,31 @@ public sealed class DesignLivePreviewTests(PostgresFixture fixture) : DatabaseTe
         Assert.DoesNotContain("production", request.PreviewDatabaseConnection, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(Now.AddHours(4), request.ExpiresAt);
 
-        // The row stores only the token hash; the signed URL carries the short-lived token.
+        var token = TokenFrom(started.Session.Url!);
+
+        // The row stores only the token hash. Neither the raw token nor the signed URL is ever
+        // persisted, so a database copy cannot replay the preview; the URL is rebuilt from the
+        // session id, expiry and signing key when the studio renders it.
         await using (var db = Database.CreateDbContext())
         {
             var row = await db.DesignPreviewSessions.AsNoTracking().SingleAsync();
             Assert.Equal(DesignPreviewStatus.Ready, row.Status);
             Assert.NotNull(row.TokenHash);
             Assert.Equal(64, row.TokenHash!.Length);
-            Assert.DoesNotContain(row.TokenHash, row.Url, StringComparison.Ordinal);
+            Assert.Equal(DesignPreviewService.HashToken(token), row.TokenHash);
+            Assert.NotEmpty(token);
+            Assert.DoesNotContain(
+                db.Entry(row).Properties
+                    .Select(property => property.CurrentValue)
+                    .OfType<string>(),
+                value => value.Contains(token, StringComparison.Ordinal));
+            Assert.DoesNotContain(
+                db.Model.FindEntityType(typeof(DesignPreviewSession))!.GetProperties(),
+                property => property.Name == "Url");
             Assert.NotNull(row.ContainerId);
             Assert.NotNull(row.InstanceUrl);
         }
 
-        var token = TokenFrom(started.Session.Url!);
         var opened = await manager.AuthorizeOpenAsync(scenario.StudyId, started.Session.Id, token);
         Assert.Equal(DesignPreviewAccessStatus.Ok, opened.Status);
         Assert.StartsWith("http://127.0.0.1:", opened.InstanceUrl, StringComparison.Ordinal);
@@ -96,8 +108,9 @@ public sealed class DesignLivePreviewTests(PostgresFixture fixture) : DatabaseTe
             var row = await db.DesignPreviewSessions.AsNoTracking().SingleAsync();
             Assert.Equal(DesignPreviewStatus.Stopped, row.Status);
             Assert.NotNull(row.StoppedAt);
-            Assert.Null(row.Url);
             Assert.Equal(DesignPreviewService.ExpiredReason, row.LastError);
+            // The row keeps the token hash for audit, but the signed URL is never stored.
+            Assert.Equal(DesignPreviewService.HashToken(token), row.TokenHash);
         }
 
         // A new start after the TTL is allowed and an explicit stop cleans it up idempotently.
@@ -113,6 +126,101 @@ public sealed class DesignLivePreviewTests(PostgresFixture fixture) : DatabaseTe
         var stoppedAgain = await manager.StopAsync(scenario.ProjectId, scenario.StudyId);
         Assert.True(stoppedAgain.Succeeded);
         Assert.Equal(2, host.Stops.Count);
+    }
+
+    [Fact]
+    public async Task DS18_AStopFailureKeepsTheRowActiveUntilTheReaperConfirmsTheInstanceIsGone()
+    {
+        var clock = new ManualTimeProvider(Now);
+        var scenario = await SeedReviewStudyAsync(clock);
+        var host = new FakePreviewHost { FailStops = true };
+        var manager = NewService(clock, host, new TestProjectAccess(manage: true));
+
+        var started = await manager.StartAsync(scenario.ProjectId, scenario.StudyId, scenario.VariantId);
+        Assert.True(started.Succeeded, started.Message);
+
+        // A failed stop is never reported as success; the studio falls back to the static snapshot
+        // and the row stays active so cleanup can retry instead of leaking the container.
+        var stopped = await manager.StopAsync(scenario.ProjectId, scenario.StudyId);
+        Assert.False(stopped.Succeeded);
+        Assert.Equal(DesignError.PreviewStopFailed, stopped.Error);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.DesignPreviewSessions.AsNoTracking().SingleAsync();
+            Assert.Equal(DesignPreviewStatus.StopFailed, row.Status);
+            Assert.Null(row.StoppedAt);
+            Assert.Equal(DesignPreviewService.StopFailedReason, row.LastError);
+            Assert.NotNull(row.ContainerId);
+        }
+
+        // A new start is refused while the old instance is not confirmed gone; no second
+        // container is ever created.
+        var blocked = await manager.StartAsync(scenario.ProjectId, scenario.StudyId, scenario.VariantId);
+        Assert.False(blocked.Succeeded);
+        Assert.Single(host.Requests);
+
+        // The reaper retries every pass, not only after the TTL. While the host still fails, the
+        // row stays StopFailed.
+        var stops = host.Stops.Count;
+        Assert.Equal(0, await manager.ExpireAsync());
+        Assert.Equal(stops + 1, host.Stops.Count);
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                DesignPreviewStatus.StopFailed,
+                (await db.DesignPreviewSessions.AsNoTracking().SingleAsync()).Status);
+        }
+
+        // Once the host confirms the removal, the same reaper pass closes the row.
+        host.FailStops = false;
+        Assert.Equal(1, await manager.ExpireAsync());
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.DesignPreviewSessions.AsNoTracking().SingleAsync();
+            Assert.Equal(DesignPreviewStatus.Stopped, row.Status);
+            Assert.NotNull(row.StoppedAt);
+        }
+    }
+
+    [Fact]
+    public async Task DS18_ACancelledStartIsReapedByTheContainerIdRecordedBeforeTheLaunch()
+    {
+        var clock = new ManualTimeProvider(Now);
+        var scenario = await SeedReviewStudyAsync(clock);
+        var host = new FakePreviewHost();
+        var manager = NewService(clock, host, new TestProjectAccess(manage: true));
+        var staleId = Guid.CreateVersion7();
+        const string containerName = "atrium-design-preview-stale";
+
+        // A process crash after the container was created but before the Ready save leaves a
+        // Starting row. The deterministic container name was recorded before the launch, so the
+        // reaper can still stop the instance without guessing.
+        await using (var db = Database.CreateDbContext())
+        {
+            db.DesignPreviewSessions.Add(new DesignPreviewSession
+            {
+                Id = staleId,
+                StudyId = scenario.StudyId,
+                VariantId = scenario.VariantId,
+                Status = DesignPreviewStatus.Starting,
+                ContainerId = containerName,
+                TokenHash = new string('a', 64),
+                StartedAt = Now - DesignPreviewService.StaleStartingWindow - TimeSpan.FromMinutes(1),
+                ExpiresAt = Now.AddHours(4)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(1, await manager.ExpireAsync());
+        Assert.Contains(containerName, host.Stops);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.DesignPreviewSessions.AsNoTracking().SingleAsync(candidate => candidate.Id == staleId);
+            Assert.Equal(DesignPreviewStatus.Stopped, row.Status);
+            Assert.NotNull(row.StoppedAt);
+        }
     }
 
     [Fact]
@@ -473,6 +581,7 @@ public sealed class DesignLivePreviewTests(PostgresFixture fixture) : DatabaseTe
     private sealed class FakePreviewHost : IProjectDesignPreviewHost
     {
         public bool IsAvailable { get; set; } = true;
+        public bool FailStops { get; set; }
         public List<DesignPreviewLaunchRequest> Requests { get; } = [];
         public List<string?> Stops { get; } = [];
 
@@ -486,10 +595,14 @@ public sealed class DesignLivePreviewTests(PostgresFixture fixture) : DatabaseTe
                 $"http://127.0.0.1:{request.HostPort}"));
         }
 
-        public Task StopAsync(string? instanceId, CancellationToken cancellationToken = default)
+        public Task<DesignPreviewStopResult> StopAsync(
+            string? instanceId,
+            CancellationToken cancellationToken = default)
         {
             Stops.Add(instanceId);
-            return Task.CompletedTask;
+            return Task.FromResult(FailStops
+                ? DesignPreviewStopResult.Failed("The isolated preview instance could not be stopped.")
+                : DesignPreviewStopResult.Ok());
         }
     }
 

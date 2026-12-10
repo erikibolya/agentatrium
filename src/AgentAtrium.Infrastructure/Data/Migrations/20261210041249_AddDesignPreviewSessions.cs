@@ -19,7 +19,6 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     StudyId = table.Column<Guid>(type: "uuid", nullable: false),
                     VariantId = table.Column<Guid>(type: "uuid", nullable: false),
                     Status = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
-                    Url = table.Column<string>(type: "character varying(1000)", maxLength: 1000, nullable: true),
                     TokenHash = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: true),
                     ContainerId = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: true),
                     InstanceUrl = table.Column<string>(type: "character varying(300)", maxLength: 300, nullable: true),
@@ -61,7 +60,7 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                 table: "DesignPreviewSessions",
                 column: "StudyId",
                 unique: true,
-                filter: "\"Status\" IN ('Starting', 'Ready')");
+                filter: "\"Status\" IN ('Starting', 'Ready', 'StopFailed')");
         }
 
         /// <inheritdoc />

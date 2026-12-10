@@ -1283,7 +1283,6 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
         {
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
-            entity.Property(x => x.Url).HasMaxLength(1000);
             entity.Property(x => x.TokenHash).HasMaxLength(64);
             entity.Property(x => x.ContainerId).HasMaxLength(128);
             entity.Property(x => x.InstanceUrl).HasMaxLength(300);
@@ -1291,11 +1290,12 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.StartedAt).IsRequired();
             entity.Property(x => x.ExpiresAt).IsRequired();
 
-            // One active session per study is the durable fence behind the service rule; a stopped
-            // or failed row stays as audit history without blocking a new session.
+            // One active session per study is the durable fence behind the service rule; a failed
+            // stop keeps the row active until the instance is confirmed gone. A stopped or failed
+            // start stays as audit history without blocking a new session.
             entity.HasIndex(x => x.StudyId)
                 .IsUnique()
-                .HasFilter("\"Status\" IN ('Starting', 'Ready')")
+                .HasFilter("\"Status\" IN ('Starting', 'Ready', 'StopFailed')")
                 .HasDatabaseName("ux_design_preview_sessions_study_active");
             entity.HasIndex(x => new { x.StudyId, x.StartedAt })
                 .HasDatabaseName("ix_design_preview_sessions_study_started");

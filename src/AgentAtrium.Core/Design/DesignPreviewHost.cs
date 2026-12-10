@@ -42,6 +42,17 @@ public sealed record DesignPreviewHostResult(
 }
 
 /// <summary>
+/// The result of one stop call. A stop is only successful when the instance is gone; anything else
+/// keeps the session row active so the reaper can retry the cleanup instead of leaking a container.
+/// </summary>
+public sealed record DesignPreviewStopResult(bool Succeeded, string? Error)
+{
+    public static DesignPreviewStopResult Ok() => new(true, null);
+
+    public static DesignPreviewStopResult Failed(string error) => new(false, error);
+}
+
+/// <summary>
 /// Starts and stops the isolated instance behind a live design preview (phase 2 in
 /// <c>docs/DESIGN_STUDIO.md</c>). The implementation runs a preview-only container with an internal
 /// network, no production secrets and a separate database. <see cref="IsAvailable"/> is false when
@@ -58,10 +69,11 @@ public interface IProjectDesignPreviewHost
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Stops the instance. It is idempotent: an already removed instance or an empty id is a no-op,
-    /// so a TTL cleanup pass and an explicit stop can both run without failing.
+    /// Stops the instance. It is idempotent: an already removed instance or an empty id is a
+    /// success, so a TTL cleanup pass and an explicit stop can both run without failing. A real
+    /// failure is returned, never swallowed, so the caller keeps the row for the next retry.
     /// </summary>
-    Task StopAsync(
+    Task<DesignPreviewStopResult> StopAsync(
         string? instanceId,
         CancellationToken cancellationToken = default);
 }
@@ -80,6 +92,8 @@ public sealed class DisabledDesignPreviewHost : IProjectDesignPreviewHost
         Task.FromResult(DesignPreviewHostResult.Failed(
             "Live preview is not configured for this deployment."));
 
-    public Task StopAsync(string? instanceId, CancellationToken cancellationToken = default) =>
-        Task.CompletedTask;
+    public Task<DesignPreviewStopResult> StopAsync(
+        string? instanceId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(DesignPreviewStopResult.Ok());
 }

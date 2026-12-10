@@ -1,4 +1,6 @@
+using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
@@ -23,7 +25,8 @@ public enum DesignError
     DesignerUnavailable,
     ProgrammerUnavailable,
     DesignBranchMissing,
-    PreviewUnavailable
+    PreviewUnavailable,
+    PreviewStopFailed
 }
 
 public static class DesignErrorCodes
@@ -46,6 +49,7 @@ public static class DesignErrorCodes
         DesignError.ProgrammerUnavailable => "programmer_unavailable",
         DesignError.DesignBranchMissing => "design_branch_missing",
         DesignError.PreviewUnavailable => "preview_unavailable",
+        DesignError.PreviewStopFailed => "preview_stop_failed",
         _ => "unknown"
     };
 }
@@ -126,7 +130,8 @@ public sealed record DesignCommentView(
 public sealed record DesignStudioView(
     DesignStudyView Study,
     IReadOnlyList<DesignVariantView> Variants,
-    IReadOnlyList<DesignCommentView> Comments)
+    IReadOnlyList<DesignCommentView> Comments,
+    KnowledgeStatus? KnowledgeProposalStatus = null)
 {
     public IReadOnlyList<DesignVariantView> CurrentRoundVariants =>
         Variants.Where(variant => variant.Round == Study.Round)
@@ -990,7 +995,16 @@ public sealed class DesignService(
                 comment.CreatedAt))
             .ToArray();
 
-        return new DesignStudioView(ToView(study), variants, comments);
+        // The knowledge notice is only rendered when a proposal actually exists for this study.
+        var knowledgeStatus = await db.KnowledgeDocuments
+            .AsNoTracking()
+            .Where(document => document.ProjectId == study.ProjectId
+                && document.Key == DesignKnowledgeProposal.BuildKey(study.Id))
+            .OrderByDescending(document => document.CreatedAt)
+            .Select(document => (KnowledgeStatus?)document.Status)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return new DesignStudioView(ToView(study), variants, comments, knowledgeStatus);
     }
 
     public async Task<DesignOperationResult> AddCommentAsync(

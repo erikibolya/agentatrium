@@ -31,7 +31,13 @@ public sealed record DesignPreviewSessionView(
 
     /// <summary>The static snapshot is the fallback whenever this is false.</summary>
     public bool IsExpired(DateTimeOffset now) =>
-        Status is DesignPreviewStatus.Starting or DesignPreviewStatus.Ready && ExpiresAt <= now;
+        Status is DesignPreviewStatus.Starting
+            or DesignPreviewStatus.Ready
+            or DesignPreviewStatus.StopFailed
+        && ExpiresAt <= now;
+
+    /// <summary>True when a stop was attempted but the host did not confirm the instance is gone.</summary>
+    public bool IsStopFailed => Status == DesignPreviewStatus.StopFailed;
 }
 
 /// <summary>Result of a start or stop call; a failure never leaves a half-started container.</summary>
@@ -149,6 +155,11 @@ public sealed class DesignPreviewService(
     public const string StartedEventType = "design.preview_started";
     public const string StoppedEventType = "design.preview_stopped";
     public const string ExpiredReason = "preview_expired";
+    public const string StopFailedReason = "preview_stop_failed";
+
+    /// <summary>A launch that never reached Ready by this window is treated as a stale start.</summary>
+    public static readonly TimeSpan StaleStartingWindow = TimeSpan.FromMinutes(10);
+
     private const int MinimumSigningKeyLength = 32;
 
     private readonly DesignStudioOptions _options = options.Value;
@@ -177,7 +188,7 @@ public sealed class DesignPreviewService(
             .ThenByDescending(row => row.Id)
             .FirstOrDefaultAsync(cancellationToken);
 
-        return session is null ? null : ToView(session);
+        return session is null ? null : ToView(session, _options);
     }
 
     public async Task<DesignPreviewOperationResult> StartAsync(
@@ -227,23 +238,41 @@ public sealed class DesignPreviewService(
         var now = time.GetUtcNow();
         var active = await db.DesignPreviewSessions
             .Where(row => row.StudyId == studyId
-                && (row.Status == DesignPreviewStatus.Starting || row.Status == DesignPreviewStatus.Ready))
+                && (row.Status == DesignPreviewStatus.Starting
+                    || row.Status == DesignPreviewStatus.Ready
+                    || row.Status == DesignPreviewStatus.StopFailed))
             .SingleOrDefaultAsync(cancellationToken);
         if (active is not null)
         {
-            if (active.ExpiresAt > now)
+            if (active.Status == DesignPreviewStatus.Ready && active.ExpiresAt > now)
             {
                 // One active preview per study: a second click opens the same instance.
-                return DesignPreviewOperationResult.Ok(ToView(active));
+                return DesignPreviewOperationResult.Ok(ToView(active, _options));
             }
 
-            await StopSessionAsync(db, active, study, now, ExpiredReason, cancellationToken);
+            if (active.Status == DesignPreviewStatus.Starting
+                && active.ExpiresAt > now
+                && active.StartedAt > now - StaleStartingWindow)
+            {
+                // A concurrent start is still launching; report the row instead of starting a
+                // second container. A Starting row past the grace window falls through to a
+                // confirmed stop, so a crashed launch cannot block the studio for its whole TTL.
+                return DesignPreviewOperationResult.Ok(ToView(active, _options));
+            }
+
+            // An expired session or an earlier failed stop must be confirmed gone before a new
+            // container is created, otherwise the old instance leaks.
+            if (!await StopSessionAsync(db, active, study, now, ExpiredReason, cancellationToken))
+            {
+                return DesignPreviewOperationResult.Failed(
+                    DesignError.PreviewStopFailed,
+                    UiText.Design.LivePreviewStopFailed);
+            }
         }
 
         var sessionId = Guid.CreateVersion7();
         var expiresAt = now + _options.ResolvePreviewRetention();
         var token = SignToken(sessionId, expiresAt, _options.PreviewSigningKey!);
-        var signedUrl = BuildSignedUrl(studyId, sessionId, token);
         var databaseName = "atrium_dp_" + sessionId.ToString("N");
         var hostPort = ReserveLoopbackPort(_options.PreviewBindAddress);
         var containerName = "atrium-design-preview-" + sessionId.ToString("N");
@@ -254,8 +283,10 @@ public sealed class DesignPreviewService(
             StudyId = studyId,
             VariantId = variantId,
             Status = DesignPreviewStatus.Starting,
-            Url = signedUrl,
             TokenHash = HashToken(token),
+            // The deterministic container name is recorded before the launch. Even if the process
+            // dies between the host start and the save, the reaper can stop the instance by name.
+            ContainerId = containerName,
             StartedAt = now,
             ExpiresAt = expiresAt,
             StartedByAccountId = actorAccountId
@@ -275,18 +306,20 @@ public sealed class DesignPreviewService(
             var winner = await reload.DesignPreviewSessions
                 .AsNoTracking()
                 .Where(row => row.StudyId == studyId
-                    && (row.Status == DesignPreviewStatus.Starting || row.Status == DesignPreviewStatus.Ready))
+                    && (row.Status == DesignPreviewStatus.Starting
+                        || row.Status == DesignPreviewStatus.Ready
+                        || row.Status == DesignPreviewStatus.StopFailed))
                 .OrderByDescending(row => row.StartedAt)
                 .FirstOrDefaultAsync(cancellationToken);
             if (winner is not null)
             {
-                return DesignPreviewOperationResult.Ok(ToView(winner));
+                return DesignPreviewOperationResult.Ok(ToView(winner, _options));
             }
 
             throw;
         }
 
-        var launched = await host.StartAsync(
+        var launched = await LaunchAsync(
             new DesignPreviewLaunchRequest(
                 sessionId,
                 projectId,
@@ -307,18 +340,15 @@ public sealed class DesignPreviewService(
                 _options.PreviewMemoryLimit,
                 _options.PreviewCpuLimit,
                 _options.PreviewPidsLimit),
-            cancellationToken);
+            containerName);
 
         if (!launched.Succeeded)
         {
-            await using var failed = await factory.CreateDbContextAsync(cancellationToken);
-            var row = await failed.DesignPreviewSessions.SingleAsync(
-                candidate => candidate.Id == sessionId,
-                cancellationToken);
-            row.Status = DesignPreviewStatus.Failed;
-            row.LastError = launched.Error ?? "The isolated preview instance did not start.";
-            row.StoppedAt = time.GetUtcNow();
-            await failed.SaveChangesAsync(cancellationToken);
+            var cleaned = await StopQuietlyAsync(containerName);
+            await MarkFailedAsync(
+                sessionId,
+                launched.Error ?? "The isolated preview instance did not start.",
+                cleaned);
 
             logger?.LogWarning(
                 "Live preview session {SessionId} of study {StudyId} failed to start; the static snapshot stays.",
@@ -331,16 +361,34 @@ public sealed class DesignPreviewService(
         }
 
         session.Status = DesignPreviewStatus.Ready;
-        session.ContainerId = launched.InstanceId;
+        session.ContainerId = launched.InstanceId ?? containerName;
         session.InstanceUrl = launched.InstanceUrl;
-        await db.SaveChangesAsync(cancellationToken);
+
+        try
+        {
+            // The launch already happened, so the ready save is server-owned: a browser abort must
+            // not leave a running container behind an untracked Starting row.
+            await db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                ex,
+                "The live preview session {SessionId} could not be marked ready; the instance is stopped.",
+                sessionId);
+            var cleaned = await StopQuietlyAsync(session.ContainerId);
+            await MarkFailedAsync(sessionId, "The preview session could not be saved.", cleaned);
+            return DesignPreviewOperationResult.Failed(
+                DesignError.PreviewUnavailable,
+                UiText.Design.LivePreviewUnavailable);
+        }
 
         await EmitAsync(
             study,
             session,
             StartedEventType,
             new { reason = (string?)null },
-            cancellationToken);
+            CancellationToken.None);
 
         logger?.LogInformation(
             "Live preview session {SessionId} started for study {StudyId}, variant {VariantId}, expires {ExpiresAt}.",
@@ -349,7 +397,81 @@ public sealed class DesignPreviewService(
             variantId,
             expiresAt);
 
-        return DesignPreviewOperationResult.Ok(ToView(session));
+        return DesignPreviewOperationResult.Ok(ToView(session, _options));
+    }
+
+    /// <summary>
+    /// Launches with a server-owned budget. The request token is deliberately not used: a client
+    /// disconnect must not cancel a Docker start after the container was created.
+    /// </summary>
+    private async Task<DesignPreviewHostResult> LaunchAsync(
+        DesignPreviewLaunchRequest request,
+        string containerName)
+    {
+        using var timeout = new CancellationTokenSource(_options.ResolvePreviewLaunchTimeout());
+        try
+        {
+            return await host.StartAsync(request, timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            await StopQuietlyAsync(containerName);
+            return DesignPreviewHostResult.Failed(
+                "The isolated preview instance did not start within its launch budget.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                ex,
+                "The live preview launch of session {SessionId} threw; the instance is stopped.",
+                request.SessionId);
+            await StopQuietlyAsync(containerName);
+            return DesignPreviewHostResult.Failed("The isolated preview instance did not start.");
+        }
+    }
+
+    /// <summary>
+    /// Records a failed start. When the container could not be confirmed gone the row stays
+    /// StopFailed (not Failed), so the reaper retries the cleanup on every pass.
+    /// </summary>
+    private async Task MarkFailedAsync(Guid sessionId, string error, bool containerGone)
+    {
+        try
+        {
+            await using var failed = await factory.CreateDbContextAsync(CancellationToken.None);
+            var row = await failed.DesignPreviewSessions.SingleAsync(
+                candidate => candidate.Id == sessionId,
+                CancellationToken.None);
+            row.Status = containerGone
+                ? DesignPreviewStatus.Failed
+                : DesignPreviewStatus.StopFailed;
+            row.LastError = containerGone ? error : StopFailedReason;
+            row.StoppedAt = containerGone ? time.GetUtcNow() : null;
+            await failed.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                ex,
+                "The failed live preview session {SessionId} could not be recorded; the reaper retries.",
+                sessionId);
+        }
+    }
+
+    private async Task<bool> StopQuietlyAsync(string? containerId)
+    {
+        try
+        {
+            return (await host.StopAsync(containerId, CancellationToken.None)).Succeeded;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                ex,
+                "The live preview instance {Container} could not be stopped; the reaper retries.",
+                containerId);
+            return false;
+        }
     }
 
     public async Task<DesignPreviewOperationResult> StopAsync(
@@ -368,7 +490,9 @@ public sealed class DesignPreviewService(
             .Include(row => row.Study)
             .Where(row => row.StudyId == studyId
                 && row.Study.ProjectId == projectId
-                && (row.Status == DesignPreviewStatus.Starting || row.Status == DesignPreviewStatus.Ready))
+                && (row.Status == DesignPreviewStatus.Starting
+                    || row.Status == DesignPreviewStatus.Ready
+                    || row.Status == DesignPreviewStatus.StopFailed))
             .SingleOrDefaultAsync(cancellationToken);
         if (session is null)
         {
@@ -380,24 +504,41 @@ public sealed class DesignPreviewService(
                 .FirstOrDefaultAsync(cancellationToken);
             return latest is null
                 ? NotFound()
-                : DesignPreviewOperationResult.Ok(ToView(latest));
+                : DesignPreviewOperationResult.Ok(ToView(latest, _options));
         }
 
-        await StopSessionAsync(db, session, session.Study, time.GetUtcNow(), reason: null, cancellationToken);
-        return DesignPreviewOperationResult.Ok(ToView(session));
+        var stopped = await StopSessionAsync(
+            db,
+            session,
+            session.Study,
+            time.GetUtcNow(),
+            reason: null,
+            cancellationToken);
+        return stopped
+            ? DesignPreviewOperationResult.Ok(ToView(session, _options))
+            : DesignPreviewOperationResult.Failed(
+                DesignError.PreviewStopFailed,
+                UiText.Design.LivePreviewStopFailed);
     }
 
     public async Task<int> ExpireAsync(CancellationToken cancellationToken = default)
     {
         var now = time.GetUtcNow();
+        var staleStart = now - StaleStartingWindow;
         List<Guid> expired;
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
+            // StopFailed rows are retried on every pass, regardless of TTL: a failed stop must
+            // never leak a running container. A Starting row past its grace window is a crashed or
+            // cancelled launch; its deterministic container id is recorded before the launch, so
+            // it can be removed. A Ready row is reaped only after its TTL.
             expired = await db.DesignPreviewSessions
                 .AsNoTracking()
-                .Where(row => (row.Status == DesignPreviewStatus.Starting
-                        || row.Status == DesignPreviewStatus.Ready)
-                    && row.ExpiresAt <= now)
+                .Where(row => row.Status == DesignPreviewStatus.StopFailed
+                    || ((row.Status == DesignPreviewStatus.Starting
+                            || row.Status == DesignPreviewStatus.Ready)
+                        && row.ExpiresAt <= now)
+                    || (row.Status == DesignPreviewStatus.Starting && row.StartedAt <= staleStart))
                 .Select(row => row.Id)
                 .ToListAsync(cancellationToken);
         }
@@ -411,15 +552,18 @@ public sealed class DesignPreviewService(
                 .SingleOrDefaultAsync(
                     row => row.Id == sessionId
                         && (row.Status == DesignPreviewStatus.Starting
-                            || row.Status == DesignPreviewStatus.Ready),
+                            || row.Status == DesignPreviewStatus.Ready
+                            || row.Status == DesignPreviewStatus.StopFailed),
                     cancellationToken);
             if (session is null)
             {
                 continue;
             }
 
-            await StopSessionAsync(db, session, session.Study, now, ExpiredReason, cancellationToken);
-            stopped++;
+            if (await StopSessionAsync(db, session, session.Study, now, ExpiredReason, cancellationToken))
+            {
+                stopped++;
+            }
         }
 
         if (stopped > 0)
@@ -522,15 +666,23 @@ public sealed class DesignPreviewService(
             .Replace('+', '-')
             .Replace('/', '_');
 
-    private string BuildSignedUrl(Guid studyId, Guid sessionId, string token)
+    private static string BuildSignedUrl(
+        Guid studyId,
+        Guid sessionId,
+        string token,
+        string? publicBaseUrl)
     {
         var path = $"/api/designs/{studyId}/live-preview/{sessionId}?token={Uri.EscapeDataString(token)}";
-        return string.IsNullOrWhiteSpace(_options.PreviewPublicBaseUrl)
+        return string.IsNullOrWhiteSpace(publicBaseUrl)
             ? path
-            : _options.PreviewPublicBaseUrl.TrimEnd('/') + path;
+            : publicBaseUrl.TrimEnd('/') + path;
     }
 
-    private async Task StopSessionAsync(
+    /// <summary>
+    /// Stops the instance and closes the row only when the host confirms it is gone. A failed stop
+    /// leaves a StopFailed row behind; the reaper retries it, so a container is never leaked.
+    /// </summary>
+    private async Task<bool> StopSessionAsync(
         AtriumDbContext db,
         DesignPreviewSession session,
         DesignStudy? study,
@@ -538,26 +690,33 @@ public sealed class DesignPreviewService(
         string? reason,
         CancellationToken cancellationToken)
     {
+        DesignPreviewStopResult stopped;
         try
         {
-            await host.StopAsync(session.ContainerId, cancellationToken);
+            stopped = await host.StopAsync(session.ContainerId, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // The row is still stopped so the studio falls back to the static snapshot; a stale
-            // container is retried by the next TTL pass.
             logger?.LogWarning(
                 ex,
                 "The live preview instance {Container} of session {SessionId} could not be stopped.",
                 session.ContainerId,
                 session.Id);
+            stopped = DesignPreviewStopResult.Failed("The isolated preview instance could not be stopped.");
+        }
+
+        if (!stopped.Succeeded)
+        {
+            session.Status = DesignPreviewStatus.StopFailed;
+            session.StoppedAt = null;
+            session.LastError = StopFailedReason;
+            await db.SaveChangesAsync(cancellationToken);
+            return false;
         }
 
         session.Status = DesignPreviewStatus.Stopped;
         session.StoppedAt = now;
         session.LastError = reason;
-        // A stopped session can never be opened again, so its signed URL is cleared.
-        session.Url = null;
 
         await db.SaveChangesAsync(cancellationToken);
 
@@ -570,6 +729,8 @@ public sealed class DesignPreviewService(
                 new { reason },
                 cancellationToken);
         }
+
+        return true;
     }
 
     private async Task EmitAsync(
@@ -625,16 +786,37 @@ public sealed class DesignPreviewService(
             .FirstOrDefaultAsync(cancellationToken);
     }
 
-    private static DesignPreviewSessionView ToView(DesignPreviewSession session) => new(
-        session.Id,
-        session.StudyId,
-        session.VariantId,
-        session.Status,
-        session.Status == DesignPreviewStatus.Ready ? session.Url : null,
-        session.StartedAt,
-        session.ExpiresAt,
-        session.StoppedAt,
-        session.LastError);
+    /// <summary>
+    /// The signed URL is rebuilt from the session id and expiry. The raw token is never stored, so
+    /// a database copy cannot be replayed; only the hash is persisted and compared on open.
+    /// </summary>
+    private static DesignPreviewSessionView ToView(
+        DesignPreviewSession session,
+        DesignStudioOptions options)
+    {
+        string? url = null;
+        if (session.Status == DesignPreviewStatus.Ready
+            && !string.IsNullOrWhiteSpace(options.PreviewSigningKey))
+        {
+            var token = SignToken(session.Id, session.ExpiresAt, options.PreviewSigningKey);
+            url = BuildSignedUrl(
+                session.StudyId,
+                session.Id,
+                token,
+                options.PreviewPublicBaseUrl);
+        }
+
+        return new DesignPreviewSessionView(
+            session.Id,
+            session.StudyId,
+            session.VariantId,
+            session.Status,
+            url,
+            session.StartedAt,
+            session.ExpiresAt,
+            session.StoppedAt,
+            session.LastError);
+    }
 
     private static int ReserveLoopbackPort(string bindAddress)
     {

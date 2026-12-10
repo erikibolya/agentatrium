@@ -34,7 +34,7 @@ public sealed class DesignPreviewSchemaTests(PostgresFixture fixture) : Database
 
         foreach (var column in new[]
                  {
-                     "StudyId", "VariantId", "Status", "Url", "TokenHash", "ContainerId",
+                     "StudyId", "VariantId", "Status", "TokenHash", "ContainerId",
                      "InstanceUrl", "StartedAt", "ExpiresAt", "StoppedAt", "LastError",
                      "StartedByAccountId"
                  })
@@ -47,6 +47,17 @@ public sealed class DesignPreviewSchemaTests(PostgresFixture fixture) : Database
                 $"DesignPreviewSessions.{column} was not created.");
         }
 
+        // Neither the signed URL nor the raw token has a column; the token hash is the only
+        // durable copy and a database snapshot cannot replay a live preview.
+        Assert.False(await SchemaCatalog.ColumnExistsAsync(
+            temp.ConnectionString,
+            "DesignPreviewSessions",
+            "Url"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(
+            temp.ConnectionString,
+            "DesignPreviewSessions",
+            "TokenHash"));
+
         var indexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "DesignPreviewSessions");
         Assert.Contains("ux_design_preview_sessions_study_active", indexes.Keys);
         Assert.Contains(
@@ -55,6 +66,10 @@ public sealed class DesignPreviewSchemaTests(PostgresFixture fixture) : Database
             StringComparison.OrdinalIgnoreCase);
         Assert.Contains(
             "Ready",
+            indexes["ux_design_preview_sessions_study_active"],
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "StopFailed",
             indexes["ux_design_preview_sessions_study_active"],
             StringComparison.Ordinal);
         Assert.Contains("ix_design_preview_sessions_study_started", indexes.Keys);

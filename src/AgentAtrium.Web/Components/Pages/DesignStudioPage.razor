@@ -64,9 +64,16 @@
                 {
                     <p data-testid="design-studio-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_error</p>
                 }
-                @if (studio.Study.Status == DesignStudyStatus.Approved)
+                @if (studio.Study.Status == DesignStudyStatus.Approved
+                    && studio.KnowledgeProposalStatus is KnowledgeStatus.Proposed or KnowledgeStatus.Active)
                 {
-                    <p data-testid="design-knowledge-proposal" class="mt-4 rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-2 text-[11px] leading-4 text-[#bae6fd]">@UiText.Design.KnowledgeProposalNotice</p>
+                    <p data-testid="design-knowledge-proposal"
+                       data-knowledge-status="@studio.KnowledgeProposalStatus"
+                       class="mt-4 rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-2 text-[11px] leading-4 text-[#bae6fd]">
+                        @(studio.KnowledgeProposalStatus == KnowledgeStatus.Proposed
+                            ? UiText.Design.KnowledgeProposalNotice
+                            : UiText.Design.KnowledgeProposalActive)
+                    </p>
                 }
             </section>
 
@@ -795,6 +802,15 @@
                 _error = result.Error == DesignError.PreviewUnavailable
                     ? UiText.Design.LivePreviewUnavailable
                     : (result.Message ?? UiText.Design.LivePreviewStartFailed);
+                try
+                {
+                    _preview = await Previews.GetLatestAsync(studio.Study.ProjectId, studio.Study.Id);
+                }
+                catch (Exception)
+                {
+                    // The next reload reads the persisted status.
+                }
+
                 return;
             }
 
@@ -827,6 +843,17 @@
             if (!result.Succeeded || result.Session is null)
             {
                 _error = result.Message ?? UiText.Design.LivePreviewStopFailed;
+                // The row stays active when the host did not confirm the stop; show that state
+                // instead of claiming the preview is gone.
+                try
+                {
+                    _preview = await Previews.GetLatestAsync(studio.Study.ProjectId, studio.Study.Id);
+                }
+                catch (Exception)
+                {
+                    // The next reload reads the persisted status.
+                }
+
                 return;
             }
 
