@@ -72,6 +72,13 @@ public enum LoopStopReason
 
     /// <summary>A deployment drain paused the loop; the next app process resumes it.</summary>
     PausedForDeploy,
+
+    /// <summary>
+    /// The project's working-hours schedule paused the loop at the end of a window. In-flight runs
+    /// and reviewers finish; the same schedule resumes the loop at the next window. This is never a
+    /// run cancellation. A human pause/stop and every safety gate win over it.
+    /// </summary>
+    PausedBySchedule,
     MaxAttempts,
     UnexpectedError,
 

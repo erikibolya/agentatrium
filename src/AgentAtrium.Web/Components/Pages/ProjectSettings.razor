@@ -160,6 +160,113 @@
                 </form>
             </section>
 
+            <section data-testid="settings-working-hours"
+                     class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-sky-300/80">@UiText.WorkingHours.Heading</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.WorkingHours.Subtitle</h2>
+                    </div>
+                    @if (_settings.SupervisorSchedule is { } persistedSchedule)
+                    {
+                        <div class="text-right font-mono text-[9px] uppercase tracking-[0.12em] text-slate-500">
+                            <p data-testid="settings-schedule-next">
+                                @UiText.WorkingHours.NextStart: @FormatScheduleInstant(persistedSchedule.NextStartAt)
+                                · @UiText.WorkingHours.NextStop: @FormatScheduleInstant(persistedSchedule.NextStopAt)
+                            </p>
+                            @if (persistedSchedule.HasRow)
+                            {
+                                <p data-testid="settings-schedule-updated">
+                                    @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.WorkingHours.LastSaved, persistedSchedule.UpdatedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"), persistedSchedule.UpdatedBy ?? UiText.Loop.None)
+                                </p>
+                            }
+                        </div>
+                    }
+                </div>
+
+                @if (_settings.SupervisorSchedule is { HasRow: false })
+                {
+                    <p data-testid="settings-schedule-no-row" class="mt-2 text-[11px] text-slate-500">@UiText.WorkingHours.NoRow</p>
+                }
+                @if (_settings.SupervisorSchedule is { ManualOverrideActive: true, ManualOverrideUntil: { } overrideUntil })
+                {
+                    <p data-testid="settings-schedule-override" class="mt-2 rounded-xl border border-sky-300/20 bg-sky-300/[0.06] px-3 py-2 text-[11px] text-sky-100">
+                        @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.WorkingHours.ManualOverride, FormatScheduleInstant(overrideUntil))
+                    </p>
+                }
+                @if (_settings.SupervisorSchedule is { PausedBySchedule: true })
+                {
+                    <p data-testid="settings-schedule-paused" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-3 py-2 text-[11px] text-amber-100">
+                        @UiText.WorkingHours.PausedBySchedule
+                    </p>
+                }
+
+                <form class="mt-4 space-y-3" @onsubmit="SaveScheduleAsync" @onsubmit:preventDefault>
+                    <div class="flex flex-wrap items-center gap-4">
+                        <label class="flex items-center gap-2">
+                            <input data-testid="settings-schedule-enabled" type="checkbox" @bind="_schedule.Enabled" class="h-4 w-4 rounded border-white/20 bg-black/30" />
+                            <span class="text-[12px] font-medium text-slate-200">@UiText.WorkingHours.Enabled</span>
+                        </label>
+                        <label class="flex items-center gap-2">
+                            <input data-testid="settings-schedule-finish-in-progress" type="checkbox" checked="@(_schedule.FinishInProgress ? "checked" : null)" disabled class="h-4 w-4 rounded border-white/20 bg-black/30 opacity-60" />
+                            <span class="text-[12px] text-slate-300">@UiText.WorkingHours.FinishInProgress</span>
+                        </label>
+                        <label class="flex min-w-[14rem] items-center gap-2">
+                            <span class="@LabelClass mb-0">@UiText.WorkingHours.TimeZone</span>
+                            <select data-testid="settings-schedule-timezone" class="@InputClass" @bind="_schedule.TimeZoneId">
+                                @if (!SupervisorScheduleLimits.SuggestedTimeZoneIds.Contains(_schedule.TimeZoneId))
+                                {
+                                    <option value="@_schedule.TimeZoneId">@_schedule.TimeZoneId</option>
+                                }
+                                @foreach (var zone in SupervisorScheduleLimits.SuggestedTimeZoneIds)
+                                {
+                                    <option value="@zone">@zone</option>
+                                }
+                            </select>
+                        </label>
+                    </div>
+
+                    <p class="text-[10px] leading-5 text-slate-500">@UiText.WorkingHours.EnabledHint</p>
+                    <p class="text-[10px] leading-5 text-slate-500">@UiText.WorkingHours.FinishInProgressHint</p>
+
+                    <div class="space-y-2">
+                        @for (var i = 0; i < _schedule.Windows.Count; i++)
+                        {
+                            var index = i;
+                            var window = _schedule.Windows[index];
+                            <div data-testid="settings-schedule-window" data-window-index="@index" class="rounded-2xl border border-white/10 bg-black/20 p-3">
+                                <div class="flex flex-wrap items-end gap-2">
+                                    <div class="flex flex-wrap gap-1.5">
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-mon" type="checkbox" @bind="window.Monday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Monday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-tue" type="checkbox" @bind="window.Tuesday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Tuesday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-wed" type="checkbox" @bind="window.Wednesday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Wednesday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-thu" type="checkbox" @bind="window.Thursday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Thursday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-fri" type="checkbox" @bind="window.Friday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Friday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-sat" type="checkbox" @bind="window.Saturday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Saturday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-sun" type="checkbox" @bind="window.Sunday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Sunday</label>
+                                    </div>
+                                    <label class="w-24">
+                                        <span class="@LabelClass">@UiText.WorkingHours.Start</span>
+                                        <input data-testid="settings-schedule-start-@index" type="time" class="@InputClass" value="@window.Start" @onchange="args => window.Start = args.Value?.ToString() ?? string.Empty" />
+                                    </label>
+                                    <label class="w-24">
+                                        <span class="@LabelClass">@UiText.WorkingHours.End</span>
+                                        <input data-testid="settings-schedule-end-@index" type="time" class="@InputClass" value="@window.End" @onchange="args => window.End = args.Value?.ToString() ?? string.Empty" />
+                                    </label>
+                                    <button type="button" data-testid="settings-schedule-remove-@index" class="@LifecycleButtonClass" @onclick="() => RemoveScheduleWindow(index)">@UiText.WorkingHours.RemoveWindow</button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" data-testid="settings-schedule-add" class="@LifecycleButtonClass" @onclick="AddScheduleWindow">@UiText.WorkingHours.AddWindow</button>
+                        <button type="submit" data-testid="settings-schedule-save" class="@ButtonClass" disabled="@_busy">@UiText.Common.Save</button>
+                    </div>
+                    <p class="text-[10px] leading-5 text-slate-500">@UiText.WorkingHours.SafetyNote</p>
+                </form>
+            </section>
+
             <section class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
                 <div class="flex flex-wrap items-end justify-between gap-3">
                     <div>
@@ -821,8 +928,12 @@
     /// <summary>Test/automation seam for the metrics threshold form.</summary>
     public MetricsSettingsUpdate MetricsDraft => _metrics;
 
+    /// <summary>Test/automation seam for the Working hours form.</summary>
+    public SupervisorScheduleInput SupervisorScheduleDraft => _schedule;
+
     private ProjectSettingsView? _settings;
     private ProjectSettingsUpdate _project = new();
+    private SupervisorScheduleInput _schedule = new();
     private AgentSettingsInput _newAgent = new();
     private RoleSettingsInput _newRole = new() { PermissionsJson = "{}" };
     private MetricsSettingsUpdate _metrics = new();
@@ -1097,6 +1208,8 @@
             _roles.Add(new RoleDraft(role));
         }
 
+        _schedule = SupervisorScheduleInput.From(settings.SupervisorSchedule);
+
         // Active externalists physically occupy their desks until the boost ends and the unique
         // (ProjectId, DeskIndex) index enforces it, so the add-agent prefill must count them too.
         // Otherwise the form defaults to a temporary desk and the save is refused.
@@ -1248,6 +1361,93 @@
         _busy = true;
         await RunAsync(() => Settings.UpdateProjectAsync(_settings.ProjectId, _project), UiText.Settings.ProjectSaved);
         _busy = false;
+    }
+
+    /// <summary>Adds one default Monday-Friday 09:00-17:00 window to the draft.</summary>
+    public void AddScheduleWindow()
+    {
+        if (_schedule.Windows.Count >= SupervisorScheduleLimits.MaxWindows)
+        {
+            _error = UiText.WorkingHours.ValidationMsg(SupervisorScheduleError.TooManyWindows);
+            return;
+        }
+
+        _schedule.Windows.Add(SupervisorScheduleWindowInput.Default());
+    }
+
+    /// <summary>Removes the window at <paramref name="index"/> from the draft.</summary>
+    public void RemoveScheduleWindow(int index)
+    {
+        if (index >= 0 && index < _schedule.Windows.Count)
+        {
+            _schedule.Windows.RemoveAt(index);
+        }
+    }
+
+    /// <summary>Saves the Working hours draft through the real settings service and re-reads it.</summary>
+    public async Task SaveScheduleAsync()
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Settings.UpdateScheduleAsync(_settings.ProjectId, _schedule);
+            if (!result.Succeeded)
+            {
+                _error = result.Error ?? UiText.WorkingHours.ValidationMsg(SupervisorScheduleError.None);
+                return;
+            }
+
+            Apply(result.Settings!);
+            _message = UiText.WorkingHours.Saved;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The project working hours could not be saved.");
+            _error = UiText.Settings.WriteFailedHint;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>
+    /// Formats a schedule boundary in the configured zone so the next start/stop is meaningful to
+    /// the human who entered local times. A missing boundary says so instead of fabricating one.
+    /// </summary>
+    private string FormatScheduleInstant(DateTimeOffset? at)
+    {
+        if (at is null)
+        {
+            return UiText.WorkingHours.NotScheduled;
+        }
+
+        var zoneId = _schedule.TimeZoneId;
+        try
+        {
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneId);
+            var local = TimeZoneInfo.ConvertTime(at.Value, zone);
+            return string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                "{0:yyyy-MM-dd HH:mm} ({1})",
+                local,
+                zone.Id);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            return at.Value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'");
+        }
+        catch (InvalidTimeZoneException)
+        {
+            return at.Value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'");
+        }
     }
 
     private async Task SaveAgentAsync(AgentDraft draft)
