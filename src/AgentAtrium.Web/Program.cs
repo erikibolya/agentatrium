@@ -209,6 +209,16 @@ builder.Services.AddScoped<IDesignService>(services => new DesignService(
     services.GetRequiredService<TimeProvider>(),
     services.GetService<IProjectAccess>(),
     services.GetRequiredService<IDesignDecisionService>()));
+builder.Services.AddScoped<DesignPreviewService>();
+builder.Services.AddScoped<IDesignPreviewService>(services => services.GetRequiredService<DesignPreviewService>());
+builder.Services.AddScoped<IDesignMetricsService, DesignMetricsService>();
+builder.Services.AddHostedService<DesignPreviewReaper>();
+builder.Services.AddHttpClient(AgentAtrium.Web.Api.DesignLivePreviewApi.HttpClientName, client =>
+{
+    // The preview proxy only talks to a loopback instance; a bounded timeout keeps a hung
+    // instance from holding a request thread.
+    client.Timeout = TimeSpan.FromSeconds(20);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();
@@ -416,6 +426,7 @@ app.MapAdminUserApi();
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
 app.MapDesignPreviewApi();
+app.MapDesignLivePreviewApi();
 app.MapAutonomyReportApi();
 app.MapKnowledgeApi();
 

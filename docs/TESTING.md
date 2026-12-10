@@ -1931,3 +1931,30 @@ tests.
 | A rejection closes the study and its task, records the reject decision and creates no implementation task | `DesignDecisionServiceTests.Reject_ClosesTheStudyWithoutAnImplementationTask` | ✅ |
 | A normal task still opens `Ready` as `Implementation` while the direct form and Aria Visual change opt-ins open a `DesignStudy` in `Backlog` | `DesignStudioServiceTests.DS01_ANormalTaskStillStartsReadyAndKeepsTheImplementationKind` / `SubmitTaskDialogTests.VisualChangeCheckbox_SubmitsTheOptInThroughTheSameTaskService` / `TaskIntakeServiceTests.CreateAsync_VisualChangeOpensABacklogDesignStudyWithoutAnOrchestrator` | ✅ |
 | A design task can never be approved and merged through the review gate; its branch is retained for the implementation handoff | `ReviewGateTests.HumanApprove_ADesignTaskIsRefusedAndTheBranchIsNeverMerged` | ✅ |
+| DS-18 — live preview starts only for a project manager, runs in the isolated host with a preview-only database, stores only the token hash and rebuilds the signed URL on read (no raw token or URL column), reuses the single active session, expires and stops cleanly, and the TTL reaper stops the instance | `DesignLivePreviewTests.DS18_LivePreviewRequiresManagerIsIsolatedExpiresAndStopsCleanly` | ✅ |
+| DS-18 — a stop the host does not confirm returns `preview_stop_failed`, leaves the row `StopFailed`, refuses a new start while it is active, and the reaper retries until the instance is gone | `DesignLivePreviewTests.DS18_AStopFailureKeepsTheRowActiveUntilTheReaperConfirmsTheInstanceIsGone` | ✅ |
+| DS-18 — a cancelled or crashed start leaves a `Starting` row whose deterministic container id was recorded before the launch, and the reaper stops it | `DesignLivePreviewTests.DS18_ACancelledStartIsReapedByTheContainerIdRecordedBeforeTheLaunch` | ✅ |
+| DS-18 — an unconfigured or unisolated host refuses to start and leaves the static snapshot as the only preview | `DesignLivePreviewTests.DS18_AnUnconfiguredHostKeepsTheStaticSnapshotAndRefusesToStart` | ✅ |
+| DS-18 — the preview API requires project membership, opens the valid signed URL, serves an asset through the scoped HttpOnly cookie, returns the opaque-origin sandbox CSP (`sandbox allow-scripts`, no `allow-same-origin`, `connect-src 'none'`, `form-action 'none'`), enforces the token/expiry (401/404/403/410) and stops idempotently | `DesignLivePreviewApiTests.DS18_LivePreviewApiRequiresMembershipAndEnforcesTokenExpiryAndStop` / `DesignLivePreviewApiTests.DS18_StartIsRefusedWhenTheHostIsNotConfigured` | ✅ |
+| DS-18 — the Docker plan has an internal network, loopback-only publish, read-only root, dropped capabilities, non-root user and no production secret; a production connection template is refused; a stop failure is reported instead of swallowed, and an already removed container is a success | `DesignPreviewHostTests.DS18_PlanHasNoProductionSecretsNoOutboundNetworkAndALoopbackPort` / `DesignPreviewHostTests.DS18_PreviewDatabaseMustBeSeparateFromProduction` / `DesignPreviewHostTests.DS18_HostCreatesTheInternalNetworkStartsAndStopsTheInstance` / `DesignPreviewHostTests.DS18_AStopFailureIsReportedSoTheReaperCanRetry` | ✅ |
+| DS-18 — the live preview section is visible only when enabled; the start action needs a selected variant, the signed URL/expiry/stop are rendered, and a member sees no start/stop controls | `DesignStudioUiTests.DS18_LivePreviewIsHiddenWhenDisabledAndShownOnlyWhenEnabled` / `DesignStudioUiTests.DS18_MemberSeesTheLivePreviewButCannotStartOrStopIt` | ✅ |
+| DS-18 — the knowledge notice renders only for an approved study that actually has a design-direction proposal, and its text follows Proposed vs Active | `DesignStudioUiTests.DS18_KnowledgeNoticeIsShownOnlyWhenTheProposalExistsAndReflectsItsStatus` | ✅ |
+| DS-18 — an approval writes one proposed design-direction knowledge entry (approved variant, rejected reasons and revision feedback); an agent cannot activate it and a human approval activates it, while a duplicate approval writes no second entry | `DesignLivePreviewTests.DS18_ApprovalProposesKnowledgeThatOnlyAHumanCanActivate` | ✅ |
+| DS-18 — design metrics report studied/approved counts, average cycle hours, average rounds, design run + review cost and active previews from persisted rows | `DesignLivePreviewTests.DS18_DesignMetricsReportCycleTimeRoundsAndCost` | ✅ |
+| DS-18 — the preview migration applies on a fresh database without pending model changes, creates the session table (no `Url` column) and its one-active-session unique filter including `StopFailed`, and rolls back to the D4 schema | `DesignPreviewSchemaTests.FreshDatabase_AppliesPreviewMigrationWithoutPendingMigrations` / `DesignPreviewSchemaTests.PreviewMigration_RollsBackToTheD4SchemaAndReapplies` | ✅ |
+
+### D5 focused run evidence (2026-12-10)
+
+Recorded after the focused test run on the revision that fixed review findings (no `Url` column,
+opaque-origin CSP, stop retry, server-owned launch token):
+
+```bash
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj \
+  --filter "FullyQualifiedName~DesignLivePreviewTests|FullyQualifiedName~DesignLivePreviewApiTests|FullyQualifiedName~DesignPreviewHostTests|FullyQualifiedName~DesignPreviewSchemaTests|FullyQualifiedName~DesignStudioUiTests"
+```
+
+Result: `Passed: 25, Failed: 0, Skipped: 0` across the five affected test classes.
+`dotnet build AgentAtrium.slnx` also exits 0. A wider regression run of the existing design,
+localization and intake classes (`DesignImplementationHandoffTests`, `DesignStudioServiceTests`,
+`DesignDecisionServiceTests`, `DesignPreviewApiTests`, `DesignStudioPagePersistenceTests`,
+`LocalizationCatalogTests`, `LocalizationRenderingTests`, `TaskIntakeServiceTests`) passed 68/68.

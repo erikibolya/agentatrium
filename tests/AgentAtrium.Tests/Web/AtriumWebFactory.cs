@@ -24,13 +24,16 @@ internal sealed class AtriumWebFactory : WebApplicationFactory<Program>
 
     private readonly string _connectionString;
     private readonly IReadOnlyDictionary<string, string?> _settings;
+    private readonly Action<IServiceCollection>? _configureServices;
 
     public AtriumWebFactory(
         string connectionString,
-        IReadOnlyDictionary<string, string?>? settings = null)
+        IReadOnlyDictionary<string, string?>? settings = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         _connectionString = connectionString;
         _settings = settings ?? new Dictionary<string, string?>();
+        _configureServices = configureServices;
     }
 
     public HttpClient CreateNoRedirectClient() =>
@@ -77,6 +80,8 @@ internal sealed class AtriumWebFactory : WebApplicationFactory<Program>
 
                 services.Remove(descriptor);
             }
+
+            _configureServices?.Invoke(services);
         });
     }
 }

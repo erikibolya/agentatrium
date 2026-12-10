@@ -173,6 +173,12 @@ public static class DependencyInjection
             provider.GetServices<IProjectDesignAdapter>(),
             provider.GetRequiredService<IOptions<DesignStudioOptions>>().Value));
 
+        // The on-demand live preview host. It starts an isolated preview-only container with an
+        // internal network and a separate database; without a configured host the studio keeps the
+        // static snapshot and never offers a live action.
+        services.AddSingleton<IDesignPreviewProcessRunner, SystemDesignPreviewProcessRunner>();
+        services.AddSingleton<IProjectDesignPreviewHost, DockerDesignPreviewHost>();
+
         // Project knowledge is a durable, project-scoped store. Prompt construction is bounded and
         // deterministic; embeddings are optional and a disabled/unreachable provider degrades to
         // full-text instead of failing a run.

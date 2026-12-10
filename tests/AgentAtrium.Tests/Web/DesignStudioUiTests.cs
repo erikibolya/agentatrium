@@ -136,6 +136,16 @@ public sealed class DesignStudioUiTests
         Assert.Contains("3/3 variants", html);
         Assert.Contains("Ada Admin", html);
         Assert.Contains("Review the variants", html);
+
+        // The list also shows the persisted design metrics: cycle, rounds, cost and previews.
+        Assert.Contains("data-testid=\"design-metrics\"", html);
+        Assert.Contains("data-testid=\"design-metric-approved\"", html);
+        Assert.Contains("data-testid=\"design-metric-cycle\"", html);
+        Assert.Contains("12.5 h", html);
+        Assert.Contains("data-testid=\"design-metric-rounds\"", html);
+        Assert.Contains("data-testid=\"design-metric-cost\"", html);
+        Assert.Contains("1.25", html);
+        Assert.Contains("data-testid=\"design-metric-previews\"", html);
     }
 
     [Fact]
@@ -309,6 +319,112 @@ public sealed class DesignStudioUiTests
         }
     }
 
+    [Fact]
+    public async Task DS18_LivePreviewIsHiddenWhenDisabledAndShownOnlyWhenEnabled()
+    {
+        var service = new FakeDesignService(Studio(DesignStudyStatus.Review));
+
+        var disabled = new FakeDesignPreviewService { Enabled = false };
+        await using (var renderer = CreateStudioRenderer(service, canManage: true, disabled))
+        {
+            var page = await renderer.RenderAsync<DesignStudioPage>(StudioParameters());
+            var html = renderer.GetHtml(page.ComponentId);
+            Assert.DoesNotContain("data-testid=\"design-live-preview\"", html);
+            Assert.DoesNotContain("data-testid=\"design-live-preview-start\"", html);
+        }
+
+        var enabled = new FakeDesignPreviewService { Enabled = true };
+        await using (var renderer = CreateStudioRenderer(service, canManage: true, enabled))
+        {
+            var page = await renderer.RenderAsync<DesignStudioPage>(StudioParameters());
+            var html = renderer.GetHtml(page.ComponentId);
+            Assert.Contains("data-testid=\"design-live-preview\"", html);
+            Assert.Contains("data-testid=\"design-live-preview-fallback\"", html);
+
+            // The start action needs the final variant, so it is disabled before a selection.
+            Assert.Matches("data-testid=\"design-live-preview-start\"[^>]*\\sdisabled[\\s>]", html);
+            await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(
+                page.ComponentId,
+                "design-select-1"));
+            html = renderer.GetHtml(page.ComponentId);
+            Assert.DoesNotMatch("data-testid=\"design-live-preview-start\"[^>]*\\sdisabled[\\s>]", html);
+
+            // Starting publishes the signed URL, the expiry and a stop action.
+            await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(
+                page.ComponentId,
+                "design-live-preview-start"));
+            Assert.Equal(1, enabled.StartCalls);
+            html = renderer.GetHtml(page.ComponentId);
+            Assert.Contains("data-preview-status=\"Ready\"", html);
+            Assert.Contains("data-testid=\"design-live-preview-open\"", html);
+            Assert.Contains("token=signed", html);
+            Assert.Contains("data-testid=\"design-live-preview-expiry\"", html);
+            Assert.Contains("data-expires-at=", html);
+            Assert.Contains("data-testid=\"design-live-preview-stop\"", html);
+
+            // Stopping returns the studio to the static snapshot.
+            await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(
+                page.ComponentId,
+                "design-live-preview-stop"));
+            Assert.Equal(1, enabled.StopCalls);
+            html = renderer.GetHtml(page.ComponentId);
+            Assert.Contains("data-preview-status=\"Stopped\"", html);
+            Assert.Contains("data-testid=\"design-live-preview-fallback\"", html);
+            Assert.DoesNotContain("data-testid=\"design-live-preview-stop\"", html);
+        }
+    }
+
+    [Fact]
+    public async Task DS18_MemberSeesTheLivePreviewButCannotStartOrStopIt()
+    {
+        var service = new FakeDesignService(Studio(DesignStudyStatus.Review));
+        var previews = new FakeDesignPreviewService { Enabled = true };
+        await using var renderer = CreateStudioRenderer(service, canManage: false, previews);
+        var page = await renderer.RenderAsync<DesignStudioPage>(StudioParameters());
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"design-live-preview\"", html);
+        Assert.Contains("data-testid=\"design-live-preview-member-notice\"", html);
+        Assert.DoesNotContain("data-testid=\"design-live-preview-start\"", html);
+        Assert.DoesNotContain("data-testid=\"design-live-preview-stop\"", html);
+    }
+
+    [Fact]
+    public async Task DS18_KnowledgeNoticeIsShownOnlyWhenTheProposalExistsAndReflectsItsStatus()
+    {
+        var approved = Studio(DesignStudyStatus.Approved);
+
+        await using (var missing = CreateStudioRenderer(
+            new FakeDesignService(approved with { KnowledgeProposalStatus = null }),
+            canManage: true))
+        {
+            var page = await missing.RenderAsync<DesignStudioPage>(StudioParameters());
+            Assert.DoesNotContain("data-testid=\"design-knowledge-proposal\"", missing.GetHtml(page.ComponentId));
+        }
+
+        await using (var proposed = CreateStudioRenderer(
+            new FakeDesignService(approved with { KnowledgeProposalStatus = KnowledgeStatus.Proposed }),
+            canManage: true))
+        {
+            var page = await proposed.RenderAsync<DesignStudioPage>(StudioParameters());
+            var html = proposed.GetHtml(page.ComponentId);
+            Assert.Contains("data-testid=\"design-knowledge-proposal\"", html);
+            Assert.Contains("data-knowledge-status=\"Proposed\"", html);
+            Assert.Contains("A human must approve it", html);
+        }
+
+        await using (var active = CreateStudioRenderer(
+            new FakeDesignService(approved with { KnowledgeProposalStatus = KnowledgeStatus.Active }),
+            canManage: true))
+        {
+            var page = await active.RenderAsync<DesignStudioPage>(StudioParameters());
+            var html = active.GetHtml(page.ComponentId);
+            Assert.Contains("data-knowledge-status=\"Active\"", html);
+            Assert.Contains("active project knowledge", html);
+            Assert.DoesNotContain("A human must approve it", html);
+        }
+    }
+
     private static DesignStudioView Studio(DesignStudyStatus status) => new(
         new DesignStudyView(
             StudyId,
@@ -356,14 +472,20 @@ public sealed class DesignStudioUiTests
 
     private static ComponentTestRenderer CreateStudioRenderer(
         FakeDesignService service,
-        bool canManage) =>
-        new(Services(service, canManage));
+        bool canManage,
+        FakeDesignPreviewService? previews = null) =>
+        new(Services(service, canManage, previews));
 
-    private static ServiceProvider Services(FakeDesignService service, bool canManage)
+    private static ServiceProvider Services(
+        FakeDesignService service,
+        bool canManage,
+        FakeDesignPreviewService? previews = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IDesignService>(service);
+        services.AddSingleton<IDesignPreviewService>(previews ?? new FakeDesignPreviewService());
+        services.AddSingleton<IDesignMetricsService>(new FakeDesignMetricsService());
         services.AddSingleton<IProjectAccess>(new FakeProjectAccess(canManage));
         services.AddSingleton<IProjectDirectory>(new FakeProjectDirectory());
         services.AddSingleton<NavigationManager>(new StubNavigationManager());
@@ -601,6 +723,90 @@ public sealed class DesignStudioUiTests
             DesignVariantInput input,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
+    }
+
+    private sealed class FakeDesignPreviewService : IDesignPreviewService
+    {
+        private DesignPreviewSessionView? _session;
+
+        public bool Enabled { get; set; }
+
+        public int StartCalls { get; private set; }
+        public int StopCalls { get; private set; }
+
+        public DesignPreviewSessionView? Session => _session;
+
+        public Task<DesignPreviewSessionView?> GetLatestAsync(
+            Guid projectId,
+            Guid studyId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(_session);
+
+        public Task<DesignPreviewOperationResult> StartAsync(
+            Guid projectId,
+            Guid studyId,
+            Guid variantId,
+            Guid? actorAccountId = null,
+            CancellationToken cancellationToken = default)
+        {
+            StartCalls++;
+            _session = new DesignPreviewSessionView(
+                Guid.Parse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+                studyId,
+                variantId,
+                DesignPreviewStatus.Ready,
+                $"/api/designs/{studyId}/live-preview/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?token=signed",
+                Now,
+                DateTimeOffset.UtcNow.AddHours(4),
+                null,
+                null);
+            return Task.FromResult(DesignPreviewOperationResult.Ok(_session));
+        }
+
+        public Task<DesignPreviewOperationResult> StopAsync(
+            Guid projectId,
+            Guid studyId,
+            Guid? actorAccountId = null,
+            CancellationToken cancellationToken = default)
+        {
+            StopCalls++;
+            _session = _session is null
+                ? null
+                : _session with
+                {
+                    Status = DesignPreviewStatus.Stopped,
+                    Url = null,
+                    StoppedAt = Now
+                };
+            return Task.FromResult(
+                _session is null
+                    ? DesignPreviewOperationResult.Failed(DesignError.DesignNotFound, "missing")
+                    : DesignPreviewOperationResult.Ok(_session));
+        }
+
+        public Task<int> ExpireAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(0);
+
+        public Task<DesignPreviewAccessResult> AuthorizeOpenAsync(
+            Guid studyId,
+            Guid sessionId,
+            string? token,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignPreviewAccessResult.NotFound());
+
+        public Task<DesignPreviewAccessResult> AuthorizeSessionAsync(
+            Guid studyId,
+            Guid sessionId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignPreviewAccessResult.NotFound());
+    }
+
+    private sealed class FakeDesignMetricsService : IDesignMetricsService
+    {
+        public Task<DesignMetrics> GetAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new DesignMetrics(1, 1, 1, 12.5, 2, 1.25m, 1));
     }
 
     private sealed class FakeProjectAccess(bool canManage) : IProjectAccess

@@ -642,6 +642,41 @@ public sealed class CzechDesignText : DesignText
     public override string RevisionRequestedNotice => "Byla vyžádána revize. Další kolo je ve frontě.";
     public override string RoundOf => "Kolo {0} z {1}";
     public override string NextActionLabel => "Další krok";
+    public override string LivePreviewSection => "Živý náhled";
+    public override string LivePreviewHint => "Statický snímek je výchozí a záložní. Živý náhled spustí finální variantu v izolované instanci s databází jen pro náhled; platnost vyprší automaticky.";
+    public override string LivePreviewAction => "Živý náhled";
+    public override string LivePreviewStarting => "Spouštím…";
+    public override string LivePreviewStop => "Zastavit živý náhled";
+    public override string LivePreviewStopping => "Zastavuji…";
+    public override string LivePreviewOpen => "Otevřít živý náhled";
+    public override string LivePreviewReady => "Živý náhled je připraven";
+    public override string LivePreviewExpires => "Vyprší {0}";
+    public override string LivePreviewExpired => "Platnost vypršela; záložní je statický snímek.";
+    public override string LivePreviewSelectFirst => "Před spuštěním živého náhledu vyberte finální variantu.";
+    public override string LivePreviewUnavailable => "Živý náhled není v tomto nasazení dostupný. Zdroj pravdy zůstává statický snímek.";
+    public override string LivePreviewStaticFallback => "Statický snímek";
+    public override string LivePreviewStopped => "Živý náhled zastaven; statický snímek zůstává dostupný.";
+    public override string LivePreviewStartFailed => "Živý náhled se nepodařilo spustit. Statický snímek zůstává dostupný.";
+    public override string LivePreviewStopFailed => "Živý náhled se nepodařilo zastavit. Úklid to zkusí znovu; statický snímek zůstává dostupný.";
+    public override string LivePreviewMemberNotice => "Živý náhled může spustit nebo zastavit jen správce projektu.";
+    public override string LivePreviewStatusLabel(DesignPreviewStatus status) => status switch
+    {
+        DesignPreviewStatus.Starting => "Spouští se",
+        DesignPreviewStatus.Ready => "Připraveno",
+        DesignPreviewStatus.Failed => "Selhalo",
+        DesignPreviewStatus.StopFailed => "Zastavení selhalo",
+        DesignPreviewStatus.Stopped => "Zastaveno",
+        _ => status.ToString()
+    };
+    public override string LivePreviewExpiredStatus => "Zastaveno úklidem";
+    public override string KnowledgeProposalNotice => "Schválený směr a důvody odmítnutí byly zachyceny jako návrh znalosti. Než se stanou znalostí projektu, musí je schválit člověk.";
+    public override string KnowledgeProposalActive => "Schválený směr a důvody odmítnutí jsou aktivní znalostí projektu.";
+    public override string MetricsCycle => "Průměrný cyklus";
+    public override string MetricsRounds => "Průměrná kola";
+    public override string MetricsCost => "Náklady na design";
+    public override string MetricsApproved => "Schváleno";
+    public override string MetricsActivePreviews => "Živé náhledy";
+    public override string MetricsHint => "Odvozeno z uložených studií, designových běhů a relací.";
 
     public override string NextAction(DesignStudyStatus status, bool roundLimitReached) => status switch
     {
