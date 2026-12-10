@@ -62,4 +62,17 @@ public interface IDesignArtifactStore
         Guid variantId,
         string relativePath,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads one stored file without the preview extension allowlist. This is how the handoff
+    /// copies the stored component source, which has a source extension the preview endpoint never
+    /// serves. Path safety, symlink rejection and the artifact size cap still apply.
+    /// </summary>
+    Task<byte[]?> ReadRawAsync(
+        Guid projectId,
+        Guid studyId,
+        int round,
+        Guid variantId,
+        string relativePath,
+        CancellationToken cancellationToken = default);
 }

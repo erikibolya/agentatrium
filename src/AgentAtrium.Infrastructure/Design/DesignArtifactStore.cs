@@ -311,6 +311,52 @@ public sealed class DesignArtifactStore(
         return Task.FromResult<DesignArtifactFile?>(new DesignArtifactFile(fullPath, contentType, info.Length));
     }
 
+    public async Task<byte[]?> ReadRawAsync(
+        Guid projectId,
+        Guid studyId,
+        int round,
+        Guid variantId,
+        string relativePath,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var variantDirectory = Path.Combine(
+            RootPath,
+            projectId.ToString("N"),
+            studyId.ToString("N"),
+            round.ToString(),
+            variantId.ToString("N"));
+
+        if (!DesignPathPolicy.TryResolveUnderRoot(variantDirectory, relativePath, out var fullPath))
+        {
+            logger.LogWarning(
+                "Design artifact path {RelativePath} escapes the variant folder under {RootPath}.",
+                relativePath,
+                RootPath);
+            return null;
+        }
+
+        if (!File.Exists(fullPath)
+            || DesignPathPolicy.HasReparsePointOnPath(variantDirectory, fullPath))
+        {
+            return null;
+        }
+
+        var info = new FileInfo(fullPath);
+        if (info.Length > _options.MaxArtifactBytes)
+        {
+            logger.LogWarning(
+                "The stored design file {File} is {Bytes} bytes, above the {Limit} byte cap; it is not read.",
+                fullPath,
+                info.Length,
+                _options.MaxArtifactBytes);
+            return null;
+        }
+
+        return await File.ReadAllBytesAsync(fullPath, cancellationToken);
+    }
+
     /// <summary>
     /// SHA-256 over the rendered HTML, the CSS and the component source, each framed by its length
     /// so moving bytes between the parts changes the hash.

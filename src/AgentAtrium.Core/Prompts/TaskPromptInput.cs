@@ -1,3 +1,5 @@
+using AgentAtrium.Core.Design;
+
 namespace AgentAtrium.Core.Prompts;
 
 /// <summary>
@@ -70,6 +72,13 @@ public sealed record TaskPromptInput
     /// A normal task leaves it null and its prompt is byte-identical to the pre-design output.
     /// </summary>
     public DesignLabPrompt? DesignLab { get; init; }
+
+    /// <summary>
+    /// Set only for an implementation task created by an approved design. The prompt then carries
+    /// the approved variant contract and the reference copy the executor materialized. A normal
+    /// task leaves it null and its prompt is byte-identical to the pre-design output.
+    /// </summary>
+    public ApprovedDesignContract? ApprovedDesign { get; init; }
 }
 
 /// <summary>Design-specific prompt facts derived from the study row.</summary>

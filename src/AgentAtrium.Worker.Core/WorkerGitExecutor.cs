@@ -95,6 +95,14 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                 var payload = Deserialize<HandlePayload>(payloadJson);
                 return Serialize(await _worktrees.ResolveHeadAsync(ToHandle(payload.Handle), cancellationToken));
             }
+            case WorkerCommandKinds.GitHeadContainsPath:
+            {
+                var payload = Deserialize<HeadContainsPathPayload>(payloadJson);
+                return Serialize(await _worktrees.HeadContainsPathAsync(
+                    ToHandle(payload.Handle),
+                    payload.Path,
+                    cancellationToken));
+            }
             case WorkerCommandKinds.GitResolveBranchHead:
             {
                 var payload = Deserialize<WorkerBranchHeadRequest>(payloadJson);
@@ -269,7 +277,9 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
         Description = task.Description,
         AcceptanceCriteria = task.AcceptanceCriteria,
         Attempts = task.Attempts,
-        MaxAttempts = task.MaxAttempts
+        MaxAttempts = task.MaxAttempts,
+        BaseBranch = task.BaseBranch,
+        BaseCommit = task.BaseCommit
     };
 
     private WorktreeHandle ToHandle(WorktreeHandle handle) =>
@@ -622,5 +632,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
     private static string Serialize<T>(T value) => JsonSerializer.Serialize(value, JsonOptions);
 
     private sealed record HandlePayload(WorktreeHandle Handle);
+
+    private sealed record HeadContainsPathPayload(WorktreeHandle Handle, string Path);
     private sealed record RemovePayload(WorktreeHandle Handle, bool Force);
 }

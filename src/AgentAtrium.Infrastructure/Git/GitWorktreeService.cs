@@ -756,6 +756,43 @@ public sealed class GitWorktreeService : IWorktreeService
         return sha;
     }
 
+    public async Task<bool> HeadContainsPathAsync(
+        WorktreeHandle handle,
+        string repositoryRelativePath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRelativePath);
+
+        var worktreePath = RequireWorktreePath(handle);
+        var normalized = repositoryRelativePath.Replace('\\', '/').Trim().TrimStart('/');
+        if (normalized.Length == 0
+            || normalized.Contains("../", StringComparison.Ordinal)
+            || normalized.StartsWith("..", StringComparison.Ordinal))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.CommandFailed,
+                $"The repository-relative path '{repositoryRelativePath}' is not safe.");
+        }
+
+        var tree = await RunGitAsync(
+            worktreePath,
+            ["ls-tree", "-r", "--name-only", "HEAD", "--", normalized],
+            cancellationToken);
+
+        if (!tree.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git ls-tree HEAD failed in '{worktreePath}'",
+                tree);
+        }
+
+        return tree.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(path => path.StartsWith(normalized + "/", StringComparison.Ordinal)
+                || string.Equals(path, normalized, StringComparison.Ordinal));
+    }
+
     public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
         Project project,
         string sourceBranch,
@@ -2565,7 +2602,12 @@ public sealed class GitWorktreeService : IWorktreeService
                 $"Branch '{branch}' exceeds the 255-character Run.BranchName limit.");
         }
 
-        var baseRef = await ResolveBaseRefAsync(repositoryPath, project.DefaultBranch, cancellationToken);
+        var baseRef = await ResolveBaseRefAsync(
+            repositoryPath,
+            project.DefaultBranch,
+            task.BaseBranch,
+            task.BaseCommit,
+            cancellationToken);
 
         return new WorktreeContext(
             repositoryPath,
@@ -2785,8 +2827,61 @@ public sealed class GitWorktreeService : IWorktreeService
     private async Task<BaseRefSelection> ResolveBaseRefAsync(
         string repositoryPath,
         string? defaultBranch,
+        string? taskBaseBranch,
+        string? taskBaseCommit,
         CancellationToken cancellationToken)
     {
+        // An implementation task created from an approved design starts from the frozen design
+        // commit. The commit is authoritative; the branch is the human-readable fallback.
+        var approvedCommit = taskBaseCommit?.Trim();
+        if (!string.IsNullOrWhiteSpace(approvedCommit))
+        {
+            if (await RefExistsAsync(repositoryPath, approvedCommit, cancellationToken))
+            {
+                return new BaseRefSelection(approvedCommit, approvedCommit);
+            }
+
+            var commit = await RunGitAsync(
+                repositoryPath,
+                ["rev-parse", "--verify", $"{approvedCommit}^{{commit}}"],
+                cancellationToken);
+
+            if (commit.Succeeded)
+            {
+                return new BaseRefSelection(approvedCommit, approvedCommit);
+            }
+
+            throw Failure(
+                WorktreeFailureReason.BaseRefNotFound,
+                $"The approved design commit '{approvedCommit}' was not found in '{repositoryPath}'",
+                commit);
+        }
+
+        var approvedBranch = taskBaseBranch?.Trim();
+        if (!string.IsNullOrWhiteSpace(approvedBranch))
+        {
+            var localBranchRef = $"refs/heads/{approvedBranch}";
+            if (await RefExistsAsync(repositoryPath, localBranchRef, cancellationToken))
+            {
+                return new BaseRefSelection(approvedBranch, localBranchRef);
+            }
+
+            var branchVerify = await RunGitAsync(
+                repositoryPath,
+                ["rev-parse", "--verify", $"{approvedBranch}^{{commit}}"],
+                cancellationToken);
+
+            if (branchVerify.Succeeded)
+            {
+                return new BaseRefSelection(approvedBranch, approvedBranch);
+            }
+
+            throw Failure(
+                WorktreeFailureReason.BaseRefNotFound,
+                $"The approved design branch '{approvedBranch}' was not found in '{repositoryPath}'",
+                branchVerify);
+        }
+
         if (string.IsNullOrWhiteSpace(defaultBranch))
         {
             throw new WorktreeException(

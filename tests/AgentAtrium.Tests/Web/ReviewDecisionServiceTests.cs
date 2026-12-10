@@ -2439,6 +2439,12 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         public Task<string> ResolveHeadAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.ResolveHeadAsync(handle, cancellationToken);
 
+        public Task<bool> HeadContainsPathAsync(
+            WorktreeHandle handle,
+            string repositoryRelativePath,
+            CancellationToken cancellationToken = default) =>
+            inner.HeadContainsPathAsync(handle, repositoryRelativePath, cancellationToken);
+
         public Task<string?> ResolveBranchHeadAsync(
             Project project,
             string branch,
@@ -2524,6 +2530,12 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
 
         public Task<string> ResolveHeadAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.ResolveHeadAsync(handle, cancellationToken);
+
+        public Task<bool> HeadContainsPathAsync(
+            WorktreeHandle handle,
+            string repositoryRelativePath,
+            CancellationToken cancellationToken = default) =>
+            inner.HeadContainsPathAsync(handle, repositoryRelativePath, cancellationToken);
 
         public Task<string?> ResolveBranchHeadAsync(
             Project project,

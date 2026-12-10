@@ -315,6 +315,7 @@ public static class WorkerCommandKinds
     public const string GitDiffStat = "git.diffStat";
     public const string GitDiffStatAgainstBase = "git.diffStatAgainstBase";
     public const string GitResolveHead = "git.resolveHead";
+    public const string GitHeadContainsPath = "git.headContainsPath";
 
     /// <summary>
     /// Reads one local branch tip from the worker's shared project checkout. The server uses it

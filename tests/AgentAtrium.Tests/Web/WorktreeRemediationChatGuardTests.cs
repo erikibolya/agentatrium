@@ -128,6 +128,12 @@ public sealed class WorktreeRemediationChatGuardTests
             return Failure is null ? Task.FromResult(Dirty) : Task.FromException<bool>(Failure);
         }
 
+        public Task<bool> HeadContainsPathAsync(
+            WorktreeHandle handle,
+            string repositoryRelativePath,
+            CancellationToken cancellationToken = default) =>
+            Failure is null ? Task.FromResult(false) : Task.FromException<bool>(Failure);
+
         public Task<string?> ResolveBranchHeadAsync(
             Project project,
             string branch,

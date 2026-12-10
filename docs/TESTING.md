@@ -1900,3 +1900,26 @@ real `DesignService`, so a reload reads persisted rows instead of component stat
 | DS-16 — a board design task links to its studio and an implementation task links back to the approved study, with the Design review / From design badges | `DesignStudioUiTests.DS16_BoardRowsLinkDesignTasksToTheStudioAndImplementationTasksBack` | ✅ |
 | DS-17 — the brief panel is editable in Draft and read-only after approval on the same studio page | `DesignStudioUiTests.DS17_BriefIsEditableInDraftAndReadOnlyAfterApproval` / `DesignBriefPanelTests` | ✅ |
 | The studio labels are in the EN/CS catalog, and the Czech catalog overrides every new key | `LocalizationCatalogTests` / `LocalizationRenderingTests` | ✅ |
+
+## 14. Design Studio approval and implementation handoff (D4)
+
+D4 adds the approval transaction, the one implementation task an approved study may create, the
+approved-variant reference copy in the implementation worktree, the reviewer's design contract and
+Design Lab final-tree guard, and the bounded design-branch retention job. The suite is
+`DesignDecisionServiceTests`, `DesignImplementationHandoffTests` and the existing D1-D3 design
+tests.
+
+| Feature | Test | Status |
+|---|---|---|
+| DS-04 — one approval writes exactly one decision, moves the design task to Done without a merge, creates exactly one implementation task and emits `design.approved` + `design.implementation_created`; a duplicate approval is a no-op and adds no second task or decision | `DesignDecisionServiceTests.DS04_ApprovalCreatesOneImplementationTaskAndADuplicateIsANoOp` | ✅ |
+| DS-04 (state parts) — a variant approval records one decision and one task transition; a repeat is a no-op; a round cannot hold a fourth variant and a repeated slot write is idempotent | `DesignStudioServiceTests.DS04_VariantApprovalIsIdempotentAndThreeVariantsAreEnforced` | ✅ |
+| DS-06 — the implementation task is a sibling under the design task's parent, carries `SourceDesignStudyId`, the design branch and the approved design commit, and its worktree starts exactly at that commit | `DesignDecisionServiceTests.DS06_ImplementationStartsFromTheDesignCommitAsASiblingOfTheDesignTask` | ✅ |
+| The approved worktree base is `TaskItem.BaseCommit` / `BaseBranch` instead of the project default; the worker request forwards both fields so a worker-owned run starts from the same commit | `DesignDecisionServiceTests.DS06_ImplementationStartsFromTheDesignCommitAsASiblingOfTheDesignTask` / `DesignImplementationHandoffTests.DS19_ApprovedDesignDrivesTheImplementationAndTheDesignBranchIsNeverMerged` | ✅ |
+| DS-19 — design task → brief → fake Designer run → approval → fake Programmer run → reviewer → merge: the implementation worktree contains the approved reference copy, the builder and reviewer prompts carry the approved variant, and the merge source is the implementation branch (the design branch is retained and never merged) | `DesignImplementationHandoffTests.DS19_ApprovedDesignDrivesTheImplementationAndTheDesignBranchIsNeverMerged` | ✅ |
+| DS-19 — a final tree that still contains `Components/DesignLab/` files is rejected deterministically before a reviewer session starts, with a blocker finding and a persisted rejected approval | `DesignImplementationHandoffTests.DS19_ReviewerRejectsAnImplementationThatKeepsDesignLabFiles` | ✅ |
+| DS-20 — a normal implementation task without a design has no design contract in its prompt, no `.atrium/design/approved/` folder, no design study/decision rows, keeps `BaseBranch`/`BaseCommit` null and reaches Review through the unchanged path | `DesignImplementationHandoffTests.DS20_ANormalImplementationTaskHasNoDesignContractAndNoReferenceCopy` | ✅ |
+| The approved-design reference copy contains the component source, `index.html`, `app.css`, `manifest.json` and `content-hash.txt`; the raw component read is path/symlink/size checked but is not constrained by the preview extension allowlist | `DesignImplementationHandoffTests.DS19_ApprovedDesignDrivesTheImplementationAndTheDesignBranchIsNeverMerged` / `DesignArtifactStoreTests` | ✅ |
+| Branch retention releases the retained design branch only after the implementation task is Done or Cancelled, deletes it with an explicit force (the design branch never merges) and clears `BranchRetained` | `DesignDecisionServiceTests.BranchRetention_IsReleasedOnlyAfterTheImplementationIsTerminal` | ✅ |
+| A rejection closes the study and its task, records the reject decision and creates no implementation task | `DesignDecisionServiceTests.Reject_ClosesTheStudyWithoutAnImplementationTask` | ✅ |
+| A normal task still opens `Ready` as `Implementation` while the direct form and Aria Visual change opt-ins open a `DesignStudy` in `Backlog` | `DesignStudioServiceTests.DS01_ANormalTaskStillStartsReadyAndKeepsTheImplementationKind` / `SubmitTaskDialogTests.VisualChangeCheckbox_SubmitsTheOptInThroughTheSameTaskService` / `TaskIntakeServiceTests.CreateAsync_VisualChangeOpensABacklogDesignStudyWithoutAnOrchestrator` | ✅ |
+| A design task can never be approved and merged through the review gate; its branch is retained for the implementation handoff | `ReviewGateTests.HumanApprove_ADesignTaskIsRefusedAndTheBranchIsNeverMerged` | ✅ |

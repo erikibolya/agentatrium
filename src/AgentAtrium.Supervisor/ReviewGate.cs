@@ -1,4 +1,5 @@
 using System.Text;
+using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Localization;
@@ -43,7 +44,8 @@ public sealed class ReviewGate(
     TimeProvider time,
     ILogger<ReviewGate> logger,
     ILanguageSettingSource? language = null,
-    IKnowledgeService? knowledge = null) : IReviewGate
+    IKnowledgeService? knowledge = null,
+    IDesignHandoffService? designHandoff = null) : IReviewGate
 {
     /// <summary>Event written after every reviewer pass, including a typed failure.</summary>
     public const string CompletedEventType = "review.completed";
@@ -206,6 +208,40 @@ public sealed class ReviewGate(
                 tokens: 0,
                 rawOutput: null,
                 cancellationToken);
+        }
+
+        // An implementation task that came from an approved design must not keep the Design Lab
+        // wrapper or the unselected variants. The committed tree is the final artifact: the
+        // deletion of the design base files is allowed, but any remaining Design Lab file is a
+        // deterministic contract violation independent of the model verdict.
+        if (context.Task.SourceDesignStudyId is not null)
+        {
+            bool stillContainsDesignLab;
+            try
+            {
+                stillContainsDesignLab = await worktrees.HeadContainsPathAsync(
+                    handle,
+                    DesignStudioLayout.DesignLabRoot,
+                    cancellationToken);
+            }
+            catch (WorktreeException ex)
+            {
+                return await RecordErrorAsync(
+                    context,
+                    "WorktreeUnavailable",
+                    "The final implemented tree could not be checked for Design Lab files: " + ex.Message,
+                    sessionId: null,
+                    directory: null,
+                    cost: 0m,
+                    tokens: 0,
+                    rawOutput: null,
+                    cancellationToken);
+            }
+
+            if (stillContainsDesignLab)
+            {
+                return await RecordDesignLabRejectionAsync(context, cancellationToken);
+            }
         }
 
         // The durable attempt is claimed before any session is created or any expensive evidence
@@ -1030,6 +1066,89 @@ public sealed class ReviewGate(
             payload.Summary);
     }
 
+    private async Task<ReviewGateResult> RecordDesignLabRejectionAsync(
+        GateContext context,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        const string summary =
+            "The implementation still contains Design Lab files. The Design Lab wrapper and every unselected variant must be removed before the approved design can be accepted.";
+        const string feedback =
+            "Remove every file under src/AgentAtrium.Web/Components/DesignLab/ and keep only the integrated approved variant, then retry the run.";
+
+        var verdict = new ReviewVerdictResult(
+            ReviewVerdict.Reject,
+            summary,
+            [
+                new ReviewFinding(
+                    DesignStudioLayout.DesignLabRoot + "/",
+                    null,
+                    ReviewFindingSeverity.Blocker,
+                    "The final tree of an approved-design implementation must not contain Design Lab files.")
+            ],
+            feedback);
+
+        var payload = new ReviewApprovalPayload
+        {
+            TaskId = context.Task.Id,
+            RunId = context.Run.Id,
+            Attempt = context.Run.Attempt,
+            Verdict = ReviewVerdict.Reject,
+            Summary = summary,
+            Findings = verdict.Findings,
+            Feedback = feedback,
+            Reviewer = new ReviewReviewerInfo
+            {
+                RoleName = context.ReviewerRole?.Name ?? context.ReviewerRoleName,
+                AgentName = context.ReviewerRole?.AgentName ?? string.Empty,
+                Model = context.ReviewerRole?.Model,
+                ReadOnly = true
+            },
+            CommitSha = context.Run.CommitSha,
+            BranchName = context.Run.BranchName,
+            WorktreePath = context.Run.WorktreePath,
+            DiffStat = context.Run.DiffStat,
+            Verify = new ReviewVerifyEvidence(
+                context.Run.VerifyCommand,
+                context.Run.VerifyExitCode,
+                context.Run.VerifyDurationMs,
+                Cap(context.Run.VerifyStdout, VerifyExcerptCap),
+                Cap(context.Run.VerifyStderr, VerifyExcerptCap)),
+            CreatedAt = now
+        };
+
+        var approval = new Approval
+        {
+            RunId = context.Run.Id,
+            Kind = ReviewSchema.ReviewKind,
+            PayloadJson = ReviewJson.Serialize(payload),
+            Status = ApprovalStatus.Rejected,
+            CreatedAt = now,
+            DecidedAt = now
+        };
+
+        await using (var db = await factory.CreateDbContextAsync(CancellationToken.None))
+        {
+            db.Approvals.Add(approval);
+            await db.SaveChangesAsync(CancellationToken.None);
+        }
+
+        await EmitCompletedAsync(context, approval.Id, payload, cancellationToken);
+
+        logger.LogInformation(
+            "Design Lab files remained in the final diff of run {RunId} (task {TaskId}); the reviewer rejected the implementation without starting a session.",
+            context.Run.Id,
+            context.Task.Id);
+
+        return new ReviewGateResult(
+            ReviewGateOutcome.Rejected,
+            approval.Id,
+            verdict,
+            null,
+            null,
+            summary);
+    }
+
     private Task<ReviewGateResult> RecordErrorAsync(
         GateContext context,
         string code,
@@ -1327,6 +1446,34 @@ public sealed class ReviewGate(
                 "The persisted output language could not be read; the reviewer prompt falls back to English.");
         }
 
+        ApprovedDesignContract? approvedDesign = null;
+        if (context.Task.SourceDesignStudyId is not null && designHandoff is not null)
+        {
+            try
+            {
+                approvedDesign = await designHandoff.LoadContractAsync(
+                    context.Task,
+                    worktree,
+                    cancellationToken);
+                if (approvedDesign is not null)
+                {
+                    approvedDesign = approvedDesign with
+                    {
+                        ReferencePath = ApprovedDesignLayout.PathUnder(promptWorktree)
+                    };
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The contract is review evidence, not a prerequisite. A read failure is visible
+                // in the log; the prompt still carries the task and the diff.
+                logger.LogWarning(
+                    ex,
+                    "The approved design contract for task {TaskId} could not be read; the review continues without it.",
+                    context.Task.Id);
+            }
+        }
+
         return ReviewPromptRenderer.Render(new ReviewPromptInput
         {
             ProjectName = context.Project.Name,
@@ -1348,6 +1495,7 @@ public sealed class ReviewGate(
             VerifyDurationMs = context.Run.VerifyDurationMs,
             VerifyStdout = context.Run.VerifyStdout,
             VerifyStderr = context.Run.VerifyStderr,
+            ApprovedDesign = approvedDesign,
             OutputLanguage = outputLanguage
         });
     }

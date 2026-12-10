@@ -84,6 +84,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     private int _sessionCounter;
     private int _disposed;
     private string _editRelativePath = "agent-output.txt";
+    private IReadOnlyList<string> _deletedRelativePaths = [];
     private string _editContent = "edited by fake agent\n";
     private int _promptStatusCode = StatusCodes.Status200OK;
     private int _promptFailureStatusCode = StatusCodes.Status502BadGateway;
@@ -155,6 +156,17 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     {
         get => _editContent;
         set => _editContent = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>
+    /// Relative files removed from the session directory in <see cref="FakeOpenCodeMode.SucceedWithEdit"/>
+    /// mode. A Design Studio implementation must remove the Design Lab wrapper, so a test can make
+    /// the fake programmer delete the generated variant.
+    /// </summary>
+    public IReadOnlyList<string> DeletedRelativePaths
+    {
+        get => _deletedRelativePaths;
+        set => _deletedRelativePaths = value ?? [];
     }
 
     /// <summary>Text returned by the assistant message.</summary>
@@ -910,6 +922,16 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
             await File.WriteAllTextAsync(target, content, cancellationToken).ConfigureAwait(false);
             session.MarkEdited(relativePath, content);
+
+            foreach (var deleted in _deletedRelativePaths)
+            {
+                var deletedTarget = System.IO.Path.Combine(session.Directory, deleted);
+                if (File.Exists(deletedTarget))
+                {
+                    File.Delete(deletedTarget);
+                }
+            }
+
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
