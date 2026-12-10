@@ -74,6 +74,45 @@ public sealed class KnowledgeRetrievalServiceTests(PostgresFixture fixture) : Da
     }
 
     [Fact]
+    public async Task VectorOnlySignal_ReturnsVectorMode_AndExcludesBelowThresholdVectors()
+    {
+        var admin = await NewAccountAsync("vector-only-admin");
+        var project = await NewProjectAsync(admin);
+        var embeddings = new FakeKnowledgeEmbeddingClient(VectorForVectorOnly);
+        var curation = KnowledgeTestSupport.CreateCurationService(Database.CreateFactory(), embeddings);
+
+        var relevant = await ApproveAsync(
+            curation,
+            admin,
+            project.Id,
+            "Release choreography",
+            "Coordinate the final sequence.",
+            ["ops"]);
+        var unrelated = await ApproveAsync(
+            curation,
+            admin,
+            project.Id,
+            "Quiet documentation",
+            "A note that no reader searches for.",
+            ["ops"]);
+
+        var result = await NewRetrieval(embeddings).SearchAsync(new KnowledgeRetrievalRequest
+        {
+            ProjectId = project.Id,
+            Query = "orchestration",
+            Limit = 10
+        });
+
+        Assert.Equal("vector", result.Mode);
+        Assert.Null(result.EmbeddingCondition);
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal(relevant, hit.EntryId);
+        Assert.False(hit.MatchedFullText);
+        Assert.True(hit.MatchedVector);
+        Assert.DoesNotContain(result.Hits, candidate => candidate.EntryId == unrelated);
+    }
+
+    [Fact]
     public async Task TagAndScopeFilters_ApplyToBothSignals()
     {
         var admin = await NewAccountAsync("filter-admin");
@@ -345,6 +384,21 @@ public sealed class KnowledgeRetrievalServiceTests(PostgresFixture fixture) : Da
         }
 
         if (text.Contains("release choreography", StringComparison.OrdinalIgnoreCase))
+        {
+            return [1f, 0f];
+        }
+
+        return [0f, 1f];
+    }
+
+    private static IReadOnlyList<float> VectorForVectorOnly(string text)
+    {
+        if (string.Equals(text, "orchestration", StringComparison.Ordinal))
+        {
+            return [1f, 0f];
+        }
+
+        if (text.Contains("Release choreography", StringComparison.OrdinalIgnoreCase))
         {
             return [1f, 0f];
         }
