@@ -210,7 +210,9 @@ builder.Services.AddScoped<IDesignService>(services => new DesignService(
     services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<AtriumDbContext>>(),
     services.GetRequiredService<TimeProvider>(),
     services.GetService<IProjectAccess>(),
-    services.GetRequiredService<IDesignDecisionService>()));
+    services.GetRequiredService<IDesignDecisionService>(),
+    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorSignal>(),
+    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorEvents>()));
 builder.Services.AddScoped<DesignPreviewService>();
 builder.Services.AddScoped<IDesignPreviewService>(services => services.GetRequiredService<DesignPreviewService>());
 builder.Services.AddScoped<IDesignMetricsService, DesignMetricsService>();
@@ -223,6 +225,7 @@ builder.Services.AddHttpClient(AgentAtrium.Web.Api.DesignLivePreviewApi.HttpClie
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
+builder.Services.AddScoped<ITaskRunNowService, TaskRunNowService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();
 builder.Services.AddScoped<ITaskRecoveryService>(services =>
     services.GetRequiredService<TaskRecoveryCoordinator>());

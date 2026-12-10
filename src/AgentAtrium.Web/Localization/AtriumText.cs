@@ -342,6 +342,26 @@ public class TaskText
     public virtual string WaitingAt => "Started {0}; the run is waiting for approval — {1} elapsed (run #{2})";
     public virtual string WorkedFrom => "Worked {0} from {1} to {2} (run #{3})";
     public virtual string EndedNoTime => "Run #{0} ended but no end time was recorded";
+    public virtual string RunNow => "Run now";
+    public virtual string RunNowTitle => "Run this task now";
+    public virtual string RunNowHint => "The supervisor still claims through the durable queue. Run now makes this task first in line and wakes the worker; it never bypasses the brief, budget, review or state machine.";
+    public virtual string RunNowFreeCapacity => "Use free capacity for {0}";
+    public virtual string RunNowBoost => "Boost an external for this task";
+    public virtual string RunNowApproveBrief => "Approve brief and run";
+    public virtual string RunNowResolve => "Resolve first";
+    public virtual string RunNowRecommended => "Recommended: an idle {0} agent is available.";
+    public virtual string RunNowBusy => "This task is already running or in review; Run now does not start a duplicate run.";
+    public virtual string RunNowTerminal => "This task is Done or Cancelled and cannot run again.";
+    public virtual string RunNowBlocked => "This task is blocked; resolve it before running it again.";
+    public virtual string RunNowBriefRequired => "Approve the design brief before running this task.";
+    public virtual string RunNowNeedsBoost => "No idle {0} agent or free builder slot is available. Boost an external or wait for a slot.";
+    public virtual string RunNowQueued => "Task queued at the top of the queue; the supervisor will claim it now.";
+    public virtual string RunNowBoosted => "A temporary externalist was started for this task.";
+    public virtual string RunNowUnavailable => "Run now is not available for this task.";
+    public virtual string RunNowNoRole => "This task has no role, so no agent can be matched to it.";
+    public virtual string RunNowWaitingForEarlier => "This task is waiting for a dependency or an earlier task in its work scope.";
+    public virtual string RunNowExhausted => "This task has no agent attempts left; resolve it instead.";
+    public virtual string RunNowError => "Run now could not start this task.";
 }
 
 public class DesignText

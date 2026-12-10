@@ -377,6 +377,17 @@ else
                                 <AgentAvatar Initials="@(selectedTask.AgentInitials ?? "?")" Color="@(selectedTask.AgentColor ?? "#64748b")" Size="32" />
                             }
                         </div>
+                        @if (CanSubmitTask)
+                        {
+                            <button type="button"
+                                    data-testid="task-run-now"
+                                    title="@UiText.Task.RunNowHint"
+                                    class="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-1.5 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/75 hover:text-white"
+                                    @onclick="() => OpenRunNow(selectedTask)">
+                                <span aria-hidden="true">▶</span>
+                                @UiText.Task.RunNow
+                            </button>
+                        }
                         @if (!string.IsNullOrWhiteSpace(selectedTask.Description))
                         {
                             <p class="mt-3 text-[13px] leading-5 text-[#94a3b8]">@selectedTask.Description</p>
@@ -754,6 +765,21 @@ else
                                       OnClose="CloseResolveDialog" />
         }
 
+        @if (_showRunNow && _runNowTask is not null)
+        {
+            <TaskRunNowDialog Task="_runNowTask"
+                              CanManage="CanManage"
+                              IdleRoleAgentAvailable="RunNowIdleAgentAvailable"
+                              Busy="_runNowBusy"
+                              Error="@_runNowError"
+                              Message="@_runNowMessage"
+                              OnUseFreeCapacity="RunNowUseFreeCapacityAsync"
+                              OnBoost="RunNowBoostAsync"
+                              OnApproveBriefAndRun="RunNowApproveBriefAsync"
+                              OnResolve="RunNowResolveAsync"
+                              OnClose="CloseRunNow" />
+        }
+
         @if (_boostMessage is not null)
         {
             <p data-testid="boost-success" role="status" class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-amber-300/35 bg-[#111827]/95 px-4 py-2 text-[12px] text-amber-100 shadow-2xl">@_boostMessage</p>
@@ -835,6 +861,11 @@ else
     private Guid? _priorityBusyTaskId;
     private string? _boardError;
     private bool _resolveBusy;
+    private bool _showRunNow;
+    private TaskCard? _runNowTask;
+    private bool _runNowBusy;
+    private string? _runNowError;
+    private string? _runNowMessage;
     private IReadOnlyDictionary<Guid, TaskFailureExplanation> _failureExplanations =
         new Dictionary<Guid, TaskFailureExplanation>();
     private string? _failureExplanationError;
@@ -885,6 +916,14 @@ else
 
     private TaskCard? SelectedTask =>
         _snapshot?.Tasks.FirstOrDefault(t => t.Id == _selectedTaskId);
+
+    /// <summary>
+    /// The recommendation shown in Run now. The service re-checks the exact queue predicate; this
+    /// only decides which choice to highlight when the dialog opens.
+    /// </summary>
+    private bool RunNowIdleAgentAvailable =>
+        _runNowTask is { } task &&
+        _snapshot?.Agents.Any(agent => agent.Role == task.Role && agent.State == AgentState.Idle) == true;
 
     private int ActiveAgents => _snapshot?.Agents.Count(a =>
         a.State is AgentState.Working or AgentState.Thinking or AgentState.WaitingForApproval) ?? 0;
@@ -2508,6 +2547,159 @@ else
             _intakeBusy = false;
             StateHasChanged();
         }
+    }
+
+    /// <summary>
+    /// Opens the task-level Run now choices. The dialog only offers an action the backend can
+    /// honour; the service still re-checks the queue, role and worker capacity.
+    /// </summary>
+    public void OpenRunNow(TaskCard task)
+    {
+        _runNowTask = task;
+        _runNowBusy = false;
+        _runNowError = null;
+        _runNowMessage = null;
+        _showRunNow = true;
+    }
+
+    public Task CloseRunNow()
+    {
+        if (_runNowBusy)
+        {
+            return Task.CompletedTask;
+        }
+
+        _showRunNow = false;
+        _runNowTask = null;
+        _runNowError = null;
+        _runNowMessage = null;
+        return Task.CompletedTask;
+    }
+
+    public Task RunNowUseFreeCapacityAsync() =>
+        ExecuteRunNowAsync(TaskRunNowMode.UseFreeCapacity);
+
+    public Task RunNowBoostAsync() =>
+        ExecuteRunNowAsync(TaskRunNowMode.BoostExternal);
+
+    private async Task ExecuteRunNowAsync(TaskRunNowMode mode)
+    {
+        if (_runNowBusy || _runNowTask is not { } task || Snapshot.ProjectId is null)
+        {
+            return;
+        }
+
+        _runNowBusy = true;
+        _runNowError = null;
+        _runNowMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var service = Services.GetService<ITaskRunNowService>()
+                ?? throw new InvalidOperationException("Run now is not registered.");
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.RunNowAsync(task.Id, mode, actor);
+            if (!result.Succeeded)
+            {
+                _runNowError = result.Message ?? UiText.Task.RunNowError;
+                _runNowMessage = null;
+                return;
+            }
+
+            _runNowMessage = result.Message;
+            _taskMessage = result.Message;
+            _showRunNow = false;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _runNowError = $"{UiText.Task.RunNowError} {Describe(ex)}";
+        }
+        finally
+        {
+            _runNowBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// The Draft design path: the human clicks the explicit approval, then the same Run now path
+    /// queues the now-claimable task. The backend still returns BriefApprovalRequired for a direct
+    /// Run now; this action never implies the approval on its own.
+    /// </summary>
+    public async Task RunNowApproveBriefAsync()
+    {
+        if (_runNowBusy ||
+            !CanManage ||
+            _runNowTask is not { } task ||
+            Snapshot.ProjectId is not { } projectId)
+        {
+            return;
+        }
+
+        _runNowBusy = true;
+        _runNowError = null;
+        _runNowMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var designs = Services.GetService<IDesignService>()
+                ?? throw new InvalidOperationException("Design Studio is not registered.");
+            var study = await designs.GetByTaskAsync(projectId, task.Id);
+            if (study is null)
+            {
+                _runNowError = UiText.Design.NotFound;
+                return;
+            }
+
+            var approval = await designs.ApproveBriefAsync(projectId, study.Id);
+            if (!approval.Succeeded)
+            {
+                _runNowError = approval.Message ?? UiText.Design.ApproveFailed;
+                return;
+            }
+
+            var service = Services.GetService<ITaskRunNowService>()
+                ?? throw new InvalidOperationException("Run now is not registered.");
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.RunNowAsync(task.Id, TaskRunNowMode.UseFreeCapacity, actor);
+            if (!result.Succeeded)
+            {
+                _runNowError = result.Message ?? UiText.Task.RunNowError;
+                return;
+            }
+
+            _taskMessage = result.Message;
+            _showRunNow = false;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _runNowError = $"{UiText.Task.RunNowError} {Describe(ex)}";
+        }
+        finally
+        {
+            _runNowBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Blocked has no run action: close Run now and hand the task to the Resolve dialog.</summary>
+    public Task RunNowResolveAsync()
+    {
+        var task = _runNowTask;
+        _showRunNow = false;
+        _runNowTask = null;
+        _runNowError = null;
+        _runNowMessage = null;
+        if (task is not null)
+        {
+            OpenResolveDialog(task);
+        }
+
+        return Task.CompletedTask;
     }
 
     /// <summary>
