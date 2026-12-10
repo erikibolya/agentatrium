@@ -51,9 +51,16 @@ public sealed class SupervisorScheduleStore(
             .AsNoTracking()
             .SingleOrDefaultAsync(row => row.ProjectId == projectId, cancellationToken);
 
-        if (schedule is null || !schedule.Enabled || schedule.Windows.Count == 0)
+        if (schedule is null || !schedule.Enabled)
         {
             return true;
+        }
+
+        if (schedule.Windows is null || schedule.Windows.Count == 0)
+        {
+            // An enabled schedule with no readable window is a configuration error, not an
+            // unrestricted project. The scheduler reports it; work must not start behind it.
+            return false;
         }
 
         if (schedule.IsManualOverrideActive(now))

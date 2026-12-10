@@ -92,6 +92,32 @@ public sealed class SupervisorKeepAliveTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
+    public async Task RestartAsync_QueueEmptyWithAnEnabledScheduleAndNoWindows_StaysStopped()
+    {
+        var graph = await SeedAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty);
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectSupervisorSchedules.Add(new ProjectSupervisorSchedule
+            {
+                ProjectId = graph.Project.Id,
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [],
+                FinishInProgress = true,
+                CreatedAt = Now,
+                UpdatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var keepAlive = CreateService(
+            Now,
+            new SupervisorScheduleStore(Database.CreateFactory(), new ManualTimeProvider(Now)));
+
+        Assert.Equal(0, await keepAlive.RestartAsync());
+    }
+
+    [Fact]
     public async Task RestartAsync_QueueEmptyWithoutWork_StaysStopped()
     {
         var graph = await SeedAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty);
