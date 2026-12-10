@@ -5,11 +5,13 @@ using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Design;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.Knowledge;
@@ -60,15 +62,25 @@ public static class DependencyInjection
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
             TimeSpan.FromHours(maxLoopHours > 0 ? maxLoopHours : ProjectLoopStore.DefaultMaxLoopDuration.TotalHours)));
+        // Fail closed when no worker/OpenCode bridge is registered: recovery cannot prove an
+        // orphaned session stopped, so it marks the checkout unsafe instead of letting the next
+        // attempt reuse it. The web host replaces this with the routing interrupter.
+        services.TryAddSingleton<IRecoveredRunSessionInterrupter, UnavailableRecoveredRunSessionInterrupter>();
         services.AddSingleton<ITaskQueue>(provider => new DapperTaskQueue(
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
-            maxInfrastructureFailures));
+            maxInfrastructureFailures,
+            provider.GetService<IRecoveredRunSessionInterrupter>()));
         services.AddSingleton<MaintenanceDrainStore>();
         services.AddSingleton<PlatformMaintenanceAuditStore>();
         services.AddSingleton<LanguageSettingStore>();
+        // One rule keeps a goal's persisted status in step with its children for both the
+        // supervisor tick and every task lifecycle writer.
+        services.AddSingleton<IGoalStatusReconciler, GoalStatusReconciler>();
         services.TryAddSingleton<AgentAtrium.Core.Localization.ILanguageSettingSource>(
             provider => provider.GetRequiredService<LanguageSettingStore>());
+        services.TryAddSingleton(provider => new ProjectCheckoutMutationGate(
+            provider.GetService<IWorktreeMutationAuthority>()));
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
 
@@ -148,6 +160,17 @@ public static class DependencyInjection
 
         services.AddSingleton(new CommandRunnerOptions());
         services.AddSingleton<ICommandRunner, ProcessCommandRunner>();
+
+        // Design Studio artifacts and adapters. The renderer is a separate process; the store and
+        // the adapter run in the app, the artifact folder is outside the repository.
+        services.Configure<DesignStudioOptions>(configuration.GetSection(DesignStudioOptions.SectionName));
+        services.AddSingleton<IDesignArtifactStore, DesignArtifactStore>();
+        services.AddSingleton<DesignRendererSandbox>();
+        services.AddSingleton<IProjectDesignAdapter, BlazorStaticDesignAdapter>();
+        services.AddSingleton<IProjectDesignAdapter, StaticHtmlDesignAdapter>();
+        services.AddSingleton(provider => new DesignAdapterRegistry(
+            provider.GetServices<IProjectDesignAdapter>(),
+            provider.GetRequiredService<IOptions<DesignStudioOptions>>().Value));
 
         // Project knowledge is a durable, project-scoped store. Prompt construction is bounded and
         // deterministic; embeddings are optional and a disabled/unreachable provider degrades to

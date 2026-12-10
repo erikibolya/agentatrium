@@ -56,13 +56,15 @@ public sealed class LoopWorkerShareResponseTests
                         "new1234",
                         nameof(WorkerBuildState.Stale),
                         nameof(WorkerBuildDriftReason.CommitMismatch))
-                ]));
+                ],
+                ClaimsBlocked: true));
 
         var response = LoopStatusResponse.From(view);
 
         Assert.NotNull(response.PlatformHealth);
         Assert.Equal(nameof(LoopMaintenanceDisposition.NeedsAttention), response.PlatformHealth!.State);
         Assert.True(response.PlatformHealth.NeedsAttention);
+        Assert.True(response.PlatformHealth.ClaimsBlocked);
         Assert.Equal(LoopStopReason.RepeatedFailure.ToString(), response.PlatformHealth.AttentionReason);
         var worker = Assert.Single(response.PlatformHealth.Workers);
         Assert.Equal(workerId, worker.WorkerId);

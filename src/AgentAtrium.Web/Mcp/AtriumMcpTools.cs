@@ -325,7 +325,7 @@ public sealed class AtriumMcpTools(
         Idempotent = true,
         OpenWorld = false,
         UseStructuredContent = true)]
-    [Description("Reads the durable project loop row, stop reason, deadline and supervisor state. Never creates a loop row. Read-only.")]
+    [Description("Reads the durable project loop row, stop reason, deadline, this project's roster capacity and the process-wide supervisor pool. Never creates a loop row. Read-only.")]
     public async Task<LoopRead> GetLoop(
         [Description("Project id (GUID).")] Guid projectId,
         CancellationToken cancellationToken = default) =>

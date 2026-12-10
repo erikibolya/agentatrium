@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Delegation;
+using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Localization;
@@ -38,18 +39,24 @@ namespace AgentAtrium.Supervisor;
 /// <para>
 /// Checkpoints are persisted before the next external call: the run row first, then the resolved
 /// worktree handle, the created worktree, prompt, session, prompt-send (with the live agent state),
-/// idle result, diff, verify result and terminal status. The worktree handle is written with
+/// idle result, diff, verify result and terminal status. The run commit is written to git before
+/// verify, so the reviewer is given exactly the tree verify ran on; a verify that leaves the
+/// worktree dirty fails the run with <see cref="RunFailureReason.VerifyDirtyTree"/> instead of
+/// folding unverified output into that commit. The worktree handle is written with
 /// <c>CancellationToken.None</c> before git runs, and <c>EnsureWithResultAsync</c> adopts or
 /// recreates state left by a crash. Terminal status writes are conditional on the expected active
 /// status, so a recovery writer always wins over a late executor update. The worktree is never
 /// removed here: it is retained as the review artifact until M3 prunes it after review/merge.
 /// </para>
 /// <para>
-/// Agent selection prefers an agent of the task's project and role that has no active run, ordered
-/// by <see cref="AgentInstance.DeskIndex"/> (then id); a busy agent is reused only when every
-/// eligible agent is busy. The choice and the run insert share one transaction guarded by a
-/// project/role advisory lock, so two claims that start together cannot both pick the same idle
-/// agent. Explicit task-to-agent assignment is a follow-up.
+/// Agent selection honours the idle agent the queue reserved at claim time. When that reservation
+/// is no longer eligible (offline, revoked, model removed), the fallback is restricted to an agent
+/// with no active run and no other live claim whose worker still has a free effective session slot.
+/// The fallback worker is re-checked under the same advisory lock the queue claim uses, and a full
+/// lane or a busy agent returns a typed no-fault outcome instead of inserting an overcommitting
+/// run. A used fallback updates <see cref="TaskItem.ClaimedAgentId"/> under the claim lease so
+/// capacity and board reads see the run's real agent. The choice and the run insert share one
+/// transaction guarded by a project/role advisory lock.
 /// </para>
 /// <para>
 /// All database access uses <see cref="IDbContextFactory{TContext}"/> and short-lived contexts.
@@ -69,16 +76,35 @@ public sealed class RunExecutor(
     TimeProvider time,
     ILogger<RunExecutor> logger,
     ILanguageSettingSource? language = null,
-    IKnowledgeService? knowledge = null) : IRunExecutor
+    IKnowledgeService? knowledge = null,
+    BudgetReservationStore? budgets = null,
+    IDesignRunService? designRuns = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
     internal const int DiffStatCap = 4000;
     internal const int CurrentTaskCap = 500;
 
+    /// <summary>
+    /// The feedback recorded when the host stops gracefully. A graceful shutdown is an
+    /// infrastructure event, not an agent failure: the lifecycle gives the agent attempt back and
+    /// requeues the task on the separate infrastructure budget, exactly like a crashed worker's
+    /// lease expiry.
+    /// </summary>
+    internal const string ShutdownFeedback =
+        "The supervisor shut down gracefully while the run was in flight; the run is recorded as an infrastructure failure and the task is requeued without spending an agent attempt. The worktree is kept.";
+
     private static readonly TimeSpan EvidenceTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan InterruptTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// The durable builder reservation ledger. The live poll raises its own reservation to the
+    /// accrued cost and counts the other in-flight reservations, so a run cannot spend budget that
+    /// a concurrent claim already accounted for.
+    /// </summary>
+    private readonly BudgetReservationStore _budgets =
+        budgets ?? new BudgetReservationStore(factory, options, time);
 
     /// <summary>Only terminal runs count for budgets, matching the supervisor's project gate.</summary>
     private static readonly RunStatus[] TerminalRunStatuses =
@@ -99,7 +125,24 @@ public sealed class RunExecutor(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        var resolution = await ResolveAsync(claim, cancellationToken);
+        Resolution resolution;
+        try
+        {
+            resolution = await ResolveAsync(claim, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A shutdown before the run row exists has no terminal run to write. Return a typed
+            // infrastructure outcome so the lifecycle requeues the claimed task instead of leaving
+            // it Running for lease recovery or spending an agent attempt.
+            logger.LogInformation(
+                "Task {TaskId} attempt {Attempt} was cancelled by supervisor shutdown before a run row existed; the task is requeued on the infrastructure budget.",
+                claim.TaskId,
+                claim.Attempt);
+
+            return RunOutcome.NotStarted(RunFailureReason.Infrastructure, ShutdownFeedback);
+        }
+
         if (resolution.Failure is not null)
         {
             return resolution.Failure;
@@ -139,6 +182,18 @@ public sealed class RunExecutor(
                 execution,
                 cancellationToken);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Graceful shutdown is infrastructure-shaped like lease expiry, not an unexpected
+            // executor bug. The terminal write uses CancellationToken.None inside FailAsync, so a
+            // cancelled caller token cannot leave the run Starting/Running with no outcome.
+            logger.LogInformation(
+                "Run {RunId} for task {TaskId} was cancelled by supervisor shutdown; recording it as infrastructure for the lifecycle.",
+                run.Id,
+                claim.TaskId);
+
+            return await FailShutdownAsync(execution);
+        }
         catch (Exception ex) when (!IsDatabaseUnavailable(ex))
         {
             logger.LogError(ex, "Run {RunId} for task {TaskId} failed unexpectedly.", run.Id, claim.TaskId);
@@ -162,6 +217,11 @@ public sealed class RunExecutor(
         var previous = await LoadPreviousRunAsync(claim, cancellationToken);
         var previousReview = await LoadPreviousReviewFeedbackAsync(claim, cancellationToken);
 
+        // Lease recovery marks the checkout unsafe when it cannot prove the orphaned OpenCode
+        // session stopped. Any next attempt must remove/recreate it instead of adopting a checkout
+        // an orphan may still be editing, including the orchestrator's plan session.
+        var unsafeWorktree = await LoadUnsafeWorktreeAsync(claim, cancellationToken);
+
         // The Orchestrator does not edit code. It reads the goal and returns a JSON plan; the
         // lifecycle creates the child tasks and completes the goal without a worktree or verify.
         if (IsOrchestrator(role))
@@ -174,10 +234,17 @@ public sealed class RunExecutor(
                 model,
                 run,
                 execution,
+                unsafeWorktree,
                 cancellationToken);
         }
 
-        var worktree = await EnsureWorktreeAsync(run, project, claim.Task, execution, cancellationToken);
+        var worktree = await EnsureWorktreeAsync(
+            run,
+            project,
+            claim.Task,
+            execution,
+            unsafeWorktree,
+            cancellationToken);
         if (worktree.Outcome is not null)
         {
             return worktree.Outcome;
@@ -291,6 +358,11 @@ public sealed class RunExecutor(
                 $"OpenCode could not start the run: {ex.Message}");
         }
 
+        // The prompt is now delivered. Only here is the human retry note consumed: a failure while
+        // creating the session or sending the prompt leaves it pending for the next claim, so the
+        // board never claims the human's guidance was applied when the agent never saw it.
+        await MarkRetryGuidanceAppliedAsync(claim, cancellationToken);
+
         if (heartbeat.Failure is not null)
         {
             return await FailAsync(execution,
@@ -336,7 +408,14 @@ public sealed class RunExecutor(
         // (or lease recovery for an orphaned run) remains the terminal-state writer.
         await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
-        var wait = await WaitForIdleAsync(claim, execution, created.Id, handle, heartbeat, settings);
+        var wait = await WaitForIdleAsync(
+            claim,
+            execution,
+            created.Id,
+            handle,
+            heartbeat,
+            settings,
+            cancellationToken);
         if (wait is not null)
         {
             return wait;
@@ -431,12 +510,6 @@ public sealed class RunExecutor(
                 $"The run produced no changes in worktree '{handle.Path}'.");
         }
 
-        var verify = await RunVerifyAsync(execution, project, handle, heartbeat);
-        if (verify is not null)
-        {
-            return verify;
-        }
-
         if (heartbeat.Failure is not null)
         {
             return await FailAsync(execution,
@@ -448,14 +521,16 @@ public sealed class RunExecutor(
         {
             return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
-                "The task lease was lost before the run could be finalized.");
+                "The task lease was lost before the run tree could be committed for verification.");
         }
 
         string commitSha;
         try
         {
-            // The executor commits only what the agent left uncommitted. An agent that already
-            // committed is fine: HEAD is then the run's commit.
+            // Commit the agent's tree before verify, so the verify command runs on exactly the
+            // commit the reviewer is given. An agent that already committed is fine: HEAD is
+            // then the run's commit. Anything verify writes afterwards is rejected below and is
+            // never folded into this commit.
             commitSha = await worktrees.CommitAllAsync(
                 handle,
                 "chore: record remaining changes for task " + claim.Task.Id,
@@ -485,6 +560,72 @@ public sealed class RunExecutor(
             return await FailAsync(execution,
                 ClassifyWorktreeFailure(ex),
                 $"The run could not be committed: {DescribeWorktreeFailure(ex)}");
+        }
+
+        if (heartbeat.LeaseLost)
+        {
+            return await FailAsync(execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost before the run was verified.");
+        }
+
+        if (heartbeat.Failure is not null)
+        {
+            return await FailAsync(execution,
+                RunFailureReason.Unexpected,
+                $"The lease heartbeat failed before verify: {heartbeat.Failure.Message}");
+        }
+
+        var verify = claim.Task.Kind == TaskKind.DesignStudy
+            ? await RunDesignAsync(execution, claim, project, handle, run, commitSha, heartbeat)
+            : await RunVerifyAsync(execution, project, handle, heartbeat);
+        if (verify is not null)
+        {
+            return verify;
+        }
+
+        // The reviewed commit must be exactly the tree verify ran on. Verify is allowed to write
+        // ignored files, but any tracked or untracked change makes the commit and the verified
+        // tree diverge; fail with a typed reason and keep both the commit and the verify output.
+        bool dirty;
+        try
+        {
+            dirty = await worktrees.IsDirtyAsync(handle, heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost while checking the worktree after verify.");
+        }
+        catch (WorktreeException ex)
+        {
+            return await FailAsync(execution,
+                ClassifyWorktreeFailure(ex),
+                $"The worktree could not be checked after verify: {DescribeWorktreeFailure(ex)}");
+        }
+
+        if (dirty)
+        {
+            var writer = claim.Task.Kind == TaskKind.DesignStudy
+                ? "design renderer"
+                : "verify command";
+            var outcome = claim.Task.Kind == TaskKind.DesignStudy ? "rendered" : "verified";
+            await EmitSafeAsync(
+                run.Id,
+                "verify.dirty",
+                new
+                {
+                    command = claim.Task.Kind == TaskKind.DesignStudy ? null : project.VerifyCommand?.Trim(),
+                    commitSha,
+                    worktreePath = handle.Path,
+                    branch = handle.Branch
+                },
+                CancellationToken.None);
+
+            return await FailAsync(execution,
+                RunFailureReason.VerifyDirtyTree,
+                $"The {writer} left uncommitted changes in worktree '{handle.Path}', so the recorded commit ('{commitSha}') is not the tree that was {outcome}. The run was not accepted; the commit and the render output are kept for inspection.");
         }
 
         if (heartbeat.LeaseLost)
@@ -555,7 +696,7 @@ public sealed class RunExecutor(
         // after review/merge. Record that decision explicitly on every successful run.
         await EmitSafeAsync(
             execution.RunId,
-            "worktree.retained",
+            WorktreeEventTypes.Retained,
             new
             {
                 path = handle.Path,
@@ -588,6 +729,7 @@ public sealed class RunExecutor(
         OpenCodeModelRef? model,
         Run run,
         ExecutionState execution,
+        UnsafeWorktree? unsafeWorktree,
         CancellationToken cancellationToken)
     {
         var settings = options.Value;
@@ -615,7 +757,13 @@ public sealed class RunExecutor(
             claim.TaskId,
             cancellationToken);
 
-        var worktree = await EnsureWorktreeAsync(run, project, claim.Task, execution, cancellationToken);
+        var worktree = await EnsureWorktreeAsync(
+            run,
+            project,
+            claim.Task,
+            execution,
+            unsafeWorktree,
+            cancellationToken);
         if (worktree.Outcome is not null)
         {
             return worktree.Outcome;
@@ -642,6 +790,8 @@ public sealed class RunExecutor(
                     .Select(candidate => new OrchestratorRoleOption(candidate.Name, candidate.Purpose))
                     .ToArray(),
                 ExistingTasks = existingTasks,
+                RetryGuidance = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidance : null,
+                RetryGuidanceActor = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidanceActor : null,
                 KnowledgeContext = knowledge?.Text,
                 OutputLanguage = outputLanguage
             });
@@ -722,6 +872,11 @@ public sealed class RunExecutor(
                 $"OpenCode could not start the orchestrator: {ex.Message}");
         }
 
+        // The orchestrator prompt is delivered. The note is consumed only now, with the same
+        // attempt guard as the builder path; a failed session or prompt leaves it pending so the
+        // next claim can deliver it instead of quietly dropping the human's advice.
+        await MarkRetryGuidanceAppliedAsync(claim, cancellationToken);
+
         if (heartbeat.Failure is not null || heartbeat.LeaseLost)
         {
             return await FailAsync(
@@ -754,7 +909,14 @@ public sealed class RunExecutor(
 
         await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
-        var wait = await WaitForIdleAsync(claim, execution, created.Id, handle, heartbeat, settings);
+        var wait = await WaitForIdleAsync(
+            claim,
+            execution,
+            created.Id,
+            handle,
+            heartbeat,
+            settings,
+            cancellationToken);
         if (wait is not null)
         {
             return wait;
@@ -904,6 +1066,15 @@ public sealed class RunExecutor(
         };
     }
 
+    /// <summary>
+    /// Marks a finished orchestrator run Succeeded. This is deliberately a separate transaction
+    /// from the lifecycle transaction that moves the goal and creates its children, so a crash in
+    /// between leaves a Succeeded run with no commit while the goal is still Running. Lease
+    /// recovery recognises exactly that shape (Succeeded, no commit) as a delegation crash and
+    /// requeues the goal instead of sending it to code review. The row must therefore never carry
+    /// a commit here: a commit is what distinguishes a builder success, which recovery keeps for
+    /// review.
+    /// </summary>
     private async Task<bool> TrySetDelegatedRunSucceededAsync(
         ExecutionState execution,
         string summary,
@@ -1077,7 +1248,9 @@ public sealed class RunExecutor(
                     "Role.AgentName is empty; OpenCode cannot select an agent."));
         }
 
-        if (!IsOrchestrator(role) && string.IsNullOrWhiteSpace(project.VerifyCommand))
+        if (!IsOrchestrator(role)
+            && claim.Task.Kind != TaskKind.DesignStudy
+            && string.IsNullOrWhiteSpace(project.VerifyCommand))
         {
             return Resolution.Failed(
                 RunOutcome.NotStarted(
@@ -1098,36 +1271,33 @@ public sealed class RunExecutor(
         AgentInstance agent,
         TemporaryBoost? boost,
         Guid taskId,
-        DateTimeOffset now)
-    {
-        if (agent.TemporaryUntil is { } until && until <= now)
-        {
-            return false;
-        }
-
-        if (agent.TemporaryBoostId is not { } boostId)
-        {
-            return true;
-        }
-
-        return boost is not null
-            && boost.Id == boostId
-            && boost.Status == TemporaryBoostStatus.Active
-            && (boost.ExpiresAt is null || boost.ExpiresAt > now)
-            && (boost.Mode is TemporaryBoostMode.Duration or TemporaryBoostMode.Auto
-                || boost.TaskSetTaskIds.Contains(taskId));
-    }
+        DateTimeOffset now) =>
+        AgentEligibility.IsEligible(agent, boost, taskId, now);
 
     /// <summary>
     /// Chooses an agent for the claimed task and inserts the run row in a single transaction.
     /// </summary>
     /// <remarks>
-    /// The choice prefers an eligible agent with no active run, ordered by desk index, and reuses a
-    /// busy agent only when every eligible agent is busy (least busy first). A transaction-scoped
-    /// advisory lock on the project/role pair serialises the choice: two claims that start at the
-    /// same moment cannot both observe the same idle agent before either run is inserted. The run
-    /// insert keeps the existing claim guard (Running, owner, attempt, live lease) and the
-    /// one-active-run-per-task index untouched.
+    /// <para>
+    /// The queue's reserved agent is the fast path. When it is still eligible the run uses exactly
+    /// that agent. A legacy/hand-built claim without a reservation keeps the idle-first order and
+    /// may reuse a busy agent only when every eligible agent is busy (least busy first).
+    /// </para>
+    /// <para>
+    /// When the reservation is ineligible, the fallback must be idle (no active run, no other live
+    /// claim) and its worker must have a free effective session slot. The worker is re-checked
+    /// under the same transaction-scoped advisory lock the queue claim takes, so a competing claim
+    /// cannot fill the lane between the check and the insert. No idle/capacity candidate returns
+    /// <see cref="RunFailureReason.ActiveRunExists"/> without a run; the lifecycle applies that
+    /// no-fault outcome on the infrastructure budget, so the normal agent attempt is not spent.
+    /// A used fallback updates <see cref="TaskItem.ClaimedAgentId"/> under the claim lease.
+    /// </para>
+    /// <para>
+    /// A transaction-scoped advisory lock on the project/role pair serialises the choice: two
+    /// claims that start at the same moment cannot both observe the same idle agent before either
+    /// run is inserted. The run insert keeps the existing claim guard (Running, owner, attempt,
+    /// live lease) and the one-active-run-per-task index untouched.
+    /// </para>
     /// </remarks>
     private async Task<Resolution> AssignRunAsync(
         TaskClaim claim,
@@ -1163,7 +1333,11 @@ public sealed class RunExecutor(
                             run.AgentInstanceId == row.Id &&
                             (run.Status == RunStatus.Starting ||
                              run.Status == RunStatus.Running ||
-                             run.Status == RunStatus.WaitingForApproval))))
+                             run.Status == RunStatus.WaitingForApproval)),
+                        db.TaskItems.Count(task =>
+                            task.ClaimedAgentId == row.Id &&
+                            task.Status == WorkItemStatus.Running &&
+                            task.Id != claim.TaskId)))
                     .ToListAsync(token);
 
                 // A projection that contains an entity can silently drop Include(); load the
@@ -1254,7 +1428,7 @@ public sealed class RunExecutor(
                         }
 
                         if (worker.LastSeenAt is not { } seen ||
-                            now - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+                            now - seen > WorkerHealthPolicy.OnlineWindowFor(worker.HeartbeatSeconds))
                         {
                             firstFailure ??= RunOutcome.NotStarted(
                                 RunFailureReason.OpenCodeFailed,
@@ -1266,6 +1440,7 @@ public sealed class RunExecutor(
                     eligible.Add(new EligibleAgent(
                         candidate.Agent,
                         candidate.ActiveRuns,
+                        candidate.ClaimedTasks,
                         candidateModel,
                         candidateWorkerId));
                 }
@@ -1289,16 +1464,36 @@ public sealed class RunExecutor(
                     {
                         // The reserved agent may have gone offline, been revoked, or lost its
                         // model since the claim. Never fail a valid claim while another healthy
-                        // same-role agent can run it: fall back to the normal idle-first choice.
+                        // same-role agent can run it. The fallback must itself be idle and have a
+                        // free worker lane: reusing a busy agent or a full worker here would
+                        // bypass the queue's one-run-per-agent and capacity invariants (S8/R9).
                         logger.LogWarning(
-                            "The agent '{ReservedAgentId}' reserved for task {TaskId} is no longer eligible; falling back to another eligible same-role agent.",
+                            "The agent '{ReservedAgentId}' reserved for task {TaskId} is no longer eligible; looking for an idle same-role agent with free worker capacity.",
                             reservedAgentId,
                             claim.TaskId);
-                        selected = eligible
-                            .OrderBy(candidate => candidate.ActiveRuns)
-                            .ThenBy(candidate => candidate.Agent.DeskIndex)
-                            .ThenBy(candidate => candidate.Agent.Id)
-                            .First();
+
+                        var fallback = await ChooseIdleFallbackAsync(
+                            db,
+                            eligible,
+                            workers,
+                            claim,
+                            token);
+                        if (fallback.Failure is not null)
+                        {
+                            logger.LogWarning(
+                                "No idle fallback with worker capacity is available for task {TaskId}: {Feedback}",
+                                claim.TaskId,
+                                fallback.Failure.Feedback);
+                            return Resolution.Failed(fallback.Failure);
+                        }
+
+                        selected = fallback.Agent!;
+                        logger.LogWarning(
+                            "Task {TaskId} is falling back from reserved agent '{ReservedAgentId}' to idle agent '{FallbackAgentId}' on worker '{WorkerId}'.",
+                            claim.TaskId,
+                            reservedAgentId,
+                            selected.Agent.Id,
+                            selected.WorkerId);
                     }
                 }
                 else
@@ -1310,6 +1505,42 @@ public sealed class RunExecutor(
                         .ThenBy(candidate => candidate.Agent.DeskIndex)
                         .ThenBy(candidate => candidate.Agent.Id)
                         .First();
+                }
+
+                // The task row is the capacity/board source while the claim is live. A fallback
+                // agent (or a legacy claim without a reservation) must move ClaimedAgentId under
+                // the same lease guard as the run insert; otherwise the queue counts the session
+                // against the stale reserved agent and the board shows the wrong owner (R9).
+                if (selected.Agent.Id != claim.Task.ClaimedAgentId)
+                {
+                    var claimedAt = time.GetUtcNow();
+                    var runningTask = WorkItemStatus.Running.ToString();
+                    var reassigned = await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"""
+                        UPDATE "TaskItems"
+                        SET "ClaimedAgentId" = {selected.Agent.Id}
+                        WHERE "Id" = {claim.TaskId}
+                          AND "Status" = {runningTask}
+                          AND "LeaseOwner" = {claim.LeaseOwner}
+                          AND "Attempts" = {claim.Attempt}
+                          AND "LeaseUntil" > {claimedAt}
+                        """,
+                        token);
+
+                    if (reassigned != 1)
+                    {
+                        await transaction.RollbackAsync(CancellationToken.None);
+                        logger.LogWarning(
+                            "Task {TaskId} attempt {Attempt} no longer matches its live claim; ClaimedAgentId was not updated to {AgentId} and no run was inserted.",
+                            claim.TaskId,
+                            claim.Attempt,
+                            selected.Agent.Id);
+
+                        return Resolution.Failed(
+                            RunOutcome.NotStarted(
+                                RunFailureReason.LeaseLost,
+                                "The task claim is no longer current; the task is not Running under this owner/attempt with a live lease."));
+                    }
                 }
 
                 Run? run;
@@ -1404,6 +1635,182 @@ public sealed class RunExecutor(
             cancellationToken);
     }
 
+    /// <summary>
+    /// Chooses the fallback agent when the queue's reserved agent is no longer eligible.
+    /// </summary>
+    /// <remarks>
+    /// A fallback is only valid when the agent has no active run and no other live claim, and its
+    /// worker still has a free effective session slot. The worker advisory lock is the same lock the
+    /// queue's claim takes, so the load read and a competing claim/assignment cannot both pass. The
+    /// pre-lock scan only skips obviously full workers; after taking the lock the worker, agent and
+    /// load are re-read. A failed re-check returns a typed no-fault outcome for the lifecycle to
+    /// requeue on the infrastructure budget instead of inserting a run that would overcommit.
+    /// </remarks>
+    private async Task<FallbackSelection> ChooseIdleFallbackAsync(
+        AtriumDbContext db,
+        IReadOnlyList<EligibleAgent> eligible,
+        IReadOnlyDictionary<Guid, WorkerNode> workers,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var idle = eligible
+            .Where(candidate => candidate.ActiveRuns == 0 && candidate.ClaimedTasks == 0)
+            .OrderBy(candidate => candidate.Agent.DeskIndex)
+            .ThenBy(candidate => candidate.Agent.Id)
+            .ToList();
+        var now = time.GetUtcNow();
+
+        if (idle.Count == 0)
+        {
+            return FallbackSelection.Failed(
+                "The reserved agent is no longer eligible and every same-role agent already has an active run or live claim; the task was not started.");
+        }
+
+        foreach (var candidate in idle)
+        {
+            if (candidate.WorkerId is not { } workerId)
+            {
+                // Server-local OpenCode is bounded by the roster, not a worker session lane.
+                return FallbackSelection.Selected(candidate);
+            }
+
+            if (!workers.TryGetValue(workerId, out var worker))
+            {
+                continue;
+            }
+
+            var capacity = WorkerHardwareCapacity.EffectiveOrDefault(
+                worker.EffectiveSessionCapacity,
+                worker.RecommendedSessionCapacity);
+            var load = await CountWorkerLoadAsync(db, workerId, claim.TaskId, cancellationToken);
+            if (load >= capacity)
+            {
+                continue;
+            }
+
+            // The queue claim takes this same transaction-scoped lock before counting the worker.
+            // Take only this one worker's lock: a failed re-check returns to the queue instead of
+            // taking another worker's lock and creating a lock-order cycle.
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({workerId.ToString("D")}, 0))",
+                cancellationToken);
+
+            // The snapshot before the lock is only a hint. Re-read the worker's current cap, the
+            // candidate's live work and the worker load under the lock; another claim may have
+            // filled the lane while this transaction waited.
+            var lockedWorker = await db.Workers
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
+            if (lockedWorker is null ||
+                lockedWorker.RevokedAt is not null ||
+                lockedWorker.LastSeenAt is not { } seen ||
+                now - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+            {
+                return FallbackSelection.Failed(
+                    $"The fallback worker for agent '{candidate.Agent.DisplayName}' no longer exists, is revoked or is offline; the task was not started.");
+            }
+
+            capacity = WorkerHardwareCapacity.EffectiveOrDefault(
+                lockedWorker.EffectiveSessionCapacity,
+                lockedWorker.RecommendedSessionCapacity);
+            var candidateBusy = await db.Runs
+                    .AsNoTracking()
+                    .AnyAsync(
+                        run => run.AgentInstanceId == candidate.Agent.Id &&
+                               (run.Status == RunStatus.Starting ||
+                                run.Status == RunStatus.Running ||
+                                run.Status == RunStatus.WaitingForApproval),
+                        cancellationToken)
+                || await db.TaskItems
+                    .AsNoTracking()
+                    .AnyAsync(
+                        task => task.ClaimedAgentId == candidate.Agent.Id &&
+                                task.Status == WorkItemStatus.Running &&
+                                task.Id != claim.TaskId,
+                        cancellationToken);
+            if (candidateBusy)
+            {
+                return FallbackSelection.Failed(
+                    $"The fallback agent '{candidate.Agent.DisplayName}' is no longer idle; the task was not started.");
+            }
+
+            load = await CountWorkerLoadAsync(db, workerId, claim.TaskId, cancellationToken);
+            if (load >= capacity)
+            {
+                return FallbackSelection.Failed(
+                    $"The fallback worker '{lockedWorker.Name}' has no free effective session capacity ({load} of {capacity} in use); the task was not started.");
+            }
+
+            return FallbackSelection.Selected(candidate);
+        }
+
+        return FallbackSelection.Failed(
+            "The reserved agent is no longer eligible and no idle same-role agent has a worker with free effective session capacity; the task was not started.");
+    }
+
+    /// <summary>
+    /// Counts the live work a worker's effective session cap covers: distinct tasks with a live
+    /// claim resolving to the worker plus active runs that target it. A task claimed but not yet
+    /// inserted as a run counts once, so the claim-to-run window cannot oversubscribe the worker.
+    /// The current claim is excluded because it will occupy the slot this assignment is deciding.
+    /// </summary>
+    private static async Task<int> CountWorkerLoadAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        Guid excludeTaskId,
+        CancellationToken cancellationToken)
+    {
+        var defaultProjectIds = await db.Projects
+            .AsNoTracking()
+            .Where(project => project.DefaultWorkerId == workerId)
+            .Select(project => project.Id)
+            .ToListAsync(cancellationToken);
+
+        var agentIds = await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.WorkerId == workerId ||
+                            (agent.WorkerId == null && defaultProjectIds.Contains(agent.ProjectId)))
+            .Select(agent => agent.Id)
+            .ToListAsync(cancellationToken);
+
+        List<Guid> claimedTaskIds = agentIds.Count == 0
+            ? []
+            : await db.TaskItems
+                .AsNoTracking()
+                .Where(task => task.Status == WorkItemStatus.Running &&
+                               task.Id != excludeTaskId &&
+                               task.ClaimedAgentId != null &&
+                               agentIds.Contains(task.ClaimedAgentId.Value))
+                .Select(task => task.Id)
+                .ToListAsync(cancellationToken);
+
+        if (defaultProjectIds.Count > 0)
+        {
+            var unclaimedDefaultTaskIds = await db.TaskItems
+                .AsNoTracking()
+                .Where(task => task.Status == WorkItemStatus.Running &&
+                               task.Id != excludeTaskId &&
+                               task.ClaimedAgentId == null &&
+                               defaultProjectIds.Contains(task.ProjectId))
+                .Select(task => task.Id)
+                .ToListAsync(cancellationToken);
+            claimedTaskIds.AddRange(unclaimedDefaultTaskIds);
+        }
+
+        var runTaskIds = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.WorkerId == workerId &&
+                          run.TaskId != excludeTaskId &&
+                          (run.Status == RunStatus.Starting ||
+                           run.Status == RunStatus.Running ||
+                           run.Status == RunStatus.WaitingForApproval))
+            .Select(run => run.TaskId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        return claimedTaskIds.Union(runTaskIds).Count();
+    }
+
     private async Task<Run?> InsertRunAsync(
         AtriumDbContext db,
         TaskClaim claim,
@@ -1440,6 +1847,50 @@ public sealed class RunExecutor(
         return await db.Runs
             .AsNoTracking()
             .SingleAsync(row => row.Id == runId, cancellationToken);
+    }
+
+    /// <summary>
+    /// The latest durable worktree state for this task when it says the previous checkout is unsafe
+    /// to reuse. Lease recovery writes <see cref="WorktreeEventTypes.Unsafe"/> when it could not
+    /// interrupt the orphaned OpenCode session; a later created/reused/recreated/retained event
+    /// clears it. Only earlier attempts are considered, so the current run can never match itself.
+    /// </summary>
+    private async Task<UnsafeWorktree?> LoadUnsafeWorktreeAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var latest = await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.Run.TaskId == claim.TaskId &&
+                          row.Run.Attempt < claim.Attempt &&
+                          WorktreeEventTypes.All.Contains(row.Type))
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .Select(row => new { row.Type, row.PayloadJson })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (latest is null ||
+            !string.Equals(latest.Type, WorktreeEventTypes.Unsafe, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        UnsafeWorktreePayload? payload = null;
+        try
+        {
+            payload = JsonSerializer.Deserialize<UnsafeWorktreePayload>(latest.PayloadJson, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            // A corrupt marker still means "unsafe"; fall back to the resolved checkout.
+        }
+
+        return new UnsafeWorktree(
+            payload?.WorktreePath,
+            payload?.Branch,
+            payload?.WorkerId);
     }
 
     private async Task<Run?> LoadPreviousRunAsync(TaskClaim claim, CancellationToken cancellationToken)
@@ -1553,6 +2004,7 @@ public sealed class RunExecutor(
         Project project,
         TaskItem task,
         ExecutionState execution,
+        UnsafeWorktree? unsafeWorktree,
         CancellationToken cancellationToken)
     {
         WorktreeHandle handle;
@@ -1586,6 +2038,52 @@ public sealed class RunExecutor(
             },
             CancellationToken.None);
 
+        if (unsafeWorktree is not null)
+        {
+            // The branch is kept: only the checkout that an orphaned session may still hold is
+            // discarded. The marker names the exact checkout, which may be registered under an
+            // older worktree root. Removing it first means Ensure recreates the deterministic path
+            // from the kept branch instead of adopting the unsafe tree.
+            var targets = new List<WorktreeHandle>();
+            if (!string.IsNullOrWhiteSpace(unsafeWorktree.Path))
+            {
+                targets.Add(new WorktreeHandle(
+                    unsafeWorktree.Path,
+                    unsafeWorktree.Branch ?? handle.Branch,
+                    handle.BaseRef,
+                    unsafeWorktree.WorkerId ?? handle.WorkerId));
+            }
+
+            if (!targets.Any(target =>
+                    WorktreePathComparer.AreEquivalent(target.Path, handle.Path)))
+            {
+                targets.Add(handle);
+            }
+
+            foreach (var target in targets)
+            {
+                try
+                {
+                    await worktrees.RemoveAsync(target, force: true, cancellationToken);
+                }
+                catch (WorktreeException ex) when (
+                    ex.Reason is WorktreeFailureReason.InvalidRepository or WorktreeFailureReason.WorktreeNotFound)
+                {
+                    // This checkout is already gone; Ensure recreates it from the kept branch.
+                }
+                catch (WorktreeException ex)
+                {
+                    return new WorktreeResult(
+                        null,
+                        await FailAsync(
+                            execution,
+                            ClassifyWorktreeFailure(ex),
+                            "The previous attempt's checkout is unsafe because its OpenCode session could not be interrupted, and the checkout could not be removed: " +
+                            DescribeWorktreeFailure(ex)));
+                }
+            }
+        }
+
         WorktreeEnsureResult ensured;
         try
         {
@@ -1607,6 +2105,18 @@ public sealed class RunExecutor(
 
         handle = ensured.Handle;
 
+        if (unsafeWorktree is not null && ensured.Kind == WorktreeEnsureKind.Adopted)
+        {
+            // The unsafe checkouts were removed, but another registration on the same branch
+            // survived. Never adopt it after recovery declared the worktree unsafe.
+            return new WorktreeResult(
+                null,
+                await FailAsync(
+                    execution,
+                    RunFailureReason.WorktreeFailed,
+                    $"The recovered checkout '{handle.Path}' is still registered after the unsafe reset; refusing to reuse it."));
+        }
+
         await UpdateRunAsync(
             run.Id,
             row =>
@@ -1618,9 +2128,9 @@ public sealed class RunExecutor(
 
         var eventType = ensured.Kind switch
         {
-            WorktreeEnsureKind.Created => "worktree.created",
-            WorktreeEnsureKind.Adopted => "worktree.reused",
-            WorktreeEnsureKind.Recreated => "worktree.recreated",
+            WorktreeEnsureKind.Created => WorktreeEventTypes.Created,
+            WorktreeEnsureKind.Adopted => WorktreeEventTypes.Reused,
+            WorktreeEnsureKind.Recreated => WorktreeEventTypes.Recreated,
             _ => throw new ArgumentOutOfRangeException(nameof(ensured))
         };
 
@@ -1647,6 +2157,25 @@ public sealed class RunExecutor(
         var outputLanguage = await ResolveOutputLanguageAsync("builder", cancellationToken);
         var knowledge = await BuildKnowledgeAsync(project.Id, task.RoleId, cancellationToken);
 
+        DesignLabPrompt? designLab = null;
+        if (task.Kind == TaskKind.DesignStudy)
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            var study = await db.DesignStudies
+                .AsNoTracking()
+                .Where(row => row.TaskId == task.Id)
+                .Select(row => new { row.Id, row.AdapterKey, row.VariantCount })
+                .SingleOrDefaultAsync(cancellationToken);
+            if (study is not null)
+            {
+                designLab = new DesignLabPrompt(
+                    study.Id.ToString("N"),
+                    DesignStudioLayout.StudyFolder(study.Id),
+                    study.AdapterKey,
+                    study.VariantCount);
+            }
+        }
+
         try
         {
             var text = TaskPromptRenderer.Render(new TaskPromptInput
@@ -1665,11 +2194,14 @@ public sealed class RunExecutor(
                     ? previous?.FailureReason
                     : "ReviewRejected",
                 PreviousFeedback = previousReviewFeedback ?? previous?.Feedback,
+                RetryGuidance = task.RetryGuidancePending ? task.RetryGuidance : null,
+                RetryGuidanceActor = task.RetryGuidancePending ? task.RetryGuidanceActor : null,
                 AutonomyRules = task.AutonomySessionId is null
                     ? null
                     : AutonomyPrompt.Rules,
                 KnowledgeContext = knowledge?.Text,
-                OutputLanguage = outputLanguage
+                OutputLanguage = outputLanguage,
+                DesignLab = designLab
             });
 
             return new PromptResult(text, null, knowledge);
@@ -1844,7 +2376,8 @@ public sealed class RunExecutor(
         string sessionId,
         WorktreeHandle handle,
         LeaseHeartbeat heartbeat,
-        SupervisorOptions settings)
+        SupervisorOptions settings,
+        CancellationToken callerToken)
     {
         var timeout = TimeSpan.FromSeconds(settings.RunTimeoutSeconds);
         using var waitTimeout = new CancellationTokenSource(timeout);
@@ -1944,6 +2477,13 @@ public sealed class RunExecutor(
         catch (OpenCodeException ex)
         {
             failure = ex;
+        }
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+        {
+            // A graceful shutdown cancels the caller token. It is infrastructure/recovery shaped:
+            // classify it like a lost lease instead of a genuine executor failure, and write the
+            // terminal run with None so the task can be requeued.
+            return await FailShutdownAsync(execution);
         }
         catch (OperationCanceledException)
         {
@@ -2075,7 +2615,9 @@ public sealed class RunExecutor(
             .Where(run => run.Task.ProjectId == claim.ProjectId
                 && TerminalRunStatuses.Contains(run.Status));
 
-        var totalSpent = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+        var totalSpent = await terminalRuns.SumAsync(
+            run => run.CostUsd + run.ReviewCostUsd,
+            cancellationToken);
 
         decimal spentToday = 0m;
         if (project.DailyBudgetUsd is not null)
@@ -2086,14 +2628,14 @@ public sealed class RunExecutor(
 
             spentToday = await terminalRuns
                 .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
-                .SumAsync(run => run.CostUsd, cancellationToken);
+                .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
         }
 
         var taskSpent = await db.Runs
             .AsNoTracking()
             .Where(run => run.TaskId == claim.TaskId
                 && TerminalRunStatuses.Contains(run.Status))
-            .SumAsync(run => run.CostUsd, cancellationToken);
+            .SumAsync(run => run.CostUsd + run.ReviewCostUsd, cancellationToken);
 
         var taskBudget = await db.TaskItems
             .AsNoTracking()
@@ -2101,13 +2643,80 @@ public sealed class RunExecutor(
             .Select(task => task.BudgetUsd)
             .SingleOrDefaultAsync(cancellationToken);
 
+        // Count this run's live cost exactly once: raise its own reservation to the accrued cost
+        // (so other ticks and processes see it), then add only the other active reservations.
+        await _budgets.TrueUpAsync(claim, liveCostUsd, cancellationToken);
+        var reserved = await _budgets.ReadOutstandingAsync(
+            claim.ProjectId,
+            time.GetUtcNow(),
+            claim.TaskId,
+            claim.Attempt,
+            cancellationToken);
+
         return LoopBudgetCalculator.Evaluate(
             totalSpent + liveCostUsd,
+            reserved.OthersUsd,
             project.BudgetUsd,
             spentToday + liveCostUsd,
+            reserved.OthersTodayUsd,
             project.DailyBudgetUsd,
             taskSpent + liveCostUsd,
             taskBudget);
+    }
+
+    private async Task<RunOutcome?> RunDesignAsync(
+        ExecutionState execution,
+        TaskClaim claim,
+        Project project,
+        WorktreeHandle handle,
+        Run run,
+        string commitSha,
+        LeaseHeartbeat heartbeat)
+    {
+        if (designRuns is null)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.VerifyFailed,
+                "The design renderer is not configured, so a design task cannot be verified with the project verify command. Register the Design Studio renderer service.");
+        }
+
+        DesignRunOutcome result;
+        try
+        {
+            result = await designRuns.RunAsync(
+                new DesignRunContext(project, claim.Task, handle, run, commitSha),
+                heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost while the design variants were rendering.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(
+                ex,
+                "The design render pipeline threw for task {TaskId} run {RunId}.",
+                claim.TaskId,
+                run.Id);
+            return await FailAsync(
+                execution,
+                RunFailureReason.VerifyFailed,
+                "The design render pipeline failed unexpectedly: " + ex.GetType().Name + ": " + ex.Message);
+        }
+
+        if (!result.Succeeded)
+        {
+            return await FailAsync(
+                execution,
+                result.Infrastructure ? RunFailureReason.Infrastructure : RunFailureReason.VerifyFailed,
+                result.Feedback ?? "The design variant could not be rendered.");
+        }
+
+        return null;
     }
 
     private async Task<RunOutcome?> RunVerifyAsync(
@@ -2529,6 +3138,14 @@ public sealed class RunExecutor(
             RunFailureReason.Unexpected,
             $"{error.GetType().Name}: {error.Message}");
 
+    /// <summary>
+    /// Ends a run interrupted by graceful host shutdown. The run is persisted as an infrastructure
+    /// failure with <see cref="CancellationToken.None"/>; the lifecycle then requeues it on the
+    /// separate infrastructure budget, giving the agent attempt back exactly like lease recovery.
+    /// </summary>
+    private async Task<RunOutcome> FailShutdownAsync(ExecutionState execution) =>
+        await FailAsync(execution, RunFailureReason.Infrastructure, ShutdownFeedback);
+
     private async Task<TerminalUpdate> TrySetFailedAsync(
         Guid runId,
         RunFailureReason reason,
@@ -2756,6 +3373,36 @@ public sealed class RunExecutor(
         return run;
     }
 
+    /// <summary>
+    /// Applies a pending human retry note to this attempt only, after the prompt carrying it has
+    /// been accepted by OpenCode. The update is guarded by the same lease attempt that produced the
+    /// prompt, so a stale executor cannot clear guidance a newer claim is waiting to render. A task
+    /// without a pending note is left untouched. Calling this before delivery would consume the
+    /// note on a failed session or prompt; both the builder and orchestrator paths call it only
+    /// after a successful <c>PromptAsync</c>, so a failure leaves the note pending for the next claim.
+    /// </summary>
+    private async Task MarkRetryGuidanceAppliedAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        if (!claim.Task.RetryGuidancePending || string.IsNullOrWhiteSpace(claim.Task.RetryGuidance))
+        {
+            return;
+        }
+
+        var appliedAt = time.GetUtcNow();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await db.TaskItems
+            .Where(row => row.Id == claim.TaskId &&
+                          row.Attempts == claim.Attempt &&
+                          row.RetryGuidancePending)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(row => row.RetryGuidancePending, false)
+                    .SetProperty(row => row.RetryGuidanceAppliedAt, appliedAt),
+                cancellationToken);
+    }
+
     private async Task<bool> TryTransitionToRunningAsync(
         Guid runId,
         CancellationToken cancellationToken)
@@ -2956,15 +3603,32 @@ public sealed class RunExecutor(
             new(null, null, null, null, failure);
     }
 
-    private sealed record AgentCandidate(AgentInstance Agent, int ActiveRuns);
+    private sealed record AgentCandidate(AgentInstance Agent, int ActiveRuns, int ClaimedTasks);
 
     private sealed record EligibleAgent(
         AgentInstance Agent,
         int ActiveRuns,
+        int ClaimedTasks,
         OpenCodeModelRef? Model,
         Guid? WorkerId);
 
+    private sealed record FallbackSelection(EligibleAgent? Agent, RunOutcome? Failure)
+    {
+        public static FallbackSelection Selected(EligibleAgent agent) => new(agent, null);
+
+        public static FallbackSelection Failed(string feedback) =>
+            new(null, RunOutcome.NotStarted(RunFailureReason.ActiveRunExists, feedback));
+    }
+
     private sealed record WorktreeResult(WorktreeHandle? Handle, RunOutcome? Outcome);
+
+    /// <summary>
+    /// The checkout named by a previous attempt's <c>worktree.unsafe</c> marker. A null path means
+    /// the marker predates the payload fields; the executor then removes its resolved checkout.
+    /// </summary>
+    private sealed record UnsafeWorktree(string? Path, string? Branch, Guid? WorkerId);
+
+    private sealed record UnsafeWorktreePayload(string? WorktreePath, string? Branch, Guid? WorkerId);
 
     private sealed record TerminalUpdate(bool Changed, Run Run);
 

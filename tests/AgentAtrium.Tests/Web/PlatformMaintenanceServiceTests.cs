@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
@@ -94,7 +95,9 @@ public sealed class PlatformMaintenanceServiceTests(PostgresFixture fixture) : D
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock,
             Options.Create(new SupervisorOptions { MaxConsecutiveFailures = 3 }),
-            NullLogger<PlatformMaintenanceCoordinator>.Instance);
+            NullLogger<PlatformMaintenanceCoordinator>.Instance,
+            buildIdentity: null,
+            queue: new DapperTaskQueue(factory, clock));
     }
 
     private async Task<Guid> SeedQueueEmptyProjectWithWorkAsync()
@@ -122,7 +125,20 @@ public sealed class PlatformMaintenanceServiceTests(PostgresFixture fixture) : D
             PermissionsJson = "{}"
         };
         var task = TestData.NewTask(project, $"timer-task-{suffix}", status: WorkItemStatus.Ready);
-        db.AddRange(worker, project, role, task);
+        task.RoleId = role.Id;
+        task.AvailableAt = Now.AddMinutes(-5);
+        task.CreatedAt = Now.AddMinutes(-5);
+        var agent = new AgentInstance
+        {
+            Project = project,
+            Role = role,
+            DisplayName = "Timer Agent",
+            Initials = "TI",
+            Color = "#ffffff",
+            DeskIndex = 0,
+            WorkerId = worker.Id
+        };
+        db.AddRange(worker, project, role, agent, task);
         db.ProjectLoops.Add(new ProjectLoop
         {
             ProjectId = project.Id,

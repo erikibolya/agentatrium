@@ -48,13 +48,15 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
         // The worker claims and answers the command, then restarts and reports the new build.
         var claimed = await commands.NextAsync(workerId);
         Assert.NotNull(claimed);
-        Assert.True(await commands.CompleteAsync(
-            workerId,
-            claimed!.Id,
-            new WorkerCommandResultRequest(
-                true,
-                """{"status":"scheduled","commit":"new1234"}""",
-                null)));
+        Assert.Equal(
+            WorkerCommandCompletionOutcome.Applied,
+            (await commands.CompleteAsync(
+                workerId,
+                claimed!.Id,
+                new WorkerCommandResultRequest(
+                    true,
+                    """{"status":"scheduled","commit":"new1234"}""",
+                    null)))?.Outcome);
 
         Assert.NotNull(await registry.HeartbeatAsync(
             token,
@@ -298,10 +300,12 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
 
         var claimed = await commands.NextAsync(workerId);
         Assert.NotNull(claimed);
-        Assert.True(await commands.CompleteAsync(
-            workerId,
-            claimed!.Id,
-            new WorkerCommandResultRequest(true, """{"status":"scheduled"}""", null)));
+        Assert.Equal(
+            WorkerCommandCompletionOutcome.Applied,
+            (await commands.CompleteAsync(
+                workerId,
+                claimed!.Id,
+                new WorkerCommandResultRequest(true, """{"status":"scheduled"}""", null)))?.Outcome);
 
         // Once the update is no longer pending, the bridge accepts work again.
         var accepted = await commands.EnqueueAsync(
@@ -337,10 +341,12 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
 
         var claimed = await commands.NextAsync(workerId);
         Assert.NotNull(claimed);
-        Assert.True(await commands.CompleteAsync(
-            workerId,
-            claimed!.Id,
-            new WorkerCommandResultRequest(true, """{"status":"scheduled"}""", null)));
+        Assert.Equal(
+            WorkerCommandCompletionOutcome.Applied,
+            (await commands.CompleteAsync(
+                workerId,
+                claimed!.Id,
+                new WorkerCommandResultRequest(true, """{"status":"scheduled"}""", null)))?.Outcome);
 
         // Once the update command is no longer pending or running, the worker is claimable again.
         Assert.NotNull(await queue.TryClaimAsync(

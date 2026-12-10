@@ -23,7 +23,8 @@ public sealed record LoopStatusResponse(
     int ProjectCapacity,
     IReadOnlyList<RoleCapacityResponse> Roles,
     LoopWorkerResponse Worker,
-    LoopPlatformHealthResponse? PlatformHealth = null)
+    LoopPlatformHealthResponse? PlatformHealth = null,
+    LoopSupervisorLeaseResponse? SupervisorLease = null)
 {
     public static LoopStatusResponse From(LoopStatusView status) => new(
         status.ProjectId,
@@ -95,16 +96,48 @@ public sealed record LoopStatusResponse(
                             worker.BuildDriftReason,
                             worker.IsStaleWorker))
                         .ToArray(),
-                    health.NeedsAttention)
+                    health.NeedsAttention,
+                    health.ClaimsBlocked)
+                : null,
+            status.Worker.Lease is { } lease
+                ? new LoopSupervisorLeaseResponse(
+                    lease.IsOwner,
+                    lease.InstanceId,
+                    lease.OwnerId,
+                    lease.WorkerId,
+                    lease.LeaseExpiresAt,
+                    lease.AcquiredAt,
+                    lease.ReleasedAt,
+                    lease.UpdatedAt,
+                    lease.State,
+                    lease.LastError)
                 : null);
 }
+
+/// <summary>
+/// Durable supervisor lease evidence on the loop status: only <see cref="IsOwner"/> may schedule work
+/// or mutate the shared checkout, and <see cref="LeaseExpiresAt"/> says when a passive process may
+/// take over.
+/// </summary>
+public sealed record LoopSupervisorLeaseResponse(
+    bool IsOwner,
+    string InstanceId,
+    string? OwnerId,
+    string? WorkerId,
+    DateTimeOffset? LeaseExpiresAt,
+    DateTimeOffset? AcquiredAt,
+    DateTimeOffset? ReleasedAt,
+    DateTimeOffset? UpdatedAt,
+    string State,
+    string? LastError = null);
 
 public sealed record LoopPlatformHealthResponse(
     string State,
     string? AttentionReason,
     string? Detail,
     IReadOnlyList<LoopWorkerHealthResponse> Workers,
-    bool NeedsAttention = false);
+    bool NeedsAttention = false,
+    bool ClaimsBlocked = false);
 
 /// <summary>One project worker's reported build commit and heartbeat age.</summary>
 public sealed record LoopWorkerHealthResponse(
@@ -165,5 +198,9 @@ public sealed record LoopProjectShareResponse(
 
 public sealed record LoopErrorResponse(string Error, string? Message);
 
-/// <summary>Request body for the project review-mode switch.</summary>
-public sealed record ReviewModeRequest(string? Mode);
+/// <summary>
+/// Request body for the project review-mode switch. <see cref="Mode"/> is the desired mode.
+/// <see cref="ExpectedMode"/> is optional: when present the switch only applies if the persisted
+/// project mode still matches it, so a stale client cannot overwrite another admin's change.
+/// </summary>
+public sealed record ReviewModeRequest(string? Mode, string? ExpectedMode = null);

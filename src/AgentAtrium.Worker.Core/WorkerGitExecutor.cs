@@ -17,13 +17,18 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
     private readonly GitWorktreeService _worktrees;
     private readonly ICommandRunner _commands;
     private readonly WorkerPathMapper _paths;
+    private readonly Func<string, int> _sweepStaleTestHosts;
 
-    public WorkerGitExecutor(WorkerConfig config, ICommandRunner? commands = null)
+    public WorkerGitExecutor(
+        WorkerConfig config,
+        ICommandRunner? commands = null,
+        Func<string, int>? sweepStaleTestHosts = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         _worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
         _commands = commands ?? new ProcessCommandRunner();
         _paths = new WorkerPathMapper(config.PathMappings);
+        _sweepStaleTestHosts = sweepStaleTestHosts ?? StaleTestHostSweeper.Sweep;
     }
 
     public async Task<string> ExecuteAsync(
@@ -90,6 +95,15 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                 var payload = Deserialize<HandlePayload>(payloadJson);
                 return Serialize(await _worktrees.ResolveHeadAsync(ToHandle(payload.Handle), cancellationToken));
             }
+            case WorkerCommandKinds.GitResolveBranchHead:
+            {
+                var payload = Deserialize<WorkerBranchHeadRequest>(payloadJson);
+                return Serialize(new WorkerBranchHeadResult(
+                    await _worktrees.ResolveBranchHeadAsync(
+                        ToProject(payload.Project),
+                        payload.Branch,
+                        cancellationToken)));
+            }
             case WorkerCommandKinds.GitRemove:
             {
                 var payload = Deserialize<RemovePayload>(payloadJson);
@@ -104,7 +118,8 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                     payload.SourceBranch,
                     payload.ExpectedCommitSha,
                     payload.Message,
-                    cancellationToken);
+                    cancellationToken,
+                    integrationCommitSha: payload.IntegrationCommitSha);
                 return Serialize(result);
             }
             case WorkerCommandKinds.GitIntegrateDefaultBranch:
@@ -208,9 +223,17 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                 var timeout = payload.TimeoutMilliseconds < 0
                     ? Timeout.InfiniteTimeSpan
                     : TimeSpan.FromMilliseconds(payload.TimeoutMilliseconds);
+                var workingDirectory = _paths.Map(payload.WorkingDirectory);
+                if (payload.SweepStaleTestHosts)
+                {
+                    // An agent test run that outlived its session keeps the worktree's bin DLLs
+                    // locked; the verify build would then fail with MSB3026/MSB3027.
+                    _sweepStaleTestHosts(workingDirectory);
+                }
+
                 var result = await _commands.RunAsync(
                     payload.CommandLine,
-                    _paths.Map(payload.WorkingDirectory),
+                    workingDirectory,
                     timeout,
                     payload.Environment,
                     cancellationToken);

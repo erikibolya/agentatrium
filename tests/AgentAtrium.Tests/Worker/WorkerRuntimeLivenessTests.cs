@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using System.Threading.Channels;
+using System.Net;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Worker.Core;
 
@@ -136,6 +136,445 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task WorkerRuntime_RetriesATransientResultPostAndCompletesTheCommand()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { RemainingCompletionFailures = 1 };
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            CompletionAttempts = 3,
+            CompletionRetryBaseDelay = TimeSpan.FromMilliseconds(10),
+            CompletionRetryMaxDelay = TimeSpan.FromMilliseconds(20)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(WorkerCommandKinds.GitResolveHandle, "{}");
+        var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(result.Success);
+        Assert.Equal(2, api.CompletionAttempts);
+        Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
+        await WaitForStatusMessageAsync(runtime, "Command completed.");
+        Assert.Null(runtime.Status.LastError);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_DoesNotRetryARealCompletionRejection()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient
+        {
+            RemainingCompletionFailures = 1,
+            CompletionFailure = new WorkerApiException(HttpStatusCode.BadRequest, "the result was rejected")
+        };
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            CompletionAttempts = 4,
+            CompletionRetryBaseDelay = TimeSpan.FromMilliseconds(10),
+            CompletionRetryMaxDelay = TimeSpan.FromMilliseconds(20)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(WorkerCommandKinds.GitResolveHandle, "{}");
+        await WaitForStatusMessageAsync(runtime, "after 1 attempt(s).");
+
+        Assert.Equal(1, api.CompletionAttempts);
+        Assert.Contains("the result was rejected", runtime.Status.LastError, StringComparison.Ordinal);
+        Assert.False(api.IsCompleted(command.Id));
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_ReportsACompletionThatLostItsRowWithoutRetryingOrClaimingSuccess()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { CompletionReturnsNotFound = true };
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            CompletionAttempts = 4,
+            CompletionRetryBaseDelay = TimeSpan.FromMilliseconds(10)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(WorkerCommandKinds.GitResolveHandle, "{}");
+        await WaitForStatusMessageAsync(runtime, "no longer has a live command row.");
+
+        Assert.Equal(1, api.CompletionAttempts);
+        Assert.Contains("locally", runtime.Status.Message, StringComparison.Ordinal);
+        Assert.Contains("no longer has a live command row", runtime.Status.LastError, StringComparison.Ordinal);
+        Assert.False(api.IsCompleted(command.Id));
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_ReportsItsInstanceAndOwnedCommandsOnHeartbeat()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new BlockingOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ExecutorAbandonGrace = TimeSpan.FromMilliseconds(250),
+            ShutdownTimeout = TimeSpan.FromSeconds(5)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var instance = api.LastHeartbeatRequest!.WorkerInstanceId;
+        Assert.NotNull(instance);
+        Assert.NotEqual(Guid.Empty, instance);
+        Assert.Empty(api.LastHeartbeatRequest.ActiveCommandIds ?? []);
+
+        var command = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"owned"}""");
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await runtime.HeartbeatNowAsync();
+        Assert.Equal(instance, api.LastHeartbeatRequest!.WorkerInstanceId);
+        Assert.NotNull(api.LastHeartbeatRequest.ActiveCommandIds);
+        Assert.Equal(command.Id, Assert.Single(api.LastHeartbeatRequest.ActiveCommandIds));
+
+        executor.ReleaseAll();
+        var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(result.Success);
+
+        // The id is removed after the result is posted, so a heartbeat can never renew a finished
+        // command or keep claiming it as active.
+        await WaitForNoActiveCommandsAsync(runtime, api);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_RenewsCommandsItClaimedButHasNotStarted()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new BlockingOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            // One consumer means the second claimed command waits in the lane queue while the
+            // first still runs. It is owned from the claim, so the heartbeat must renew it.
+            OpenCodeConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var running = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/one","title":"running"}""");
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(5));
+        var queued = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/two","title":"queued"}""");
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        Guid[] active = [];
+        while (DateTime.UtcNow < deadline)
+        {
+            await runtime.HeartbeatNowAsync();
+            active = api.LastHeartbeatRequest!.ActiveCommandIds?.ToArray() ?? [];
+            if (active.Contains(running.Id) && active.Contains(queued.Id))
+            {
+                break;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Contains(running.Id, active);
+        Assert.Contains(queued.Id, active);
+        Assert.False(api.IsCompleted(queued.Id));
+
+        executor.ReleaseAll();
+        Assert.True((await api.WaitForResultAsync(running.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(queued.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_GeneratesANewInstanceIdOnEveryStart()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new NoOpExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5)
+        };
+
+        var config = new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(config);
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var first = api.LastHeartbeatRequest!.WorkerInstanceId;
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        await runtime.StartAsync(config);
+        await WaitForNewHeartbeatAsync(api, first);
+        Assert.NotNull(api.LastHeartbeatRequest!.WorkerInstanceId);
+        Assert.NotEqual(first, api.LastHeartbeatRequest.WorkerInstanceId);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_CancelsACommandBeforeItsAbsoluteServerDeadline()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new HangingWaitExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ExecutorAbandonGrace = TimeSpan.FromMilliseconds(250),
+            ShutdownTimeout = TimeSpan.FromSeconds(5)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The opencode.wait kind deadline is minutes away, but the server's absolute deadline for
+        // this command is six seconds. The worker must use the smaller remaining budget (minus the
+        // safety margin) and post the failure before the server waiter gives up.
+        var expiresAt = DateTimeOffset.UtcNow.AddSeconds(6);
+        var command = api.Enqueue(
+            WorkerCommandKinds.OpenCodeWait,
+            """{"sessionId":"ses_deadline","deadline":"2026-12-03T12:10:00+00:00"}""",
+            expiresAt);
+
+        var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(result.Success);
+        Assert.Contains("timed out", result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(executor.WaitCancelledAt);
+        Assert.True(
+            executor.WaitCancelledAt < expiresAt,
+            $"The worker cancelled at {executor.WaitCancelledAt:O}, after the server deadline {expiresAt:O}.");
+        Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_DoesNotExecuteAnExpiredCommand()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new CountingExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(
+            WorkerCommandKinds.GitResolveHandle,
+            "{}",
+            DateTimeOffset.UtcNow.AddSeconds(-1));
+
+        var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(result.Success);
+        Assert.Contains("expired", result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, executor.Calls);
+        Assert.Equal(WorkerRuntimeState.Online, runtime.Status.State);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task WorkerRuntime_DoesNotRetryAResultPostPastTheCommandDeadline()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { RemainingCompletionFailures = int.MaxValue };
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            // Show that it is the absolute deadline, not the kind deadline, that stops the retry.
+            ExpirySafetyMargin = TimeSpan.Zero,
+            CompletionAttempts = 4,
+            CompletionRetryBaseDelay = TimeSpan.FromSeconds(1),
+            CompletionRetryMaxDelay = TimeSpan.FromSeconds(1)
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var command = api.Enqueue(
+            WorkerCommandKinds.GitResolveHandle,
+            "{}",
+            DateTimeOffset.UtcNow.AddMilliseconds(250));
+
+        // The first post fails transiently. Sleeping the one-second backoff would already be past
+        // the command's deadline, so the worker must stop after that one attempt instead of posting
+        // into a row the server has settled.
+        await WaitForStatusMessageAsync(runtime, "after 1 attempt(s).");
+        Assert.Equal(1, api.CompletionAttempts);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async Task WaitForStatusMessageAsync(WorkerRuntime runtime, string fragment)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (runtime.Status.Message.Contains(fragment, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Fail($"The runtime status never contained '{fragment}'. Last status: {runtime.Status.Message}");
+    }
+
+    private static async Task WaitForNoActiveCommandsAsync(
+        WorkerRuntime runtime,
+        QueueWorkerApiClient api)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            await runtime.HeartbeatNowAsync();
+            if (api.LastHeartbeatRequest?.ActiveCommandIds is not { Count: > 0 })
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Fail("The runtime kept reporting a completed command as active.");
+    }
+
+    private static async Task WaitForNewHeartbeatAsync(QueueWorkerApiClient api, Guid? previous)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (api.LastHeartbeatRequest is { WorkerInstanceId: { } current } &&
+                current != previous)
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Fail("The restarted runtime did not send a heartbeat with a new instance id.");
+    }
+
+    [Fact]
     public async Task WorkerRuntime_KeepsLanesIndependentWhenACommandHangs()
     {
         using var directory = new TemporaryDirectory();
@@ -211,6 +650,70 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task OpenCodeLaneAtQueueCapacity_LeavesItsBacklogPendingAndKeepsGitMoving()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new LaneAwareBlockingExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 1,
+            // One executing command plus one queued command fill the lane; the third OpenCode
+            // command must stay Pending instead of being claimed into a full or failed lane.
+            LaneQueueCapacity = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var executing = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/one","title":"executing"}""");
+        await executor.WaitForStartedAsync(1).WaitAsync(TimeSpan.FromSeconds(5));
+
+        var queued = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/two","title":"queued"}""");
+        var unclaimable = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/three","title":"unclaimable"}""");
+        var git = api.Enqueue(WorkerCommandKinds.GitResolveHandle, "{}");
+
+        // The single OpenCode consumer is busy and its queue holds one command. Git is a different
+        // lane, so it must run while the OpenCode lane is saturated.
+        var gitResult = await api.WaitForResultAsync(git.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(gitResult.Success);
+        Assert.True(api.WasClaimed(queued.Id));
+        Assert.False(api.IsCompleted(executing.Id));
+        Assert.False(api.IsCompleted(queued.Id));
+
+        // The third OpenCode command was never claimed and was not failed by the worker.
+        Assert.False(api.WasClaimed(unclaimable.Id));
+        Assert.Contains(api.PendingCommands, command => command.Id == unclaimable.Id);
+        Assert.DoesNotContain(api.PendingCommands, command => command.Id == queued.Id);
+        Assert.False(api.IsCompleted(unclaimable.Id));
+
+        // Draining the lane lets the queued and the previously unclaimable command execute.
+        executor.ReleaseAll();
+        Assert.True((await api.WaitForResultAsync(executing.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(queued.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(unclaimable.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task WorkerRuntime_StopsEvenWhenAnExecutorIgnoresCancellation()
     {
         using var directory = new TemporaryDirectory();
@@ -251,7 +754,7 @@ public sealed class WorkerRuntimeLivenessTests
     {
         using var directory = new TemporaryDirectory();
         Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
-        var api = new QueueWorkerApiClient();
+        var api = new QueueWorkerApiClient { AgentCapacity = 2 };
         var executor = new BlockingOpenCodeExecutor();
         var options = new WorkerCommandRuntimeOptions
         {
@@ -335,6 +838,128 @@ public sealed class WorkerRuntimeLivenessTests
         await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
 
         await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task OpenCodeLane_ShrinksAfterACapDropWithoutKillingActiveCommandsAndRewidens()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { AgentCapacity = 3 };
+        var executor = new GatedOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 3
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60,
+            OpenCodeConcurrency = 3
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitForLaneWidthAsync(runtime, width => width == 3);
+
+        // Two active commands hold their consumers; the third consumer is idle.
+        var first = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/one","title":"one"}""");
+        var second = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/two","title":"two"}""");
+        await executor.WaitForStartedAsync(2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, executor.Active);
+
+        // A heartbeat with a lower roster/effective cap must narrow the lane. The idle consumer
+        // retires immediately; the two active ones keep running and are not cancelled.
+        api.AgentCapacity = 1;
+        await runtime.HeartbeatNowAsync();
+        await WaitForLaneWidthAsync(runtime, width => width <= 2);
+        Assert.Equal(2, executor.Active);
+        Assert.False(api.IsCompleted(first.Id));
+        Assert.False(api.IsCompleted(second.Id));
+
+        // The reported physical capacity is the machine's starting/widened width, not the throttled
+        // one, so a low roster cannot make the worker look unable to serve a later boost.
+        await runtime.HeartbeatNowAsync();
+        Assert.Equal(
+            3,
+            api.LastHeartbeatRequest!.OpenCodeLaneCapacity
+                - runtime.OpenCodeReviewLaneWidth
+                - runtime.OpenCodeLiveLaneWidth);
+
+        // Finishing the active commands drains the two consumers that were above the new target,
+        // leaving exactly the target width.
+        executor.ReleaseAll();
+        var firstResult = await api.WaitForResultAsync(first.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var secondResult = await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(firstResult.Success);
+        Assert.True(secondResult.Success);
+        await WaitForLaneWidthAsync(runtime, width => width == 1);
+
+        // New commands respect the lower width: only one starts even though two are waiting.
+        var third = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/three","title":"three"}""");
+        var fourth = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/four","title":"four"}""");
+        await executor.WaitForStartedAsync(3).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(150);
+        Assert.Equal(3, executor.Started);
+        Assert.Equal(1, executor.Active);
+
+        executor.ReleaseAll();
+        await WaitForLaneWidthAsync(runtime, width => width == 1);
+        await executor.WaitForStartedAsync(4).WaitAsync(TimeSpan.FromSeconds(5));
+        executor.ReleaseAll();
+        Assert.True((await api.WaitForResultAsync(third.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(fourth.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+
+        // A later raise re-widens the lane and the new consumers really run concurrently.
+        api.AgentCapacity = 3;
+        await runtime.HeartbeatNowAsync();
+        await WaitForLaneWidthAsync(runtime, width => width == 3);
+
+        var fifth = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/five","title":"five"}""");
+        var sixth = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/six","title":"six"}""");
+        var seventh = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/seven","title":"seven"}""");
+        await executor.WaitForStartedAsync(7).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(3, executor.Active);
+        executor.ReleaseAll();
+        Assert.True((await api.WaitForResultAsync(fifth.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(sixth.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(seventh.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async Task WaitForLaneWidthAsync(
+        WorkerRuntime runtime,
+        Func<int, bool> predicate)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!predicate(runtime.OpenCodeLaneWidth) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(
+            predicate(runtime.OpenCodeLaneWidth),
+            $"The OpenCode lane width was {runtime.OpenCodeLaneWidth}.");
     }
 
     [Fact]
@@ -526,7 +1151,7 @@ public sealed class WorkerRuntimeLivenessTests
     {
         using var directory = new TemporaryDirectory();
         Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
-        var api = new QueueWorkerApiClient();
+        var api = new QueueWorkerApiClient { AgentCapacity = 2 };
         var executor = new BlockingOpenCodeExecutor();
         // The constructor default keeps the worker serial while the saved config asks for two
         // lanes; StartAsync must use the per-start options a host derives from WorkerConfig.
@@ -587,11 +1212,24 @@ public sealed class WorkerRuntimeLivenessTests
         Assert.Equal(
             WorkerCommandTimeouts.OpenCode,
             WorkerCommandTimeouts.ForCommand(WorkerCommandKinds.OpenCodePrompt, "{}"));
+
+        // The old five-minute prompt floor outlived a shorter server waiter and let the worker
+        // mutate the checkout after the run had already failed. The prompt deadline now stays
+        // inside the server's configured deadline plus its grace.
+        var promptDeadline = WorkerCommandTimeouts.ForCommand(
+            WorkerCommandKinds.OpenCodePrompt,
+            """{"timeoutMilliseconds":60000}""");
+        Assert.Equal(TimeSpan.FromSeconds(60), promptDeadline);
+        Assert.True(
+            promptDeadline <= TimeSpan.FromSeconds(60) + WorkerCommandTimeouts.OpenCodeCommandGrace);
         Assert.Equal(
-            WorkerCommandTimeouts.OpenCodePrompt,
+            WorkerCommandTimeouts.OpenCodePromptMinimum,
             WorkerCommandTimeouts.ForCommand(
                 WorkerCommandKinds.OpenCodePrompt,
-                """{"timeoutMilliseconds":60000}"""));
+                """{"timeoutMilliseconds":1000}"""));
+        Assert.True(
+            WorkerCommandTimeouts.OpenCodePromptMinimum <= WorkerCommandTimeouts.OpenCodeCommandGrace);
+
         Assert.Equal(
             WorkerCommandTimeouts.FileWrite,
             WorkerCommandTimeouts.ForCommand(WorkerCommandKinds.FileWrite, "{}"));
@@ -607,12 +1245,40 @@ public sealed class WorkerRuntimeLivenessTests
             TimeSpan.FromMinutes(5.5),
             WorkerCommandTimeouts.CommandRun(30_000));
         Assert.Equal(TimeSpan.FromHours(6), WorkerCommandTimeouts.CommandRun(-1));
+
+        // A normal command keeps its kind deadline; only a nearer absolute expiry shortens it.
+        var margin = WorkerCommandTimeouts.ExpirySafetyMargin;
+        Assert.Equal(
+            WorkerCommandTimeouts.Git,
+            WorkerCommandTimeouts.ClampToExpiry(
+                WorkerCommandTimeouts.Git,
+                now.AddMinutes(30),
+                now,
+                margin));
+        Assert.Equal(
+            WorkerCommandTimeouts.Git,
+            WorkerCommandTimeouts.ClampToExpiry(WorkerCommandTimeouts.Git, null, now, margin));
+        Assert.Equal(
+            TimeSpan.FromSeconds(55),
+            WorkerCommandTimeouts.ClampToExpiry(
+                WorkerCommandTimeouts.Git,
+                now.AddMinutes(1),
+                now,
+                TimeSpan.FromSeconds(5)));
+        Assert.Equal(
+            TimeSpan.Zero,
+            WorkerCommandTimeouts.ClampToExpiry(
+                WorkerCommandTimeouts.Git,
+                now.AddSeconds(1),
+                now,
+                TimeSpan.FromSeconds(5)));
     }
 
     private sealed class QueueWorkerApiClient : IWorkerApiClient
     {
-        private readonly Channel<WorkerCommandView> _commands =
-            Channel.CreateUnbounded<WorkerCommandView>();
+        private readonly object _commandGate = new();
+        private readonly List<WorkerCommandView> _pendingCommands = [];
+        private readonly HashSet<Guid> _claimedCommands = [];
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<WorkerCommandResultRequest>>
             _results = new();
 
@@ -621,16 +1287,46 @@ public sealed class WorkerRuntimeLivenessTests
 
         public WorkerHeartbeatRequest? LastHeartbeatRequest { get; private set; }
 
-        public WorkerCommandView Enqueue(string kind, string payloadJson)
+        public WorkerCommandView Enqueue(
+            string kind,
+            string payloadJson,
+            DateTimeOffset? expiresAt = null)
         {
+            var now = DateTimeOffset.UtcNow;
             var command = new WorkerCommandView(
                 Guid.NewGuid(),
                 kind,
                 payloadJson,
-                DateTimeOffset.UtcNow,
-                DateTimeOffset.UtcNow.AddMinutes(10));
-            _commands.Writer.TryWrite(command);
+                now,
+                now.AddMinutes(10),
+                expiresAt ?? now.AddMinutes(10));
+            lock (_commandGate)
+            {
+                _pendingCommands.Add(command);
+            }
+
             return command;
+        }
+
+        /// <summary>Commands a lane-aware server has not claimed; they are still Pending.</summary>
+        public IReadOnlyList<WorkerCommandView> PendingCommands
+        {
+            get
+            {
+                lock (_commandGate)
+                {
+                    return _pendingCommands.ToArray();
+                }
+            }
+        }
+
+        /// <summary>True when the fake server handed the command to the worker.</summary>
+        public bool WasClaimed(Guid commandId)
+        {
+            lock (_commandGate)
+            {
+                return _claimedCommands.Contains(commandId);
+            }
         }
 
         public Task<WorkerCommandResultRequest> WaitForResultAsync(Guid commandId) =>
@@ -674,33 +1370,81 @@ public sealed class WorkerRuntimeLivenessTests
                 DateTimeOffset.UtcNow,
                 null));
 
-        public async Task<WorkerCommandView?> NextCommandAsync(
+        public Task<WorkerCommandView?> NextCommandAsync(
+            IReadOnlyList<WorkerCommandLane>? availableLanes = null,
             CancellationToken cancellationToken = default)
         {
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_commandGate)
             {
-                return await _commands.Reader.ReadAsync(cancellationToken);
-            }
-            catch (ChannelClosedException)
-            {
-                return null;
+                var index = _pendingCommands.FindIndex(command =>
+                    availableLanes is null ||
+                    availableLanes.Contains(
+                        WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson)));
+                if (index < 0)
+                {
+                    return Task.FromResult<WorkerCommandView?>(null);
+                }
+
+                var command = _pendingCommands[index];
+                _pendingCommands.RemoveAt(index);
+                _claimedCommands.Add(command.Id);
+                return Task.FromResult<WorkerCommandView?>(command);
             }
         }
 
-        public Task CompleteCommandAsync(
+        /// <summary>How many completion calls fail transiently before one succeeds.</summary>
+        public int RemainingCompletionFailures { get; set; }
+
+        /// <summary>The exception a failing completion throws.</summary>
+        public Exception CompletionFailure { get; set; } =
+            new HttpRequestException("The connection was reset while posting the result.");
+
+        /// <summary>Answer as a server that no longer has the command row (404/410).</summary>
+        public bool CompletionReturnsNotFound { get; set; }
+
+        /// <summary>How many completion calls the runtime actually made.</summary>
+        public int CompletionAttempts { get; private set; }
+
+        public async Task<WorkerCommandCompletionResult> CompleteCommandAsync(
             Guid commandId,
             WorkerCommandResultRequest result,
             CancellationToken cancellationToken = default)
         {
+            CompletionAttempts++;
+            if (RemainingCompletionFailures > 0)
+            {
+                RemainingCompletionFailures--;
+                await Task.Yield();
+                throw CompletionFailure;
+            }
+
+            if (CompletionReturnsNotFound)
+            {
+                return new WorkerCommandCompletionResult(
+                    commandId,
+                    WorkerCommandCompletionOutcome.NotFound,
+                    null,
+                    "The server no longer has a live command row for this result.");
+            }
+
             var completion = _results.GetOrAdd(
                 commandId,
                 _ => new TaskCompletionSource<WorkerCommandResultRequest>(
                     TaskCreationOptions.RunContinuationsAsynchronously));
             completion.TrySetResult(result);
-            return Task.CompletedTask;
+            return new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.Applied,
+                result.Success
+                    ? AgentAtrium.Core.Domain.WorkerCommandStatus.Completed
+                    : AgentAtrium.Core.Domain.WorkerCommandStatus.Failed,
+                result.Success ? null : result.Error);
         }
 
-        public void Dispose() => _commands.Writer.TryComplete();
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class NoOpExecutor : IWorkerCommandExecutor
@@ -712,6 +1456,22 @@ public sealed class WorkerRuntimeLivenessTests
             Task.FromResult("null");
     }
 
+    private sealed class CountingExecutor : IWorkerCommandExecutor
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _calls);
+            return Task.FromResult("null");
+        }
+    }
+
     private sealed class HangingWaitExecutor : IWorkerCommandExecutor
     {
         public TaskCompletionSource WaitStarted { get; } =
@@ -719,6 +1479,9 @@ public sealed class WorkerRuntimeLivenessTests
 
         public TaskCompletionSource WaitCancelled { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>When the runtime's execution deadline cancelled the hung wait.</summary>
+        public DateTimeOffset? WaitCancelledAt { get; private set; }
 
         public Task<string> ExecuteAsync(
             string kind,
@@ -732,6 +1495,7 @@ public sealed class WorkerRuntimeLivenessTests
                     TaskCreationOptions.RunContinuationsAsynchronously);
                 cancellationToken.Register(() =>
                 {
+                    WaitCancelledAt = DateTimeOffset.UtcNow;
                     WaitCancelled.TrySetResult();
                     result.TrySetCanceled(cancellationToken);
                 });
@@ -746,6 +1510,88 @@ public sealed class WorkerRuntimeLivenessTests
                     """{"id":"ses_later","directory":"/work","title":"later"}""",
                 _ => "null"
             });
+        }
+    }
+
+    /// <summary>
+    /// Blocks the OpenCode lane only, so a test can prove other lanes keep running while the run
+    /// queue is saturated. Git commands complete immediately.
+    /// </summary>
+    private sealed class LaneAwareBlockingExecutor : IWorkerCommandExecutor
+    {
+        private readonly object _gate = new();
+        private readonly List<TaskCompletionSource> _waiters = [];
+        private readonly List<(int Count, TaskCompletionSource Completion)> _startWaiters = [];
+        private bool _autoRelease;
+        private int _started;
+
+        public Task WaitForStartedAsync(int count)
+        {
+            lock (_gate)
+            {
+                if (_started >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _startWaiters.Add((count, completion));
+                return completion.Task;
+            }
+        }
+
+        public void ReleaseAll()
+        {
+            lock (_gate)
+            {
+                _autoRelease = true;
+                foreach (var waiter in _waiters)
+                {
+                    waiter.TrySetResult();
+                }
+
+                _waiters.Clear();
+            }
+        }
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            if (WorkerCommandLanes.Resolve(kind, payloadJson) != WorkerCommandLane.OpenCode)
+            {
+                return kind == WorkerCommandKinds.GitResolveHandle
+                    ? """{"path":"/work","branch":"feat/test","workerId":"4c0f9f5e-6a16-4fc6-9d5a-3b4b2c6f7a10"}"""
+                    : "null";
+            }
+
+            TaskCompletionSource? waiter = null;
+            lock (_gate)
+            {
+                _started++;
+                for (var index = _startWaiters.Count - 1; index >= 0; index--)
+                {
+                    if (_startWaiters[index].Count <= _started)
+                    {
+                        _startWaiters[index].Completion.TrySetResult();
+                        _startWaiters.RemoveAt(index);
+                    }
+                }
+
+                if (!_autoRelease)
+                {
+                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiters.Add(waiter);
+                }
+            }
+
+            if (waiter is not null)
+            {
+                await waiter.Task.WaitAsync(cancellationToken);
+            }
+
+            return """{"id":"ses_lane","directory":"/work","title":"lane"}""";
         }
     }
 
@@ -839,6 +1685,115 @@ public sealed class WorkerRuntimeLivenessTests
             }
 
             return """{"id":"ses_blocking","directory":"/work","title":"blocking"}""";
+        }
+    }
+
+    /// <summary>
+    /// A per-command gate for the OpenCode lane. It records how many commands have started and are
+    /// active, and releases the current batch so a test can watch a lane drain and re-widen without
+    /// cancelling anything.
+    /// </summary>
+    private sealed class GatedOpenCodeExecutor : IWorkerCommandExecutor
+    {
+        private readonly object _gate = new();
+        private readonly List<TaskCompletionSource> _waiters = [];
+        private readonly List<(int Count, TaskCompletionSource Completion)> _startWaiters = [];
+        private int _started;
+        private int _active;
+
+        public int Started
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _started;
+                }
+            }
+        }
+
+        public int Active
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _active;
+                }
+            }
+        }
+
+        public Task WaitForStartedAsync(int count)
+        {
+            lock (_gate)
+            {
+                if (_started >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _startWaiters.Add((count, completion));
+                return completion.Task;
+            }
+        }
+
+        public void ReleaseAll()
+        {
+            TaskCompletionSource[] waiters;
+            lock (_gate)
+            {
+                waiters = _waiters.ToArray();
+                _waiters.Clear();
+            }
+
+            foreach (var waiter in waiters)
+            {
+                waiter.TrySetResult();
+            }
+        }
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            if (WorkerCommandLanes.Resolve(kind, payloadJson) != WorkerCommandLane.OpenCode)
+            {
+                return kind == WorkerCommandKinds.GitResolveHandle
+                    ? """{"path":"/work","branch":"feat/test","workerId":"4c0f9f5e-6a16-4fc6-9d5a-3b4b2c6f7a10"}"""
+                    : "null";
+            }
+
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_gate)
+            {
+                _started++;
+                _active++;
+                _waiters.Add(waiter);
+                for (var index = _startWaiters.Count - 1; index >= 0; index--)
+                {
+                    if (_startWaiters[index].Count <= _started)
+                    {
+                        _startWaiters[index].Completion.TrySetResult();
+                        _startWaiters.RemoveAt(index);
+                    }
+                }
+            }
+
+            try
+            {
+                await waiter.Task.WaitAsync(cancellationToken);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _active--;
+                }
+            }
+
+            return """{"id":"ses_gated","directory":"/work","title":"gated"}""";
         }
     }
 

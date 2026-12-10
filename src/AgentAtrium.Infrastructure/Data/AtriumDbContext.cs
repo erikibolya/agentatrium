@@ -19,7 +19,12 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
     public DbSet<ProjectLoop> ProjectLoops => Set<ProjectLoop>();
     public DbSet<Run> Runs => Set<Run>();
+    public DbSet<RunReviewCost> RunReviewCosts => Set<RunReviewCost>();
+    public DbSet<ReviewAttempt> ReviewAttempts => Set<ReviewAttempt>();
+    public DbSet<BudgetReservation> BudgetReservations => Set<BudgetReservation>();
+    public DbSet<OpenCodeSessionOwner> OpenCodeSessionOwners => Set<OpenCodeSessionOwner>();
     public DbSet<RunEvent> RunEvents => Set<RunEvent>();
+    public DbSet<RetryGuidanceAudit> RetryGuidanceAudits => Set<RetryGuidanceAudit>();
     public DbSet<Approval> Approvals => Set<Approval>();
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
     public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
@@ -31,6 +36,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AutonomyReport> AutonomyReports => Set<AutonomyReport>();
     public DbSet<AutonomyDecision> AutonomyDecisions => Set<AutonomyDecision>();
     public DbSet<MaintenanceDrain> MaintenanceDrains => Set<MaintenanceDrain>();
+    public DbSet<SupervisorLease> SupervisorLeases => Set<SupervisorLease>();
     public DbSet<LanguageSetting> LanguageSettings => Set<LanguageSetting>();
     public DbSet<TemporaryBoost> TemporaryBoosts => Set<TemporaryBoost>();
     public DbSet<TemporaryBoostEvent> TemporaryBoostEvents => Set<TemporaryBoostEvent>();
@@ -42,6 +48,10 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<KnowledgeEntry> KnowledgeEntries => Set<KnowledgeEntry>();
     public DbSet<KnowledgeEntryVersion> KnowledgeEntryVersions => Set<KnowledgeEntryVersion>();
     public DbSet<KnowledgeEntryAudit> KnowledgeEntryAudits => Set<KnowledgeEntryAudit>();
+    public DbSet<DesignStudy> DesignStudies => Set<DesignStudy>();
+    public DbSet<DesignVariant> DesignVariants => Set<DesignVariant>();
+    public DbSet<DesignComment> DesignComments => Set<DesignComment>();
+    public DbSet<DesignDecision> DesignDecisions => Set<DesignDecision>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -204,14 +214,29 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Description).IsRequired();
             entity.Property(x => x.AcceptanceCriteria).IsRequired();
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.Kind)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired()
+                .HasDefaultValue(TaskKind.Implementation);
+            entity.Property(x => x.BaseBranch).HasMaxLength(200);
+            entity.Property(x => x.BaseCommit).HasMaxLength(64);
             entity.Property(x => x.Priority).HasDefaultValue(3);
             entity.Property(x => x.AvailableAt).IsRequired().HasDefaultValueSql("now()");
             entity.Property(x => x.LeaseOwner).HasMaxLength(200);
             entity.Property(x => x.ClaimedAgentId);
             entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.RetryGuidance).HasMaxLength(2000);
+            entity.Property(x => x.RetryGuidanceActor).HasMaxLength(200);
             entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.WorkScope).HasMaxLength(120);
             entity.HasIndex(x => x.ClaimedAgentId);
+
+            // The review-decision claim is read and written by the primary-key UPDATE only, but
+            // the expiry index keeps a future reaper and manual cleanup cheap.
+            entity.HasIndex(x => x.DecisionClaimUntil)
+                .HasDatabaseName("ix_tasks_decision_claim_until")
+                .HasFilter("\"DecisionClaimUntil\" IS NOT NULL");
 
             // The dependency list is a jsonb array of task ids. The comparer lets EF notice an
             // in-place list mutation; without it a changed list would not be persisted.
@@ -281,6 +306,15 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Tasks)
                 .HasForeignKey(x => x.AutonomyProposalId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            // The one-to-one design link is owned by DesignStudy: TaskId is unique and cascades
+            // with the design task, while the implementation task's SourceDesignStudyId keeps the
+            // audit link if a study row is ever removed.
+            entity.HasOne(x => x.SourceDesignStudy)
+                .WithMany(study => study.SourceTasks)
+                .HasForeignKey(x => x.SourceDesignStudyId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(x => x.SourceDesignStudyId);
         });
 
         modelBuilder.Entity<TemporaryBoost>(entity =>
@@ -377,6 +411,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Error).HasMaxLength(4000);
             entity.Property(x => x.FailureReason).HasConversion<string>().HasMaxLength(64);
             entity.HasIndex(x => new { x.WorkerId, x.Status, x.CreatedAt });
+            entity.HasIndex(x => new { x.Status, x.ExpiresAt });
 
             // A worker can have at most one live self-update. The request path checks first, but two
             // concurrent requests can both pass that check; this partial unique index is the real
@@ -435,6 +470,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.VerifyCommand).HasMaxLength(2048);
             entity.Property(x => x.FailureReason).HasMaxLength(120);
             entity.Property(x => x.CostUsd).HasPrecision(18, 4);
+            entity.Property(x => x.ReviewCostUsd).HasPrecision(18, 4);
             entity.Property(x => x.Summary);
             entity.HasIndex(x => new { x.TaskId, x.StartedAt });
             entity.HasIndex(x => x.OpenCodeSessionId);
@@ -460,6 +496,98 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .OnDelete(DeleteBehavior.SetNull);
         });
 
+        modelBuilder.Entity<OpenCodeSessionOwner>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.SessionId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.HasIndex(x => x.SessionId).IsUnique();
+            entity.HasIndex(x => x.WorkerId);
+
+            entity.HasOne(x => x.Worker)
+                .WithMany()
+                .HasForeignKey(x => x.WorkerId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<RunReviewCost>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.SessionId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.CostUsd).HasPrecision(18, 4);
+            entity.Property(x => x.CreatedAt).IsRequired();
+
+            // One ledger row per reviewer session: a repeated write for the same session cannot add
+            // its cost twice, while a retried reviewer gets a new session row and accumulates.
+            entity.HasIndex(x => new { x.RunId, x.SessionId })
+                .IsUnique()
+                .HasDatabaseName("ux_run_review_costs_run_session");
+
+            entity.HasOne(x => x.Run)
+                .WithMany(x => x.ReviewCosts)
+                .HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ReviewAttempt>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.OpenCodeSessionId).HasMaxLength(200);
+            entity.Property(x => x.Directory).HasMaxLength(1024);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.LeaseOwner).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.LeaseExpiresAt).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // The durable fence behind the reviewer lane: wherever two app processes or two ticks
+            // race, only one of them can hold an active reviewer attempt for a run. The winner is
+            // the only process allowed to create a session; everyone else gets a conflict.
+            entity.HasIndex(x => x.RunId)
+                .IsUnique()
+                .HasFilter("\"Status\" IN ('Pending', 'Prompted')")
+                .HasDatabaseName("ux_review_attempts_active_run");
+            entity.HasIndex(x => new { x.RunId, x.Attempt })
+                .IsUnique()
+                .HasDatabaseName("ux_review_attempts_run_attempt");
+            entity.HasIndex(x => new { x.Status, x.LeaseExpiresAt })
+                .HasDatabaseName("ix_review_attempts_status_lease");
+
+            entity.HasOne(x => x.Run)
+                .WithMany()
+                .HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Worker)
+                .WithMany()
+                .HasForeignKey(x => x.WorkerId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<BudgetReservation>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.LeaseOwner).HasMaxLength(200);
+            entity.Property(x => x.AmountUsd).HasPrecision(18, 4);
+            entity.Property(x => x.StartedAt).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+
+            // One reservation per exact claim. Concurrent inserts for the same task/attempt cannot
+            // both win; an unbound row has a null key and PostgreSQL keeps those distinct.
+            entity.HasIndex(x => new { x.TaskId, x.Attempt })
+                .IsUnique()
+                .HasDatabaseName("ux_budget_reservations_task_attempt");
+            entity.HasIndex(x => new { x.ProjectId, x.StartedAt })
+                .HasDatabaseName("ix_budget_reservations_project_started");
+
+            // Only the project is a hard foreign key. TaskId is the claim snapshot; a task deleted
+            // while its reservation is settling must not turn recovery cleanup into a FK failure.
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<RunEvent>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -473,6 +601,29 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<RetryGuidanceAudit>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Actor).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.PreviousGuidance).HasMaxLength(2000);
+            entity.Property(x => x.PreviousGuidanceActor).HasMaxLength(200);
+            entity.Property(x => x.Guidance).HasMaxLength(2000);
+            entity.Property(x => x.GuidanceActor).HasMaxLength(200);
+            entity.HasIndex(x => new { x.TaskId, x.CreatedAt });
+            entity.HasIndex(x => x.RunId);
+
+            entity.HasOne(x => x.Task)
+                .WithMany()
+                .HasForeignKey(x => x.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            // Deleting one run must not erase the retry audit; the task-level history remains.
+            entity.HasOne(x => x.Run)
+                .WithMany()
+                .HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
         modelBuilder.Entity<Approval>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -482,6 +633,13 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasIndex(x => new { x.RunId, x.Status });
             entity.HasIndex(x => new { x.Kind, x.CreatedAt })
                 .HasDatabaseName("ix_approvals_kind_created");
+
+            // One durable final decision per run. This is the last fence behind the decision
+            // claim: even a path that bypassed the claim cannot record two verdicts for one run.
+            entity.HasIndex(x => x.RunId)
+                .IsUnique()
+                .HasFilter("\"Kind\" = 'review.decision'")
+                .HasDatabaseName("ux_approvals_review_decision_run");
 
             entity.HasOne(x => x.Run)
                 .WithMany(x => x.Approvals)
@@ -790,6 +948,30 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .HasDefaultValueSql("'[]'::jsonb");
         });
 
+        modelBuilder.Entity<SupervisorLease>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+
+            // A singleton row: the id is never generated, and the database rejects a second row.
+            // The conditional acquire/renew updates address exactly this key, so two app processes
+            // cannot both believe they own the supervisor.
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.ToTable(table => table.HasCheckConstraint(
+                "ck_supervisor_leases_singleton",
+                $"\"Id\" = {SupervisorLease.SingletonId}"));
+            entity.Property(x => x.OwnerId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.WorkerId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.LeaseExpiresAt).IsRequired();
+            entity.Property(x => x.AcquiredAt).IsRequired();
+            entity.Property(x => x.RenewedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // The heartbeat/status paths read the singleton by key. The expiry index keeps a future
+            // lease takeover or diagnostic query cheap without a table scan.
+            entity.HasIndex(x => x.LeaseExpiresAt)
+                .HasDatabaseName("ix_supervisor_leases_expires");
+        });
+
         modelBuilder.Entity<KnowledgeDocument>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -986,6 +1168,122 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Audits)
                 .HasForeignKey(x => x.KnowledgeEntryId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DesignStudy>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Brief).HasMaxLength(20000).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Round).HasDefaultValue(1);
+            entity.Property(x => x.MaxRounds).HasDefaultValue(3);
+            entity.Property(x => x.VariantCount).HasDefaultValue(3);
+            entity.Property(x => x.SelectedVariantHash).HasMaxLength(64);
+            entity.Property(x => x.BranchName).HasMaxLength(200);
+            entity.Property(x => x.BaseCommit).HasMaxLength(64);
+            entity.Property(x => x.BranchRetained).HasDefaultValue(false);
+            entity.Property(x => x.AdapterKey).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // One study per design task and at most one implementation task per study.
+            entity.HasIndex(x => x.TaskId)
+                .IsUnique()
+                .HasDatabaseName("ux_design_studies_task");
+            entity.HasIndex(x => x.ImplementationTaskId)
+                .IsUnique()
+                .HasFilter("\"ImplementationTaskId\" IS NOT NULL")
+                .HasDatabaseName("ux_design_studies_implementation_task");
+            entity.HasIndex(x => new { x.ProjectId, x.Status })
+                .HasDatabaseName("ix_design_studies_project_status");
+
+            entity.HasOne(x => x.Project)
+                .WithMany(x => x.DesignStudies)
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Task)
+                .WithOne(x => x.DesignStudy)
+                .HasForeignKey<DesignStudy>(x => x.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.ImplementationTask)
+                .WithMany()
+                .HasForeignKey(x => x.ImplementationTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<DesignVariant>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Rationale).HasMaxLength(2000).IsRequired();
+            entity.Property(x => x.ComponentPath).HasMaxLength(500);
+            entity.Property(x => x.RenderPath).HasMaxLength(500);
+            entity.Property(x => x.CssPath).HasMaxLength(500);
+            entity.Property(x => x.ContentHash).HasMaxLength(64);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+
+            // Three slots per round are the durable fence behind the service limit, and a
+            // repeated write for the same slot is the same variant, not a fourth one.
+            entity.HasIndex(x => new { x.StudyId, x.Round, x.Index })
+                .IsUnique()
+                .HasDatabaseName("ux_design_variants_study_round_index");
+
+            entity.HasOne(x => x.Study)
+                .WithMany(x => x.Variants)
+                .HasForeignKey(x => x.StudyId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DesignComment>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.AuthorKind).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Body).HasMaxLength(4000).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.HasIndex(x => new { x.StudyId, x.CreatedAt })
+                .HasDatabaseName("ix_design_comments_study_created");
+
+            entity.HasOne(x => x.Study)
+                .WithMany(x => x.Comments)
+                .HasForeignKey(x => x.StudyId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Variant)
+                .WithMany()
+                .HasForeignKey(x => x.VariantId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<DesignDecision>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Decision).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(4000);
+            entity.Property(x => x.VariantHash).HasMaxLength(64);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.HasIndex(x => new { x.StudyId, x.CreatedAt })
+                .HasDatabaseName("ix_design_decisions_study_created");
+
+            // Approval is idempotent at the database level: one study can never hold two approve
+            // rows, even if two requests race.
+            entity.HasIndex(x => x.StudyId)
+                .IsUnique()
+                .HasFilter("\"Decision\" = 'Approve'")
+                .HasDatabaseName("ux_design_decisions_study_approve");
+
+            entity.HasOne(x => x.Study)
+                .WithMany(x => x.Decisions)
+                .HasForeignKey(x => x.StudyId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne<DesignVariant>()
+                .WithMany()
+                .HasForeignKey(x => x.VariantId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
     }
 }

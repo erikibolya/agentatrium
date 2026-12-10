@@ -40,6 +40,23 @@
                         @string.Format(CultureInfo.CurrentCulture, UiText.Task.FromGoal, Task.ParentTitle ?? UiText.Task.DelegatedFallback)
                     </span>
                 }
+                @if (Task.IsDesignTask)
+                {
+                    <span data-testid="design-task-badge"
+                          data-design-study-id="@Task.DesignStudyId"
+                          title="@string.Format(CultureInfo.CurrentCulture, UiText.Design.DesignBadgeTitle, Task.DesignStudyTitle ?? Task.Title)"
+                          class="inline-flex max-w-[240px] shrink-0 items-center truncate rounded-full border border-[#c084fc]/35 bg-[#c084fc]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#e9d5ff]">
+                        @UiText.Design.DesignBadge
+                    </span>
+                }
+                else if (Task.IsFromDesign)
+                {
+                    <span data-testid="from-design-badge"
+                          data-design-study-id="@Task.DesignStudyId"
+                          class="inline-flex max-w-[240px] shrink-0 items-center truncate rounded-full border border-[#c084fc]/35 bg-[#c084fc]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#e9d5ff]">
+                        @UiText.Design.FromDesignBadge
+                    </span>
+                }
                 @if (Task.StopReason is { } stopReason && stopReason != TaskStopReason.None)
                 {
                     <span data-testid="task-stop-badge"
@@ -79,6 +96,20 @@
                     <span class="truncate">@RunDisplay.Text(evidenceRun.BranchName) · @CommitShort(evidenceRun)</span>
                 </span>
             }
+            @if (!string.IsNullOrWhiteSpace(Task.RetryGuidance))
+            {
+                @* The note stays on the task after the retry moves it out of Blocked. Pending means
+                   the next claim has not rendered it yet; applied names the run that did. *@
+                <span data-testid="task-retry-guidance"
+                      data-guidance-pending="@(Task.RetryGuidancePending ? "true" : "false")"
+                      title="@Task.RetryGuidance"
+                      class="mt-1 flex min-w-0 items-center gap-1.5 font-mono text-[9px] @(Task.RetryGuidancePending ? "text-[#7dd3fc]" : "text-[#64748b]")">
+                    <span class="shrink-0 rounded-full border px-1.5 py-0.5 uppercase tracking-[0.08em] @(Task.RetryGuidancePending ? "border-[#38bdf8]/30 bg-[#38bdf8]/10" : "border-[#334155] bg-[#1e293b]")">
+                        @(Task.RetryGuidancePending ? UiText.Task.RetryGuidancePending : UiText.Task.RetryGuidanceApplied)
+                    </span>
+                    <span class="truncate">@Task.RetryGuidance</span>
+                </span>
+            }
             @if (Task.Status == WorkItemStatus.Blocked)
             {
                 <span data-testid="task-stop-reason"
@@ -94,11 +125,26 @@
         </span>
         <span class="flex shrink-0 flex-col items-end gap-1">
             <span data-task-status="@Task.Status"
-                  data-display-status="@DisplayStatus"
+                  data-display-status="@Task.Status"
                   class="shrink-0 rounded-full border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @StatusTone">@StatusLabel</span>
             <TaskTimingView Task="Task" Clock="Clock" LiveTickInterval="LiveTickInterval" />
         </span>
     </button>
+
+    @if (Task.DesignStudyId is { } designStudyId)
+    {
+        @* A design task opens its studio; an implementation task links back to the approved
+           study. The link is a sibling of the selection button, never a nested interactive
+           element, so selecting the row and opening the studio stay separate actions. *@
+        <a href="@($"/designs/{designStudyId}")"
+           data-testid="design-studio-link"
+           data-design-study-id="@designStudyId"
+           title="@(Task.IsDesignTask ? UiText.Design.OpenStudio : UiText.Design.ViewDesign)"
+           aria-label="@(Task.IsDesignTask ? UiText.Design.OpenStudio : UiText.Design.ViewDesign)"
+           class="shrink-0 self-stretch rounded-lg border border-[#c084fc]/35 bg-[#c084fc]/10 px-2 py-1 text-center font-mono text-[9px] uppercase tracking-[0.08em] text-[#e9d5ff] transition hover:border-[#c084fc]/70 hover:text-white">
+            @(Task.IsDesignTask ? UiText.Design.OpenStudio : UiText.Design.ViewDesign)
+        </a>
+    }
 
     <TaskPriorityControl Task="Task"
                          Editable="PriorityEditable"
@@ -138,9 +184,6 @@
         ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"
         : "border-[#334155] bg-[#172033] hover:border-[#475569] hover:bg-[#1e293b]";
 
-    private bool IsIncompleteGoal =>
-        Task.ChildTaskCount > 0 && Task.ChildTasksDone < Task.ChildTaskCount;
-
     /// <summary>
     /// A collapsed goal still reports which of its steps is running, so the row says someone is
     /// on it without expanding the steps.
@@ -156,14 +199,13 @@
         Task.ChildTasksRunning,
         Task.ChildTaskCount);
 
-    private string DisplayStatus => IsIncompleteGoal ? UiText.Task.Delegated : Task.Status.ToString();
-
     private string StopLabel => Task.StopReason switch
     {
         TaskStopReason.BudgetExhausted => UiText.Task.BudgetExhaustedStop,
         TaskStopReason.MaxAttempts => UiText.Task.MaxAttemptsStop,
         TaskStopReason.VerifyFailed => UiText.Task.BlockedVerify,
         TaskStopReason.InfrastructureFailed => UiText.Task.Infrastructure,
+        TaskStopReason.AutonomySessionEnded => UiText.Task.AutonomySessionEnded,
         null or TaskStopReason.None => string.Empty,
         var reason => reason.ToString() ?? string.Empty
     };
@@ -172,40 +214,34 @@
         ? "border-[#f87171]/35 bg-[#f87171]/10 text-[#fecaca]"
         : "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]";
 
-    private string StatusLabel => IsIncompleteGoal
-        ? UiText.Task.Delegated
-        : Task.Status switch
-        {
-            WorkItemStatus.Ready => UiText.Status.Ready,
-            WorkItemStatus.Running => UiText.Task.Working,
-            _ => UiText.Status.TaskLabel(Task.Status)
-        };
+    private string StatusLabel => Task.Status switch
+    {
+        WorkItemStatus.Ready => UiText.Status.Ready,
+        WorkItemStatus.Running => UiText.Task.Working,
+        _ => UiText.Status.TaskLabel(Task.Status)
+    };
 
-    private string StatusDot => IsIncompleteGoal
-        ? "bg-[#38bdf8]"
-        : Task.Status switch
-        {
-            WorkItemStatus.Ready => "bg-sky-400",
-            WorkItemStatus.Running => "bg-[#a3e635]",
-            WorkItemStatus.Review => "bg-[#f472b6]",
-            WorkItemStatus.Blocked => "bg-[#f87171]",
-            WorkItemStatus.Done => "bg-emerald-400",
-            WorkItemStatus.Cancelled => "bg-[#64748b]",
-            _ => "bg-[#64748b]"
-        };
+    private string StatusDot => Task.Status switch
+    {
+        WorkItemStatus.Ready => "bg-sky-400",
+        WorkItemStatus.Running => "bg-[#a3e635]",
+        WorkItemStatus.Review => "bg-[#f472b6]",
+        WorkItemStatus.Blocked => "bg-[#f87171]",
+        WorkItemStatus.Done => "bg-emerald-400",
+        WorkItemStatus.Cancelled => "bg-[#64748b]",
+        _ => "bg-[#64748b]"
+    };
 
-    private string StatusTone => IsIncompleteGoal
-        ? "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#7dd3fc]"
-        : Task.Status switch
-        {
-            WorkItemStatus.Ready => "border-sky-400/30 bg-sky-400/10 text-[#bae6fd]",
-            WorkItemStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
-            WorkItemStatus.Review => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
-            WorkItemStatus.Blocked => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
-            WorkItemStatus.Done => "border-emerald-400/30 bg-emerald-400/10 text-[#a7f3d0]",
-            WorkItemStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
-            _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
-        };
+    private string StatusTone => Task.Status switch
+    {
+        WorkItemStatus.Ready => "border-sky-400/30 bg-sky-400/10 text-[#bae6fd]",
+        WorkItemStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
+        WorkItemStatus.Review => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
+        WorkItemStatus.Blocked => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        WorkItemStatus.Done => "border-emerald-400/30 bg-emerald-400/10 text-[#a7f3d0]",
+        WorkItemStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+    };
 
     private string VerifyState => Task.LatestRun?.VerifyExitCode switch
     {

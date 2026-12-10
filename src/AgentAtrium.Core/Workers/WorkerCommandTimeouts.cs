@@ -22,8 +22,21 @@ public static class WorkerCommandTimeouts
     /// <summary>Extra time the server waits beyond an OpenCode command's deadline.</summary>
     public static readonly TimeSpan OpenCodeCommandGrace = TimeSpan.FromMinutes(1);
 
-    /// <summary>Prompt submission; the model starts work asynchronously.</summary>
-    public static readonly TimeSpan OpenCodePrompt = TimeSpan.FromMinutes(5);
+    /// <summary>
+    /// Minimum prompt-submission deadline. A prompt only submits work to the model, so a short
+    /// configured server deadline must not be stretched to the old five-minute floor: the worker
+    /// would then keep the command alive well past the server's waiter. The floor stays below
+    /// <see cref="OpenCodeCommandGrace"/>, so even a one-second configured deadline remains inside
+    /// the server's outer bound.
+    /// </summary>
+    public static readonly TimeSpan OpenCodePromptMinimum = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long before a command's absolute deadline the worker cancels execution. The margin is
+    /// reserved for posting the terminal result; the server's waiter still expires later, so the
+    /// worker gives up first and the run never fails while the worker keeps mutating the checkout.
+    /// </summary>
+    public static readonly TimeSpan ExpirySafetyMargin = TimeSpan.FromSeconds(5);
 
     /// <summary>Extra time the worker allows beyond the payload's wait deadline.</summary>
     public static readonly TimeSpan OpenCodeWaitGrace = TimeSpan.FromMinutes(6);
@@ -42,6 +55,16 @@ public static class WorkerCommandTimeouts
 
     /// <summary>Preparing or uploading a run's visual evidence folder on the worker.</summary>
     public static readonly TimeSpan Evidence = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Extra time the server waits beyond the worker's evidence deadline. The base64 completion of
+    /// a maximum capture is ~33 MiB; the worker must cancel before the server waiter, but the
+    /// server still needs a window to receive and store that post.
+    /// </summary>
+    public static readonly TimeSpan EvidenceCompletionGrace = TimeSpan.FromMinutes(2);
+
+    /// <summary>The server's waiter for an evidence command: the worker deadline plus the post grace.</summary>
+    public static readonly TimeSpan EvidenceWaiter = Evidence + EvidenceCompletionGrace;
 
     /// <summary>Pushing an auto-sync branch and opening or closing its pull request on the worker.</summary>
     public static readonly TimeSpan Forge = TimeSpan.FromMinutes(5);
@@ -63,8 +86,10 @@ public static class WorkerCommandTimeouts
     public static readonly TimeSpan CommandLease = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// How long a worker can be silent before its pending and running commands count as abandoned.
-    /// This is the same presence window the heartbeat uses.
+    /// The default and minimum silence before a worker's pending and running commands count as
+    /// abandoned. A worker that reports a heartbeat interval gets the derived
+    /// <see cref="WorkerHealthPolicy.OnlineWindowFor"/> instead; this value remains the floor and
+    /// the legacy default.
     /// </summary>
     public static readonly TimeSpan WorkerOfflineAfter =
         TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds);
@@ -94,8 +119,8 @@ public static class WorkerCommandTimeouts
                 ? TimeSpan.FromMilliseconds(configured)
                 : OpenCode;
 
-            return kind == WorkerCommandKinds.OpenCodePrompt && command < OpenCodePrompt
-                ? OpenCodePrompt
+            return kind == WorkerCommandKinds.OpenCodePrompt && command < OpenCodePromptMinimum
+                ? OpenCodePromptMinimum
                 : command;
         }
 
@@ -109,6 +134,38 @@ public static class WorkerCommandTimeouts
             _ when kind.StartsWith("git.", StringComparison.Ordinal) => Git,
             _ => Default
         };
+    }
+
+    /// <summary>
+    /// The worker's effective deadline for one already-claimed command. It is the kind's own
+    /// deadline capped by the command's absolute <paramref name="expiresAt"/>, with a margin kept
+    /// for posting the result. The server's waiter expires at <paramref name="expiresAt"/>, so the
+    /// worker always gives up first. A zero result means the remaining budget is not positive: the
+    /// worker must not start the command and should post a terminal failure instead.
+    /// </summary>
+    public static TimeSpan ClampToExpiry(
+        TimeSpan kindDeadline,
+        DateTimeOffset? expiresAt,
+        DateTimeOffset now,
+        TimeSpan safetyMargin)
+    {
+        if (expiresAt is not { } expires)
+        {
+            return kindDeadline;
+        }
+
+        if (safetyMargin < TimeSpan.Zero)
+        {
+            safetyMargin = TimeSpan.Zero;
+        }
+
+        var remaining = expires - now - safetyMargin;
+        if (remaining <= TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        return remaining < kindDeadline ? remaining : kindDeadline;
     }
 
     /// <summary>

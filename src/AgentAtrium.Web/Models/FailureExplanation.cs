@@ -33,7 +33,7 @@ public enum FailureBranchState
     NotReady
 }
 
-/// <summary>One concrete next action for the retry flow.</summary>
+/// <summary>One concrete next action for the resolution flow.</summary>
 public enum FailureNextStepKind
 {
     FixVerify,
@@ -122,7 +122,7 @@ public sealed record FailureBranchEvidence(
 
 /// <summary>
 /// The typed "Why this stopped" read model. It is small enough for the board card and complete
-/// enough for the retry dialog to explain a code, review, branch, timeout, budget or
+/// enough for the resolve dialog to explain a code, review, branch, timeout, budget or
 /// infrastructure failure without opening the run page.
 /// </summary>
 public sealed record TaskFailureExplanation(
@@ -154,9 +154,6 @@ public sealed record TaskFailureExplanation(
     /// <summary>A stable code for markup and tests; the human copy is localized.</summary>
     public string CauseCode => Cause;
 }
-
-/// <summary>One retry request from the dialog, including the optional human guidance.</summary>
-public sealed record RetryTaskRequest(TaskCard Task, string? Guidance);
 
 /// <summary>The result of an authorized explanation lookup.</summary>
 public enum FailureExplanationStatus
@@ -353,7 +350,8 @@ public static class TaskFailureAnalyzer
             return (FailureClassification.Infrastructure, "session_directory", text.SummarySessionDirectory);
         }
 
-        if (facts.StopReason == TaskStopReason.HumanBlocked || IsConfigurationFailure(run))
+        if (facts.StopReason is TaskStopReason.HumanBlocked or TaskStopReason.ReviewerConfigFailed ||
+            IsConfigurationFailure(run))
         {
             return (FailureClassification.Configuration, "configuration", text.SummaryConfiguration);
         }

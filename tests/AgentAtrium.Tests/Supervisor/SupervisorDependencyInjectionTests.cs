@@ -74,6 +74,17 @@ public sealed class SupervisorDependencyInjectionTests
         var worker = provider.GetRequiredService<SupervisorWorker>();
         Assert.Contains(provider.GetServices<IHostedService>(), service => ReferenceEquals(service, worker));
 
+        // Recovery and the attempt-budget sweep run on their own hosted timer, so a long pool pass
+        // cannot delay them. There is exactly one periodic owner.
+        var recoveryTimer = provider.GetRequiredService<SupervisorRecoveryTimer>();
+        Assert.Same(recoveryTimer, provider.GetRequiredService<SupervisorRecoveryTimer>());
+        Assert.Single(
+            provider.GetServices<IHostedService>(),
+            service => ReferenceEquals(service, recoveryTimer));
+        Assert.Single(
+            provider.GetServices<IHostedService>(),
+            service => ReferenceEquals(service, worker));
+
         var autonomy = provider.GetRequiredService<AutonomySessionRunner>();
         Assert.Same(autonomy, provider.GetRequiredService<AutonomySessionRunner>());
         Assert.Contains(
@@ -85,6 +96,15 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Same(maintenanceGate, provider.GetRequiredService<MaintenanceGate>());
         Assert.NotNull(provider.GetRequiredService<MaintenanceCoordinator>());
         Assert.NotNull(provider.GetRequiredService<AtriumInstance>());
+
+        // The durable lease is a singleton hosted service and the checkout-mutation authority.
+        // The worker and recovery timer receive the same instance through DI.
+        var lease = provider.GetRequiredService<SupervisorLeaseService>();
+        Assert.Same(lease, provider.GetRequiredService<SupervisorLeaseService>());
+        Assert.Contains(provider.GetServices<IHostedService>(), service => ReferenceEquals(service, lease));
+        Assert.Same(lease, provider.GetRequiredService<IWorktreeMutationAuthority>());
+        var checkoutGate = provider.GetRequiredService<ProjectCheckoutMutationGate>();
+        Assert.False(checkoutGate.CanMutate);
         Assert.Contains(
             provider.GetServices<IHostedService>(),
             service => service is MaintenanceStartupService);
@@ -120,6 +140,8 @@ public sealed class SupervisorDependencyInjectionTests
             ["Supervisor:PollIntervalSeconds"] = "7",
             ["Supervisor:RecoveryIntervalSeconds"] = "9",
             ["Supervisor:LeaseSeconds"] = "11",
+            ["Supervisor:SupervisorLeaseSeconds"] = "101",
+            ["Supervisor:SupervisorLeaseRenewSeconds"] = "19",
             ["Supervisor:RunTimeoutSeconds"] = "13",
             ["Supervisor:VerifyTimeoutSeconds"] = "17",
             ["Supervisor:MaxLoopHours"] = "19",
@@ -130,7 +152,9 @@ public sealed class SupervisorDependencyInjectionTests
             ["Supervisor:ReviewTimeoutSeconds"] = "31",
             ["Supervisor:OpenCodeCommandTimeoutSeconds"] = "37",
             ["Supervisor:MaxInfrastructureFailures"] = "41",
-            ["Supervisor:ReviewerRoleName"] = "Gate Reviewer"
+            ["Supervisor:ReviewerRoleName"] = "Gate Reviewer",
+            ["Supervisor:AutoRepairSameFailureLimit"] = "43",
+            ["Supervisor:AutoRepairMaxAttempts"] = "47"
         });
 
         using var provider = BuildProvider(configuration);
@@ -140,6 +164,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(7, options.PollIntervalSeconds);
         Assert.Equal(9, options.RecoveryIntervalSeconds);
         Assert.Equal(11, options.LeaseSeconds);
+        Assert.Equal(101, options.SupervisorLeaseSeconds);
+        Assert.Equal(19, options.SupervisorLeaseRenewSeconds);
         Assert.Equal(13, options.RunTimeoutSeconds);
         Assert.Equal(17, options.VerifyTimeoutSeconds);
         Assert.Equal(19, options.MaxLoopHours);
@@ -151,6 +177,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(37, options.OpenCodeCommandTimeoutSeconds);
         Assert.Equal(41, options.MaxInfrastructureFailures);
         Assert.Equal("Gate Reviewer", options.ReviewerRoleName);
+        Assert.Equal(43, options.AutoRepairSameFailureLimit);
+        Assert.Equal(47, options.AutoRepairMaxAttempts);
     }
 
     [Fact]
@@ -164,6 +192,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(2, options.PollIntervalSeconds);
         Assert.Equal(60, options.RecoveryIntervalSeconds);
         Assert.Equal(300, options.LeaseSeconds);
+        Assert.Equal(120, options.SupervisorLeaseSeconds);
+        Assert.Equal(20, options.SupervisorLeaseRenewSeconds);
         Assert.Equal(1800, options.RunTimeoutSeconds);
         Assert.Equal(900, options.VerifyTimeoutSeconds);
         Assert.Equal(8, options.MaxLoopHours);
@@ -175,6 +205,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(600, options.OpenCodeCommandTimeoutSeconds);
         Assert.Equal(5, options.MaxInfrastructureFailures);
         Assert.Equal("Reviewer", options.ReviewerRoleName);
+        Assert.Equal(2, options.AutoRepairSameFailureLimit);
+        Assert.Equal(8, options.AutoRepairMaxAttempts);
     }
 
     [Theory]
@@ -185,6 +217,11 @@ public sealed class SupervisorDependencyInjectionTests
     [InlineData("Supervisor:RecoveryIntervalSeconds", "0")]
     [InlineData("Supervisor:RecoveryIntervalSeconds", "-1")]
     [InlineData("Supervisor:LeaseSeconds", "0")]
+    [InlineData("Supervisor:SupervisorLeaseSeconds", "0")]
+    [InlineData("Supervisor:SupervisorLeaseSeconds", "-1")]
+    [InlineData("Supervisor:SupervisorLeaseRenewSeconds", "0")]
+    [InlineData("Supervisor:SupervisorLeaseRenewSeconds", "120")]
+    [InlineData("Supervisor:SupervisorLeaseRenewSeconds", "121")]
     [InlineData("Supervisor:RunTimeoutSeconds", "-5")]
     [InlineData("Supervisor:VerifyTimeoutSeconds", "0")]
     [InlineData("Supervisor:MaxLoopHours", "0")]
@@ -196,6 +233,8 @@ public sealed class SupervisorDependencyInjectionTests
     [InlineData("Supervisor:MaxInfrastructureFailures", "0")]
     [InlineData("Supervisor:ReviewerRoleName", "")]
     [InlineData("Supervisor:ReviewerRoleName", "   ")]
+    [InlineData("Supervisor:AutoRepairSameFailureLimit", "-1")]
+    [InlineData("Supervisor:AutoRepairMaxAttempts", "-1")]
     public void AddAtriumSupervisor_RejectsInvalidOptions(string key, string value)
     {
         var configuration = BuildConfiguration(new Dictionary<string, string?> { [key] = value });

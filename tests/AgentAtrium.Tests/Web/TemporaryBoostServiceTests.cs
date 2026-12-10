@@ -104,6 +104,48 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task StartAndStop_RecordTheSuppliedActorOnTheBoostAndEveryLifecycleEvent()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now);
+        var service = NewService(clock);
+        var actor = Guid.NewGuid().ToString("N");
+
+        var started = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 1, 30),
+            actor);
+        Assert.True(started.Succeeded, started.Error);
+        Assert.Equal(actor, started.Boost!.CreatedBy);
+
+        var stopped = await service.StopAsync(graph.Project.Id, started.Boost.Id, actor);
+        Assert.True(stopped.Succeeded);
+        Assert.Equal(actor, stopped.Boosts.Single().CreatedBy);
+
+        await using var db = Database.CreateDbContext();
+        var boost = await db.TemporaryBoosts.AsNoTracking()
+            .SingleAsync(row => row.Id == started.Boost.Id);
+        Assert.Equal(actor, boost.CreatedBy);
+
+        // The lifecycle is unchanged; only the actor now comes from the trusted caller.
+        var events = await db.TemporaryBoostEvents.AsNoTracking()
+            .Where(row => row.BoostId == boost.Id)
+            .ToListAsync();
+        Assert.Equal(4, events.Count);
+        Assert.All(events, row => Assert.Equal(actor, row.Actor));
+        Assert.Equal(
+            new[]
+            {
+                TemporaryBoostEventTypes.Cleaned,
+                TemporaryBoostEventTypes.Created,
+                TemporaryBoostEventTypes.Started,
+                TemporaryBoostEventTypes.Stopped
+            },
+            events.Select(row => row.Type).OrderBy(type => type, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
     public async Task RoleCapacity_CountsTemporaryExternalistsButKeepsThePermanentRoleCountSeparate()
     {
         var now = DateTimeOffset.UtcNow;
@@ -185,6 +227,191 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
         Assert.True(hire.Succeeded, hire.Error);
         Assert.Equal(2, hire.Settings!.Agents.Count(agent => !agent.IsTemporary));
         Assert.DoesNotContain(hire.Settings.Agents, agent => agent.IsTemporary);
+    }
+
+    [Fact]
+    public async Task DurationBoost_ClaimsWithATemporaryExternalistWhileThePermanentAgentStaysUntouched()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        // Four physical lanes, one reviewer lane and one permanent agent: the boost may add two.
+        // Two Ready tasks let the real queue claim once with the permanent agent and once with the
+        // temporary externalist, so the test proves the temporary capacity is genuinely additive.
+        var graph = await SeedGraphAsync(now, seedReadyTasks: 2, workerLaneCapacity: 4);
+        var service = NewService(clock);
+
+        Guid permanentId;
+        await using (var before = Database.CreateDbContext())
+        {
+            var permanent = await before.Agents.AsNoTracking()
+                .SingleAsync(agent => agent.ProjectId == graph.Project.Id);
+            permanentId = permanent.Id;
+            Assert.Null(permanent.TemporaryBoostId);
+        }
+
+        var started = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 2, 30));
+        Assert.True(started.Succeeded, started.Error);
+        Assert.Equal(2, started.Boost!.GrantedAgents);
+
+        Guid[] temporaryIds;
+        await using (var db = Database.CreateDbContext())
+        {
+            temporaryIds = await db.Agents
+                .Where(agent => agent.TemporaryBoostId == started.Boost.Id)
+                .Select(agent => agent.Id)
+                .ToArrayAsync();
+        }
+
+        Assert.Equal(2, temporaryIds.Length);
+
+        var queue = new DapperTaskQueue(Database.CreateFactory(), clock);
+        // Keep the first claim Running so the permanent agent is busy; the second claim must then
+        // use the temporary externalist instead of reusing the permanent agent on the released row.
+        var first = await queue.TryClaimAsync(graph.Project.Id, "boost-verifier", TimeSpan.FromMinutes(5));
+        Assert.NotNull(first);
+        Assert.NotNull(first!.ClaimedAgentId);
+        Assert.Equal(permanentId, first.ClaimedAgentId!.Value);
+
+        var second = await queue.TryClaimAsync(graph.Project.Id, "boost-verifier", TimeSpan.FromMinutes(5));
+        Assert.NotNull(second);
+        Assert.NotNull(second!.ClaimedAgentId);
+        Assert.Contains(second.ClaimedAgentId!.Value, temporaryIds);
+        Assert.NotEqual(permanentId, second.ClaimedAgentId.Value);
+
+        Assert.True(await queue.ReleaseAsync(second));
+        Assert.True(await queue.ReleaseAsync(first));
+
+        var stopped = await service.StopAsync(
+            graph.Project.Id,
+            started.Boost.Id,
+            TemporaryBoostActors.Human);
+        Assert.True(stopped.Succeeded);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            // Stop removes the unstarted externalists and leaves the permanent row exactly as it
+            // was: same id, desk and no transient marker.
+            var permanent = await db.Agents.AsNoTracking().SingleAsync(agent => agent.Id == permanentId);
+            Assert.Equal(0, permanent.DeskIndex);
+            Assert.Null(permanent.TemporaryBoostId);
+            Assert.Null(permanent.TemporaryUntil);
+            Assert.False(await db.Agents.AnyAsync(agent =>
+                agent.ProjectId == graph.Project.Id && agent.TemporaryBoostId != null));
+            Assert.Equal(
+                2,
+                await db.TaskItems.CountAsync(task =>
+                    task.ProjectId == graph.Project.Id && task.Status == WorkItemStatus.Ready));
+        }
+    }
+
+    [Fact]
+    public async Task RestartRecovery_KeepsAnActiveBoostAndDoesNotDuplicateAgentsOrDesks()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now);
+        var firstProcess = NewService(clock);
+
+        var started = await firstProcess.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 1, 60));
+        Assert.True(started.Succeeded, started.Error);
+
+        Guid agentId;
+        int desk;
+        await using (var before = Database.CreateDbContext())
+        {
+            var agent = await before.Agents.AsNoTracking()
+                .SingleAsync(row => row.TemporaryBoostId == started.Boost!.Id);
+            agentId = agent.Id;
+            desk = agent.DeskIndex;
+        }
+
+        // A new service instance is a restarted process: the reaper and supervisor can run again
+        // against the persisted rows without an in-memory plan. Two passes prove idempotence.
+        var secondProcess = NewService(clock);
+        await secondProcess.EvaluateAllAsync(TemporaryBoostActors.Reaper);
+        await secondProcess.EvaluateAllAsync(TemporaryBoostActors.Reaper);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var boost = await db.TemporaryBoosts.AsNoTracking().SingleAsync();
+            Assert.Equal(TemporaryBoostStatus.Active, boost.Status);
+            var agents = await db.Agents.AsNoTracking()
+                .Where(row => row.ProjectId == graph.Project.Id)
+                .ToListAsync();
+            var temporary = Assert.Single(agents, row => row.TemporaryBoostId != null);
+            Assert.Equal(agentId, temporary.Id);
+            Assert.Equal(desk, temporary.DeskIndex);
+            Assert.Single(agents, row => row.TemporaryBoostId == null);
+        }
+
+        // The same persisted boundary still expires the boost after the restart.
+        clock.Advance(TimeSpan.FromMinutes(61));
+        var settled = await NewService(clock).EvaluateAllAsync(TemporaryBoostActors.Reaper);
+        Assert.Equal(TemporaryBoostStatus.Expired, Assert.Single(settled).Status);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.False(await db.Agents.AnyAsync(agent => agent.TemporaryBoostId != null));
+            Assert.Equal(
+                1,
+                await db.Agents.CountAsync(agent =>
+                    agent.ProjectId == graph.Project.Id && agent.TemporaryBoostId == null));
+        }
+    }
+
+    [Fact]
+    public async Task TwoProjectsWithDurationBoosts_KeepTheirFairSharesAndTheReviewerLane()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        // Eight physical lanes, one reserved for review/live: seven work lanes for two ready
+        // projects. Each project has one permanent agent, so each fair share is three minus one.
+        var firstProject = await SeedGraphAsync(now, seedReadyTasks: 2, workerLaneCapacity: 8);
+        var secondProject = await SeedProjectSharingWorkerAsync(
+            now,
+            firstProject.Project.DefaultWorkerId!.Value,
+            readyTasks: 2);
+        var service = NewService(clock);
+
+        var first = await service.StartAsync(
+            firstProject.Project.Id,
+            TemporaryBoostStartRequest.Duration(firstProject.Role.Id, 4, 30));
+        var second = await service.StartAsync(
+            secondProject.Project.Id,
+            TemporaryBoostStartRequest.Duration(secondProject.Role.Id, 4, 30));
+
+        Assert.True(first.Succeeded, first.Error);
+        Assert.True(second.Succeeded, second.Error);
+        Assert.Equal(2, first.Boost!.GrantedAgents);
+        Assert.Equal(2, second.Boost!.GrantedAgents);
+        Assert.Equal(2, first.Preview.FairShareLimit);
+        Assert.Equal(2, second.Preview.FairShareLimit);
+        Assert.Equal(TemporaryBoostService.ReviewerReservedLanes, first.Preview.ReviewerReservedLanes);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            2,
+            await db.Agents.CountAsync(agent =>
+                agent.ProjectId == firstProject.Project.Id && agent.TemporaryBoostId != null));
+        Assert.Equal(
+            2,
+            await db.Agents.CountAsync(agent =>
+                agent.ProjectId == secondProject.Project.Id && agent.TemporaryBoostId != null));
+        Assert.Equal(
+            2,
+            await db.Agents.CountAsync(agent =>
+                (agent.ProjectId == firstProject.Project.Id || agent.ProjectId == secondProject.Project.Id)
+                && agent.TemporaryBoostId == null));
+        // Two permanent + four temporary agents occupy six of the seven work lanes. The reserved
+        // reviewer/live lane is never handed to either boost.
+        Assert.Equal(
+            6,
+            await db.Agents.CountAsync(agent =>
+                (agent.ProjectId == firstProject.Project.Id || agent.ProjectId == secondProject.Project.Id)));
     }
 
     [Fact]
@@ -380,6 +607,47 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
         Assert.Equal(
             1,
             await db.TemporaryBoostEvents.CountAsync(row => row.Type == TemporaryBoostEventTypes.Capped));
+    }
+
+    [Fact]
+    public async Task WorkerLaneCapacity_UsesASlowHeartbeatWorkerThatIsStillOnline()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now);
+        await using (var db = Database.CreateDbContext())
+        {
+            // The slow worker is the newest but its 200-second-old heartbeat is inside its derived
+            // 900-second window. The higher-capacity worker is truly offline. Without the derived
+            // window the service skipped the online worker and used the offline one's eight lanes.
+            db.Workers.AddRange(
+                new WorkerNode
+                {
+                    Name = "slow-online-" + Guid.NewGuid().ToString("N"),
+                    TokenHash = Guid.NewGuid().ToString("N"),
+                    OpenCodeLaneCapacity = 3,
+                    HeartbeatSeconds = 300,
+                    LastSeenAt = now.AddSeconds(-200),
+                    CreatedAt = now.AddHours(-1)
+                },
+                new WorkerNode
+                {
+                    Name = "offline-" + Guid.NewGuid().ToString("N"),
+                    TokenHash = Guid.NewGuid().ToString("N"),
+                    OpenCodeLaneCapacity = 8,
+                    LastSeenAt = now.AddHours(-2),
+                    CreatedAt = now.AddHours(-2)
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var service = NewService(clock);
+
+        var preview = await service.PreviewAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 8, 30));
+
+        Assert.Equal(3, preview.WorkerLaneCapacity);
     }
 
     [Fact]
@@ -788,6 +1056,71 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
                 ProjectId = project.Id,
                 RoleId = role.Id,
                 Title = $"Boost task {index + 1}",
+                Description = "Do the work.",
+                AcceptanceCriteria = "It is done.",
+                Status = WorkItemStatus.Ready,
+                Priority = 1,
+                CreatedAt = now.AddSeconds(index),
+                AvailableAt = now
+            };
+            tasks.Add(task);
+            db.TaskItems.Add(task);
+        }
+
+        await db.SaveChangesAsync();
+        return new BoostGraph(project, role, tasks);
+    }
+
+    private async Task<BoostGraph> SeedProjectSharingWorkerAsync(
+        DateTimeOffset now,
+        Guid workerId,
+        int readyTasks)
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = new Project
+        {
+            Name = "shared-worker-boost-" + suffix,
+            RepoPath = "/tmp/shared-worker-" + suffix,
+            DefaultBranch = "dev",
+            VerifyCommand = "true",
+            CreatedAt = now,
+            DefaultWorkerId = workerId
+        };
+        var role = new Role
+        {
+            Name = "shared-worker-role-" + suffix,
+            AgentName = "build",
+            Model = "fake/fake-model",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        db.Add(project);
+        db.Add(role);
+        await db.SaveChangesAsync();
+
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = project.Id,
+            RoleId = role.Id,
+            DisplayName = "Permanent shared " + suffix[..6],
+            Initials = "PS",
+            Color = "#b8f36b",
+            Avatar = AgentAvatars.Default.Id,
+            DeskIndex = 0,
+            State = AgentState.Idle,
+            StateChangedAt = now,
+            WorkerId = workerId
+        });
+
+        var tasks = new List<TaskItem>();
+        for (var index = 0; index < readyTasks; index++)
+        {
+            var task = new TaskItem
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                Title = $"Shared worker task {index + 1}",
                 Description = "Do the work.",
                 AcceptanceCriteria = "It is done.",
                 Status = WorkItemStatus.Ready,

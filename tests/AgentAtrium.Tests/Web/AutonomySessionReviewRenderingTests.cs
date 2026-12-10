@@ -99,6 +99,38 @@ public sealed class AutonomySessionReviewRenderingTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Page_WhenTheSessionEnded_KeepsApproveAndRejectButDisablesRequestChanges()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await AutonomyReviewScenarioFactory.SeedAsync(Database, repo, features: 1);
+        await using (var db = Database.CreateDbContext())
+        {
+            var session = await db.AutonomySessions.SingleAsync(row => row.Id == scenario.Session.Id);
+            session.Status = AutonomySessionStatus.Completed;
+            session.StopReason = AutonomyStopReason.EndTimeReached;
+            session.EndedAt = ClockNow.AddMinutes(-5);
+            await db.SaveChangesAsync();
+        }
+
+        var service = AutonomyReviewScenarioFactory.CreateService(
+            Database,
+            new ManualTimeProvider(ClockNow),
+            scenario);
+        await using var renderer = CreateRenderer(service);
+
+        var page = await renderer.RenderAsync<AutonomySessionReviewPage>(PageParameters(scenario.Session.Id));
+        var html = renderer.GetHtml(page.ComponentId);
+
+        Assert.Contains("data-can-decide=\"true\"", html);
+        Assert.Contains("data-can-request-changes=\"false\"", html);
+        Assert.Contains("data-testid=\"autonomy-approve\"", html);
+        Assert.Contains("data-testid=\"autonomy-reject\"", html);
+        Assert.Contains("data-testid=\"autonomy-request-changes\"", html);
+        Assert.Contains("data-testid=\"autonomy-feature-session-ended\"", html);
+        Assert.Contains("The autonomy session has ended", html);
+    }
+
+    [Fact]
     public async Task Page_HidesTheControlsForAReviewerRejectedFeatureAndExplainsTheAutomaticRetry()
     {
         using var repo = new ToyRepoFixture();

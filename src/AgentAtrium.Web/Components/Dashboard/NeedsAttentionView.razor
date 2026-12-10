@@ -1,7 +1,8 @@
 ﻿@using AgentAtrium.Web.Models
 
-@* Blocked work must not look like an idle queue. This compact panel lists every blocked task with
-   its persisted stop reason and gives a human one retry action per task. *@
+@* Blocked work must not look like an idle queue. The supervisor already stopped automatic work on
+   this task; the card says what it tried and gives the human one clear Resolve action. Raw
+   diagnostics stay in the dialog, never on the board card. *@
 <section data-testid="needs-attention"
          class="rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -33,10 +34,6 @@
                     <p class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#fca5a5]">
                         <span>@UiText.Roles.Display(task.Role)</span>
                         <span>@StopReasonDisplay.Label(task.StopReason)</span>
-                        @if (StopReasonDisplay.Code(task.StopReason) is { Length: > 0 } reasonCode)
-                        {
-                            <span class="rounded-full border border-[#f87171]/25 px-1.5 py-0.5 text-[#fecaca]">@reasonCode</span>
-                        }
                         @if (task.MaxAttempts > 0)
                         {
                             @* Always show the normal agent budget, never the monotonic claim sequence:
@@ -47,24 +44,45 @@
                         }
                         <span>@(task.AgentName ?? UiText.Task.Unassigned)</span>
                     </p>
-                    @if (!string.IsNullOrWhiteSpace(task.StopDetail))
+                    <p data-testid="needs-attention-summary"
+                       class="mt-1 break-words text-[12px] leading-5 text-[#e2e8f0]">
+                        @(ExplanationFor(task.Id)?.Summary ?? UiText.Failure.ResolveFallbackSummary)
+                    </p>
+                    <p data-testid="needs-attention-history"
+                       class="mt-0.5 break-words text-[11px] leading-5 text-[#fca5a5]/85">
+                        @TaskResolutionPlan.CardHistory(ExplanationFor(task.Id))
+                    </p>
+
+                    @if (!string.IsNullOrWhiteSpace(task.RetryGuidance))
                     {
-                        @* The persisted stop detail is diagnostic prose from the supervisor. Keep it
-                           on the element for automation and the run page; the visible copy is catalog
-                           Czech/English so the board never leaks an English sentence. *@
-                        <p data-testid="needs-attention-detail"
-                           data-stop-detail="@task.StopDetail"
-                           class="mt-1 line-clamp-2 break-words text-[12px] leading-5 text-[#e2e8f0]">@UiText.Task.BlockedForReason</p>
+                        @* The last human note stays visible after a retry so the board explains what
+                           the next agent was told. The pending flag is the state between retry and
+                           the claim that renders the note into the run prompt. *@
+                        <div data-testid="needs-attention-guidance"
+                             data-guidance-pending="@(task.RetryGuidancePending ? "true" : "false")"
+                             class="mt-2 rounded-lg border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-2.5 py-2">
+                            <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#7dd3fc]">
+                                <span data-testid="needs-attention-guidance-state">@(task.RetryGuidancePending ? UiText.Task.RetryGuidancePending : UiText.Task.RetryGuidanceApplied)</span>
+                                @if (!string.IsNullOrWhiteSpace(task.RetryGuidanceActor))
+                                {
+                                    <span>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.RetryGuidanceBy, task.RetryGuidanceActor)</span>
+                                }
+                            </p>
+                            <p data-testid="needs-attention-guidance-text"
+                               class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[#e2e8f0]">@task.RetryGuidance</p>
+                        </div>
                     }
-                    <FailureExplanationPanel Explanation="ExplanationFor(task.Id)" Task="task" />
                 </div>
-                <button type="button"
-                        data-testid="needs-attention-retry"
-                        disabled="@Busy"
-                        class="shrink-0 rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 hover:bg-[#f87171]/15 disabled:opacity-40"
-                        @onclick="() => OnRetry.InvokeAsync(task)">
-                    @UiText.Task.Retry
-                </button>
+                @if (CanResolve)
+                {
+                    <button type="button"
+                            data-testid="needs-attention-resolve"
+                            disabled="@Busy"
+                            class="shrink-0 rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 hover:bg-[#f87171]/15 disabled:opacity-40"
+                            @onclick="() => OnResolve.InvokeAsync(task)">
+                        @UiText.Task.Resolve
+                    </button>
+                }
             </li>
         }
     </ul>
@@ -73,19 +91,22 @@
 @code {
     [Parameter, EditorRequired] public IReadOnlyList<TaskCard> Tasks { get; set; } = [];
 
-    /// <summary>True while a retry request is in flight; avoids a second click racing the first.</summary>
+    /// <summary>True while a resolution request is in flight; avoids a second click racing the first.</summary>
     [Parameter] public bool Busy { get; set; }
 
     /// <summary>
     /// The typed failure explanations keyed by task id. A missing entry renders the honest
-    /// "no detailed explanation" fallback; it never blocks the retry action.
+    /// fallback; it never blocks the Resolve action.
     /// </summary>
     [Parameter] public IReadOnlyDictionary<Guid, TaskFailureExplanation>? Explanations { get; set; }
 
     /// <summary>The real read error when explanations could not be loaded; never a made-up cause.</summary>
     [Parameter] public string? ExplanationError { get; set; }
 
-    [Parameter] public EventCallback<TaskCard> OnRetry { get; set; }
+    /// <summary>Only managers can open the resolution dialog, matching the retry capability gate.</summary>
+    [Parameter] public bool CanResolve { get; set; } = true;
+
+    [Parameter] public EventCallback<TaskCard> OnResolve { get; set; }
 
     private TaskFailureExplanation? ExplanationFor(Guid taskId) =>
         Explanations is not null && Explanations.TryGetValue(taskId, out var explanation)

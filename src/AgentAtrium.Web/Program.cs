@@ -202,6 +202,7 @@ builder.Services.AddSingleton<AgentAtrium.Supervisor.IAutoBoostScheduler>(
     services => services.GetRequiredService<TemporaryBoostAutoScheduler>());
 builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
+builder.Services.AddScoped<IDesignService, DesignService>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();
@@ -227,6 +228,8 @@ builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveServ
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
+builder.Services.AddSingleton<AgentAtrium.Core.Queue.IRecoveredRunSessionInterrupter>(
+    services => services.GetRequiredService<WorkerOpenCodeRouter>());
 
 // In-process platform maintenance replaces the single-developer watchdog for loop recovery,
 // stale worker-command cleanup and worker health. The coordinator is a normal singleton so the
@@ -274,6 +277,14 @@ builder.Services.AddHostedService(
     services => services.GetRequiredService<ProjectSyncService>());
 
 var app = builder.Build();
+
+// The artifact root is operational state, not a secret: one line makes a preview that cannot
+// find its stored file diagnosable without guessing the deployment volume.
+app.Logger.LogInformation(
+    "Design Studio artifact root: {RootPath}.",
+    app.Services
+        .GetRequiredService<Microsoft.Extensions.Options.IOptions<AgentAtrium.Core.Design.DesignStudioOptions>>()
+        .Value.ResolveArtifactRoot());
 
 // Capture the raw peer address before forwarded headers rewrite it. The MCP loopback boundary
 // trusts only a direct local connection, never a spoofed X-Forwarded-For from the proxy network.
@@ -351,6 +362,14 @@ app.Use(async (context, next) =>
     context.Response.Redirect(target);
 });
 
+// SameSite=Lax already blocks the ordinary cross-site top-level POST. This second fence refuses
+// an unsafe /api request whose Origin/Sec-Fetch-Site provenance names another origin, so a
+// same-site page cannot submit a cookie-authenticated write. It runs after the cookie gate (an
+// anonymous /api request keeps its 401) and skips the two machine surfaces, which validate their
+// own deployment key or worker token. Requests with neither header are non-browser first-party
+// callers and still reach endpoint authorization without a browser CSRF token.
+app.UseAtriumApiCsrfGuard();
+
 // Explicit UseAuthorization suppresses the framework's automatic global one and keeps the
 // endpoint metadata (RequireAuthorization / AllowAnonymous) consistent with the gate above.
 app.UseAuthorization();
@@ -389,6 +408,7 @@ app.MapAdminUserApi();
 
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
+app.MapDesignPreviewApi();
 app.MapAutonomyReportApi();
 app.MapKnowledgeApi();
 
@@ -399,6 +419,7 @@ app.MapAutonomySessionReviewApi();
 
 // Worker registration and heartbeat. Tokens are per worker, so the machine surface keeps its own
 // bearer check; the registry UI is a human page behind the cookie gate.
+app.UseWorkerCompletionBodyLimit();
 app.MapWorkerApi();
 app.MapAutonomyApi();
 

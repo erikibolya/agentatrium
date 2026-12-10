@@ -15,10 +15,10 @@ public sealed class WorkerConfig
     public int HeartbeatSeconds { get; set; } = 30;
 
     /// <summary>
-    /// The minimum number of OpenCode commands this worker may execute at once. The worker widens
-    /// this lane to the server's roster total on every heartbeat (up to
-    /// <see cref="WorkerRuntime.MaxOpenCodeLaneWidth"/>), so a hire on a larger floor does not
-    /// serialize behind this local default. Lower it only for a small OpenCode box.
+    /// The number of OpenCode run consumers the worker starts with. After each heartbeat the
+    /// server's reported agent capacity is authoritative and may widen or narrow the lane; a small
+    /// roster or an operator-lowered session cap therefore reduces the width without cancelling an
+    /// active command. Raise this only to give an offline/slow-to-heartbeat worker more initial room.
     /// </summary>
     public int OpenCodeConcurrency { get; set; } = 8;
 

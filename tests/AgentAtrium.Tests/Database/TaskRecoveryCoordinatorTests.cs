@@ -238,7 +238,7 @@ public sealed class TaskRecoveryCoordinatorTests(PostgresFixture fixture) : Data
         Assert.True(created.Created);
         Assert.Equal(TaskRecoveryStatus.Pending, created.Status);
 
-        var human = await retry.RetryBlockedAsync(graph.BlockedTask.Id, TaskRetryActors.Human);
+        var human = await retry.RetryBlockedAsync(graph.BlockedTask.Id, actor: TaskRetryActors.Human);
 
         Assert.True(human.Succeeded);
         Assert.Equal(1, retry.CallCount);
@@ -288,7 +288,11 @@ public sealed class TaskRecoveryCoordinatorTests(PostgresFixture fixture) : Data
         Assert.Equal(0, task.AgentAttempts);
         Assert.Null(task.StopReason);
         Assert.Null(task.StopDetail);
-        Assert.Contains("Fix the failing parser test", task.Description, StringComparison.Ordinal);
+        // The plan's guidance is persisted on the retry fields, ready for the next claim to render
+        // into the run prompt; the description itself is never rewritten.
+        Assert.Equal("Fix the failing parser test and keep the new null check.", task.RetryGuidance);
+        Assert.Equal(TaskRecoveryActors.Orchestrator, task.RetryGuidanceActor);
+        Assert.True(task.RetryGuidancePending);
 
         var recovery = await ReadRecoveryAsync(created.RecoveryId!.Value);
         Assert.Equal(TaskRecoveryStatus.Applied, recovery.Status);
@@ -597,13 +601,19 @@ public sealed class TaskRecoveryCoordinatorTests(PostgresFixture fixture) : Data
 
         public Task<TaskRetryResult> RetryBlockedAsync(
             Guid taskId,
-            string actor = TaskRetryActors.Human,
             string? guidance = null,
+            string actor = TaskRetryActors.Human,
             CancellationToken cancellationToken = default)
         {
             CallCount++;
             LastGuidance = guidance;
-            return inner.RetryBlockedAsync(taskId, actor, guidance, cancellationToken);
+            return inner.RetryBlockedAsync(taskId, guidance, actor, cancellationToken);
         }
+
+        public Task<TaskRetryResult> CancelBlockedAsync(
+            Guid taskId,
+            string actor = TaskRetryActors.Human,
+            CancellationToken cancellationToken = default) =>
+            inner.CancelBlockedAsync(taskId, actor, cancellationToken);
     }
 }

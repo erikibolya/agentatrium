@@ -174,7 +174,7 @@ Every tool is annotated with `readOnlyHint: true`, `destructiveHint: false` and
 | `atrium_list_run_events` | One run's event timeline | `runId`, `type?`, `limit`, `offset` |
 | `atrium_list_agents` | Agent roster, state and current task | `projectId?`, `state?`, `search?`, `limit`, `offset` |
 | `atrium_get_agent` | One agent | `agentId` |
-| `atrium_get_loop` | Durable loop row, stop reason, deadline and supervisor snapshot | `projectId` |
+| `atrium_get_loop` | Durable loop row, stop reason, deadline, this project's roster capacity and the process-wide supervisor pool | `projectId` |
 | `atrium_list_task_transitions` | Persisted `task.transitioned`, `task.retried`, `task.delegated`, `task.reassigned` and `review.pending` events | `projectId?`, `since?`, `limit`, `offset` |
 | `atrium_get_metrics` | The `/metrics` dashboard read model: throughput, durations, queue waits, per-role utilization, trends and the evidence-based hiring projection | `projectId?`, `roleId?`, `windowDays`, `timeZoneId?` |
 
@@ -211,6 +211,11 @@ Resources:
   complete paged timeline.
 - Task detail includes at most 20 recent runs.
 - Queue categories are individually capped by `limit`; the counts cover the full set.
+- `atrium_get_loop` reports `projectCapacity` (this project's eligible roster, the same
+  `projectCapacity` the loop API and panel show) and `poolCapacity` (the process-wide supervisor
+  pool, which can span several projects). `maxConcurrentRuns` is the legacy name for
+  `poolCapacity`; it keeps its old process-wide value so existing clients are not broken. A caller
+  asking how many runs one project can start must read `projectCapacity`, never the pool.
 - `atrium_get_queue` mirrors the claim predicate. `projectArchived` is `true` for an archived
   project, `readyCount` and `claimableCount` are then both `0`, and persisted `Ready` rows that
   would otherwise be claimable appear under `archived` with a wait reason instead of `claimable`.

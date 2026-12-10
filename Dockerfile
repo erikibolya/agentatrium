@@ -19,6 +19,7 @@ ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
 # Restore from the project files first so source edits do not invalidate the NuGet layer.
 COPY global.json AgentAtrium.slnx ./
 COPY src/AgentAtrium.Core/AgentAtrium.Core.csproj src/AgentAtrium.Core/
+COPY src/AgentAtrium.DesignRenderer/AgentAtrium.DesignRenderer.csproj src/AgentAtrium.DesignRenderer/
 COPY src/AgentAtrium.Infrastructure/AgentAtrium.Infrastructure.csproj src/AgentAtrium.Infrastructure/
 COPY src/AgentAtrium.Supervisor/AgentAtrium.Supervisor.csproj src/AgentAtrium.Supervisor/
 COPY src/AgentAtrium.Web/AgentAtrium.Web.csproj src/AgentAtrium.Web/
@@ -31,14 +32,31 @@ COPY . .
 RUN dotnet publish src/AgentAtrium.Web/AgentAtrium.Web.csproj \
         -c Release \
         -o /app/publish \
+RUN dotnet publish src/AgentAtrium.Web/AgentAtrium.Web.csproj \
+        -c Release \
+        -o /app/publish \
         /p:UseAppHost=false \
         ${SOURCE_COMMIT:+/p:SourceRevisionId=$SOURCE_COMMIT}
+RUN dotnet publish src/AgentAtrium.DesignRenderer/AgentAtrium.DesignRenderer.csproj \
+        -c Release \
+        -o /app/renderer \
+        /p:UseAppHost=false
 
 # The published app must contain the Blazor framework script and the office bundle. Docker
 # previously used --no-restore here, which silently omitted the framework static web assets:
 # the page rendered, /_framework/blazor.web.js returned 404, and every @onclick control was dead.
 RUN test -s /app/publish/wwwroot/_framework/blazor.web.js \
-    && test -s /app/publish/wwwroot/js/office-pixel.js
+    && test -s /app/publish/wwwroot/js/office-pixel.js \
+    && test -s /app/renderer/AgentAtrium.DesignRenderer.dll
+
+# Design renderer support: Tailwind is rebuilt from the real source at render time, so the image
+# carries Node 20 and a pre-installed CLI. It is not a renderer image; the app starts the renderer
+# inside a bubblewrap namespace with a read-only source mount and no network.
+FROM node:20-bookworm-slim AS tailwind
+WORKDIR /opt/atrium/tailwind
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS runtime
 
@@ -52,11 +70,13 @@ ARG APP_GID=1000
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash \
+        bubblewrap \
         ca-certificates \
         curl \
         git \
         openssh-client \
         tini \
+        util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && if [ "$(id -u ubuntu)" != "${APP_UID}" ] || [ "$(id -g ubuntu)" != "${APP_GID}" ]; then \
         echo "The SDK base image's ubuntu user is not ${APP_UID}:${APP_GID}; keep APP_UID/APP_GID at 1000:1000 or update the base user." >&2; \
@@ -68,13 +88,21 @@ ENV DOTNET_RUNNING_IN_CONTAINER=true \
     DOTNET_NOLOGO=1 \
     ASPNETCORE_URLS=http://+:8080 \
     ASPNETCORE_ENVIRONMENT=Production \
-    HOME=/home/ubuntu
+    HOME=/home/ubuntu \
+    DesignStudio__RendererDllPath=/app/renderer/AgentAtrium.DesignRenderer.dll \
+    DesignStudio__TailwindCliPath=/opt/atrium/tailwind/node_modules/.bin/tailwindcss
 
 # Reuse the packages restored in the build stage so a verify command in a run worktree starts warm.
 COPY --from=build --chown=ubuntu:ubuntu /root/.nuget/packages /home/ubuntu/.nuget/packages
 
+# Node 20 for the Tailwind rebuild. Only the node binary and the installed CLI are copied; the
+# renderer sandbox mounts the CLI read-only and never runs the app's npm tooling.
+COPY --from=tailwind /usr/local/bin/node /usr/local/bin/node
+COPY --from=tailwind --chown=root:root /opt/atrium/tailwind /opt/atrium/tailwind
+
 WORKDIR /app
 COPY --from=build --chown=ubuntu:ubuntu /app/publish ./
+COPY --from=build --chown=ubuntu:ubuntu /app/renderer ./renderer
 
 USER ubuntu
 EXPOSE 8080

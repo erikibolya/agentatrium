@@ -4,6 +4,7 @@ using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Components.Pages;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
@@ -68,6 +69,38 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         Assert.Equal(2, agents.Count);
         Assert.All(agents, agent => Assert.True(agent.TemporaryUntil > time.GetUtcNow()));
         Assert.All(agents, agent => Assert.Equal("Externist", agent.DisplayName.Split(' ')[0]));
+    }
+
+    [Fact]
+    public async Task StartingTheBoostFromTheDialog_RecordsTheSignedInAccountAsTheBoostActor()
+    {
+        var time = TimeProvider.System;
+        var (project, _) = await SeedProjectAsync(time);
+        var accountId = Guid.NewGuid();
+        var current = new MutableCurrentAccount(accountId);
+        await using var host = await BoostHost.StartAsync(
+            Database.CreateFactory(),
+            time,
+            project.Id,
+            currentAccount: current);
+
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
+        await host.ClickAsync("temporary-boost-start");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-success\"", StringComparison.Ordinal));
+
+        var expectedActor = accountId.ToString("N");
+        await using var verify = Database.CreateDbContext();
+        var boost = await verify.TemporaryBoosts.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == project.Id);
+        Assert.Equal(expectedActor, boost.CreatedBy);
+        var actors = await verify.TemporaryBoostEvents.AsNoTracking()
+            .Where(row => row.BoostId == boost.Id)
+            .Select(row => row.Actor)
+            .ToListAsync();
+        Assert.NotEmpty(actors);
+        Assert.All(actors, actor => Assert.Equal(expectedActor, actor));
     }
 
     [Fact]
@@ -442,7 +475,8 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
             TimeProvider time,
             Guid projectId,
             bool canManage = true,
-            IReadOnlyList<TemporaryBoostSummary>? boosts = null)
+            IReadOnlyList<TemporaryBoostSummary>? boosts = null,
+            ICurrentAccount? currentAccount = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -483,6 +517,13 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
                 time,
                 access: null,
                 queue: new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time)));
+            if (currentAccount is not null)
+            {
+                services.AddSingleton(currentAccount);
+                services.AddScoped<IProjectAccess>(
+                    _ => new ProjectAccessService(factory, currentAccount));
+            }
+
             services.AddRazorComponents();
 
             var provider = services.BuildServiceProvider();

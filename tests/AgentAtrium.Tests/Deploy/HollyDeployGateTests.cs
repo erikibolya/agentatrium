@@ -174,6 +174,41 @@ public sealed class HollyDeployGateTests
     }
 
     [Fact]
+    public async Task DesiredDigestAlreadyRunning_RecordsItDeployedWithoutDraining()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=failed\n");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            // The remote digest is already the running container: a manual rollout or a stale
+            // state file. A no-op compose would never restart the process, so the gate must record
+            // the digest instead of draining and failing verification.
+            var environment = GateEnvironment(app, state, NewDigest, runningDigest: NewDigest);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                ["--once", "--", "bash", "-c", "exit 1"],
+                environment);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
+            Assert.Equal("deployed", ReadState(state, "status"));
+            Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
+            Assert.Contains("already running", result.Stdout, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
     public async Task MissingRevisionCheck_FailsClosedAfterTheRestart()
     {
         var temp = CreateTempDirectory();
@@ -192,7 +227,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker: null, flip: true),
+                DeployArgs(app, state, marker: null, flip: true),
                 environment);
 
             Assert.Equal(5, result.ExitCode);
@@ -254,7 +289,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(0, result.ExitCode);
@@ -286,7 +321,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(3, result.ExitCode);
@@ -324,7 +359,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.True(
@@ -362,7 +397,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.True(
@@ -397,7 +432,7 @@ public sealed class HollyDeployGateTests
 
             var denied = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(3, denied.ExitCode);
@@ -410,7 +445,7 @@ public sealed class HollyDeployGateTests
             app.DrainState = "Ready";
             var retried = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.True(
@@ -425,7 +460,7 @@ public sealed class HollyDeployGateTests
             var drainedCalls = app.Calls.Count(call => call == "POST /api/maintenance/drain");
             var again = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(0, again.ExitCode);
@@ -454,7 +489,7 @@ public sealed class HollyDeployGateTests
             // The deploy command fails before the restart; the old container keeps answering.
             var failed = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: false),
+                DeployArgs(app, state, marker, flip: false),
                 environment);
 
             Assert.Equal(4, failed.ExitCode);
@@ -466,7 +501,7 @@ public sealed class HollyDeployGateTests
             // The retry drains a fresh row, restarts once, and startup recovery proves it.
             var retried = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.True(
@@ -480,7 +515,7 @@ public sealed class HollyDeployGateTests
             var drainedCalls = app.Calls.Count(call => call == "POST /api/maintenance/drain");
             var again = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(0, again.ExitCode);
@@ -549,7 +584,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: false),
+                DeployArgs(app, state, marker, flip: false),
                 environment);
 
             Assert.Equal(4, result.ExitCode);
@@ -585,7 +620,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker: null, flip: true),
+                DeployArgs(app, state, marker: null, flip: true),
                 environment);
 
             Assert.Equal(4, result.ExitCode);
@@ -618,7 +653,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker: null, flip: true),
+                DeployArgs(app, state, marker: null, flip: true),
                 environment);
 
             Assert.Equal(5, result.ExitCode);
@@ -652,7 +687,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(17, result.ExitCode);
@@ -738,7 +773,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker: null, flip: true),
+                DeployArgs(app, state, marker: null, flip: true),
                 environment);
 
             Assert.Equal(64, result.ExitCode);
@@ -767,7 +802,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(64, result.ExitCode);
@@ -801,7 +836,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(73, result.ExitCode);
@@ -832,7 +867,9 @@ public sealed class HollyDeployGateTests
                 statusAfter: "Resumed");
             var environment = GateEnvironment(app, state, NewDigest);
 
+            var running = ToPosix(RunningDigestPath(state));
             var deploy = $"printf '%s\\n' \"$ATRIUM_APP_IMAGE\" > '{ToPosix(marker)}'; "
+                         + $"printf '%s\\n' '{NewDigest}' > '{running}'; "
                          + $"curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null";
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
@@ -871,7 +908,9 @@ public sealed class HollyDeployGateTests
             // A compose restart flips the container and then stops answering for a moment: the old
             // process is gone and the new one is not listening yet. The gate must poll through
             // that window instead of recording the healthy restart as a failed deploy.
-            var deploy = $"curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null; "
+            var running = ToPosix(RunningDigestPath(state));
+            var deploy = $"printf '%s\\n' '{NewDigest}' > '{running}'; "
+                         + $"curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null; "
                          + $"curl -fsS -X POST '{app.BaseUrl}/blackout?seconds=2' >/dev/null";
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
@@ -929,7 +968,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.True(
@@ -974,7 +1013,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(64, result.ExitCode);
@@ -1048,7 +1087,7 @@ public sealed class HollyDeployGateTests
 
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
-                DeployArgs(app, marker, flip: true),
+                DeployArgs(app, state, marker, flip: true),
                 environment);
 
             Assert.Equal(64, result.ExitCode);
@@ -1114,13 +1153,26 @@ public sealed class HollyDeployGateTests
             ["ATRIUM_GATE_DEPLOY_COMMAND"] = string.Empty,
             ["ATRIUM_GATE_SCHEDULE_COMMAND"] = scheduleCommand,
             ["ATRIUM_GATE_DIGEST_COMMAND"] = $"printf '%s\\n' '{remoteDigest}'",
-            ["ATRIUM_GATE_RUNNING_DIGEST_COMMAND"] = $"printf '%s\\n' '{runningDigest ?? remoteDigest}'",
             ["ATRIUM_GATE_VERIFY_IMAGE"] = "true",
             ["ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS"] = "3",
             ["ATRIUM_GATE_VERIFY_POLL_SECONDS"] = "1",
             ["ATRIUM_GATE_DEPLOY_TIMEOUT_SECONDS"] = "10",
             ["ATRIUM_GATE_LOCK_STALE_SECONDS"] = "3600",
         };
+
+        // The default models a real deploy: the old container runs before the deploy command and
+        // the command flips the digest file to the new image. An explicit runningDigest keeps the
+        // old static behaviour for tests that deliberately want a digest mismatch.
+        var runningDigestPath = RunningDigestPath(statePath);
+        if (runningDigest is null)
+        {
+            File.WriteAllText(runningDigestPath, OldDigest);
+            environment["ATRIUM_GATE_RUNNING_DIGEST_COMMAND"] = $"cat '{ToPosix(runningDigestPath)}'";
+        }
+        else
+        {
+            environment["ATRIUM_GATE_RUNNING_DIGEST_COMMAND"] = $"printf '%s\\n' '{runningDigest}'";
+        }
 
         if (komodo is not null)
         {
@@ -1133,7 +1185,7 @@ public sealed class HollyDeployGateTests
         return environment;
     }
 
-    private static string[] DeployArgs(FakeMaintenanceApp app, string? marker, bool flip)
+    private static string[] DeployArgs(FakeMaintenanceApp app, string state, string? marker, bool flip)
     {
         var script = new System.Text.StringBuilder();
         if (marker is not null)
@@ -1143,6 +1195,10 @@ public sealed class HollyDeployGateTests
 
         if (flip)
         {
+            // A real restart makes the new image the running one. Flip the digest file before the
+            // maintenance restart so the gate's verification reads the post-deploy digest.
+            var runningDigestPath = RunningDigestPath(state);
+            script.Append($"printf '%s\\n' '{NewDigest}' > '{ToPosix(runningDigestPath)}'; ");
             script.Append($"curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null");
         }
         else
@@ -1151,6 +1207,25 @@ public sealed class HollyDeployGateTests
         }
 
         return ["--once", "--", "bash", "-c", script.ToString()];
+    }
+
+    /// <summary>
+    /// The digest file the fake running-image command reads. It sits beside the gate state when
+    /// that directory exists; an unwritable-state test gets a temp file instead so the pre-check
+    /// can still read the old running image before the state write fails.
+    /// </summary>
+    private static string RunningDigestPath(string statePath)
+    {
+        var fullState = Path.GetFullPath(statePath);
+        var directory = Path.GetDirectoryName(fullState);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+        {
+            directory = Path.GetTempPath();
+        }
+
+        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(fullState)))[..16];
+        return Path.Combine(directory, $"atrium-gate-running-{key}");
     }
 
     private static string ReadState(string path, string key)

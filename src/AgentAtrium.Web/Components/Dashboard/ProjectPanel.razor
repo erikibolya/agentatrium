@@ -103,9 +103,9 @@
                     }
                     else
                     {
-                        <div data-testid="project-panel-role-group"
-                             data-role="@group.Role"
-                             class="space-y-1.5"
+                        <div data-testid="project-panel-agent-group"
+                             data-role="@UiText.Roles.Display(group.Role)"
+                             class="space-y-1 rounded-2xl border border-[#334155] bg-[#172033] p-2"
                              aria-labelledby="@RoleHeadingId(index)">
                             <p id="@RoleHeadingId(index)"
                                data-testid="project-panel-role-heading"
@@ -130,7 +130,7 @@
             <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4" data-testid="opencode-card">
                 <div class="flex items-center gap-2">
                     <span class="h-2 w-2 rounded-full @OpenCodeDot"></span>
-                    <span class="text-[13px] font-medium text-white">@(Snapshot.OpenCode.IsOnline ? UiText.ProjectPanel.Connected : UiText.Status.Offline)</span>
+                    <span class="text-[13px] font-medium text-white">@(Snapshot.OpenCodeProbeDelayed ? UiText.ProjectPanel.LiveDelayed : Snapshot.OpenCode.IsOnline ? UiText.ProjectPanel.Connected : UiText.Status.Offline)</span>
                     <span data-testid="opencode-stream-state"
                           data-connected="@(Snapshot.OpenCodeStreamConnected ? "true" : "false")"
                           class="ml-auto font-mono text-[10px] uppercase tracking-[0.1em] @OpenCodeStreamTone">@OpenCodeStreamLabel</span>
@@ -282,33 +282,45 @@
 
     private IReadOnlyList<OpenCodeLiveSession> LiveSessions => Snapshot.LiveSessions ?? [];
 
-    private string OpenCodeDot => Snapshot.OpenCode.IsOnline ? "bg-[#a3e635]" : "bg-[#fbbf24]";
-
-    private string OpenCodeStreamLabel => Snapshot.OpenCodeStreamConnected
-        ? UiText.ProjectPanel.StreamLive
+    private string OpenCodeDot => Snapshot.OpenCodeProbeDelayed
+        ? "bg-[#fbbf24]"
         : Snapshot.OpenCode.IsOnline
-            ? UiText.ProjectPanel.StreamOffline
-            : UiText.Status.Offline;
+            ? "bg-[#a3e635]"
+            : "bg-[#fbbf24]";
 
-    private string OpenCodeStreamTone => Snapshot.OpenCodeStreamConnected
-        ? Snapshot.OpenCodeWorkerStale
-            ? "text-[#fbbf24]"
-            : "text-[#a3e635]"
-        : Snapshot.OpenCode.IsOnline
-            ? "text-[#fbbf24]"
-            : "text-[#94a3b8]";
+    private string OpenCodeStreamLabel => Snapshot.OpenCodeProbeDelayed
+        ? UiText.ProjectPanel.StreamDelayed
+        : Snapshot.OpenCodeStreamConnected
+            ? UiText.ProjectPanel.StreamLive
+            : Snapshot.OpenCode.IsOnline
+                ? UiText.ProjectPanel.StreamOffline
+                : UiText.Status.Offline;
+
+    private string OpenCodeStreamTone => Snapshot.OpenCodeProbeDelayed
+        ? "text-[#fbbf24]"
+        : Snapshot.OpenCodeStreamConnected
+            ? Snapshot.OpenCodeWorkerStale
+                ? "text-[#fbbf24]"
+                : "text-[#a3e635]"
+            : Snapshot.OpenCode.IsOnline
+                ? "text-[#fbbf24]"
+                : "text-[#94a3b8]";
 
     private string OpenCodeEmptyText => Snapshot.OpenCodeWorkerName is { } worker
-        ? Snapshot.OpenCode.IsOnline
-            ? Snapshot.OpenCodeStreamConnected
-                ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerConnected, worker)
-                : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerStreamOffline, worker)
-            : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerOffline, worker)
-        : Snapshot.OpenCode.IsOnline
-            ? Snapshot.OpenCodeStreamConnected
-                ? UiText.ProjectPanel.StreamConnected
-                : UiText.ProjectPanel.StreamOfflineHint
-            : UiText.ProjectPanel.OpenCodeOffline;
+        ? Snapshot.OpenCodeProbeDelayed
+            ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerLiveDelayed, worker)
+            : Snapshot.OpenCode.IsOnline
+                ? Snapshot.OpenCodeStreamConnected
+                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerConnected, worker)
+                    : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerStreamOffline, worker)
+                : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerOffline, worker)
+        : Snapshot.OpenCodeProbeDelayed
+            ? UiText.ProjectPanel.LiveDelayed
+            : Snapshot.OpenCode.IsOnline
+                ? Snapshot.OpenCodeStreamConnected
+                    ? UiText.ProjectPanel.StreamConnected
+                    : UiText.ProjectPanel.StreamOfflineHint
+                : UiText.ProjectPanel.OpenCodeOffline;
 
     private string AgentRowClass(AgentCard agent) =>
         $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(SelectedAgentId == agent.Id ? "border-[#38bdf8]/40 bg-[#38bdf8]/10" : "border-transparent hover:border-[#334155] hover:bg-[#172033]")}";

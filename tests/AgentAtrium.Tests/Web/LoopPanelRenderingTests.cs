@@ -7,6 +7,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Tests.Supervisor;
 using AgentAtrium.Web.Components.Dashboard;
 using AgentAtrium.Web.Services;
@@ -80,7 +81,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("data-loop-action=\"toggle-review-mode\"", host.Html);
         Assert.Contains("Enable full autonomy", host.Html);
 
-        await host.InvokeAsync(host.Panel.Component.ToggleReviewModeAsync);
+        await host.InvokeAsync(() =>
+            host.Panel.Component.ToggleReviewModeAsync(ReviewMode.Autonomous, ReviewMode.Human));
 
         Assert.Contains("data-review-mode=\"Autonomous\"", host.Html);
         Assert.Contains("Full autonomy", host.Html);
@@ -93,13 +95,65 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
                 (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
         }
 
-        await host.InvokeAsync(host.Panel.Component.ToggleReviewModeAsync);
+        await host.InvokeAsync(() =>
+            host.Panel.Component.ToggleReviewModeAsync(ReviewMode.Human, ReviewMode.Autonomous));
 
         Assert.Contains("data-review-mode=\"Human\"", host.Html);
         await using (var db = Database.CreateDbContext())
         {
             Assert.Equal(
                 ReviewMode.Human,
+                (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+        }
+    }
+
+    [Theory]
+    [InlineData(ReviewMode.Autonomous, ReviewMode.Human)]
+    [InlineData(ReviewMode.Human, ReviewMode.Autonomous)]
+    public async Task ReviewMode_ConcurrentChange_RejectsTheStaleIntentWithATypedRefreshMessage(
+        ReviewMode renderedMode,
+        ReviewMode concurrentMode)
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.StoppedByHuman,
+            "Stopped by human.",
+            reviewMode: renderedMode);
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        var promisedLabel = renderedMode == ReviewMode.Autonomous
+            ? "Switch to human approval"
+            : "Enable full autonomy";
+        Assert.Contains(promisedLabel, host.Html);
+        Assert.Contains($"data-review-mode=\"{renderedMode}\"", host.Html);
+
+        // Another admin changes the project between the render and the click.
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+            project.ReviewMode = concurrentMode;
+            await db.SaveChangesAsync();
+        }
+
+        // A successful action re-reads the project, so the panel's local mode is now the other
+        // admin's value. The click still carries the mode the rendered label promised; the stale
+        // opposite of the refreshed state must not be written.
+        await host.InvokeAsync(host.Panel.Component.StartLoopAsync);
+        Assert.Contains($"data-review-mode=\"{concurrentMode}\"", host.Html);
+
+        await host.InvokeAsync(() =>
+            host.Panel.Component.ToggleReviewModeAsync(concurrentMode, renderedMode));
+
+        Assert.Contains("role=\"alert\"", host.Html);
+        Assert.Contains("The review mode changed while the switch was being applied; it is now", host.Html);
+        Assert.Contains(
+            concurrentMode == ReviewMode.Autonomous ? "Full autonomy" : "Human approval",
+            host.Html);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                concurrentMode,
                 (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
         }
     }
@@ -206,6 +260,24 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RunningLoop_RendersTheWaitingForReviewStatus()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.Tick();
+        state.SetStatus("waiting for review");
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains("data-testid=\"loop-worker-status\"", host.Html);
+        Assert.Contains("Worker status: waiting for review", host.Html);
+        Assert.DoesNotContain("Worker status: waiting for retry", host.Html);
+    }
+
+    [Fact]
     public async Task RunningLoop_RendersTheLastLeaseRecoveryCountAndTime()
     {
         var graph = await SeedLoopAsync(LoopStatus.Running);
@@ -299,6 +371,30 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Equal(LoopStatus.Running, row.Status);
         Assert.Null(row.StopReason);
         Assert.Equal(Now.AddHours(8), row.DeadlineAt);
+    }
+
+    [Fact]
+    public async Task StartAction_RecordsTheSignedInAccountAsTheLoopActor()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.StoppedByHuman,
+            "Stopped by human.");
+        var account = await SeedAccountAsync();
+        var current = new MutableCurrentAccount(account.Id);
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: new ManualTimeProvider(Now),
+            currentAccount: current);
+
+        await host.InvokeAsync(host.Panel.Component.StartLoopAsync);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Equal(account.Id.ToString("N"), row.UpdatedBy);
+        Assert.Contains(account.Id.ToString("N"), host.Html);
     }
 
     [Fact]
@@ -684,7 +780,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             clock,
             Options.Create(new SupervisorOptions()),
             NullLogger<PlatformMaintenanceCoordinator>.Instance,
-            new FixedBuildIdentity("new1234"));
+            new FixedBuildIdentity("new1234"),
+            new DapperTaskQueue(factory, clock));
 
         await using var host = await LoopPanelHost.StartAsync(
             Database,
@@ -769,8 +866,38 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         // No tick is in progress on a read; the disposition means the next maintenance pass will
         // recover the loop, so the label must not claim a recovery is already happening.
         Assert.Contains("data-platform-state=\"RestartQueueEmpty\"", host.Html);
+        Assert.Contains("data-claims-blocked=\"false\"", host.Html);
         Assert.Contains("Ready to recover", host.Html);
         Assert.DoesNotContain("Recovering", host.Html);
+        Assert.DoesNotContain("loop-claims-blocked", host.Html);
+    }
+
+    [Fact]
+    public async Task DeploymentDrain_ShowsClaimsBlockedAndNeverClaimReadyToRecover()
+    {
+        // A4: with a drain active the loop must not read as Ready to recover, because the
+        // maintenance tick now refuses to start it until claims are open again.
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            "The queue drained.",
+            readyTasks: 1);
+        var clock = new ManualTimeProvider(Now);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: clock,
+            maintenance: CreateCoordinator(clock, gate));
+
+        Assert.Contains("data-claims-blocked=\"true\"", host.Html);
+        Assert.Contains("data-testid=\"loop-claims-blocked\"", host.Html);
+        Assert.Contains("Claims blocked · deployment drain", host.Html);
+        Assert.Contains("data-platform-state=\"HeldByDrain\"", host.Html);
+        Assert.Contains("Held by deployment drain", host.Html);
+        Assert.DoesNotContain("Ready to recover", host.Html);
     }
 
     [Fact]
@@ -909,7 +1036,9 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.DoesNotContain("data-loop-action=", host.Html);
     }
 
-    private PlatformMaintenanceCoordinator CreateCoordinator(TimeProvider clock)
+    private PlatformMaintenanceCoordinator CreateCoordinator(
+        TimeProvider clock,
+        MaintenanceGate? maintenanceGate = null)
     {
         var factory = Database.CreateFactory();
         var audits = new PlatformMaintenanceAuditStore(factory);
@@ -921,7 +1050,29 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock,
             Options.Create(new SupervisorOptions()),
-            NullLogger<PlatformMaintenanceCoordinator>.Instance);
+            NullLogger<PlatformMaintenanceCoordinator>.Instance,
+            buildIdentity: null,
+            queue: new DapperTaskQueue(factory, clock),
+            maintenanceGate: maintenanceGate);
+    }
+
+    private async Task<Account> SeedAccountAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N");
+        var account = new Account
+        {
+            DisplayName = "Loop operator",
+            Email = $"{suffix}@example.test",
+            NormalizedEmail = $"{suffix}@example.test",
+            PasswordHash = "not-used-by-this-test",
+            SecurityStamp = suffix,
+            Role = AccountRole.Admin,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.Accounts.Add(account);
+        await db.SaveChangesAsync();
+        return account;
     }
 
     private async Task<TaskGraph> SeedLoopAsync(
@@ -932,10 +1083,12 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         string? activeTaskTitle = null,
         decimal? budgetUsd = null,
         decimal? dailyBudgetUsd = null,
-        decimal? terminalRunCost = null)
+        decimal? terminalRunCost = null,
+        ReviewMode reviewMode = ReviewMode.Human)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
+        graph.Project.ReviewMode = reviewMode;
 
         if (budgetUsd is { } budget)
         {
@@ -974,8 +1127,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
                 Description = "test",
                 AcceptanceCriteria = "test",
                 Status = WorkItemStatus.Ready,
-                AvailableAt = DateTimeOffset.UtcNow.AddMinutes(-5),
-                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-5)
+                AvailableAt = Now.AddMinutes(-5),
+                CreatedAt = Now.AddMinutes(-5)
             });
         }
 
@@ -1003,8 +1156,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
                 Description = "test",
                 AcceptanceCriteria = "test",
                 Status = WorkItemStatus.Running,
-                AvailableAt = DateTimeOffset.UtcNow.AddMinutes(-10),
-                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10)
+                AvailableAt = Now.AddMinutes(-10),
+                CreatedAt = Now.AddMinutes(-10)
             };
             db.TaskItems.Add(activeTask);
             await db.SaveChangesAsync();
@@ -1050,7 +1203,8 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             Guid? projectId,
             SupervisorState? supervisorState = null,
             TimeProvider? time = null,
-            PlatformMaintenanceCoordinator? maintenance = null)
+            PlatformMaintenanceCoordinator? maintenance = null,
+            ICurrentAccount? currentAccount = null)
         {
             time ??= TimeProvider.System;
             var factory = database.CreateFactory();
@@ -1068,6 +1222,13 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             if (maintenance is not null)
             {
                 services.AddSingleton(maintenance);
+            }
+
+            if (currentAccount is not null)
+            {
+                services.AddSingleton(currentAccount);
+                services.AddScoped<IProjectAccess>(
+                    _ => new ProjectAccessService(factory, currentAccount));
             }
 
             services.AddSingleton<LoopControlService>();

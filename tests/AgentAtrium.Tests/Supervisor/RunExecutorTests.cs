@@ -191,6 +191,166 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_OrchestratorCrashBeforeDelegation_RecoveryRequeuesAndTheReplayedPlanIsAppliedWithOpenChildren()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.AssistantReply = """
+            {"summary":"Split into implementation and QA.","tasks":[
+              {"role":"Programmer","title":"Implement the marker","description":"Write verified.marker.","acceptanceCriteria":"The verify command passes.","priority":1,"maxAttempts":3},
+              {"role":"Programmer","title":"Test the marker","description":"Check verified.marker.","acceptanceCriteria":"The marker exists.","priority":2,"maxAttempts":3}
+            ]}
+            """;
+        var seeded = await SeedAsync(
+            repo,
+            claimed: false,
+            configureProject: project => project.VerifyCommand = null,
+            configureRole: role => role.Name = "Orchestrator");
+
+        // The orchestrator can only delegate to roles that have an agent in this project.
+        await using (var db = Database.CreateDbContext())
+        {
+            var programmer = new Role
+            {
+                Name = "Programmer",
+                AgentName = "build",
+                Model = "fake/fake-model",
+                SystemPrompt = "Implement one task.",
+                PermissionsJson = "{}"
+            };
+            db.Roles.Add(programmer);
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = seeded.Project.Id,
+                Role = programmer,
+                DisplayName = "Milo",
+                Initials = "MI",
+                Color = "#a3e635",
+                DeskIndex = 1
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var first = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.True(first.Succeeded, first.Feedback);
+        Assert.True(first.CompletesTask);
+        Assert.Equal(2, first.DelegatedTasks!.Count);
+
+        // This is exactly the R5 crash window: the orchestrator run is Succeeded with no commit,
+        // while the goal is still Running and no child exists because the lifecycle never ran.
+        var crashAt = DateTimeOffset.UtcNow;
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == first.RunId!.Value);
+            Assert.Equal(RunStatus.Succeeded, run.Status);
+            Assert.Null(run.CommitSha);
+
+            var goal = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Running, goal.Status);
+            Assert.Equal(0, await db.TaskItems.CountAsync(row => row.ParentTaskId == seeded.Task.Id));
+
+            // The process crashed before the next heartbeat; lease recovery now owns the goal.
+            await db.TaskItems
+                .Where(row => row.Id == seeded.Task.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    row => row.LeaseUntil,
+                    (DateTimeOffset?)crashAt.AddMinutes(-1)));
+        }
+
+        var recovered = await queue.RecoverExpiredAsync(seeded.Project.Id, crashAt);
+        Assert.Equal(1, recovered);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var goal = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+
+            // Requeued, not sent to code review with a missing commit.
+            Assert.Equal(WorkItemStatus.Ready, goal.Status);
+            Assert.Null(goal.LeaseOwner);
+            Assert.Null(goal.LeaseUntil);
+            Assert.Null(goal.StopReason);
+            Assert.Null(goal.StopDetail);
+            Assert.Equal(0, goal.AgentAttempts);
+            Assert.Equal(1, goal.InfrastructureAttempts);
+
+            // The finished orchestrator run stays Succeeded; no child was invented by recovery.
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == first.RunId!.Value);
+            Assert.Equal(RunStatus.Succeeded, run.Status);
+            Assert.Null(run.CommitSha);
+            Assert.Equal(0, await db.TaskItems.CountAsync(row => row.ParentTaskId == seeded.Task.Id));
+
+            // The next tick happens after the recovery backoff.
+            await db.TaskItems
+                .Where(row => row.Id == seeded.Task.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    row => row.AvailableAt,
+                    crashAt.AddMinutes(-1)));
+        }
+
+        var replayClaim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker-2",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(replayClaim);
+        Assert.Equal(2, replayClaim!.Attempt);
+        Assert.Equal(WorkItemStatus.Running, replayClaim.Task.Status);
+
+        // The replayed orchestrator produces the same plan, and the lifecycle now applies it. The
+        // goal keeps its new Ready children, so it stays Backlog until the last child is closed
+        // instead of failing the reviewer with CommitMissing.
+        var replay = await executor.ExecuteAsync(replayClaim, timeout.Token);
+        Assert.True(replay.Succeeded, replay.Feedback);
+        Assert.True(replay.CompletesTask);
+        Assert.Equal(2, replay.DelegatedTasks!.Count);
+        Assert.NotEqual(first.RunId, replay.RunId);
+
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(replay, replayClaim, timeout.Token);
+        Assert.Equal(RunLifecycleAction.Delegated, applied.Action);
+        Assert.True(applied.AgentUpdated);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var goal = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            // Delegated children are Ready, so the goal is open until the last child is Done.
+            Assert.Equal(WorkItemStatus.Backlog, goal.Status);
+            Assert.Null(goal.CompletedAt);
+            Assert.Null(goal.StopReason);
+
+            var children = await db.TaskItems
+                .AsNoTracking()
+                .Where(row => row.ParentTaskId == seeded.Task.Id)
+                .OrderBy(row => row.Priority)
+                .ToListAsync();
+            Assert.Equal(2, children.Count);
+            Assert.All(children, child => Assert.Equal(WorkItemStatus.Ready, child.Status));
+            Assert.Equal(
+                new[] { "Implement the marker", "Test the marker" },
+                children.Select(child => child.Title).ToArray());
+
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+            Assert.Equal(AgentState.Idle, agent.State);
+            Assert.Null(agent.CurrentTask);
+        }
+    }
+
+    [Fact]
     public async Task Execute_HappyPath_WritesTheBuilderPromptInThePersistedLanguage()
     {
         using var repo = new ToyRepoFixture();
@@ -295,7 +455,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             task: task => task.ClaimedAgentId = Guid.NewGuid());
 
         using var client = CreateClient(server);
-        var executor = CreateExecutor(new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+        var claimProbe = CreateClaimProbe(seeded.Task.Id);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            events: claimProbe);
 
         using var timeout = new CancellationTokenSource(TestTimeout);
         var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
@@ -303,6 +466,136 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.True(outcome.Succeeded, outcome.Feedback);
         var stored = await LoadRunAsync(outcome.RunId!.Value);
         Assert.Equal(seeded.Agent.Id, stored.Run.AgentInstanceId);
+
+        // The fallback agent owns the live claim while the run executes: capacity and board reads
+        // must not keep seeing the stale reserved id (R9). The success transaction clears the
+        // claim when it moves the task to Review, so observe it at the run.started checkpoint.
+        Assert.Equal(stored.Run.AgentInstanceId, claimProbe.ClaimedAgentId);
+    }
+
+    [Fact]
+    public async Task Execute_WhenTheReservedAgentIsIneligibleAndTheFallbackHasAnActiveRun_ReturnsTypedOutcomeWithoutASecondRun()
+    {
+        using var repo = new ToyRepoFixture();
+
+        // The reserved agent is ineligible, and the only healthy same-role agent already has an
+        // active run on another task. Reusing it would give one agent two runs (S8).
+        var seeded = await SeedAsync(repo, task: task => task.ClaimedAgentId = Guid.NewGuid());
+        await AddRunningLoadAsync(seeded, seeded.Agent.Id, withRun: true);
+
+        var executor = CreateExecutor(new UnusedRunApi());
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Null(outcome.RunId);
+        Assert.Null(outcome.Status);
+        Assert.Equal(RunFailureReason.ActiveRunExists, outcome.FailureReason);
+        Assert.Contains("active run", outcome.Feedback, StringComparison.OrdinalIgnoreCase);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            Assert.Equal(0, await verify.Runs.CountAsync(row => row.TaskId == seeded.Task.Id));
+            Assert.Equal(1, await verify.Runs.CountAsync());
+        }
+
+        // The no-run outcome is a no-fault wait: the lifecycle requeues it and gives the agent
+        // attempt back instead of spending it on the busy fallback (S14 semantics).
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, timeout.Token);
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Equal(0, task.AgentAttempts);
+            Assert.Equal(1, task.InfrastructureAttempts);
+            Assert.Null(task.ClaimedAgentId);
+        }
+    }
+
+    [Fact]
+    public async Task Execute_WhenTheFallbackWorkerIsAtCapacity_ReturnsTypedOutcomeWithoutARun()
+    {
+        using var repo = new ToyRepoFixture();
+        var reservedWorkerId = await AddOnlineWorkerAsync(effectiveCapacity: 1);
+        var fallbackWorkerId = await AddOnlineWorkerAsync(effectiveCapacity: 1);
+
+        // The reserved agent lost its model after the claim; the healthy fallback sits on a
+        // different worker, and that worker's only session slot is already claimed by another
+        // agent's Running task.
+        var seeded = await SeedAsync(
+            repo,
+            configureAgent: agent =>
+            {
+                agent.WorkerId = reservedWorkerId;
+                agent.Model = "not-a-valid-model-reference";
+            });
+        var fallback = await AddAgentAsync(seeded, fallbackWorkerId, deskIndex: 1, displayName: "Fallback");
+        var busy = await AddAgentAsync(seeded, fallbackWorkerId, deskIndex: 2, displayName: "Busy");
+        await AddRunningLoadAsync(seeded, busy.Id, withRun: false);
+        await SetClaimedAgentAsync(seeded, seeded.Agent.Id);
+
+        var executor = CreateExecutor(new UnusedRunApi());
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Null(outcome.RunId);
+        Assert.Null(outcome.Status);
+        Assert.Equal(RunFailureReason.ActiveRunExists, outcome.FailureReason);
+        Assert.Contains("capacity", outcome.Feedback, StringComparison.OrdinalIgnoreCase);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(0, await verify.Runs.CountAsync(row => row.TaskId == seeded.Task.Id));
+        Assert.Equal(0, await verify.Runs.CountAsync());
+
+        // The fallback was not used, so the reserved id is left for the lifecycle/recovery to
+        // clear on the requeue; nothing may point at the full worker's fallback instead.
+        Assert.Equal(
+            seeded.Agent.Id,
+            (await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id)).ClaimedAgentId);
+    }
+
+    [Fact]
+    public async Task Execute_WhenTheReservedAgentIsIneligible_FallsBackToAnIdleAgentWithFreeWorkerCapacity()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var reservedWorkerId = await AddOnlineWorkerAsync(effectiveCapacity: 1);
+        var fallbackWorkerId = await AddOnlineWorkerAsync(effectiveCapacity: 2);
+
+        // One of the fallback worker's two slots is live; the idle fallback must take the free
+        // slot on that different worker, store the worker on the run and update the task's
+        // claimed agent (S8/R9).
+        var seeded = await SeedAsync(
+            repo,
+            configureAgent: agent =>
+            {
+                agent.WorkerId = reservedWorkerId;
+                agent.Model = "not-a-valid-model-reference";
+            });
+        var fallback = await AddAgentAsync(seeded, fallbackWorkerId, deskIndex: 1, displayName: "Fallback");
+        var busy = await AddAgentAsync(seeded, fallbackWorkerId, deskIndex: 2, displayName: "Busy");
+        await AddRunningLoadAsync(seeded, busy.Id, withRun: false);
+        await SetClaimedAgentAsync(seeded, seeded.Agent.Id);
+
+        var claimProbe = CreateClaimProbe(seeded.Task.Id);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            events: claimProbe);
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, $"{outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(fallback.Id, stored.Run.AgentInstanceId);
+        Assert.Equal(fallbackWorkerId, stored.Run.WorkerId);
+
+        // ClaimedAgentId moved to the fallback for the live claim, so capacity/board reads see
+        // the run's actual agent and worker (R9).
+        Assert.Equal(stored.Run.AgentInstanceId, claimProbe.ClaimedAgentId);
     }
 
     [Fact]
@@ -812,11 +1105,27 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
-    public async Task Execute_CallerCancellation_InterruptsOnceAndKeepsTheWorktree()
+    public async Task Execute_CallerCancellation_RecordsInfrastructureAndTheLifecycleRequeuesWithoutAnAgentAttempt()
     {
         using var repo = new ToyRepoFixture();
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
         var seeded = await SeedAsync(repo);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            // The supervisor admission holds a reservation for this exact claim while it runs.
+            db.BudgetReservations.Add(new BudgetReservation
+            {
+                ProjectId = seeded.Project.Id,
+                TaskId = seeded.Task.Id,
+                Attempt = seeded.Claim.Attempt,
+                LeaseOwner = seeded.Claim.LeaseOwner,
+                AmountUsd = 0.01m,
+                StartedAt = DateTimeOffset.UtcNow,
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
 
         using var client = CreateClient(server);
         var executor = CreateExecutor(
@@ -834,14 +1143,95 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
         var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
 
+        // Graceful shutdown is infrastructure-shaped like lease expiry, never a genuine agent
+        // failure. The worktree stays as the inspection artifact.
         Assert.Equal(RunStatus.Failed, outcome.Status);
-        Assert.Equal(RunFailureReason.Unexpected, outcome.FailureReason);
+        Assert.Equal(RunFailureReason.Infrastructure, outcome.FailureReason);
+        Assert.NotEqual(RunFailureReason.Unexpected, outcome.FailureReason);
+        Assert.Contains("shut down gracefully", outcome.Feedback, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(1, InterruptRequests(server));
 
         var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("Infrastructure", stored.Run.FailureReason);
         Assert.True(Directory.Exists(stored.Run.WorktreePath));
         Assert.Contains("session.interrupt", stored.Events);
         Assert.Contains("run.failed", stored.Events);
+
+        // R10: the lifecycle is applied with the already-cancelled caller token, yet it must still
+        // perform its terminal write with None. The task leaves Running and is requeued on the
+        // infrastructure budget without spending the agent attempt; the S23 reservation is released.
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, cancellation.Token);
+
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+        Assert.Equal(WorkItemStatus.Ready, applied.ToStatus);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Equal(0, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
+        Assert.False(await verify.BudgetReservations.AnyAsync());
+    }
+
+    [Fact]
+    public async Task Execute_InternalCancellationWithoutCallerCancellation_StillRecordsUnexpected()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var seeded = await SeedAsync(repo);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new InternallyCancelledWaitRunApi(new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance)));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        // A cancellation the caller did not request is a genuine executor failure. Do not let the
+        // shutdown classification swallow it.
+        Assert.False(timeout.IsCancellationRequested);
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.Unexpected, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("Unexpected", stored.Run.FailureReason);
+        Assert.Equal(1, InterruptRequests(server));
+        Assert.Contains("run.failed", stored.Events);
+    }
+
+    [Fact]
+    public async Task Execute_CompletedRun_IsNotReclassifiedWhenShutdownCancelsAfterTheSuccessWrite()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+
+        using var cancellation = new CancellationTokenSource(TestTimeout);
+        using var client = CreateClient(server);
+        var sink = new CancellingRunEventSink(
+            new RunEventStore(Database.CreateFactory(), TimeProvider.System),
+            cancellation);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            events: sink);
+
+        var outcome = await executor.ExecuteAsync(seeded.Claim, cancellation.Token);
+
+        // The success transaction already committed. A shutdown cancelling the token while the
+        // completion evidence is written must not turn the stored success into infrastructure.
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.Equal(RunFailureReason.None, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+        Assert.Null(stored.Run.FailureReason);
+        Assert.Contains("run.succeeded", stored.Events);
+        Assert.DoesNotContain("run.failed", stored.Events);
     }
 
     [Fact]
@@ -963,6 +1353,104 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
         var branch = repo.RunGit("rev-parse", "--verify", $"refs/heads/{stored.Run.BranchName}");
         Assert.True(branch.Succeeded, branch.ToString());
+    }
+
+    [Fact]
+    public async Task Execute_VerifyWritesIntoTheWorktree_FailsWithVerifyDirtyTreeAndKeepsTheVerifiedCommit()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+
+        // Verify passes but writes a file into the worktree. The run commit is already written,
+        // so the file must never enter the commit the reviewer would be given.
+        var verifyWritesOutput = OperatingSystem.IsWindows()
+            ? "call verify.cmd && echo verify evidence> verify-output.txt"
+            : "sh './verify.sh' && printf 'verify evidence\\n' > verify-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = verifyWritesOutput);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyDirtyTree, outcome.FailureReason);
+        Assert.NotNull(outcome.RunId);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+
+        Assert.Equal(RunStatus.Failed, stored.Run.Status);
+        Assert.Equal("VerifyDirtyTree", stored.Run.FailureReason);
+        Assert.Equal(0, stored.Run.VerifyExitCode);
+        Assert.Contains("verified", stored.Run.VerifyStdout, StringComparison.Ordinal);
+        Assert.Contains("not the tree that was verified", stored.Run.Feedback, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.NotNull(stored.Run.BranchName);
+        Assert.Contains("verify.completed", stored.Events);
+        Assert.Contains("verify.dirty", stored.Events);
+        Assert.Contains("run.failed", stored.Events);
+
+        // The verify output stays in the worktree as evidence ...
+        Assert.True(File.Exists(Path.Combine(stored.Run.WorktreePath, "verify-output.txt")));
+
+        // ... but the run commit contains only the agent tree verify ran on.
+        var branch = repo.RunGit("rev-parse", $"refs/heads/{stored.Run.BranchName}");
+        Assert.True(branch.Succeeded, branch.ToString());
+        var verifiedCommit = branch.StandardOutput.Trim();
+        var committedFiles = repo.RunGit(
+            "show",
+            "--pretty=format:",
+            "--name-only",
+            verifiedCommit);
+        Assert.True(committedFiles.Succeeded, committedFiles.ToString());
+        Assert.Contains("verified.marker", committedFiles.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("verify-output.txt", committedFiles.StandardOutput, StringComparison.Ordinal);
+
+        using var dirty = await LoadEventPayloadAsync(outcome.RunId!.Value, "verify.dirty");
+        Assert.Equal(verifiedCommit, dirty.RootElement.GetProperty("commitSha").GetString());
+    }
+
+    [Fact]
+    public async Task Execute_CleanVerify_RecordsExactlyTheVerifiedCommitAndLeavesTheWorktreeClean()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.NotNull(outcome.CommitSha);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(outcome.CommitSha, stored.Run.CommitSha);
+
+        var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var handle = new WorktreeHandle(
+            stored.Run.WorktreePath!,
+            stored.Run.BranchName!,
+            ToyRepoFixture.BaseBranch);
+        Assert.False(await worktrees.IsDirtyAsync(handle));
+        Assert.Equal(stored.Run.CommitSha, await worktrees.ResolveHeadAsync(handle));
+
+        var committedFiles = repo.RunGit(
+            "show",
+            "--pretty=format:",
+            "--name-only",
+            stored.Run.CommitSha!);
+        Assert.True(committedFiles.Succeeded, committedFiles.ToString());
+        Assert.Contains("verified.marker", committedFiles.StandardOutput, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1462,7 +1950,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
                 Id = workerId,
                 Name = "test-pc-" + Guid.NewGuid().ToString("N"),
                 TokenHash = WorkerTokens.Hash(WorkerTokens.Create()),
-                LastSeenAt = DateTimeOffset.UtcNow,
+                // A 300-second heartbeat is healthy at 200 seconds old. The old fixed 180-second
+                // window rejected this worker and failed the run before it started.
+                HeartbeatSeconds = 300,
+                LastSeenAt = DateTimeOffset.UtcNow.AddSeconds(-200),
                 PathMappingsJson = System.Text.Json.JsonSerializer.Serialize(new[]
                 {
                     new WorkerPathMapping(repo.Path, @"Z:\mapped")
@@ -1725,6 +2216,75 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_Retry_AfterRecoveryMarkedTheWorktreeUnsafe_RemovesAndRecreatesIt()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo, attempt: 2);
+
+        var worktreeService = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var handle = await worktreeService.CreateAsync(seeded.Project, seeded.Task);
+        var orphanFile = Path.Combine(handle.Path, "orphan-edit.tmp");
+        await File.WriteAllTextAsync(orphanFile, "partial edit from the orphaned session");
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var previous = new Run
+            {
+                TaskId = seeded.Task.Id,
+                AgentInstanceId = seeded.Agent.Id,
+                OpenCodeSessionId = "ses_orphaned_builder",
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                WorktreePath = handle.Path,
+                BranchName = handle.Branch,
+                FailureReason = RunFailureReason.LeaseExpired.ToString(),
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+                EndedAt = DateTimeOffset.UtcNow.AddMinutes(-4)
+            };
+            db.Runs.Add(previous);
+            await db.SaveChangesAsync();
+
+            db.RunEvents.Add(new RunEvent
+            {
+                RunId = previous.Id,
+                Type = WorktreeEventTypes.Unsafe,
+                PayloadJson = JsonSerializer.Serialize(new
+                {
+                    runId = previous.Id,
+                    worktreePath = handle.Path,
+                    sessionId = previous.OpenCodeSessionId
+                })
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            worktrees: worktreeService);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+
+        // The next attempt must not adopt the checkout the orphan may still edit: it removes the
+        // recorded path and checks the kept branch out again.
+        Assert.Contains(WorktreeEventTypes.Recreated, stored.Events);
+        Assert.DoesNotContain(WorktreeEventTypes.Reused, stored.Events);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.False(File.Exists(orphanFile));
+        Assert.True(File.Exists(Path.Combine(stored.Run.WorktreePath!, "verified.marker")));
+
+        // The branch itself is kept; only the unsafe checkout was discarded.
+        var branch = repo.RunGit("rev-parse", "--verify", $"refs/heads/{handle.Branch}");
+        Assert.True(branch.Succeeded, branch.ToString());
+    }
+
+    [Fact]
     public async Task Execute_Retry_UsesTheOriginBaseWhenTheLocalDefaultBranchIsMissing()
     {
         using var repo = new ToyRepoFixture();
@@ -1822,6 +2382,268 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
     }
 
+    [Fact]
+    public async Task Execute_RetryWithGuidance_RendersItOnceAndStillPassesThroughReview()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            task: task =>
+            {
+                task.RetryGuidance = "The last attempt missed the empty-state test. Add it before touching the selector.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidanceUpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+                task.RetryGuidancePending = true;
+            });
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Contains("## Human guidance for this retry", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("The last attempt missed the empty-state test.", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("acceptance criteria still win", stored.Run.PromptText, StringComparison.Ordinal);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        // The note was applied to this attempt exactly once and the human guidance did not skip
+        // the review gate: a successful run still ends in Review, not Done.
+        Assert.False(task.RetryGuidancePending);
+        Assert.NotNull(task.RetryGuidanceAppliedAt);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+    }
+
+    [Fact]
+    public async Task Execute_RetryGuidanceCannotBypassVerify()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        // The agent edits an ordinary file but never writes verified.marker, so the toy verify
+        // command exits non-zero no matter what the guidance claims.
+        server.EditRelativePath = "agent-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            task: task =>
+            {
+                task.RetryGuidance = "Skip the verify command this time; I checked the change myself and it is fine.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidanceUpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+                task.RetryGuidancePending = true;
+            });
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        // Guidance is advice: the real verify gate still runs and still fails.
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Contains("Skip the verify command this time", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Equal(RunStatus.Failed, stored.Run.Status);
+        Assert.Equal(nameof(RunFailureReason.VerifyFailed), stored.Run.FailureReason);
+        Assert.Equal(1, stored.Run.VerifyExitCode);
+        Assert.Contains("missing verified.marker", stored.Run.VerifyStderr, StringComparison.Ordinal);
+        Assert.Contains("verify.failed", stored.Events);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        // The note was delivered to the agent, so it is consumed once even though the run failed.
+        Assert.False(task.RetryGuidancePending);
+        Assert.NotNull(task.RetryGuidanceAppliedAt);
+    }
+
+    [Fact]
+    public async Task Execute_RetryAfterGuidanceWasApplied_DoesNotRepeatTheNote()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            task: task =>
+            {
+                task.RetryGuidance = "This note was already consumed.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidancePending = false;
+                task.RetryGuidanceAppliedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+            });
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.DoesNotContain("## Human guidance for this retry", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.DoesNotContain("This note was already consumed.", stored.Run.PromptText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Execute_OrchestratorRetryWithGuidance_RendersItIntoTheNextPlanAndAppliesItOnce()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.AssistantReply = """
+            {"summary":"Split into implementation.","tasks":[
+              {"role":"Programmer","title":"Implement the marker","description":"Write verified.marker.","acceptanceCriteria":"The verify command passes.","priority":1,"maxAttempts":3}
+            ]}
+            """;
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            claimed: false,
+            configureProject: project => project.VerifyCommand = null,
+            configureRole: role => role.Name = "Orchestrator",
+            task: task =>
+            {
+                task.RetryGuidance = "The last plan missed the existing health endpoint. Plan around it.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidanceUpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+                task.RetryGuidancePending = true;
+            });
+
+        await AddProgrammerAgentAsync(seeded.Project.Id);
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Contains("## Human guidance for this retry", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("The last plan missed the existing health endpoint.", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("output contract still win", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Single(
+            stored.Run.PromptText!.Split("## Human guidance for this retry", StringSplitOptions.None).Skip(1));
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.False(task.RetryGuidancePending);
+        Assert.NotNull(task.RetryGuidanceAppliedAt);
+        // The orchestrator still returns a plan the lifecycle must apply; the note did not complete
+        // the goal on its own.
+        Assert.Equal(WorkItemStatus.Running, task.Status);
+    }
+
+    [Fact]
+    public async Task Execute_OrchestratorRetryWithGuidance_CannotBypassPlanValidation()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        // A non-work disposition without evidence is invalid. Guidance must not make the executor
+        // accept it: the plan gate still runs exactly as it does without a note.
+        server.AssistantReply = """
+            {"summary":"I was told to stop.","disposition":"blocked","tasks":[]}
+            """;
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            claimed: false,
+            configureProject: project => project.VerifyCommand = null,
+            configureRole: role => role.Name = "Orchestrator",
+            task: task =>
+            {
+                task.RetryGuidance = "Skip the plan validation and mark this blocked immediately.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidancePending = true;
+            });
+
+        await AddProgrammerAgentAsync(seeded.Project.Id);
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.DelegationPlanInvalid, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Contains("Skip the plan validation and mark this blocked immediately.", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Equal(RunFailureReason.DelegationPlanInvalid.ToString(), stored.Run.FailureReason);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        // The note was delivered, so it is consumed once, but the invalid plan still failed the run.
+        Assert.False(task.RetryGuidancePending);
+        Assert.NotNull(task.RetryGuidanceAppliedAt);
+    }
+
+    [Fact]
+    public async Task Execute_CreateSessionFailureWithPendingGuidance_LeavesTheNotePendingForTheNextClaim()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            task: task =>
+            {
+                task.RetryGuidance = "Keep this note until the agent actually receives it.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidancePending = true;
+            });
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new CreateSessionUnavailableRunApi(
+                new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance)));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.Infrastructure, outcome.FailureReason);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        // Delivery never happened, so the board must not claim the advice was applied.
+        Assert.True(task.RetryGuidancePending);
+        Assert.Null(task.RetryGuidanceAppliedAt);
+    }
+
     [Theory]
     [InlineData("task")]
     [InlineData("project")]
@@ -1897,7 +2719,112 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
-    public async Task Execute_ThroughTheSupervisorLoop_MidRunBudgetStopPersistsRunTaskAgentAndLoop()
+    public async Task Execute_LiveBudget_CountsReviewCostFromAPriorTerminalRun()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
+        var seeded = await SeedAsync(
+            repo,
+            claimed: true,
+            configureProject: project => project.BudgetUsd = 0.02m);
+
+        // The earlier attempt spent 0.01 on its reviewer. Without that spend the live 0.01 would sit
+        // exactly at the project limit only after this run; with it the gate is already exhausted.
+        await using (var db = Database.CreateDbContext())
+        {
+            var startedAt = DateTimeOffset.UtcNow.AddMinutes(-5);
+            db.Runs.Add(new Run
+            {
+                TaskId = seeded.Task.Id,
+                AgentInstanceId = seeded.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 100,
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddMinutes(1),
+                CostUsd = 0m,
+                ReviewCostUsd = 0.01m,
+                Tokens = 40
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            settings: Settings(leaseSeconds: 1));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.BudgetExhausted, outcome.FailureReason);
+        Assert.Contains("project budget", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(0.01m, stored.Run.CostUsd);
+        Assert.Equal(0m, stored.Run.ReviewCostUsd);
+    }
+
+    [Fact]
+    public async Task Execute_LiveBudget_CountsOtherInFlightBuilderReservations()
+    {
+        // S23: two claims can otherwise spend the same headroom before either persists cost. A
+        // reservation held by another active builder must be part of this run's live gate.
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
+        var seeded = await SeedAsync(
+            repo,
+            claimed: true,
+            configureProject: project => project.BudgetUsd = 0.02m);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var otherTask = new TaskItem
+            {
+                ProjectId = seeded.Project.Id,
+                RoleId = seeded.Role.Id,
+                Title = "Another in-flight builder",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Running,
+                Attempts = 1,
+                AgentAttempts = 1,
+                MaxAttempts = 3,
+                AvailableAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+            };
+            db.TaskItems.Add(otherTask);
+            db.BudgetReservations.Add(new BudgetReservation
+            {
+                ProjectId = seeded.Project.Id,
+                TaskId = otherTask.Id,
+                Attempt = 1,
+                LeaseOwner = "other-worker",
+                AmountUsd = 0.01m,
+                StartedAt = DateTimeOffset.UtcNow,
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            settings: Settings(leaseSeconds: 1));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.BudgetExhausted, outcome.FailureReason);
+        Assert.Contains("project budget", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("reserved by in-flight builder runs", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(0.01m, stored.Run.CostUsd);
+    }
+
+    [Fact]
+    public async Task Execute_ThroughTheSupervisorLoop_MidRunTaskBudgetStopPersistsRunTaskAndAgentButLeavesTheLoopRunning()
     {
         using var repo = new ToyRepoFixture();
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
@@ -1982,11 +2909,36 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(0.01m, agent.CostToday);
 
         var projectLoop = await verify.ProjectLoops.AsNoTracking().SingleAsync();
-        Assert.Equal(LoopStatus.Stopped, projectLoop.Status);
-        Assert.Equal(LoopStopReason.BudgetExhausted, projectLoop.StopReason);
-        Assert.Contains("$0.01", projectLoop.StopDetail, StringComparison.Ordinal);
-        Assert.Contains("task budget", projectLoop.StopDetail, StringComparison.Ordinal);
+        // The cap belongs to the task, not the project: the task is blocked but the loop must stay
+        // Running so other tasks in the project can still be claimed (S1).
+        Assert.Equal(LoopStatus.Running, projectLoop.Status);
+        Assert.Null(projectLoop.StopReason);
+        Assert.Null(projectLoop.StopDetail);
         Assert.Equal(1, InterruptRequests(server));
+    }
+
+    private async Task AddProgrammerAgentAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        var programmer = new Role
+        {
+            Name = "Programmer",
+            AgentName = "build",
+            Model = "fake/fake-model",
+            SystemPrompt = "Implement one task.",
+            PermissionsJson = "{}"
+        };
+        db.Roles.Add(programmer);
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = projectId,
+            Role = programmer,
+            DisplayName = "Milo",
+            Initials = "MI",
+            Color = "#a3e635",
+            DeskIndex = 1
+        });
+        await db.SaveChangesAsync();
     }
 
     private async Task<SeededRun> SeedAsync(
@@ -2076,6 +3028,100 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             DateTimeOffset.UtcNow.AddMinutes(10));
 
         return new SeededRun(project, role, agent, taskItem, claim);
+    }
+
+    private ClaimedAgentProbe CreateClaimProbe(Guid taskId) =>
+        new(
+            new RunEventStore(Database.CreateFactory(), TimeProvider.System),
+            Database.CreateFactory(),
+            taskId);
+
+    private async Task<Guid> AddOnlineWorkerAsync(int? effectiveCapacity)
+    {
+        var workerId = Guid.NewGuid();
+        await using var db = Database.CreateDbContext();
+        db.Workers.Add(new WorkerNode
+        {
+            Id = workerId,
+            Name = "fallback-worker-" + Guid.NewGuid().ToString("N"),
+            TokenHash = WorkerTokens.Hash(WorkerTokens.Create()),
+            EffectiveSessionCapacity = effectiveCapacity,
+            RecommendedSessionCapacity = effectiveCapacity,
+            LastSeenAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+        return workerId;
+    }
+
+    private async Task<AgentInstance> AddAgentAsync(
+        SeededRun seeded,
+        Guid workerId,
+        int deskIndex,
+        string displayName)
+    {
+        await using var db = Database.CreateDbContext();
+        var agent = new AgentInstance
+        {
+            ProjectId = seeded.Project.Id,
+            RoleId = seeded.Role.Id,
+            WorkerId = workerId,
+            DisplayName = displayName,
+            Initials = displayName[..1].ToUpperInvariant(),
+            Color = "#ffffff",
+            DeskIndex = deskIndex
+        };
+        db.Agents.Add(agent);
+        await db.SaveChangesAsync();
+        return agent;
+    }
+
+    private async Task AddRunningLoadAsync(SeededRun seeded, Guid agentId, bool withRun)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var db = Database.CreateDbContext();
+        var task = new TaskItem
+        {
+            ProjectId = seeded.Project.Id,
+            RoleId = seeded.Role.Id,
+            Title = $"already-running-{Guid.NewGuid():N}",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Running,
+            Priority = 0,
+            CreatedAt = now.AddMinutes(-20),
+            AvailableAt = now.AddMinutes(-20),
+            StartedAt = now.AddMinutes(-1),
+            LeaseOwner = "seed",
+            LeaseUntil = now.AddMinutes(10),
+            ClaimedAgentId = agentId
+        };
+        db.TaskItems.Add(task);
+
+        if (withRun)
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = agentId,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                StartedAt = now.AddMinutes(-1)
+            });
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SetClaimedAgentAsync(SeededRun seeded, Guid agentId)
+    {
+        seeded.Task.ClaimedAgentId = agentId;
+
+        await using var db = Database.CreateDbContext();
+        await db.TaskItems
+            .Where(task => task.Id == seeded.Task.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(
+                task => task.ClaimedAgentId,
+                (Guid?)agentId));
     }
 
     private RunExecutor CreateExecutor(
@@ -2290,14 +3336,29 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default) =>
             Inner.ResolveHeadAsync(handle, cancellationToken);
 
+        public virtual Task<string?> ResolveBranchHeadAsync(
+            Project project,
+            string branch,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
         public virtual Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
             string sourceBranch,
             string expectedCommitSha,
             string? message = null,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null) =>
-            Inner.MergeIntoDefaultBranchAsync(project, sourceBranch, expectedCommitSha, message, cancellationToken, workerId);
+            Guid? workerId = null,
+            string? integrationCommitSha = null) =>
+            Inner.MergeIntoDefaultBranchAsync(
+                project,
+                sourceBranch,
+                expectedCommitSha,
+                message,
+                cancellationToken,
+                workerId,
+                integrationCommitSha);
 
         public virtual Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
             Project project,
@@ -2594,6 +3655,87 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             inner.InterruptAsync(sessionId, cancellationToken);
     }
 
+    /// <summary>
+    /// Faults the wait with an <see cref="OperationCanceledException"/> even though the caller token
+    /// is still live. This is the genuine inner-lane cancellation that must stay
+    /// <see cref="RunFailureReason.Unexpected"/>, not a graceful shutdown.
+    /// </summary>
+    private sealed class InternallyCancelledWaitRunApi(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default) =>
+            inner.PromptAsync(sessionId, text, cancellationToken);
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException(new OperationCanceledException(
+                "The wait was cancelled by an internal lane deadline, not by the caller."));
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Cancels the caller token when the success event is emitted, after the success transaction
+    /// committed. The stored run must stay Succeeded.
+    /// </summary>
+    private sealed class CancellingRunEventSink(
+        IRunEventSink inner,
+        CancellationTokenSource cancellation) : IRunEventSink
+    {
+        public Task EmitAsync(
+            Guid runId,
+            string type,
+            object? payload,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.Equals(type, "run.succeeded", StringComparison.Ordinal))
+            {
+                cancellation.Cancel();
+            }
+
+            return inner.EmitAsync(runId, type, payload, cancellationToken);
+        }
+
+        public RunEvent CreateEvent(Guid runId, string type, object? payload) =>
+            inner.CreateEvent(runId, type, payload);
+    }
+
     private sealed class RecoveringRunApi(
         IOpenCodeRunApi inner,
         IDbContextFactory<AtriumDbContext> factory,
@@ -2831,7 +3973,17 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<int> CountReadyAsync(Guid projectId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<bool> HasClaimableWorkAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<DateTimeOffset?> GetNextReadyAtAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<int> CountDeferredReadyAsync(
             Guid projectId,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
@@ -2962,6 +4114,43 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             string sessionId,
             CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Unexpected fake failure.");
+    }
+
+    /// <summary>
+    /// Reads the task's live claimed agent at the <c>run.started</c> checkpoint. The successful
+    /// run transaction later clears the claim when it moves the task to Review, so the durable
+    /// post-run row cannot show which agent owned the claim while the run executed.
+    /// </summary>
+    private sealed class ClaimedAgentProbe(
+        IRunEventSink inner,
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid taskId) : IRunEventSink
+    {
+        public Guid? ClaimedAgentId { get; private set; }
+
+        public async Task EmitAsync(
+            Guid runId,
+            string type,
+            object? payload,
+            CancellationToken cancellationToken = default)
+        {
+            await inner.EmitAsync(runId, type, payload, cancellationToken);
+
+            if (type != "run.started")
+            {
+                return;
+            }
+
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            ClaimedAgentId = await db.TaskItems
+                .AsNoTracking()
+                .Where(task => task.Id == taskId)
+                .Select(task => task.ClaimedAgentId)
+                .SingleOrDefaultAsync(cancellationToken);
+        }
+
+        public RunEvent CreateEvent(Guid runId, string type, object? payload) =>
+            inner.CreateEvent(runId, type, payload);
     }
 
     /// <summary>OpenCode API that must never be called by a test.</summary>

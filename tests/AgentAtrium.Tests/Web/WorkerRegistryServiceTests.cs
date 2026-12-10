@@ -3,6 +3,7 @@ using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
+using AgentAtrium.Tests.Worker;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -141,9 +142,109 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
         Assert.Equal(nameof(WorkerHealthState.Online), online.Health);
         Assert.False(online.Stale);
 
+        // The presence window is now also derived from the interval (360 s), so the old fixed
+        // 180-second cutoff no longer marks the healthy worker offline.
+        clock.Advance(TimeSpan.FromSeconds(180));
+        var stillOnline = Assert.Single(await service.GetAllAsync());
+        Assert.True(stillOnline.Online);
+        Assert.Equal(nameof(WorkerHealthState.Online), stillOnline.Health);
+
         clock.Advance(TimeSpan.FromSeconds(31));
         var offline = Assert.Single(await service.GetAllAsync());
         Assert.Equal(nameof(WorkerHealthState.Offline), offline.Health);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_DerivesThePresenceWindowFromASlowHeartbeat()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("slow-pc");
+        Assert.True(created.Succeeded);
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "SLOW-PC",
+                "Windows 11",
+                "1.0.0",
+                [],
+                HeartbeatSeconds: 300));
+
+        Assert.NotNull(response);
+        Assert.Equal(900, response!.OnlineSeconds);
+        Assert.Equal(WorkerTokens.MaxHeartbeatSeconds, response.MaxHeartbeatSeconds);
+
+        // 200 seconds would be past the old fixed 180-second window.
+        clock.Advance(TimeSpan.FromSeconds(200));
+        var online = Assert.Single(await service.GetAllAsync());
+        Assert.True(online.Online);
+        Assert.Equal(nameof(WorkerHealthState.Online), online.Health);
+
+        // Exactly three intervals is still inside the window; one more second is offline.
+        clock.Advance(TimeSpan.FromSeconds(700));
+        Assert.Equal(nameof(WorkerHealthState.Online), Assert.Single(await service.GetAllAsync()).Health);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var offline = Assert.Single(await service.GetAllAsync());
+        Assert.False(offline.Online);
+        Assert.Equal(nameof(WorkerHealthState.Offline), offline.Health);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_LegacyWorkerWithoutAnIntervalKeeps180Seconds()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("legacy-pc");
+        Assert.True(created.Succeeded);
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("LEGACY-PC", "Windows 11", "1.0.0", []));
+
+        Assert.NotNull(response);
+        Assert.Equal(WorkerTokens.OnlineSeconds, response!.OnlineSeconds);
+        Assert.Equal(WorkerTokens.MaxHeartbeatSeconds, response.MaxHeartbeatSeconds);
+
+        clock.Advance(TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds));
+        Assert.True(Assert.Single(await service.GetAllAsync()).Online);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.False(Assert.Single(await service.GetAllAsync()).Online);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_ClampsAHostileIntervalAndReportsTheEnforcedMaximum()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("hostile-pc");
+        Assert.True(created.Succeeded);
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "HOSTILE-PC",
+                "Windows 11",
+                "1.0.0",
+                [],
+                HeartbeatSeconds: 1_000_000));
+
+        Assert.NotNull(response);
+        Assert.Equal(WorkerTokens.MaxHeartbeatSeconds, response!.MaxHeartbeatSeconds);
+        Assert.Equal(
+            WorkerTokens.MaxHeartbeatSeconds * WorkerTokens.HeartbeatWindowMultiplier,
+            response.OnlineSeconds);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(WorkerTokens.MaxHeartbeatSeconds, (await db.Workers.AsNoTracking().SingleAsync()).HeartbeatSeconds);
+        }
+
+        // The clamped interval still produces a bounded window, not an immortal worker.
+        clock.Advance(TimeSpan.FromSeconds(response.OnlineSeconds));
+        Assert.True(Assert.Single(await service.GetAllAsync()).Online);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.False(Assert.Single(await service.GetAllAsync()).Online);
     }
 
     [Fact]
@@ -168,6 +269,52 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
 
         var all = await service.GetAllAsync();
         Assert.Equal("Revoked", Assert.Single(all).Status);
+    }
+
+    [Fact]
+    public async Task RevokeAsync_FailsPendingCommandsWithTheRevokedReasonAndAuditsThem()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [])));
+
+        var pendingId = Guid.CreateVersion7();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.WorkerCommands.Add(new WorkerCommand
+            {
+                Id = pendingId,
+                WorkerId = created.Worker!.Id,
+                Kind = "test.echo",
+                PayloadJson = "{}",
+                Status = WorkerCommandStatus.Pending,
+                CreatedAt = ClockNow,
+                ExpiresAt = ClockNow.AddMinutes(10)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var revoked = await service.RevokeAsync(created.Worker!.Id);
+
+        Assert.True(revoked.Succeeded);
+        Assert.NotNull(revoked.Worker!.RevokedAt);
+        await using var after = Database.CreateDbContext();
+        var row = await after.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == pendingId);
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerRevoked, row.FailureReason);
+        Assert.Equal(ClockNow, row.CompletedAt);
+        Assert.Null(row.LeaseUntil);
+        Assert.Contains("revoked", row.Error, StringComparison.OrdinalIgnoreCase);
+
+        var audit = await after.PlatformMaintenanceActions.AsNoTracking().SingleAsync();
+        Assert.Equal(PlatformMaintenanceActionKinds.WorkerCommandRevoked, audit.Kind);
+        Assert.Equal(created.Worker.Id, audit.WorkerId);
+        Assert.Equal(pendingId, audit.WorkerCommandId);
+        Assert.Equal(nameof(WorkerCommandFailureReason.WorkerRevoked), audit.Reason);
     }
 
     [Fact]
@@ -390,6 +537,81 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task HeartbeatAsync_LoweredOverrideSurvivesAConcurrentRecommendationChange()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        var initial = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
+        Assert.Equal(12, initial!.RecommendedSessionCapacity);
+
+        // Pause the next heartbeat after its worker row has been read, then commit the operator's
+        // lower cap before the heartbeat persists its new recommendation. Without the conditional
+        // update this is the exact lost-update window: the heartbeat would write effective 6 over
+        // the operator's 2.
+        var gate = new HeartbeatReadGateInterceptor();
+        var racing = new WorkerRegistryService(
+            Database.CreateRetryingFactory(options => options.AddInterceptors(gate)),
+            clock);
+
+        gate.Arm();
+        var heartbeat = racing.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: SlowHardware()));
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            var lowered = await service.SetCapacityOverrideAsync(created.Worker!.Id, 2);
+            Assert.True(lowered.Succeeded, lowered.Error);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        var response = await heartbeat.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.NotNull(response);
+        // The hardware recommendation still moved to the new profile, but the operator cap is the
+        // effective value and was not overwritten by the heartbeat.
+        Assert.Equal(6, response!.RecommendedSessionCapacity);
+        Assert.Equal(2, response.EffectiveSessionCapacity);
+
+        var stored = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(2, stored.SessionCapacityOverride);
+        Assert.Equal(6, stored.RecommendedSessionCapacity);
+        Assert.Equal(2, stored.EffectiveSessionCapacity);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_UpdatesAChangedRecommendationWithoutAnOverride()
+    {
+        var service = CreateService(new ManualTimeProvider(ClockNow));
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: SlowHardware()));
+
+        Assert.NotNull(response);
+        Assert.Equal(6, response!.RecommendedSessionCapacity);
+        Assert.Equal(6, response.EffectiveSessionCapacity);
+
+        var stored = Assert.Single(await service.GetAllAsync());
+        Assert.Null(stored.SessionCapacityOverride);
+        Assert.Equal(6, stored.RecommendedSessionCapacity);
+        Assert.Equal(6, stored.EffectiveSessionCapacity);
+    }
+
+    [Fact]
     public async Task HeartbeatAsync_WithoutAProfileReportsAndStoresTheConservativeDefault()
     {
         var clock = new ManualTimeProvider(ClockNow);
@@ -472,6 +694,18 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
         PhysicalCores: 8,
         TotalRamBytes: 32L * 1024 * 1024 * 1024,
         AvailableRamBytes: 32L * 1024 * 1024 * 1024,
+        GpuName: null,
+        GpuVramBytes: null,
+        OperatingSystem: "Windows 11",
+        Architecture: "X64",
+        CapturedAt: ClockNow);
+
+    /// <summary>A smaller machine: 4 physical cores and 16 GiB recommend six sessions.</summary>
+    private static WorkerHardwareProfile SlowHardware() => new(
+        LogicalCores: 8,
+        PhysicalCores: 4,
+        TotalRamBytes: 16L * 1024 * 1024 * 1024,
+        AvailableRamBytes: 16L * 1024 * 1024 * 1024,
         GpuName: null,
         GpuVramBytes: null,
         OperatingSystem: "Windows 11",

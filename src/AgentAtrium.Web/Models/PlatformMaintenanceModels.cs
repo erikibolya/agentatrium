@@ -41,7 +41,8 @@ public sealed record ProjectPlatformHealthView(
     string State,
     string? Reason,
     string? Detail,
-    IReadOnlyList<ProjectWorkerHealthView> Workers)
+    IReadOnlyList<ProjectWorkerHealthView> Workers,
+    bool ClaimsBlocked = false)
 {
     /// <summary>
     /// Only <see cref="LoopMaintenanceDisposition.NeedsAttention"/> is an attention state. A

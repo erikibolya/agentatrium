@@ -347,6 +347,33 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task ProjectSettings_ReportsASlowHeartbeatWorkerAsOnline()
+    {
+        var seed = await SeedAsync();
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var created = await registry.CreateAsync("slow-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [], HeartbeatSeconds: 300)));
+
+        // 200 seconds would be past the old fixed 180-second window.
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = await db.Workers.SingleAsync(row => row.Id == created.Worker!.Id);
+            worker.LastSeenAt = DateTimeOffset.UtcNow.AddSeconds(-200);
+            await db.SaveChangesAsync();
+        }
+
+        var settings = await CreateService().GetAsync(seed.Graph.Project.Id);
+
+        Assert.NotNull(settings);
+        Assert.Contains(
+            settings!.Workers!,
+            worker => worker.Id == created.Worker!.Id && worker.Online);
+    }
+
+    [Fact]
     public async Task WorkerAssignments_PersistOnTheProjectAndAgent()
     {
         var seed = await SeedAsync();

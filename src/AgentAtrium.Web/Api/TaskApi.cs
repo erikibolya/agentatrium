@@ -13,7 +13,8 @@ public sealed record TaskSubmitRequest(
     Guid? RoleId,
     int? Priority = null,
     int? MaxAttempts = null,
-    decimal? BudgetUsd = null);
+    decimal? BudgetUsd = null,
+    bool? VisualChange = null);
 
 /// <summary>The persisted task read back after a submission or read.</summary>
 public sealed record TaskResponse(
@@ -29,7 +30,9 @@ public sealed record TaskResponse(
     decimal? BudgetUsd,
     Guid? CreatedByAccountId,
     DateTimeOffset CreatedAt,
-    DateTimeOffset AvailableAt)
+    DateTimeOffset AvailableAt,
+    string Kind,
+    Guid? SourceDesignStudyId)
 {
     public static TaskResponse From(TaskReadResult task) =>
         new(
@@ -45,7 +48,9 @@ public sealed record TaskResponse(
             task.BudgetUsd,
             task.CreatedByAccountId,
             task.CreatedAt,
-            task.AvailableAt);
+            task.AvailableAt,
+            task.Kind.ToString(),
+            task.SourceDesignStudyId);
 }
 
 /// <summary>Stable JSON body for a refused task write.</summary>
@@ -89,7 +94,8 @@ public static class TaskApi
                     RoleId = request.RoleId ?? Guid.Empty,
                     Priority = request.Priority ?? 2,
                     MaxAttempts = request.MaxAttempts ?? 3,
-                    BudgetUsd = request.BudgetUsd
+                    BudgetUsd = request.BudgetUsd,
+                    VisualChange = request.VisualChange ?? false
                 },
                 cancellationToken);
 

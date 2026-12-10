@@ -37,12 +37,22 @@ public sealed record WorkerCommitRequest(
     WorktreeHandle Handle,
     string Message);
 
+/// <summary>Reads one local branch tip from the worker's shared project checkout.</summary>
+public sealed record WorkerBranchHeadRequest(WorkerProjectRef Project, string Branch);
+
+/// <summary>
+/// The worker checkout's branch tip. <see cref="Sha"/> is null when the branch does not exist; a
+/// missing repository or a git failure is a typed worker command failure instead.
+/// </summary>
+public sealed record WorkerBranchHeadResult(string? Sha);
+
 /// <summary>Merge request for a worker-owned repository.</summary>
 public sealed record WorkerMergeRequest(
     WorkerProjectRef Project,
     string SourceBranch,
     string ExpectedCommitSha,
-    string? Message);
+    string? Message,
+    string? IntegrationCommitSha = null);
 
 /// <summary>Asks the worker to integrate its default branch into the run worktree.</summary>
 public sealed record WorkerIntegrationRequest(
@@ -110,7 +120,16 @@ public sealed record WorkerProcessRequest(
     string CommandLine,
     string WorkingDirectory,
     int TimeoutMilliseconds,
-    IReadOnlyDictionary<string, string>? Environment);
+    IReadOnlyDictionary<string, string>? Environment)
+{
+    /// <summary>
+    /// True when the command runs in a run worktree and the worker should first terminate test
+    /// hosts that a finished agent session left behind. An orphaned <c>testhost</c> keeps the
+    /// worktree's <c>bin</c> DLLs locked, so the verify build fails with MSB3026/MSB3027. Older
+    /// workers ignore the field; they simply keep the old behaviour.
+    /// </summary>
+    public bool SweepStaleTestHosts { get; init; }
+}
 
 /// <summary>Write one attachment into a worker-local path.</summary>
 public sealed record WorkerFileWriteRequest(string Path, string Base64, bool Overwrite);
