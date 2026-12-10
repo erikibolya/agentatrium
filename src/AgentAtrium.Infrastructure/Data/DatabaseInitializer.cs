@@ -24,9 +24,21 @@ public sealed class DatabaseInitializer(
             await AtriumSeeder.SeedAsync(db, seedOptions, cancellationToken);
             logger.LogInformation("AgentAtrium database is ready.");
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Database is unavailable; the board will report the read failure until it is back.");
+            // Start with the schema the process was built for, or do not start at all. Swallowing
+            // this exception used to leave the host healthy on an old schema, so a failed
+            // migration looked like a successful deploy. The container restart policy retries a
+            // genuinely transient database outage; a broken migration stays visible instead of
+            // being hidden behind a static /api/health response.
+            logger.LogCritical(
+                ex,
+                "AgentAtrium database initialization failed; refusing to start with an unverified schema.");
+            throw;
         }
     }
 

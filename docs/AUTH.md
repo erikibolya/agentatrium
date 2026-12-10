@@ -135,6 +135,17 @@ change and a deactivation. That invalidates every existing cookie on its next re
 the browser that performed the change. The current browser is signed out explicitly and sent back
 to `/login` with a clear message.
 
+### Key ring persistence
+
+Cookies and antiforgery tokens are protected by the ASP.NET DataProtection key ring. The preview
+stack bind-mounts `/mnt/user/appdata/agentatrium/dataprotection` at
+`/home/ubuntu/.aspnet/DataProtection-Keys`; the host directory must be owned by uid/gid 1000 and
+mode 0700, because the container runs as `ubuntu`. Without that mount every container restart
+invalidates all sessions and any form opened before the restart fails with a 400 antiforgery error.
+A fresh named volume is root-owned and the `ubuntu` user cannot create the key, so do not replace
+this with an uninitialised named volume. The key ring is not a secret store, but losing it signs
+every user out.
+
 ### Blazor circuit revocation
 
 A cookie is not the only copy of the session: an interactive Blazor Server circuit caches its
