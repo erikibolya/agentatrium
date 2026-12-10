@@ -5,11 +5,13 @@ using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Design;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.Knowledge;
@@ -155,6 +157,17 @@ public static class DependencyInjection
 
         services.AddSingleton(new CommandRunnerOptions());
         services.AddSingleton<ICommandRunner, ProcessCommandRunner>();
+
+        // Design Studio artifacts and adapters. The renderer is a separate process; the store and
+        // the adapter run in the app, the artifact folder is outside the repository.
+        services.Configure<DesignStudioOptions>(configuration.GetSection(DesignStudioOptions.SectionName));
+        services.AddSingleton<IDesignArtifactStore, DesignArtifactStore>();
+        services.AddSingleton<DesignRendererSandbox>();
+        services.AddSingleton<IProjectDesignAdapter, BlazorStaticDesignAdapter>();
+        services.AddSingleton<IProjectDesignAdapter, StaticHtmlDesignAdapter>();
+        services.AddSingleton(provider => new DesignAdapterRegistry(
+            provider.GetServices<IProjectDesignAdapter>(),
+            provider.GetRequiredService<IOptions<DesignStudioOptions>>().Value));
 
         // Project knowledge is a durable, project-scoped store. Prompt construction is bounded and
         // deterministic; embeddings are optional and a disabled/unreachable provider degrades to

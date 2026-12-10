@@ -142,6 +142,7 @@ public static class DependencyInjection
         services.AddSingleton<BudgetReservationStore>();
         services.AddSingleton<SupervisorLoop>();
         services.AddSingleton<AutonomySessionRunner>();
+        services.TryAddSingleton<IDesignRunService, DesignRunService>();
         services.TryAddSingleton<MaintenanceDrainStore>();
         services.AddSingleton<AtriumInstance>();
         services.AddSingleton<MaintenanceGate>();

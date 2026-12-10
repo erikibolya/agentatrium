@@ -28,6 +28,8 @@ Integration tests use `PostgresFixture` in `tests/AgentAtrium.Tests/Database/`:
 
 Database tests require Docker. There is no skip path: when Docker is not running the tests fail and the run is blocked rather than silently green.
 
+`DS-07` and `DS-10` also require Docker. They start a real container with `--network none`, a read-only root, a read-only sanitized source snapshot, a non-root user and CPU/memory/pid limits. `DS-07` builds and renders the two-variant fixture inside that container, so the normal render path is proven under the real boundary. `DS-10` runs the containment probe inside the container and actively attempts an outbound socket, a source-tree write, a host-file read and a secret environment lookup; every attempt must be denied. The source mount is a host-side snapshot that already excludes `.git`, `.env`, `appsettings*.json`, `secrets.json` and signing material, and the adapter refuses plain process isolation unless `DesignStudio:AllowUnsandboxedRenderer` is explicitly true. Without Docker the tests fail instead of claiming containment from configuration alone.
+
 A new database test joins the collection and reuses the base class:
 
 ```csharp
@@ -1810,97 +1812,37 @@ in-process fake used by the unit tests, so a temporary externalist really claime
 queue task through the app's OpenCode adapter. The worker is protocol-faithful, requires HTTP Basic
 auth and records every request and response; it is not a model-backed OpenCode server.
 
-### Environment
+| Feature | Test | Status |
+|---|---|---|
+| DS-01 — a design task opens in `Backlog`, a `Ready` design task is still not claimable while the study is `Draft`, and the brief approval moves it to `Ready` and makes it claimable | `DesignStudioServiceTests.DS01_DesignTaskStaysBacklogAndUnclaimableUntilTheBriefIsApproved` | ✅ |
+| DS-01 — a normal task still opens `Ready` as `Implementation` while the direct form and Aria Visual change opt-ins open a `DesignStudy` in `Backlog` | `DesignStudioServiceTests.DS01_ANormalTaskStillStartsReadyAndKeepsTheImplementationKind` / `SubmitTaskDialogTests.VisualChangeCheckbox_SubmitsTheOptInThroughTheSameTaskService` / `TaskIntakeServiceTests.CreateAsync_VisualChangeOpensABacklogDesignStudyWithoutAnOrchestrator` | ✅ |
+| DS-02 — a revision request without a note or unresolved comment is refused; with a note it stores the comment and decision, increments the round, returns the task to `Ready` and the next round is claimable; the third round is the hard limit | `DesignStudioServiceTests.DS02_RevisionWithoutNoteIsRejectedAndWithANoteIncrementsTheRoundAndReturnsReady` | ✅ |
+| DS-04 (state parts) — a variant approval records one decision and one task transition; a repeat is a no-op; a round cannot hold a fourth variant and a repeated slot write is idempotent | `DesignStudioServiceTests.DS04_VariantApprovalIsIdempotentAndThreeVariantsAreEnforced` | ✅ |
+| DS-17 — the brief is editable only in draft; after approval the same panel is read-only and the persisted brief rejects a late edit | `DesignBriefPanelTests.Draft_AsAdmin_ShowsAnEditableBriefAndTheApproveAction` / `DesignBriefPanelTests.ApprovedBrief_IsReadOnlyAndHasNoEditControls` / `DesignBriefPanelTests.ApproveBrief_MovesTheSamePanelToReadOnly` / `DesignStudioServiceTests.DS17_BriefIsEditableOnlyInDraftAndReadOnlyAfterApproval` | ✅ |
+| Reject and cancel close the study and its task once; a repeat is idempotent and a terminal study never flips to the other close | `DesignStudioServiceTests.RejectAndCancel_CloseOnceAndNeverFlipTheTerminalStudy` | ✅ |
+| A design task can never be approved and merged through the review gate; its branch is retained for the implementation handoff | `ReviewGateTests.HumanApprove_ADesignTaskIsRefusedAndTheBranchIsNeverMerged` | ✅ |
+| The board read model exposes the design kind, the study id/title/status and the design badge flags on the same snapshot card | `DashboardServiceTests.GetSnapshot_ExposesTheDesignKindAndStudyLinkOnTheBoardCard` | ✅ |
+| The `AddDesignStudio` migration applies on a fresh database with no pending model changes and creates the four design tables, their unique fences and the `TaskItems` kind/link/base columns | `DesignSchemaTests.FreshDatabase_AppliesDesignMigrationWithoutPendingMigrations` | ✅ |
+| The `AddDesignStudio` migration rolls back to the previous schema and reapplies cleanly | `DesignSchemaTests.DesignMigration_RollsBackToThePreviousSchemaAndReapplies` | ✅ |
 
-- Application: `src/AgentAtrium.Web` in Development, `http://127.0.0.1:5188`, fresh database
-  `agentatrium_verify4` in a PostgreSQL 17 container.
-- Worker: registered with `POST /api/workers`, heartbeated with a hardware profile (16 logical / 8
-  physical cores, 64 GiB RAM, `EffectiveSessionCapacity = 12`). The boost lane was reported as 8
-  lanes first and then 12, so both a tight and a wide worker were exercised.
-- OpenCode worker: `127.0.0.1:4199`, HTTP Basic auth enforced on every request, 12 s builder delay
-  so a run could be in flight at a boost boundary. It implements create session, set agent/model,
-  prompt, wait, messages, stats, diff, permissions, interrupt and the SSE endpoint. Requests were
-  recorded to a JSONL log; the log shows `authorization: present` and only HTTP 200/204 for the
-  verified runs.
-- Seeded project: six permanent agents (Orchestrator, two Programmers, Designer, Reviewer, QA),
-  `VerifyCommand = echo verified`, `RequireNonEmptyDiff` left at its default. Runs used the real
-  `GitWorktreeService` worktree, commit and verify path.
+## 12. Design Studio renderer, artifact store and static preview (D2)
 
-### Running-app results
+D2 adds the design adapter boundary (`IProjectDesignAdapter`), the separate renderer process
+(`src/AgentAtrium.DesignRenderer`), the durable artifact store and the static preview API. The
+renderer is tested with a real throwaway Razor project, so every render exercises the real
+`dotnet build` and `HtmlRenderer` path. The suite is `DesignRendererTests`,
+`DesignArtifactStoreTests`, `DesignRunServiceTests`, `DesignRunExecutorTests`,
+`DesignReviewGateTests` and `DesignPreviewApiTests`.
 
-| Check | Result |
-|---|---|
-| Duration start and visible cap | With an 8-lane worker and six permanent agents, the preview and `POST /api/boost/{projectId}` both requested 4 and granted **1**, with the warning: `Capped at 1 of 4 externalist(s): the worker has 8 OpenCode lane(s), 1 reserved for review/live and 6 already used by the permanent roster and active boosts, leaving 1.` The start created `Externist 7` at desk 6 with `TemporaryBoostId` and the deadline. |
-| Temporary claim and real run | Three Ready Programmer tasks were created at once. Milo, Sol and `Externist 7` each claimed one (`ClaimedAgentId` distinct); all three runs reached `Succeeded` with `VerifyExitCode = 0`, a real `verify-boost-output.txt` diff and distinct `OpenCodeSessionId`s (`ses_0001`–`ses_0003`). The temporary run is persisted with the temporary agent id. The three review sessions also authenticated and completed. |
-| No createSession storm | The scripted worker recorded exactly one `POST /api/session` per claimed run (three at the same instant for the burst), all HTTP 200 and all authenticated. No 401, no 429, no 5xx and no create-session timeout appeared in the app or worker logs. The peak concurrent session count was 3 (two permanent programmers plus the one granted temporary externalist); the planner had granted only the one free temporary lane. |
-| Worker cap under pressure | At 8 lanes, the preview for a further externalist granted **0**. With the 12-lane worker and all 11 work lanes used, `POST /api/boost/{projectId}` returned 400 with `Capped at 0 of 1 ...`. In the UI the dialog showed `0 of 0 free`, `0 extra slot(s)` and the **Start boost** button visible but disabled. No worker cap or per-boost limit was raised to hide a timeout. |
-| Reviewer lane | Every preview reported `reviewerReservedLanes = 1`; the granted work lanes never included the reserve. Review sessions for the three runs were created after the builders and completed with HTTP 200/204 under the same authenticated worker. |
-| Task-set snapshot | A task-set boost started with a three-task snapshot (`TaskSetSize = 3`, roles Programmer × 1). The three snapshot tasks were claimed (Milo, Sol, `Externist 7`). A priority-1 task created after the start stayed **outside** the jsonb snapshot and was later claimed only by a permanent agent. In a second wave, two non-snapshot fillers kept both permanent programmers busy while the temporary externalist was idle; a low-priority task outside the snapshot stayed `Ready` and was never claimed by the temporary agent. Marking the three snapshot tasks `Done` made the boost `Completed` at the next reaper pass, wrote `boost.completed` + `boost.cleaned`, and removed the externalist. |
-| Deadline boundary and in-flight run | A duration boost's boundary was moved to `now + 3 s` after four tasks were claimed by Milo, Sol and the temporary externalist. The temporary run started at `23:15:31`, the reaper wrote `Expired` at `23:15:46` (`ExpiresAt = 23:15:37`), and the same temporary run finished `Succeeded` at `23:15:50`, after the boundary. Tasks created around the boundary stayed `Ready` until a permanent programmer freed; both were then claimed by permanent agents, never by the temporary one. The externalist was retained at high desk 100002 with `TemporaryUntil` at the expiry. |
-| Stop now through the UI and API | The dialog's Stop now confirmation was rendered and confirmed; the API also served `POST /api/boost/{projectId}/stop?boostId=...`. Both wrote `Stopped` before cleanup, audited `boost.stopped` + `boost.cleaned`, released the desks and removed the externalists; a temporary externalist with run history was retained at desk 100000 with `TemporaryUntil`, off the permanent desks. |
-| Restart recovery | The app process was killed while a project held an active duration boost with two externalists (desks 1 and 2). After restart against the same database the boost was still `Active`, the same two agent ids kept the same desks, and the project still held exactly three agents (one permanent + two temporary). No duplicate agent or desk was created. The restarted supervisor accepted a loop start and claimed the Ready task with the permanent agent; the persisted deadline then expired the boost and the two externalists were deleted. |
-| Two projects with simultaneous boosts | Three projects shared the 12-lane worker: the six-agent project, a one-agent project B and a zero-agent project C, with Ready work in B and C. B's and C's previews reported fair-share limits 2 and 5; each requested 2 and both were granted 2. With both boosts active, the worker had 6 + 1 permanent agents and 4 temporary externalists, exactly all 11 work lanes, with the reviewer/live lane still reserved. A further request in either project then returned `Capped at 0 of 1 ...` with `workerAvailableSlots = 0`. Stopping both boosts removed their externalists and left B with one permanent agent and C with none. |
-| Authorization | A normal project member with `Read` received 200 from `GET /api/boost/{projectId}` and 403 from preview, start and stop. The member's board HTML contained no `Temporary boost` action. Anonymous GET and POST calls all returned 401. The admin cookie started and stopped the boosts; the write routes were never available to the member. |
-| Permanent surfaces | The six permanent rows were compared before and after: same ids, names, roles, desks and null `TemporaryBoostId`. The five role rows and their models were unchanged, `Projects.BudgetUsd` stayed `25.00`, and the settings page listed only Milo and Sol under Programmer with no externalist row. No permanent `AgentInstance` was inserted, renamed, re-roled, re-desk-ed or linked to a boost. Runtime cost on permanent agents is the normal cost of the runs they executed, not a boost mutation. |
-
-### Automated fences (not claimed as running-app evidence)
-
-The running-app pass is backed by these PostgreSQL/service tests; they are listed here so the two
-kinds of evidence are not confused:
-
-| Fence | Test |
-|---|---|
-| A temporary externalist claims beside a permanent agent through the real queue | `TemporaryBoostServiceTests.DurationBoost_ClaimsWithATemporaryExternalistWhileThePermanentAgentStaysUntouched` |
-| Two projects with boosts keep their fair shares and the reviewer lane | `TemporaryBoostServiceTests.TwoProjectsWithDurationBoosts_KeepTheirFairSharesAndTheReviewerLane` |
-| An active boost survives a process restart without duplicate agents or desks | `TemporaryBoostServiceTests.RestartRecovery_KeepsAnActiveBoostAndDoesNotDuplicateAgentsOrDesks` |
-| Stop-now is audited and an in-flight run keeps its agent row | `TemporaryBoostServiceTests.StopNow_IsAudited_AndAnInFlightRunKeepsItsAgentRow` |
-
-### Test-suite evidence on the final commit
-
-`dotnet build AgentAtrium.slnx` — 0 errors. `dotnet test AgentAtrium.slnx --no-build` — **2228
-passed, 0 failed, 0 skipped** (8 m 5 s), exit 0. The run used the final code of this verification;
-the only edits after it are documentation. It includes the restored sibling-baseline drain test,
-the temporary-boost service/API/planner/auto/flow/rendering suites and the member/anonymous
-authorization assertions. The working tree was clean of code changes during the run.
-
-### Evidence screenshots
-
-Eight 1440 x 900 screenshots are in `.agentatrium/evidence/` with captions in `manifest.json`:
-
-- `board-duration-boost-1440.png` — capped duration boost, TEMP chip and cap warning.
-- `office-duration-boost-1440.png` — the same externalist on a real office desk.
-- `board-taskset-active-1440.png` — task-set card with snapshot progress.
-- `boost-dialog-zero-grant-1440.png` — zero free work lanes, Start button visible and disabled.
-- `boost-dialog-taskset-ready-1440.png` — Task set mode with a two-task snapshot and enabled Start.
-- `boost-stop-confirm-1440.png` — Stop now confirmation.
-- `board-after-expiry-1440.png` — honest end state: six permanent agents, no temporary card.
-- `office-after-expiry-1440.png` — honest end state: no TEMP desk.
-
-Supporting raw artifacts in the same folder:
-
-- `worker-requests-runtime.jsonl` — the authenticated worker's request/response log, including
-  `POST /api/session` for `Externist 7 · Real expiry task 3`,
-  `Externist 7 · Boundary run task 3` and `Externist 7 · Task-set snapshot task 3`, with
-  `authorization: present` and HTTP 200.
-- `claim-rows.txt` — persisted task/run/agent rows with the temporary flag and session ids.
-- `boost-events.txt` — the persisted boost rows and the `boost.*` audit ledger.
-- `permanent-roster-diff.txt` — the before/after permanent roster comparison (empty diff).
-- `duration-start.json`, `fair-share-preview-b.json`, `fair-share-preview-c.json`,
-  `fair-share-start-b.json`, `fair-share-start-c.json` and `fair-share-zero-after-b.json` — the
-  raw preview/start responses behind the cap-and-fair-share rows.
-
-### Residual finding
-
-No blocking gap was found in the duration, task-set, expiry, stop, worker-cap, fair-share, restart
-or authorization paths above. One cosmetic empty-state defect remains: a task-set preview with no
-claimable task returns a failed preview whose `Mode` falls back to `Duration` and whose worker
-source falls back to the default 8 lanes, so the dialog briefly reads "Duration mode" and
-`8 lanes (default)` beside the correct "No claimable task exists to snapshot." message. The Start
-button is correctly disabled and no session is opened; this does not affect a boost with a real
-snapshot and is recorded here as a follow-up rather than hidden.
-
-The scripted worker is not a model-backed OpenCode server: provider latency, model errors and
-token/cost variance were not exercised in this pass. The app's own protocol path (create session,
-agent/model selection, prompt, wait, message, stats, diff and review session) was exercised
-end-to-end and every request was authenticated. This limitation is stated so the evidence is not
-overread as a model-quality test.
+| Feature | Test | Status |
+|---|---|---|
+| DS-05 (renderer part) — a successful design run calls the design adapter instead of the project verify command, leaves the task in Review, starts no code reviewer and never merges the design branch | `DesignRunExecutorTests.DS05_DesignRunUsesTheAdapterNotVerifyAndNeverMergesOrReviews` / `DesignReviewGateTests.DS05_CodeReviewerIsSkippedForADesignTask` | ✅ |
+| DS-05 — adapter variants are stored with SHA-256 hashes and variant rows, the study moves to Review, and a failed render emits `design.render_failed` with actionable feedback and leaves the study retryable | `DesignRunServiceTests.DS05_AdapterVariantsAreStoredWithHashesAndTheStudyMovesToReview` / `DesignRunServiceTests.DS05_InvalidVariantFailsTheRunWithActionableFeedbackAndTheStudyIsRetryable` | ✅ |
+| DS-07 — a real two-variant Razor fixture renders valid HTML and CSS through the renderer, including a full build/render inside the Docker sandbox; each document carries the variant marker, the real stylesheet and a hash manifest; the stylesheet is rebuilt from the source tree and a stale committed `wwwroot/app.css` is never copied | `DesignRendererTests.DS07_TwoVariantFixtureRendersValidHtmlAndCssThroughTheRealRenderer` / `DesignRendererTests.DS07_FixtureActuallyRendersInsideTheDockerSandbox` / `DesignRendererTests.DS07_TailwindIsRebuiltFromTheRealSourceInsteadOfCopyingTheCommittedStylesheet` | ✅ |
+| DS-08 — a component outside the study's Design Lab folder, and a changed production path, fail validation with an actionable message | `DesignRendererTests.DS08_AComponentOutsideTheStudyFolderFailsValidationWithAnActionableMessage` | ✅ |
+| DS-09 — a script, iframe, form, `on*` handler, `javascript:` URL, external resource, production-route link, CSS import (external stylesheet, `<style>` block or `style` attribute) or oversized document is rejected; a complete static document is normalized to the stored asset URL; the store also rejects a traversal asset name | `DesignRendererTests.DS09_ScriptExternalResourceFormAndOversizedOutputAreRejected` / `DesignRendererTests.DS09_StaticCompleteDocumentLinksTheStoredStylesheetAndCarriesTheVariantMarker` / `DesignArtifactStoreTests.DS12_SaveRejectsUnsafeHtmlAndAnOversizedVariant` | ✅ |
+| DS-10 — the renderer references no infrastructure, database or Web assembly; the Docker/bubblewrap plan has no network, a read-only root and source, non-root/cap-drop and CPU/memory/pid limits; a real container probe proves network, host-file, source-write and secret denials; the read-only mount is a sanitized snapshot without `.git`, `.env`, appsettings or signing files; an unsandboxed child process is refused unless explicitly enabled; a renderer that ignores its wall clock is killed by the timeout | `DesignRendererTests.DS10_RendererHasNoProductionReferencesAndItsSandboxDeniesNetworkSecretsAndWrites` / `DesignRendererTests.DS10_SandboxMountsASanitizedSourceSnapshotWithoutSecretsOrGitMetadata` / `DesignRendererTests.DS10_BubblewrapPlanHasNamespacesReadOnlyMountsAndResourceLimits` | ✅ |
+| DS-11 — the preview requires project membership (anonymous 401, non-member 404), returns the documented strict CSP and no-sniff headers, inlines the stored stylesheet and rejects traversal | `DesignPreviewApiTests.DS11_PreviewRequiresMembershipAndReturnsCspHeadersAndStoredAssets` | ✅ |
+| DS-12 — artifact paths reject traversal, rooted paths and file/directory symlinks, and an unknown extension is never served | `DesignArtifactStoreTests.DS12_PathTraversalRootedPathsAndSymlinksAreRejected` | ✅ |
+| A design task prompt names the one writable Design Lab folder, the manifest contract and the renderer, and forbids running the verify command | `TaskPromptRendererTests.Render_DesignTaskNamesTheDesignLabAndReplacesTheVerifyInstruction` / `DesignRunExecutorTests.DS05_DesignRunUsesTheAdapterNotVerifyAndNeverMergesOrReviews` | ✅ |
+| A normal implementation prompt is unchanged (the design block is rendered only when `TaskPromptInput.DesignLab` is set) | `TaskPromptRendererTests` (byte-identical normal prompt cases) | ✅ |

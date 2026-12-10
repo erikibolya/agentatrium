@@ -444,52 +444,24 @@ public sealed class TaskPromptRendererTests
     }
 
     [Fact]
-    public void Render_WithRetryGuidance_AddsAnIsolatedHumanAdviceSectionThatCannotBypassGates()
+    public void Render_DesignTaskNamesTheDesignLabAndReplacesTheVerifyInstruction()
     {
         var prompt = TaskPromptRenderer.Render(CreateInput(
-            retryGuidance: "The review failed on the empty-state branch. Add the missing test instead of widening the selector.",
-            retryGuidanceActor: "human"));
+            designLab: new DesignLabPrompt(
+                "5e52d6d5ee7f40968cd403be40a16eb8",
+                "src/AgentAtrium.Web/Components/DesignLab/Study5e52d6d5",
+                "blazor-static",
+                3)));
 
-        const string heading = "## Human guidance for this retry";
-        Assert.Contains(heading, prompt);
-        Assert.Contains("The review failed on the empty-state branch.", prompt);
-        Assert.Contains("Provided by: human", prompt);
-        Assert.Contains("does not change the task, the acceptance criteria, the verify command, the review gate, the budget rules or the safety constraints", prompt);
-        Assert.Contains("acceptance criteria still win", prompt);
-
-        // The advice sits between the acceptance criteria and the verify command: it is visibly
-        // separate from the goal, and the gates it may not bypass are still part of the prompt.
-        Assert.True(
-            prompt.IndexOf("## Acceptance criteria", StringComparison.Ordinal) <
-            prompt.IndexOf(heading, StringComparison.Ordinal));
-        Assert.True(
-            prompt.IndexOf(heading, StringComparison.Ordinal) <
-            prompt.IndexOf("## Verify command", StringComparison.Ordinal));
-        Assert.Contains("## Review evidence (visible UI changes)", prompt);
-        Assert.Contains($"```\n{VerifyCommand}\n```", prompt);
-    }
-
-    [Fact]
-    public void Render_WithRetryGuidance_RedactsSecretsAndControlCharacters()
-    {
-        var prompt = TaskPromptRenderer.Render(CreateInput(
-            retryGuidance: "Use token=super-secret-value\u0000 and Bearer abc.def.ghi then retry."));
-
-        Assert.Contains("token=[redacted]", prompt);
-        Assert.Contains("Bearer [redacted]", prompt);
-        Assert.DoesNotContain("super-secret-value", prompt);
-        Assert.DoesNotContain("abc.def.ghi", prompt);
-        Assert.DoesNotContain('\u0000', prompt);
-    }
-
-    [Fact]
-    public void Render_WithoutRetryGuidance_IsByteIdenticalToThePreGuidancePrompt()
-    {
-        var withNull = TaskPromptRenderer.Render(CreateInput(retryGuidance: null));
-        var withWhitespace = TaskPromptRenderer.Render(CreateInput(retryGuidance: "  \n\t "));
-
-        Assert.Equal(withNull, withWhitespace);
-        Assert.DoesNotContain("## Human guidance", withNull);
+        Assert.Contains("## Design Lab", prompt);
+        Assert.Contains("src/AgentAtrium.Web/Components/DesignLab/Study5e52d6d5/", prompt);
+        Assert.Contains("5e52d6d5ee7f40968cd403be40a16eb8", prompt);
+        Assert.Contains("at most 3", prompt);
+        Assert.Contains("Do not change production pages", prompt);
+        Assert.Contains("## Rendering", prompt);
+        Assert.Contains("do not run the verify command", prompt);
+        Assert.DoesNotContain("Run this command in the worktree before you report done", prompt);
+        Assert.DoesNotContain("If a verify command is configured, run it and make it pass.", prompt);
     }
 
     private static TaskPromptInput CreateInput(
@@ -498,8 +470,7 @@ public sealed class TaskPromptRendererTests
         string? previousFeedback = null,
         string? verifyCommand = VerifyCommand,
         string? outputLanguage = null,
-        string? retryGuidance = null,
-        string? retryGuidanceActor = null) =>
+        DesignLabPrompt? designLab = null) =>
         new()
         {
             ProjectName = "AgentAtrium",
@@ -516,9 +487,8 @@ public sealed class TaskPromptRendererTests
             Attempt = attempt,
             PreviousFailureReason = previousFailureReason,
             PreviousFeedback = previousFeedback,
-            RetryGuidance = retryGuidance,
-            RetryGuidanceActor = retryGuidanceActor,
-            OutputLanguage = outputLanguage
+            OutputLanguage = outputLanguage,
+            DesignLab = designLab
         };
 
     private static string Normalize(string text) => text.Replace("\r\n", "\n");
