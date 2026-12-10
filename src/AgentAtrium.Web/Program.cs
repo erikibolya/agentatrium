@@ -425,6 +425,25 @@ app.UseAntiforgery();
 app.MapStaticAssets().AllowAnonymous();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agentatrium" }))
     .AllowAnonymous();
+app.MapGet("/api/health/ready", async (
+        DatabaseReadinessProbe readinessProbe,
+        CancellationToken cancellationToken) =>
+    {
+        var readiness = await readinessProbe.CheckAsync(cancellationToken);
+        var payload = new
+        {
+            status = readiness.Status,
+            database = readiness.Status == DatabaseReadinessProbe.MigrationsPending
+                ? "ok"
+                : readiness.Status,
+            migrations = readiness.AppliedMigrations,
+            pending = readiness.PendingMigrations
+        };
+        return readiness.Ready
+            ? Results.Ok(payload)
+            : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
+    })
+    .AllowAnonymous();
 
 app.MapAuthApi();
 

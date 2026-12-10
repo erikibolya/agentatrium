@@ -113,6 +113,11 @@ services:
       # this preview clone. The dedicated opencode service mounts the same path, so session
       # directories and worktree paths line up.
       - /mnt/user/Development/repos/AgentAtrium-preview:/workspace
+      # Persist the DataProtection key ring across container restarts. Without it every deploy
+      # logs users out and an antiforgery token from before the restart fails with 400. This is a
+      # bind mount, not a named volume: a fresh named volume is root-owned and the container's
+      # ubuntu user cannot create the key. Create the host directory with uid/gid 1000 and 0700.
+      - /mnt/user/appdata/agentatrium/dataprotection:/home/ubuntu/.aspnet/DataProtection-Keys
 
     expose:
       - "8080"
