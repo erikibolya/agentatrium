@@ -93,7 +93,10 @@ services:
 
       # Captured review screenshots live on the server, never in a worker checkout. The preview
       # keeps them in the mounted clone so they survive an app container restart.
-      Evidence__RootPath: /workspace/.atrium/evidence
+      # Persist captured evidence and rendered design artifacts across app restarts. The live
+      # stack bind-mounts these paths from /mnt/user/appdata/agentatrium; /tmp inside the
+      # container would lose every preview on the next deploy.
+      Evidence__RootPath: /var/lib/agentatrium/evidence
 
       # Design Studio renderer. Untrusted Razor C# runs inside a bubblewrap namespace with a
       # read-only source mount, no network, a bounded CPU/address space and only the temp output
@@ -101,7 +104,7 @@ services:
       # Tailwind and the renderer; production never runs it as a plain child process.
       DesignStudio__Isolation: bubblewrap
       DesignStudio__AllowUnsandboxedRenderer: "false"
-      DesignStudio__ArtifactRoot: /workspace/.atrium/designs
+      DesignStudio__ArtifactRoot: /var/lib/agentatrium/designs
 
     # bubblewrap needs to create user namespaces, which Docker's default seccomp profile blocks.
     # The untrusted Razor C# still runs inside the bwrap namespace (no network, read-only source,
@@ -118,6 +121,10 @@ services:
       # bind mount, not a named volume: a fresh named volume is root-owned and the container's
       # ubuntu user cannot create the key. Create the host directory with uid/gid 1000 and 0700.
       - /mnt/user/appdata/agentatrium/dataprotection:/home/ubuntu/.aspnet/DataProtection-Keys
+      # Rendered design variants and captured review evidence must survive a deploy. Create the
+      # host directories owned by uid/gid 1000 (the container's ubuntu user), mode 0750.
+      - /mnt/user/appdata/agentatrium/designs:/var/lib/agentatrium/designs
+      - /mnt/user/appdata/agentatrium/evidence:/var/lib/agentatrium/evidence
 
     expose:
       - "8080"
