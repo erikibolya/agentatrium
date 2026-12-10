@@ -4,6 +4,7 @@ using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AgentAtrium.Web.Services;
 
@@ -75,8 +76,12 @@ public sealed class TaskRecoveryCoordinator(
     IRunEventSink events,
     TimeProvider time,
     ILogger<TaskRecoveryCoordinator> logger,
-    IProjectAccess? access = null) : ITaskRecoveryService
+    IProjectAccess? access = null,
+    IGoalStatusReconciler? goalStatus = null) : ITaskRecoveryService
 {
+    private readonly IGoalStatusReconciler _goalStatus =
+        goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
+
     public const string CreatedEventType = "recovery.created";
     public const string PlanAcceptedEventType = "recovery.plan_accepted";
     public const string RetryRequestedEventType = "recovery.retry_requested";
@@ -733,6 +738,20 @@ public sealed class TaskRecoveryCoordinator(
         recovery.AppliedAt = now;
         recovery.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
+
+        // A new child under an existing goal must reopen that goal immediately; the rule is
+        // idempotent and the supervisor tick repeats it.
+        try
+        {
+            await _goalStatus.ReconcileForTaskAsync(blocked.Id, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Parent-goal reconciliation after creating remediation tasks for {TaskId} failed; the supervisor tick retries the same rule.",
+                blocked.Id);
+        }
 
         await EmitPlanAcceptedAsync(eventRunId, recovery, plan, now, cancellationToken);
         await EmitAsync(

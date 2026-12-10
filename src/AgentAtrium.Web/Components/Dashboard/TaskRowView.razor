@@ -125,7 +125,7 @@
         </span>
         <span class="flex shrink-0 flex-col items-end gap-1">
             <span data-task-status="@Task.Status"
-                  data-display-status="@DisplayStatus"
+                  data-display-status="@Task.Status"
                   class="shrink-0 rounded-full border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @StatusTone">@StatusLabel</span>
             <TaskTimingView Task="Task" Clock="Clock" LiveTickInterval="LiveTickInterval" />
         </span>
@@ -184,9 +184,6 @@
         ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"
         : "border-[#334155] bg-[#172033] hover:border-[#475569] hover:bg-[#1e293b]";
 
-    private bool IsIncompleteGoal =>
-        Task.ChildTaskCount > 0 && Task.ChildTasksDone < Task.ChildTaskCount;
-
     /// <summary>
     /// A collapsed goal still reports which of its steps is running, so the row says someone is
     /// on it without expanding the steps.
@@ -201,8 +198,6 @@
         UiText.Task.ActiveSteps,
         Task.ChildTasksRunning,
         Task.ChildTaskCount);
-
-    private string DisplayStatus => IsIncompleteGoal ? UiText.Task.Delegated : Task.Status.ToString();
 
     private string StopLabel => Task.StopReason switch
     {
@@ -219,40 +214,34 @@
         ? "border-[#f87171]/35 bg-[#f87171]/10 text-[#fecaca]"
         : "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]";
 
-    private string StatusLabel => IsIncompleteGoal
-        ? UiText.Task.Delegated
-        : Task.Status switch
-        {
-            WorkItemStatus.Ready => UiText.Status.Ready,
-            WorkItemStatus.Running => UiText.Task.Working,
-            _ => UiText.Status.TaskLabel(Task.Status)
-        };
+    private string StatusLabel => Task.Status switch
+    {
+        WorkItemStatus.Ready => UiText.Status.Ready,
+        WorkItemStatus.Running => UiText.Task.Working,
+        _ => UiText.Status.TaskLabel(Task.Status)
+    };
 
-    private string StatusDot => IsIncompleteGoal
-        ? "bg-[#38bdf8]"
-        : Task.Status switch
-        {
-            WorkItemStatus.Ready => "bg-sky-400",
-            WorkItemStatus.Running => "bg-[#a3e635]",
-            WorkItemStatus.Review => "bg-[#f472b6]",
-            WorkItemStatus.Blocked => "bg-[#f87171]",
-            WorkItemStatus.Done => "bg-emerald-400",
-            WorkItemStatus.Cancelled => "bg-[#64748b]",
-            _ => "bg-[#64748b]"
-        };
+    private string StatusDot => Task.Status switch
+    {
+        WorkItemStatus.Ready => "bg-sky-400",
+        WorkItemStatus.Running => "bg-[#a3e635]",
+        WorkItemStatus.Review => "bg-[#f472b6]",
+        WorkItemStatus.Blocked => "bg-[#f87171]",
+        WorkItemStatus.Done => "bg-emerald-400",
+        WorkItemStatus.Cancelled => "bg-[#64748b]",
+        _ => "bg-[#64748b]"
+    };
 
-    private string StatusTone => IsIncompleteGoal
-        ? "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#7dd3fc]"
-        : Task.Status switch
-        {
-            WorkItemStatus.Ready => "border-sky-400/30 bg-sky-400/10 text-[#bae6fd]",
-            WorkItemStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
-            WorkItemStatus.Review => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
-            WorkItemStatus.Blocked => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
-            WorkItemStatus.Done => "border-emerald-400/30 bg-emerald-400/10 text-[#a7f3d0]",
-            WorkItemStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
-            _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
-        };
+    private string StatusTone => Task.Status switch
+    {
+        WorkItemStatus.Ready => "border-sky-400/30 bg-sky-400/10 text-[#bae6fd]",
+        WorkItemStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
+        WorkItemStatus.Review => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
+        WorkItemStatus.Blocked => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        WorkItemStatus.Done => "border-emerald-400/30 bg-emerald-400/10 text-[#a7f3d0]",
+        WorkItemStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+    };
 
     private string VerifyState => Task.LatestRun?.VerifyExitCode switch
     {
