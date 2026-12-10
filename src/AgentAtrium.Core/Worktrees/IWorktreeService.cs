@@ -132,6 +132,17 @@ public interface IWorktreeService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// True when the worktree's committed tree still contains at least one file below
+    /// <paramref name="repositoryRelativePath"/>. The approved-design review uses it to prove the
+    /// Design Lab files were removed from the final tree even though they exist in the run base.
+    /// </summary>
+    /// <exception cref="WorktreeException">The worktree is missing or git failed.</exception>
+    Task<bool> HeadContainsPathAsync(
+        WorktreeHandle handle,
+        string repositoryRelativePath,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Merges <paramref name="sourceBranch"/> into the project's default branch with a merge
     /// commit (<c>--no-ff</c>) in the project's main checkout. It refuses <c>main</c>/<c>master</c>,
     /// a checkout on another branch, a dirty checkout, a missing branch and a branch tip that no

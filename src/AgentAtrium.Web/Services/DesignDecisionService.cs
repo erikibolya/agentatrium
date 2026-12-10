@@ -1,0 +1,515 @@
+using AgentAtrium.Core.Design;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Web.Localization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+
+namespace AgentAtrium.Web.Services;
+
+/// <summary>Result of an approve or reject decision; the persisted study is authoritative.</summary>
+public sealed record DesignDecisionResult(
+    bool Succeeded,
+    DesignStudyView? Study,
+    Guid? ImplementationTaskId,
+    DesignError Error,
+    string? Message)
+{
+    public static DesignDecisionResult Ok(DesignStudyView study, Guid? implementationTaskId) =>
+        new(true, study, implementationTaskId, DesignError.None, null);
+
+    public static DesignDecisionResult Failed(DesignError error, string message) =>
+        new(false, null, null, error, message);
+}
+
+/// <summary>
+/// The D4 approval and rejection transaction. An approval writes one decision, freezes the study,
+/// moves the design task to Done without a merge and creates exactly one implementation task from
+/// the approved variant. It is idempotent on <see cref="DesignStudy.ImplementationTaskId"/>.
+/// </summary>
+public interface IDesignDecisionService
+{
+    /// <summary>
+    /// Approves one rendered variant. A repeat returns the existing implementation task without a
+    /// second decision, transition or task.
+    /// </summary>
+    Task<DesignDecisionResult> ApproveVariantAsync(
+        Guid projectId,
+        Guid studyId,
+        Guid variantId,
+        string? note = null,
+        Guid? actorAccountId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Rejects the study without an implementation task. A repeat is a no-op.</summary>
+    Task<DesignDecisionResult> RejectAsync(
+        Guid projectId,
+        Guid studyId,
+        Guid? variantId = null,
+        string? note = null,
+        Guid? actorAccountId = null,
+        CancellationToken cancellationToken = default);
+}
+
+/// <inheritdoc />
+public sealed class DesignDecisionService(
+    IDbContextFactory<AtriumDbContext> factory,
+    TimeProvider time,
+    IWorktreeService? worktrees = null,
+    IRunEventSink? events = null,
+    IProjectAccess? access = null,
+    ILogger<DesignDecisionService>? logger = null) : IDesignDecisionService
+{
+    public const string ApprovedEventType = "design.approved";
+    public const string ImplementationCreatedEventType = "design.implementation_created";
+    private const int MaxNoteLength = 4000;
+    private const int ImplementationTaskMaxAttempts = 3;
+
+    public async Task<DesignDecisionResult> ApproveVariantAsync(
+        Guid projectId,
+        Guid studyId,
+        Guid variantId,
+        string? note = null,
+        Guid? actorAccountId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.ManageProject, cancellationToken))
+        {
+            return NotFound();
+        }
+
+        var trimmedNote = (note ?? string.Empty).Trim();
+        if (trimmedNote.Length > MaxNoteLength)
+        {
+            return DesignDecisionResult.Failed(DesignError.InvalidInput, UiText.Design.NoteTooLong);
+        }
+
+        string? normalizedNote = trimmedNote.Length == 0 ? null : trimmedNote;
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var study = await db.DesignStudies
+            .Include(row => row.Project)
+            .Include(row => row.Task)
+            .Include(row => row.Variants)
+            .SingleOrDefaultAsync(row => row.Id == studyId && row.ProjectId == projectId, cancellationToken);
+        if (study is null)
+        {
+            return NotFound();
+        }
+
+        // The implementation task id is the idempotency key: one study, one task, one decision.
+        if (study.ImplementationTaskId is { } existingTaskId)
+        {
+            return DesignDecisionResult.Ok(ToView(study), existingTaskId);
+        }
+
+        if (study.Status == DesignStudyStatus.Approved)
+        {
+            return DesignDecisionResult.Failed(
+                DesignError.AlreadyDecided,
+                UiText.Design.StudyDecided);
+        }
+
+        if (study.Status is DesignStudyStatus.Rejected or DesignStudyStatus.Cancelled)
+        {
+            return DesignDecisionResult.Failed(DesignError.AlreadyDecided, UiText.Design.StudyDecided);
+        }
+
+        if (study.Status != DesignStudyStatus.Review)
+        {
+            return DesignDecisionResult.Failed(DesignError.InvalidInput, UiText.Design.ReviewRequiredForApproval);
+        }
+
+        var variant = study.Variants.FirstOrDefault(row => row.Id == variantId && row.Round == study.Round);
+        if (variant is null)
+        {
+            return DesignDecisionResult.Failed(DesignError.VariantNotFound, UiText.Design.VariantNotFound);
+        }
+
+        if (variant.Status is not (DesignVariantStatus.Rendered or DesignVariantStatus.Selected))
+        {
+            return DesignDecisionResult.Failed(DesignError.VariantNotRendered, UiText.Design.VariantNotRendered);
+        }
+
+        var contentHash = string.IsNullOrWhiteSpace(variant.ContentHash)
+            ? study.SelectedVariantHash
+            : variant.ContentHash;
+        if (string.IsNullOrWhiteSpace(contentHash))
+        {
+            return DesignDecisionResult.Failed(DesignError.VariantNotRendered, UiText.Design.VariantNotRendered);
+        }
+
+        var programmerRoleId = await db.Agents.AsNoTracking()
+            .Where(agent => agent.ProjectId == projectId && agent.Role.Name == "Programmer")
+            .OrderBy(agent => agent.DeskIndex)
+            .ThenBy(agent => agent.Id)
+            .Select(agent => (Guid?)agent.RoleId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (programmerRoleId is null)
+        {
+            return DesignDecisionResult.Failed(
+                DesignError.ProgrammerUnavailable,
+                UiText.Design.ProgrammerUnavailable);
+        }
+
+        // The design commit is the run that produced the rendered round. The study may already
+        // carry it; otherwise this is the latest successful design run.
+        var designRun = await db.Runs.AsNoTracking()
+            .Where(run => run.TaskId == study.TaskId && run.Status == RunStatus.Succeeded)
+            .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
+            .ThenByDescending(run => run.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var baseBranch = FirstNonBlank(study.BranchName, designRun?.BranchName);
+        var baseCommit = FirstNonBlank(study.BaseCommit, designRun?.CommitSha);
+        if (baseBranch is null || baseCommit is null)
+        {
+            return DesignDecisionResult.Failed(
+                DesignError.DesignBranchMissing,
+                UiText.Design.DesignBranchMissing);
+        }
+
+        var actor = await ResolveActorAsync(actorAccountId, cancellationToken);
+        var now = time.GetUtcNow();
+
+        var implementationTask = new TaskItem
+        {
+            ProjectId = projectId,
+            RoleId = programmerRoleId,
+            Kind = TaskKind.Implementation,
+            SourceDesignStudyId = study.Id,
+            ParentTaskId = study.Task.ParentTaskId,
+            BaseBranch = baseBranch,
+            BaseCommit = baseCommit,
+            Title = DesignImplementationContract.BuildTitle(study.Title),
+            Description = DesignImplementationContract.BuildDescription(
+                study.Title,
+                study.Brief,
+                variant.Name,
+                variant.Rationale,
+                variant.ComponentPath,
+                contentHash,
+                ApprovedDesignLayout.Directory),
+            AcceptanceCriteria = DesignImplementationContract.BuildAcceptanceCriteria(study.Project.VerifyCommand),
+            Status = WorkItemStatus.Ready,
+            Priority = study.Task.Priority,
+            Attempts = 0,
+            AgentAttempts = 0,
+            MaxAttempts = ImplementationTaskMaxAttempts,
+            WorkScope = study.Task.WorkScope,
+            BudgetUsd = study.Task.BudgetUsd,
+            OwnerAccountId = actor,
+            CreatedByAccountId = actor,
+            CreatedAt = now,
+            AvailableAt = now
+        };
+
+        if (!TryMove(study.Task, WorkItemStatus.Done, now, out var transitionError))
+        {
+            return DesignDecisionResult.Failed(DesignError.InvalidInput, transitionError);
+        }
+
+        study.Status = DesignStudyStatus.Approved;
+        study.SelectedVariantId = variant.Id;
+        study.SelectedVariantHash = contentHash;
+        study.ApprovedAt = now;
+        study.ApprovedBy = actor;
+        study.BranchName = baseBranch;
+        study.BaseCommit = baseCommit;
+        study.BranchRetained = true;
+        study.ImplementationTask = implementationTask;
+        study.UpdatedAt = now;
+
+        variant.Status = DesignVariantStatus.Selected;
+
+        db.TaskItems.Add(implementationTask);
+        db.DesignDecisions.Add(new DesignDecision
+        {
+            StudyId = study.Id,
+            VariantId = variant.Id,
+            Round = study.Round,
+            Decision = DesignDecisionKind.Approve,
+            ActorAccountId = actor,
+            Note = normalizedNote,
+            VariantHash = contentHash,
+            CreatedAt = now
+        });
+
+        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
+        {
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+
+                // A concurrent approval won the unique ImplementationTaskId fence. Return the
+                // winner's task instead of creating a second one.
+                await using var reload = await factory.CreateDbContextAsync(cancellationToken);
+                var existing = await reload.DesignStudies
+                    .AsNoTracking()
+                    .SingleOrDefaultAsync(row => row.Id == studyId, cancellationToken);
+                if (existing?.ImplementationTaskId is { } winner)
+                {
+                    return DesignDecisionResult.Ok(ToView(existing), winner);
+                }
+
+                throw;
+            }
+        }
+
+        await PruneDesignWorktreeAsync(study, designRun, cancellationToken);
+        await EmitDecisionEventsAsync(study, variant, implementationTask, designRun, cancellationToken);
+
+        logger?.LogInformation(
+            "Design study {StudyId} approved variant {VariantId} with hash {Hash}; implementation task {TaskId} starts at {BaseBranch}@{BaseCommit}.",
+            study.Id,
+            variant.Id,
+            contentHash,
+            implementationTask.Id,
+            baseBranch,
+            baseCommit);
+
+        return DesignDecisionResult.Ok(ToView(study), implementationTask.Id);
+    }
+
+    public async Task<DesignDecisionResult> RejectAsync(
+        Guid projectId,
+        Guid studyId,
+        Guid? variantId = null,
+        string? note = null,
+        Guid? actorAccountId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.ManageProject, cancellationToken))
+        {
+            return NotFound();
+        }
+
+        var trimmedNote = (note ?? string.Empty).Trim();
+        if (trimmedNote.Length > MaxNoteLength)
+        {
+            return DesignDecisionResult.Failed(DesignError.InvalidInput, UiText.Design.NoteTooLong);
+        }
+
+        string? normalizedNote = trimmedNote.Length == 0 ? null : trimmedNote;
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var study = await db.DesignStudies
+            .Include(row => row.Task)
+            .SingleOrDefaultAsync(row => row.Id == studyId && row.ProjectId == projectId, cancellationToken);
+        if (study is null)
+        {
+            return NotFound();
+        }
+
+        if (study.Status == DesignStudyStatus.Rejected)
+        {
+            return DesignDecisionResult.Ok(ToView(study), study.ImplementationTaskId);
+        }
+
+        if (study.Status is DesignStudyStatus.Approved or DesignStudyStatus.Cancelled)
+        {
+            return DesignDecisionResult.Failed(DesignError.AlreadyDecided, UiText.Design.StudyDecided);
+        }
+
+        if (variantId is { } requestedVariant
+            && !await db.DesignVariants.AnyAsync(
+                variant => variant.Id == requestedVariant && variant.StudyId == study.Id,
+                cancellationToken))
+        {
+            return DesignDecisionResult.Failed(DesignError.VariantNotFound, UiText.Design.VariantNotFound);
+        }
+
+        var actor = await ResolveActorAsync(actorAccountId, cancellationToken);
+        var now = time.GetUtcNow();
+
+        if (!TryMove(study.Task, WorkItemStatus.Cancelled, now, out var transitionError))
+        {
+            return DesignDecisionResult.Failed(DesignError.InvalidInput, transitionError);
+        }
+
+        study.Status = DesignStudyStatus.Rejected;
+        study.UpdatedAt = now;
+
+        db.DesignDecisions.Add(new DesignDecision
+        {
+            StudyId = study.Id,
+            VariantId = variantId,
+            Round = study.Round,
+            Decision = DesignDecisionKind.Reject,
+            ActorAccountId = actor,
+            Note = normalizedNote,
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        return DesignDecisionResult.Ok(ToView(study), study.ImplementationTaskId);
+    }
+
+    private async Task PruneDesignWorktreeAsync(
+        DesignStudy study,
+        Run? designRun,
+        CancellationToken cancellationToken)
+    {
+        if (worktrees is null
+            || designRun is null
+            || string.IsNullOrWhiteSpace(designRun.WorktreePath))
+        {
+            return;
+        }
+
+        var handle = new WorktreeHandle(
+            designRun.WorktreePath,
+            designRun.BranchName ?? study.BranchName ?? string.Empty,
+            study.Project.DefaultBranch,
+            designRun.WorkerId);
+
+        try
+        {
+            await worktrees.RemoveAsync(handle, force: true, cancellationToken);
+            logger?.LogInformation(
+                "Pruned the design worktree {Worktree} for study {StudyId}; the branch {Branch} is retained.",
+                handle.Path,
+                study.Id,
+                handle.Branch);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The branch is the durable artifact. A stale checkout is cleaned up by the retention
+            // job later and must not roll back an otherwise valid approval.
+            logger?.LogWarning(
+                ex,
+                "The design worktree {Worktree} for study {StudyId} could not be pruned after approval.",
+                handle.Path,
+                study.Id);
+        }
+    }
+
+    private async Task EmitDecisionEventsAsync(
+        DesignStudy study,
+        DesignVariant variant,
+        TaskItem implementationTask,
+        Run? designRun,
+        CancellationToken cancellationToken)
+    {
+        if (events is null || designRun is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await events.EmitAsync(
+                designRun.Id,
+                ApprovedEventType,
+                new
+                {
+                    projectId = study.ProjectId,
+                    studyId = study.Id,
+                    variantId = variant.Id,
+                    round = study.Round,
+                    contentHash = study.SelectedVariantHash,
+                    implementationTaskId = implementationTask.Id,
+                    approvedBy = study.ApprovedBy
+                },
+                cancellationToken);
+
+            await events.EmitAsync(
+                designRun.Id,
+                ImplementationCreatedEventType,
+                new
+                {
+                    projectId = study.ProjectId,
+                    studyId = study.Id,
+                    implementationTaskId = implementationTask.Id,
+                    kind = implementationTask.Kind.ToString(),
+                    roleId = implementationTask.RoleId,
+                    parentTaskId = implementationTask.ParentTaskId,
+                    baseBranch = implementationTask.BaseBranch,
+                    baseCommit = implementationTask.BaseCommit
+                },
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(
+                ex,
+                "The design decision events for study {StudyId} could not be written.",
+                study.Id);
+        }
+    }
+
+    private async Task<Guid?> ResolveActorAsync(Guid? actorAccountId, CancellationToken cancellationToken) =>
+        actorAccountId ?? (access is null ? null : await access.GetAccountIdAsync(cancellationToken));
+
+    private static bool TryMove(
+        TaskItem task,
+        WorkItemStatus target,
+        DateTimeOffset now,
+        out string error)
+    {
+        if (task.Status == target)
+        {
+            error = string.Empty;
+            return true;
+        }
+
+        if (!TaskStateMachine.CanTransition(task.Status, target))
+        {
+            error = $"Task '{task.Title}' is {task.Status} and cannot move to {target}.";
+            return false;
+        }
+
+        task.Status = TaskStateMachine.Transition(task.Status, target);
+        if (TaskStateMachine.IsTerminal(target))
+        {
+            task.CompletedAt = now;
+        }
+
+        error = string.Empty;
+        return true;
+    }
+
+    private static string? FirstNonBlank(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value.Trim();
+            }
+        }
+
+        return null;
+    }
+
+    private static DesignDecisionResult NotFound() =>
+        DesignDecisionResult.Failed(DesignError.DesignNotFound, UiText.Design.NotFound);
+
+    private static DesignStudyView ToView(DesignStudy study) =>
+        new(
+            study.Id,
+            study.ProjectId,
+            study.TaskId,
+            study.Title,
+            study.Brief,
+            study.Status,
+            study.Round,
+            study.MaxRounds,
+            study.VariantCount,
+            study.SelectedVariantId,
+            study.SelectedVariantHash,
+            study.BriefApprovedAt,
+            study.BriefApprovedBy,
+            study.ImplementationTaskId,
+            study.AdapterKey,
+            study.CreatedAt,
+            study.UpdatedAt);
+}

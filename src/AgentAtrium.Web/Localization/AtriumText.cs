@@ -456,6 +456,8 @@ public class DesignText
     public virtual string ApproveHint => "Select exactly one variant before approving.";
     public virtual string ApproveSucceeded => "Variant approved. The design task is Done without a merge.";
     public virtual string ApproveVariantFailed => "The variant could not be approved. Try again.";
+    public virtual string ProgrammerUnavailable => "The project has no Programmer agent, so an approved variant cannot create an implementation task.";
+    public virtual string DesignBranchMissing => "The design branch or commit is missing, so approval cannot create an implementation task. Re-run the design first.";
     public virtual string RejectStudy => "Reject study";
     public virtual string RejectNoteLabel => "Reason (optional)";
     public virtual string RejectNotePlaceholder => "Why is this direction rejected?";

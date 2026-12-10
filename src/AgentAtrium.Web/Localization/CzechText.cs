@@ -621,6 +621,8 @@ public sealed class CzechDesignText : DesignText
     public override string ApproveHint => "Před schválením vyberte právě jednu variantu.";
     public override string ApproveSucceeded => "Varianta schválena. Designový úkol je Hotovo bez sloučení.";
     public override string ApproveVariantFailed => "Variantu se nepodařilo schválit. Zkuste znovu.";
+    public override string ProgrammerUnavailable => "Projekt nemá Programátora, takže schválená varianta nemůže vytvořit implementační úkol.";
+    public override string DesignBranchMissing => "Chybí designová větev nebo commit, takže schválení nemůže vytvořit implementační úkol. Nejprve znovu spusťte design.";
     public override string RejectStudy => "Odmítnout studii";
     public override string RejectNoteLabel => "Důvod (nepovinný)";
     public override string RejectNotePlaceholder => "Proč tento směr odmítáte?";
