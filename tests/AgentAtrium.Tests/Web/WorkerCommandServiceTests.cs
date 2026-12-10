@@ -689,6 +689,16 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         var claimed = await NextAsync(commands, workerId);
         var instance = Guid.CreateVersion7();
 
+        // A command that started outside the claim grace and is absent from the heartbeat is
+        // genuinely lost. Backdate the claim; a claim made now is covered by the regression test
+        // below because the heartbeat list is snapshotted before the request is sent.
+        await using (var backdate = Database.CreateDbContext())
+        {
+            var backdated = await backdate.WorkerCommands.SingleAsync(command => command.Id == claimed.Id);
+            backdated.StartedAt = DateTimeOffset.UtcNow - WorkerCommandTimeouts.ClaimOwnershipGrace - TimeSpan.FromSeconds(5);
+            await backdate.SaveChangesAsync();
+        }
+
         var result = await commands.ExtendLeasesAsync(workerId, instance, []);
 
         Assert.Equal(0, result.Extended);
@@ -737,6 +747,49 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task HeartbeatThatRacesAClaim_DoesNotAbandonTheJustStartedCommand()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var commandId = await InsertPendingCommandAsync(workerId, start);
+        var claimed = await commands.NextAsync(workerId);
+        Assert.NotNull(claimed);
+        Assert.Equal(commandId, claimed!.Id);
+
+        // The heartbeat's active list was snapshotted before the request was sent; the claim
+        // committed while that request was in flight, so the list legitimately omits it. A beat
+        // inside the claim grace must not fail the command.
+        var instance = Guid.CreateVersion7();
+        var raced = await commands.ExtendLeasesAsync(workerId, instance, []);
+        Assert.Equal(0, raced.Failed);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.WorkerCommands.AsNoTracking().SingleAsync();
+            Assert.Equal(WorkerCommandStatus.Running, row.Status);
+            Assert.Null(row.FailureReason);
+            Assert.Equal(start + WorkerCommandTimeouts.CommandLease, row.LeaseUntil);
+        }
+
+        // Once the claim is older than the grace, an unlisted Running row is genuinely lost and
+        // the next beat settles it, so the waiter never waits for the full lease.
+        clock.Advance(WorkerCommandTimeouts.ClaimOwnershipGrace + TimeSpan.FromSeconds(1));
+        var settled = await commands.ExtendLeasesAsync(workerId, instance, []);
+        Assert.Equal(1, settled.Failed);
+
+        await using var after = Database.CreateDbContext();
+        var failed = await after.WorkerCommands.AsNoTracking().SingleAsync();
+        Assert.Equal(WorkerCommandStatus.Failed, failed.Status);
+        Assert.Equal(WorkerCommandFailureReason.WorkerInstanceAbandoned, failed.FailureReason);
+        Assert.Contains(instance.ToString(), failed.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task ANewWorkerInstance_FailsThePriorInstancesRunningCommand()
     {
         var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
@@ -755,7 +808,10 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         Assert.Equal(1, firstBeat.Extended);
         Assert.Equal(0, firstBeat.Failed);
 
-        // The worker restarted: the new instance reports no command from the old process.
+        // The worker restarted: the new instance reports no command from the old process. The
+        // claim must be older than the claim grace first, because a beat sent while a claim is in
+        // flight legitimately does not list it.
+        clock.Advance(WorkerCommandTimeouts.ClaimOwnershipGrace + TimeSpan.FromSeconds(1));
         var secondInstance = Guid.CreateVersion7();
         var secondBeat = await commands.ExtendLeasesAsync(workerId, secondInstance, []);
 
@@ -1249,7 +1305,9 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         var commandId = await InsertPendingCommandAsync(workerId, start);
         Assert.NotNull(await commands.NextAsync(workerId));
 
-        // A new worker instance abandons the previous claim, which writes a terminal failure.
+        // A new worker instance abandons the previous claim once it is older than the claim grace,
+        // which writes a terminal failure.
+        clock.Advance(WorkerCommandTimeouts.ClaimOwnershipGrace + TimeSpan.FromSeconds(1));
         var abandoned = await commands.ExtendLeasesAsync(workerId, Guid.CreateVersion7(), []);
         Assert.Equal(1, abandoned.Failed);
 
