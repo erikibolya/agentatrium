@@ -1913,4 +1913,8 @@ dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj \
   --filter "FullyQualifiedName~DesignLivePreviewTests|FullyQualifiedName~DesignLivePreviewApiTests|FullyQualifiedName~DesignPreviewHostTests|FullyQualifiedName~DesignPreviewSchemaTests|FullyQualifiedName~DesignStudioUiTests"
 ```
 
-Result: `Passed: 25, Failed: 0, Skipped: 0`. `dotnet build AgentAtrium.slnx` also exits 0.
+Result: `Passed: 25, Failed: 0, Skipped: 0` across the five affected test classes.
+`dotnet build AgentAtrium.slnx` also exits 0. A wider regression run of the existing design,
+localization and intake classes (`DesignImplementationHandoffTests`, `DesignStudioServiceTests`,
+`DesignDecisionServiceTests`, `DesignPreviewApiTests`, `DesignStudioPagePersistenceTests`,
+`LocalizationCatalogTests`, `LocalizationRenderingTests`, `TaskIntakeServiceTests`) passed 68/68.

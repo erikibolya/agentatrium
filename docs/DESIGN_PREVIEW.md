@@ -174,5 +174,5 @@ dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj \
   --filter "FullyQualifiedName~DesignLivePreviewTests|FullyQualifiedName~DesignLivePreviewApiTests|FullyQualifiedName~DesignPreviewHostTests|FullyQualifiedName~DesignPreviewSchemaTests|FullyQualifiedName~DesignStudioUiTests"
 ```
 
-Result: **25 focused DS-18 tests passed, 0 failed** (the same evidence is recorded in
-`docs/TESTING.md`). `dotnet build AgentAtrium.slnx` also exits 0.
+Result: **25 tests passed, 0 failed** across the five affected classes (the same evidence is
+recorded in `docs/TESTING.md`). `dotnet build AgentAtrium.slnx` also exits 0.
