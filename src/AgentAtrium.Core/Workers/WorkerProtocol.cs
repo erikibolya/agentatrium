@@ -346,6 +346,13 @@ public static class WorkerCommandKinds
     public const string FileWrite = "files.write";
 
     /// <summary>
+    /// Validates and renders a worker-owned design run against the worker's local worktree. The
+    /// app must not read the server path for this run; the worker maps the path and returns the
+    /// rendered variants, which the app stores in its own artifact store.
+    /// </summary>
+    public const string DesignRender = "design.render";
+
+    /// <summary>
     /// Rebuilds and restarts the worker from the platform's current source. The worker must be idle;
     /// the server refuses the command while a run or reviewer session is active.
     /// </summary>

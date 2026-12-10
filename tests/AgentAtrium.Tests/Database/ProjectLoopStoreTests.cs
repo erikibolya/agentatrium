@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Tests.Supervisor;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using System.Data.Common;
@@ -820,6 +821,81 @@ public sealed class ProjectLoopStoreTests(PostgresFixture fixture) : DatabaseTes
         await using var verify = Database.CreateDbContext();
         Assert.Equal(LoopStatus.Running, (await verify.ProjectLoops.SingleAsync()).Status);
         Assert.Equal(1, await verify.PlatformMaintenanceActions.CountAsync());
+    }
+
+    [Fact]
+    public async Task PauseBySchedule_PausesARunningLoopWithTheScheduleReason()
+    {
+        var now = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var graph = await SeedLoopAsync(new ProjectLoop
+        {
+            Status = LoopStatus.Running,
+            DeadlineAt = now.AddHours(4),
+            UpdatedAt = now.AddMinutes(-10),
+            UpdatedBy = ProjectLoopActors.Human
+        });
+        var store = new ProjectLoopStore(Database.CreateFactory(), new ManualTimeProvider(now));
+
+        var result = await store.PauseByScheduleAsync(
+            graph.Project.Id,
+            ProjectLoopActors.Scheduler,
+            now);
+
+        Assert.Equal(ProjectLoopTransitionOutcome.Changed, result.Outcome);
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Paused, loop.Status);
+        Assert.Equal(LoopStopReason.PausedBySchedule, loop.StopReason);
+        Assert.Equal(ProjectLoopActors.Scheduler, loop.UpdatedBy);
+        Assert.Equal(now.AddHours(4), loop.DeadlineAt);
+    }
+
+    [Fact]
+    public async Task ResumeBySchedule_OnlyResumesASchedulePauseAndShiftsTheDeadline()
+    {
+        var now = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var schedulePaused = await SeedLoopAsync(new ProjectLoop
+        {
+            Status = LoopStatus.Paused,
+            StopReason = LoopStopReason.PausedBySchedule,
+            DeadlineAt = now.AddHours(4),
+            UpdatedAt = now.AddHours(-2),
+            UpdatedBy = ProjectLoopActors.Scheduler
+        });
+        var humanPaused = await SeedLoopAsync(new ProjectLoop
+        {
+            Status = LoopStatus.Paused,
+            StopReason = LoopStopReason.PausedByHuman,
+            DeadlineAt = now.AddHours(4),
+            UpdatedAt = now.AddHours(-2),
+            UpdatedBy = ProjectLoopActors.Human
+        });
+        var store = new ProjectLoopStore(Database.CreateFactory(), new ManualTimeProvider(now));
+
+        var resumed = await store.ResumeByScheduleAsync(
+            schedulePaused.Project.Id,
+            ProjectLoopActors.Scheduler,
+            now);
+        var refused = await store.ResumeByScheduleAsync(
+            humanPaused.Project.Id,
+            ProjectLoopActors.Scheduler,
+            now);
+
+        Assert.Equal(ProjectLoopTransitionOutcome.Changed, resumed.Outcome);
+        Assert.Equal(ProjectLoopTransitionOutcome.Conflict, refused.Outcome);
+
+        await using var verify = Database.CreateDbContext();
+        var scheduleLoop = await verify.ProjectLoops.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == schedulePaused.Project.Id);
+        Assert.Equal(LoopStatus.Running, scheduleLoop.Status);
+        Assert.Null(scheduleLoop.StopReason);
+        Assert.Equal(now.AddHours(6), scheduleLoop.DeadlineAt);
+        Assert.Equal(ProjectLoopActors.Scheduler, scheduleLoop.UpdatedBy);
+
+        var humanLoop = await verify.ProjectLoops.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == humanPaused.Project.Id);
+        Assert.Equal(LoopStatus.Paused, humanLoop.Status);
+        Assert.Equal(LoopStopReason.PausedByHuman, humanLoop.StopReason);
     }
 
     private static PlatformMaintenanceAction RecoveryAudit(

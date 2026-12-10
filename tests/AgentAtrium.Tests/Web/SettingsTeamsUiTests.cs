@@ -84,11 +84,11 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         // Open the per-team role editor from the rendered team card and create a team role.
         page.Component.OpenTeamRoleEditor(marketingId, null);
         await page.Component.RefreshUiAsync();
-        page.Component.NewRoleDraft.Name = "Copywriter";
-        page.Component.NewRoleDraft.AgentName = "copywriter";
-        page.Component.NewRoleDraft.Model = "openai/gpt-5";
-        page.Component.NewRoleDraft.SystemPrompt = "Write product copy.";
-        page.Component.NewRoleDraft.PermissionsJson = "{\"edit\":\"deny\"}";
+        page.Component.TeamRoleDraft.Name = "Copywriter";
+        page.Component.TeamRoleDraft.AgentName = "copywriter";
+        page.Component.TeamRoleDraft.Model = "openai/gpt-5";
+        page.Component.TeamRoleDraft.SystemPrompt = "Write product copy.";
+        page.Component.TeamRoleDraft.PermissionsJson = "{\"edit\":\"deny\"}";
         await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
             page.ComponentId,
             "data-testid",

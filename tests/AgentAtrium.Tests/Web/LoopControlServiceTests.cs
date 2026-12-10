@@ -8,6 +8,7 @@ using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -196,8 +197,88 @@ public sealed class LoopControlServiceTests(PostgresFixture fixture) : DatabaseT
         Assert.False(await db.ProjectLoops.AnyAsync(loop => loop.ProjectId == graph.Project.Id));
     }
 
+    [Fact]
+    public async Task StartOutsideWorkingHours_SetsTheOverrideAndPauseClearsIt()
+    {
+        var graph = await SeedGraphAsync();
+        var time = new ManualTimeProvider(Now);
+        var factory = Database.CreateFactory();
+        var schedules = new SupervisorScheduleStore(factory, time);
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectSupervisorSchedules.Add(new ProjectSupervisorSchedule
+            {
+                ProjectId = graph.Project.Id,
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [new SupervisorWorkingWindow(SupervisorWeekday.EveryDay, "10:00", "12:00")],
+                FinishInProgress = true,
+                CreatedAt = Now.AddDays(-1),
+                UpdatedAt = Now.AddDays(-1),
+                UpdatedBy = SupervisorScheduleActors.Human
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var (service, _, _) = CreateService(time, schedules);
+
+        var started = await service.StartAsync(graph.Project.Id, ProjectLoopActors.Human);
+        Assert.True(started.Succeeded);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            var schedule = await verify.ProjectSupervisorSchedules.AsNoTracking()
+                .SingleAsync(row => row.ProjectId == graph.Project.Id);
+            Assert.Equal(Now.AddMinutes(60), schedule.ManualOverrideUntil);
+            Assert.Equal(ProjectLoopActors.Human, schedule.UpdatedBy);
+        }
+
+        var paused = await service.PauseAsync(graph.Project.Id, ProjectLoopActors.Human);
+        Assert.True(paused.Succeeded);
+
+        await using var after = Database.CreateDbContext();
+        var cleared = await after.ProjectSupervisorSchedules.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Null(cleared.ManualOverrideUntil);
+    }
+
+    [Fact]
+    public async Task StartInsideWorkingHours_DoesNotSetAnOverride()
+    {
+        var graph = await SeedGraphAsync();
+        var time = new ManualTimeProvider(Now);
+        var factory = Database.CreateFactory();
+        var schedules = new SupervisorScheduleStore(factory, time);
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectSupervisorSchedules.Add(new ProjectSupervisorSchedule
+            {
+                ProjectId = graph.Project.Id,
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [new SupervisorWorkingWindow(SupervisorWeekday.EveryDay, "09:00", "12:00")],
+                FinishInProgress = true,
+                CreatedAt = Now.AddDays(-1),
+                UpdatedAt = Now.AddDays(-1),
+                UpdatedBy = SupervisorScheduleActors.Human
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var (service, _, _) = CreateService(time, schedules);
+
+        var started = await service.StartAsync(graph.Project.Id, ProjectLoopActors.Human);
+
+        Assert.True(started.Succeeded);
+        await using var verify = Database.CreateDbContext();
+        var schedule = await verify.ProjectSupervisorSchedules.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Null(schedule.ManualOverrideUntil);
+    }
+
     private (LoopControlService Service, SupervisorSignal Signal, SupervisorState State) CreateService(
-        TimeProvider time)
+        TimeProvider time,
+        SupervisorScheduleStore? schedules = null)
     {
         var factory = Database.CreateFactory();
         var state = new SupervisorState(time);
@@ -210,7 +291,14 @@ public sealed class LoopControlServiceTests(PostgresFixture fixture) : DatabaseT
             signal,
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             time,
-            NullLogger<LoopControlService>.Instance);
+            NullLogger<LoopControlService>.Instance,
+            access: null,
+            maintenance: null,
+            schedules: schedules,
+            scheduleOptions: Options.Create(new SupervisorScheduleOptions
+            {
+                ManualOverrideMinutes = 60
+            }));
 
         return (service, signal, state);
     }

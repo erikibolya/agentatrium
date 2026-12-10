@@ -26,6 +26,8 @@ public sealed record ProjectSettingsView(
     /// administration cannot be affected by a running boost.
     /// </summary>
     IReadOnlyList<AgentSettingsView>? TemporaryAgents = null,
+    /// <summary>The project working-hours schedule, or an empty default when none is configured.</summary>
+    SupervisorScheduleView? SupervisorSchedule = null,
     /// <summary>Every team of the project, default first, then active by name, then archived.</summary>
     IReadOnlyList<TeamSettingsView>? Teams = null)
 {
@@ -123,6 +125,7 @@ public sealed class HireAgentInput
 /// <summary>Mutable form model for the reusable role library.</summary>
 public sealed class RoleSettingsInput
 {
+    public string Name { get; set; } = string.Empty;
     public string AgentName { get; set; } = string.Empty;
     public string? Model { get; set; }
     public string SystemPrompt { get; set; } = string.Empty;

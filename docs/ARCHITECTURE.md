@@ -25,6 +25,7 @@
 │  loops, tasks, leases       │
 │  runs, evidence, events     │
 │  approvals, budgets         │
+│  knowledge, citations       │
 └─────────────────────────────┘
 ```
 
@@ -96,6 +97,8 @@ The queue-empty and stop decisions are snapshots, not reservations. With more th
 Cross-process scheduling is fenced by the durable single-supervisor lease (`SupervisorLeases`, one row). `SupervisorLeaseService` takes it with one `INSERT ... ON CONFLICT DO UPDATE` on the PostgreSQL clock, renews it on its own hosted timer, and releases it on graceful shutdown. Only the owner runs the `SupervisorWorker` pool, recovery/keep-alive/review scheduling, or the checkout mutation gate; a second app instance serves the web UI and API but stays passive, and an expired row lets it take over after a crash. The lease projection is part of `SupervisorSnapshot` (`Lease`) and the MCP supervisor read. The deployment is therefore still one scheduler, but the database now enforces it.
 
 All supervisor time comes from `TimeProvider`, so tests drive the loop with a manual clock. The queue claim, its `AvailableAt` eligibility and `CountReadyAsync` use the same clock, which lets the pipeline test advance past a real 30-second default backoff without sleeping. `MaxLoopHours`, `MaxConsecutiveFailures`, `RetryBackoffSeconds` and `RecoveryIntervalSeconds` are all enforced; the defaults remain 8 hours, 3 failures, 30 seconds and 60 seconds. Capacity has no scalar default: it is the number of agents on the active roster.
+
+**Per-project working hours.** `ProjectSupervisorSchedules` stores one optional row per project: enabled, IANA time zone (default `Europe/Prague`), a jsonb `WindowsJson` list of up to 14 Mon-Sun masked local `HH:mm` windows, `FinishInProgress = true`, and a bounded `ManualOverrideUntil`. `SupervisorScheduleCalculator` is pure and merges overlapping windows; boundaries are end-exclusive and DST uses the same policy as autonomy schedules (nonexistent local time shifts forward, ambiguous time takes the earlier instant). The hosted `SupervisorScheduleService` polls (`SupervisorSchedule:PollSeconds`, default 45 s) and uses the existing conditional loop transitions: inside a window it starts a `QueueEmpty` loop with progressable work or resumes a `PausedBySchedule` loop; outside every window it pauses a Running loop with `PausedBySchedule`. It never cancels in-flight runs or reviewers and never overrides a human/deploy pause, budget, deadline, repeated-failure or no-progress stop. The keep-alive and maintenance paths do not restart a `PausedBySchedule` row. A human Start/Resume outside the windows or a Run now writes `ManualOverrideUntil = now + SupervisorSchedule:ManualOverrideMinutes` (default 60); Run now also resumes a schedule-paused loop as the human. Disabling the schedule releases only its own pause. See [`SUPERVISOR_LOOP.md`](SUPERVISOR_LOOP.md) §4.3.1.
 
 ### 3.3 Event projection
 
@@ -312,6 +315,8 @@ task titles so the orchestrator can detect work that is already Done or already 
 
 `ProjectSettingsService` (Web) is the read/write boundary for project configuration. It stores project name, repository, default branch, commands, budgets, `ReviewMode`, `ReviewerRoleName` and the agent roster in PostgreSQL. Project teams, the `TeamId` placement of agents/tasks/boosts and team-scoped roles extend this boundary and are specified in [`TEAMS.md`](TEAMS.md); this section remains authoritative for every field it already mentions. `AgentInstance.Model` is an optional per-project override; `RunExecutor` uses `agent.Model ?? role.Model`, so a project can point one agent at a different provider/model without changing the shared role. The same service adds, edits and removes agents (desk uniqueness, role existence, team membership and team-role compatibility, valid model references, no deletion of an agent with run history) and edits the role library (agent name, fallback model, prompt, permissions JSON); after the teams slice it also edits shared and team-scoped roles. The review gate resolves the project's reviewer role for the task's team first, then the shared role, then falls back to `Supervisor:ReviewerRoleName` in the same order (`docs/TEAMS.md` §6.5). The Blazor page `/settings` binds these forms directly; the service re-reads every write and never returns an optimistic value. `Settings` links are present in the board, runs, office and settings headers.
 
+The role library also exposes `CreateRoleAsync` and a read-only `DraftRoleAsync`. The AI draft is produced by `RolePromptAssistantService` (Web) through the narrow `IRolePromptAssistantAgent` seam, which can only create a session, ask and stop; the production `OpenCodeRolePromptAssistantAgent` uses the existing `IOpenCodeRunApi` router and the `RoleAssistant` session lane with the neutral `atrium-role-assistant` agent (edit, shell, subagent, webfetch and websearch denied). The configured shared `RoleName` (default `Reviewer`) supplies the model and the deny-permission gate; its prompt is never sent, and the agent name must differ from every role's agent name. The session directory is `<project.RepoPath>/.atrium/role-assistant/<uuid>`, inside the checkout the app and its dedicated OpenCode service share, not the app container's temp directory. The draft is validated with the same role rules as the manual editor (name, agent-name pattern, model reference, non-empty bounded prompt, strict permissions JSON), the brief and context are redacted with `McpRedaction`, and nothing is persisted until the human presses Create role. Operational configuration lives in the `Atrium:RoleAssistant` section: `Enabled` (default true), `RoleName` (default `Reviewer`), `AgentName` (default `atrium-role-assistant`), `TimeoutSeconds` (60, clamped 10–300), `MaxBriefChars` (1,000, clamped 1–4,000), `MaxContextBytes` (4,096), `MaxPromptBytes` (16,384), `MaxDraftPromptChars` (16,384), `MaxResponseBytes` (32,768) and `MaxConcurrentDrafts` (1, clamped 1–4). Every OpenCode runtime must install `deploy/opencode/agents/atrium-role-assistant.md` in the system agent directory (`/etc/opencode/agents/` on Linux, `%ProgramData%\opencode\agents\` on Windows) before the assistant is enabled; the preview compose mounts `deploy/opencode/agents` there read-only. The service logs only the typed code and duration, never the brief, context, prompt or raw answer.
+
 ### 3.13 Worker registry (M4.0)
 
 `WorkerRegistryService` (Web) and `WorkerNode` (PostgreSQL) add the control-plane half of the cluster fabric. A worker is a machine, not a human: it has a unique name, an optional machine/OS/version, a SHA-256 token hash, a JSON list of visible repositories, path mappings and `LastSeenAt`. The raw token is returned once by `POST /api/workers`; all worker-facing calls use `Authorization: Bearer`. A worker is online for 180 seconds after its last heartbeat. Revocation sets `RevokedAt` and the next heartbeat is 401. The `/workers` page creates/revokes tokens and shows the reported repositories; `AgentAtrium.Worker` is the Windows tray client. Every heartbeat carries the binary's `BuildCommit`; the app compares it with its own assembly build commit and exposes `WorkerBuildState.Current/Stale/Unknown` on the workers page and loop API. `POST /api/workers/{id}/update` queues the documented `worker.update` command only when the worker is idle and advertises the capability; the worker publishes into a staging workspace beside its install (same volume), and a detached copy of the staged build swaps/restarts it, keeping the old build until the new heartbeat confirms and restoring it on failure.
@@ -342,6 +347,102 @@ loopback boundary. The middleware refuses before the transport. Run detail omits
 paths, and event payloads are scrubbed and bounded. Deployment, client configs and limits are in
 `docs/MCP.md`; metric definitions stay in `docs/METRICS.md`.
 
+### 3.15 Knowledge store (project and role)
+
+Knowledge is durable, project-scoped state with two persisted lanes. The **injection spine**
+(`KnowledgeDocuments`, `KnowledgeCitations`, `IKnowledgeService`/`KnowledgeService`, migration
+`AddKnowledge`) is the only lane a prompt can read; it owns the 4 KiB/8 KiB caps, the
+`[knowledge truncated]` marker, run citations and the optional embedding search.
+`RunExecutor` and `ReviewGate` read it and persist citations. The **curation ledger**
+(`KnowledgeEntries`, `KnowledgeEntryVersions`, `KnowledgeEntryAudits`,
+`IKnowledgeCurationService`/`KnowledgeCurationService`, migration `AddKnowledgeCuration`) owns
+dedupe, revision proposals, append-only versions/audits and the scope-dependent approval matrix. It
+is written by `/api/knowledge/{projectId}/entries…`, MCP `knowledge.propose` and
+`KnowledgeProposalExtractor`, and read by the curation API and `knowledge.list`/`search`/`get`.
+
+The one deliberate non-human writer of the injection spine is the trusted **Orchestrator
+auto-curator** (`IKnowledgeAutoCurator`/`KnowledgeAutoCurator`). It owns only the stable keys
+`project-guidelines`, `role-guidelines-programmer`, `role-guidelines-reviewer` and
+`role-guidelines-orchestrator`; it validates caps and secrets, writes active superseding rows with
+the `orchestrator:auto-curator` actor, and never calls the human approval methods. The supervisor
+triggers it on a reviewer rejection, a task reaching Done and an already-done orchestrated goal.
+
+`AgentAtrium.Core.Knowledge` owns the entities, contracts, options, `KnowledgeSecretScanner`,
+`KnowledgeContent`, `KnowledgeText`, caps and typed errors. `AgentAtrium.Infrastructure.Knowledge`
+owns the EF services, the trusted auto-curator, the deterministic extractor and
+`HttpEmbeddingProvider`. The Supervisor composes prompt reads, citations, post-run extraction and
+the bounded auto-curation triggers; it never lets a model write arbitrary knowledge policy. The Web
+project owns the HTTP/MCP composition, the human knowledge page (read/edit/disable) and the
+run-detail citation render. Every query and mutation is filtered by the caller's project id;
+another project's id is a 404, not a leaked row.
+
+The general two lanes are **still not bridged**: an active curated entry is not copied into
+`KnowledgeDocuments`, so general curation approval is not yet injection. The document API, the
+design approval and the auto-curator are the writes that can later reach a prompt. This boundary,
+the config keys, the retrieval rules and the known gaps are specified in
+[KNOWLEDGE.md](KNOWLEDGE.md).
+
+### 3.16 Project audits (read-only report and remediation)
+
+A project audit is one `TaskItems` row with `Kind = Audit` plus one `ProjectAudits` report and its
+`AuditFindings`. The task role is the project's Orchestrator, its run is read-only and it never
+enters Review. `RunExecutor` dispatches `Kind == Audit` before the role-based orchestrator path,
+prepares the existing planning worktree (or the worker's mapped path), renders one bounded
+`AuditPromptRenderer` prompt with the scope checklist, active project/role knowledge and a bounded
+persisted dossier, starts one OpenCode session and parses exactly one fenced/raw JSON report with
+the pure Core `AuditReportParser`. The parser enforces the 50-finding cap, field bounds and
+case-insensitive severity/role normalization, and redacts credential-shaped text with the shared
+knowledge scanner. The app, never the agent, writes the report and creates tasks. The run is
+marked Succeeded with no commit, verify, reviewer, merge or review.pending event;
+`RunLifecycle` moves the audit task `Running -> Done` through the dedicated
+`TaskStateMachine.CompleteAudit` path. A malformed/oversized report fails the run as
+`AuditReportInvalid`, persists the typed error and blocks the task with `AuditFailed`; an
+infrastructure/timeout failure uses the existing requeue path.
+
+`AuditRemediationService` is shared by auto-create and the human report page. It resolves the
+finding's suggested role case-insensitively against staffed project roles (fallback Programmer,
+then Orchestrator), maps severity to priority, creates a normal Ready `Implementation` task with
+the audit/finding ids, evidence, impact, fix and test gap in its description, and is idempotent per
+finding. Report-only leaves findings `Open`; auto-create takes Open findings at or above the
+persisted threshold, ordered by severity then report order, up to the persisted max, and marks the
+report `Completed` when at least one task exists (otherwise `ReportReady`). Findings beyond the
+max and no-role findings stay Open for manual selection. Manual creation/dismissal uses the same
+service; dismissal is allowed only for Open findings and never deletes a created task. The
+explicit finding->task transaction runs through the EF execution strategy with a fresh context per
+attempt, matching the production `EnableRetryOnFailure` policy.
+
+`AuditService`/`AuditApi` own start, history, report detail, selected-create and dismiss, with
+project-scoped reads and `ManageProject` writes; a foreign audit is 404. The report page is the
+human surface (findings table, selection, dismiss, task links); the raw agent summary is collapsed
+and redacted. Audit findings are untrusted model output: the audit summary/findings are never
+promoted into project/role knowledge. When a finding becomes a remediation task, the task title and
+acceptance criteria are app-authored; the finding's title, evidence, impact, suggested fix and test
+gap are placed only inside a fenced `UNTRUSTED AUDIT EVIDENCE` block in the description, with a
+non-instruction banner. Scheduling, non-code dossiers, a dedicated Auditor role and MCP tools are
+phase 2/3 and are not in this slice.
+### 3.17 Design Studio render location
+
+Design Studio validates and renders a design run where its worktree lives. The shared
+`DesignRenderEngine` (Infrastructure) owns the ordered flow: allowed-path diff, adapter resolution,
+manifest/path validation, temporary render, security validation and the exact failure text. The
+server-local path (`Run.WorkerId == null`) reads the server worktree and calls the engine directly.
+A worker-owned run (`Run.WorkerId` set) must never open the server path: `DesignRunService` sends a
+typed `design.render` command with the project/study, server worktree path, adapter key, round,
+variant count, base ref/commit and run/task ids. The worker maps the path through its
+`WorkerPathMapper`, runs the same `DesignRenderEngine` against its local worktree, and returns the
+parsed manifest and each variant's name, rationale, component path, HTML, CSS, byte counts and
+SHA-256 hash. The result design rules stay in one place; the worker has no database or artifact
+store.
+
+The app remains the only artifact owner. It verifies the returned hash, persists the bytes through
+`IDesignArtifactStore`, writes the `DesignVariants` rows, moves the study to `Review` and emits
+`design.variants_ready`; preview, review and the approved-design handoff are unchanged. A worker
+validation/render failure keeps the worker's exact message, restores `BriefApproved` and fails
+through the normal run path; a transport/lease/timeout failure is an infrastructure failure that
+requeues the task without spending an agent attempt. The design prompt, brief gate, study status
+machine, artifact store and server-local sandbox are unchanged. `docs/WORKERS.md` covers the
+command lane, deadline and deployment order.
+
 ## 4. Key decisions
 
 ### ADR-001: Blazor Server, not Blazor WASM
@@ -369,6 +470,10 @@ Coding agents write files. Two agents in one checkout corrupt each other. Every 
 ### ADR-006: The loop is not a prompt
 
 A prompt like "keep going until the tasks are done" is not a loop. It cannot enforce budgets, recover from a crash, verify output or stop reliably. The outer loop lives in `SupervisorWorker`; the agent only owns the inner task.
+
+### ADR-007: Shared, human-approved project and role knowledge
+
+Agent memory is shared, durable and project-scoped, not private to an agent or a run. There are two scopes, `Project` and `Role`; role knowledge is per project and role, never global. An agent or MCP client may propose, but only a human activates, so no agent can bootstrap its own instruction layer. Knowledge is framed as untrusted reference data and is capped, cited and project-isolated. The merge has two persisted lanes (an injection spine and a curation ledger) with different guarantees; the boundary is recorded in `docs/KNOWLEDGE.md`, including the known gap that curation approval does not yet reach a prompt.
 
 ## 5. Failure modes
 
@@ -475,4 +580,5 @@ and the metrics query indexes; `AddMetricsHiringEconomics` adds the two break-ev
 - Replay of a finished run and a remote PR/CI merge gate; M3's review decision uses a local merge.
 - The live OpenCode event pump and permission approvals.
 - A container or cgroup per run; command containment today is a Unix process group and a Windows job object, not an OS sandbox.
+- Agent-private memory; knowledge is shared project/role state that a human must activate (`docs/KNOWLEDGE.md`).
 - 3D, office editor, furniture catalog and pets.

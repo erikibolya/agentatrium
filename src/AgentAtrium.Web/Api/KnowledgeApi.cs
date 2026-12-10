@@ -184,6 +184,33 @@ public static class KnowledgeApi
             return await ToResult(result, knowledge, projectId, cancellationToken);
         });
 
+        group.MapPost("/documents/{documentId:guid}/disable", async (
+            Guid projectId,
+            Guid documentId,
+            HttpContext context,
+            IKnowledgeService knowledge,
+            ICurrentAccount accounts,
+            CancellationToken cancellationToken) =>
+        {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.SubmitTask,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
+            var identity = await accounts.GetAsync(cancellationToken);
+            var actor = identity is null
+                ? string.Empty
+                : identity.IsMachine
+                    ? "agent:mcp"
+                    : KnowledgeActors.Human;
+
+            var result = await knowledge.DisableAsync(projectId, documentId, actor, cancellationToken);
+            return await ToResult(result, knowledge, projectId, cancellationToken);
+        });
+
         group.MapGet("/documents/{documentId:guid}", async (
             Guid projectId,
             Guid documentId,

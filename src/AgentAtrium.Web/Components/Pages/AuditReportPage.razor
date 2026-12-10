@@ -1,0 +1,523 @@
+@page "/audits/{AuditId:guid}"
+@using System.Globalization
+@inject IAuditService Audits
+@inject IProjectAccess Access
+
+@* The report is the primary human surface. The structured findings table is the content; the raw
+   agent summary stays collapsed, and every action is manager-only. *@
+<PageTitle>@UiText.Audit.ReportPageTitle</PageTitle>
+
+<div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]" data-testid="audit-report-page">
+    <AppHeader Current="audits" ProjectId="_projectId" />
+
+    <main class="mx-auto w-full max-w-[1600px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <a href="@(_projectId is { } projectId ? $"/audits?project={projectId}" : "/audits")"
+               data-testid="audit-back"
+               class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8] transition hover:text-white">← @UiText.Audit.BackToList</a>
+            @if (_report is { } loaded)
+            {
+                <a data-testid="audit-task-link"
+                   href="@($"/?project={loaded.ProjectId}")"
+                   class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7dd3fc] transition hover:text-white">@UiText.Audit.AuditTaskLink</a>
+            }
+        </div>
+
+        @if (_error is not null)
+        {
+            <p data-testid="audit-report-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/10 px-3 py-2 text-[12px] text-[#fecaca]">@UiText.Audit.ReportLoadFailed @_error</p>
+        }
+
+        @if (_notFound)
+        {
+            <section data-testid="audit-report-not-found" class="mt-6 rounded-2xl border border-dashed border-[#334155] bg-[#111827]/60 px-6 py-16 text-center">
+                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#f59e0b]/80">404</p>
+                <h1 class="mt-3 text-[22px] font-semibold text-white">@UiText.Audit.ReportNotFound</h1>
+            </section>
+        }
+        else if (_report is null && _error is null)
+        {
+            <p data-testid="audit-report-loading" class="mt-6 rounded-2xl border border-[#334155] bg-[#111827] p-6 text-[14px] text-[#94a3b8]">@UiText.Audit.ReportLoading</p>
+        }
+        else if (_report is { } report)
+        {
+            <section class="mt-4 rounded-2xl border border-[#f59e0b]/25 bg-[#111827] p-5 lg:p-6">
+                <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                    <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span data-testid="audit-report-status"
+                                  data-status="@report.Status"
+                                  class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] @StatusTone(report.Status)">@UiText.Audit.StatusLabel(report.Status)</span>
+                            <span class="rounded-full border border-[#f59e0b]/25 bg-[#f59e0b]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#fcd34d]">@UiText.Audit.ScopeLabel(report.Scope)</span>
+                            <span class="rounded-full border border-[#334155] px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#94a3b8]">@UiText.Audit.ModeLabel(report.Mode)</span>
+                        </div>
+                        <h1 data-testid="audit-report-title" class="mt-2 text-[24px] font-semibold tracking-tight text-white">@report.Title</h1>
+                        <p class="mt-2 max-w-3xl text-[13px] leading-6 text-[#94a3b8]">@UiText.Audit.ReportKicker</p>
+                    </div>
+                    <dl class="grid shrink-0 grid-cols-2 gap-x-6 gap-y-2 text-[11px] text-[#94a3b8]">
+                        <div>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Audit.CreatedAt</dt>
+                            <dd class="mt-0.5 text-[#e2e8f0]">@report.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)</dd>
+                        </div>
+                        <div>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Audit.CompletedAt</dt>
+                            <dd class="mt-0.5 text-[#e2e8f0]">@(report.CompletedAt is { } completed ? completed.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "—")</dd>
+                        </div>
+                        <div>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Audit.ThresholdLabel</dt>
+                            <dd class="mt-0.5 text-[#e2e8f0]">@UiText.Audit.SeverityLabel(report.AutoThreshold)</dd>
+                        </div>
+                        <div>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Audit.MaxTasksLabel</dt>
+                            <dd class="mt-0.5 text-[#e2e8f0]">@report.AutoMaxTasks</dd>
+                        </div>
+                    </dl>
+                </div>
+            </section>
+
+            <section data-testid="audit-readonly-banner" class="mt-4 rounded-2xl border border-[#34d399]/25 bg-[#34d399]/[0.06] p-4">
+                <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#a7f3d0]">@UiText.Audit.ReadOnlyBannerTitle</p>
+                <p class="mt-1 text-[13px] leading-5 text-[#d1fae5]">@UiText.Audit.ReadOnlyBanner</p>
+                <p class="mt-1 text-[12px] leading-5 text-[#a7f3d0]/80">@UiText.Audit.ProposalNote</p>
+            </section>
+
+            @if (report.Mode == AuditMode.AutoCreate)
+            {
+                <p data-testid="audit-auto-note" class="mt-3 rounded-xl border border-[#38bdf8]/20 bg-[#38bdf8]/[0.06] px-3 py-2 text-[12px] leading-5 text-[#bae6fd]">@UiText.Audit.AutoNote</p>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(report.Error))
+            {
+                <section data-testid="audit-report-failure" class="mt-4 rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-4">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fecaca]">@UiText.Audit.ErrorLabel</p>
+                    <pre class="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-[#fecaca]">@report.Error</pre>
+                </section>
+            }
+
+            <div class="mt-4 grid gap-4 lg:grid-cols-3">
+                <section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-4 lg:col-span-2">
+                    <div class="flex flex-wrap items-baseline justify-between gap-2">
+                        <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Audit.Summary</p>
+                        <span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">@UiText.Audit.SeverityCounts(report.Counts.Critical, report.Counts.High, report.Counts.Medium, report.Counts.Low, report.Counts.Info)</span>
+                    </div>
+                    <p data-testid="audit-summary" class="mt-2 whitespace-pre-wrap break-words text-[13px] leading-6 text-[#e2e8f0]">@(string.IsNullOrWhiteSpace(report.Summary) ? UiText.Audit.NoFindings : report.Summary)</p>
+                    @if (!string.IsNullOrWhiteSpace(report.FocusNote))
+                    {
+                        <p data-testid="audit-focus" class="mt-3 rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2 text-[12px] leading-5 text-[#94a3b8]"><span class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Audit.FocusNote:</span> @report.FocusNote</p>
+                    }
+                </section>
+                <section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-4">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Audit.AuditTask</p>
+                    <p data-testid="audit-task-status" data-status="@report.AuditTaskStatus" class="mt-2 text-[13px] font-semibold text-white">@UiText.Status.TaskLabel(report.AuditTaskStatus)</p>
+                    <p data-testid="audit-task-id" class="mt-1 break-all font-mono text-[10px] text-[#64748b]">@report.AuditTaskId</p>
+                    @if (report.AuditTaskStopReason is { } stopReason && stopReason != TaskStopReason.None)
+                    {
+                        <p data-testid="audit-task-stop" class="mt-2 rounded-lg border border-[#f87171]/25 bg-[#f87171]/10 px-2 py-1 font-mono text-[10px] text-[#fecaca]">@stopReason</p>
+                        @if (!string.IsNullOrWhiteSpace(report.AuditTaskStopDetail))
+                        {
+                            <p class="mt-1 line-clamp-3 break-words text-[10px] leading-4 text-[#fca5a5]">@report.AuditTaskStopDetail</p>
+                        }
+                    }
+                    <p class="mt-3 font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">@string.Format(CultureInfo.CurrentCulture, UiText.Audit.CreatedTasksSummary, report.Findings.Count(finding => finding.Status == AuditFindingStatus.Created))</p>
+                </section>
+            </div>
+
+            <section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827]/80 p-4 lg:p-5" aria-labelledby="audit-findings-heading">
+                <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                    <div>
+                        <h2 id="audit-findings-heading" class="text-[18px] font-semibold text-white">@UiText.Audit.Findings</h2>
+                        <p class="mt-1 max-w-2xl text-[12px] leading-5 text-[#94a3b8]">@UiText.Audit.FindingsHint</p>
+                    </div>
+                    @if (!_canManage)
+                    {
+                        <p data-testid="audit-manager-only" class="rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2 text-[11px] leading-5 text-[#94a3b8]">@UiText.Audit.ManagerOnly</p>
+                    }
+                </div>
+
+                @if (_actionMessage is not null)
+                {
+                    <p data-testid="audit-action-message" role="status" class="mt-3 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_actionMessage</p>
+                }
+                @if (_actionError is not null)
+                {
+                    <p data-testid="audit-action-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/10 px-3 py-2 text-[12px] text-[#fecaca]">@_actionError</p>
+                }
+
+                @if (_canManage && OpenFindings.Count > 0)
+                {
+                    <div data-testid="audit-finding-actions" class="mt-4 flex flex-col gap-3 rounded-xl border border-[#334155] bg-[#0b1120]/50 p-3 lg:flex-row lg:flex-wrap lg:items-end">
+                        <label class="block">
+                            <span class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#94a3b8]">@UiText.Audit.SelectAllAbove</span>
+                            <select data-testid="audit-select-threshold" class="mt-1 rounded-lg border border-[#334155] bg-[#111827] px-2 py-1.5 text-[12px] text-[#e2e8f0]" @bind="_selectThreshold">
+                                @foreach (var severity in ThresholdChoices)
+                                {
+                                    <option value="@severity">@UiText.Audit.SeverityLabel(severity)</option>
+                                }
+                            </select>
+                        </label>
+                        <button type="button"
+                                data-testid="audit-select-above"
+                                class="rounded-lg border border-[#334155] px-3 py-1.5 text-[11px] font-semibold text-[#94a3b8] transition hover:border-[#f59e0b]/50 hover:text-white"
+                                @onclick="SelectAbove">@UiText.Audit.SelectAllAbove</button>
+                        <button type="button"
+                                data-testid="audit-select-none"
+                                class="rounded-lg border border-[#334155] px-3 py-1.5 text-[11px] font-semibold text-[#94a3b8] transition hover:border-[#f59e0b]/50 hover:text-white"
+                                @onclick="ClearSelection">@UiText.Audit.SelectNone</button>
+                        <span data-testid="audit-selected-count" class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#fcd34d]">@string.Format(CultureInfo.CurrentCulture, UiText.Audit.SelectedCount, _selected.Count)</span>
+                        <button type="button"
+                                data-testid="audit-create-selected"
+                                disabled="@(_busy || _selected.Count == 0)"
+                                class="rounded-lg border border-[#f59e0b]/50 bg-[#f59e0b]/15 px-3 py-1.5 text-[11px] font-semibold text-[#fcd34d] transition hover:border-[#f59e0b]/80 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                                @onclick="CreateSelectedAsync">@(_busy ? UiText.Audit.Creating : UiText.Audit.CreateSelected)</button>
+                        <label class="block min-w-48 flex-1">
+                            <span class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#94a3b8]">@UiText.Audit.DismissReason</span>
+                            <input data-testid="audit-dismiss-reason"
+                                   class="mt-1 w-full rounded-lg border border-[#334155] bg-[#111827] px-2 py-1.5 text-[12px] text-[#e2e8f0]"
+                                   maxlength="2000"
+                                   placeholder="@UiText.Audit.DismissReasonPlaceholder"
+                                   @bind="_dismissReason" />
+                        </label>
+                        <button type="button"
+                                data-testid="audit-dismiss-selected"
+                                disabled="@(_busy || _selected.Count == 0)"
+                                class="rounded-lg border border-[#f87171]/40 bg-[#f87171]/10 px-3 py-1.5 text-[11px] font-semibold text-[#fecaca] transition hover:border-[#f87171]/75 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                                @onclick="DismissSelectedAsync">@(_busy ? UiText.Audit.Dismissing : UiText.Audit.DismissSelected)</button>
+                        <p class="basis-full text-[10px] leading-4 text-[#64748b]">@UiText.Audit.DismissHint</p>
+                    </div>
+                }
+
+                @if (report.Findings.Count == 0)
+                {
+                    <div data-testid="audit-no-findings" class="mt-4 rounded-xl border border-dashed border-[#334155] px-4 py-8 text-center">
+                        <p class="text-[14px] font-semibold text-white">@UiText.Audit.NoFindings</p>
+                        <p class="mt-1 text-[12px] text-[#94a3b8]">@UiText.Audit.NoFindingsHint</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="mt-4 overflow-x-auto rounded-xl border border-[#334155]">
+                        <table data-testid="audit-findings-table" class="w-full min-w-[1250px] border-collapse text-left text-[12px] [&_th]:border-b [&_th]:border-[#334155] [&_th]:bg-[#0b1120]/80 [&_th]:px-3 [&_th]:py-2 [&_th]:font-mono [&_th]:text-[9px] [&_th]:uppercase [&_th]:tracking-[0.1em] [&_td]:border-b [&_td]:border-[#243044] [&_td]:px-3 [&_td]:py-3 [&_td]:align-top">
+                            <thead>
+                                <tr>
+                                    <th>@UiText.Audit.Select</th>
+                                    <th>@UiText.Audit.Severity</th>
+                                    <th>@UiText.Audit.Area</th>
+                                    <th>@UiText.Audit.TitleColumn</th>
+                                    <th>@UiText.Audit.Evidence</th>
+                                    <th>@UiText.Audit.Impact</th>
+                                    <th>@UiText.Audit.SuggestedFix</th>
+                                    <th>@UiText.Audit.TestGap</th>
+                                    <th>@UiText.Audit.Status</th>
+                                    <th>@UiText.Audit.Task</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var finding in report.Findings)
+                                {
+                                    <tr data-testid="audit-finding"
+                                        data-finding-id="@finding.Id"
+                                        data-severity="@finding.Severity"
+                                        data-status="@finding.Status"
+                                        class="@(finding.Status == AuditFindingStatus.Dismissed ? "opacity-60" : string.Empty)">
+                                        <td>
+                                            @if (_canManage && finding.Status == AuditFindingStatus.Open)
+                                            {
+                                                <input type="checkbox"
+                                                       data-testid="audit-finding-select"
+                                                       aria-label="@UiText.Audit.Select"
+                                                       checked="@_selected.Contains(finding.Id)"
+                                                       @onchange="args => Toggle(finding.Id, args)" />
+                                            }
+                                            else
+                                            {
+                                                <span class="font-mono text-[10px] text-[#64748b]">—</span>
+                                            }
+                                        </td>
+                                        <td><span data-testid="audit-finding-severity" class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] @SeverityTone(finding.Severity)">@UiText.Audit.SeverityLabel(finding.Severity)</span></td>
+                                        <td class="font-mono text-[10px] uppercase tracking-[0.08em] text-[#94a3b8]">@finding.Area</td>
+                                        <td class="min-w-48 max-w-64">
+                                            <p class="font-semibold text-white">@finding.Title</p>
+                                            <p class="mt-1 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">P@(finding.Priority) · @finding.SuggestedRole</p>
+                                        </td>
+                                        <td class="min-w-56 max-w-80 whitespace-pre-wrap break-words font-mono text-[10px] leading-4 text-[#cbd5e1]">@finding.Evidence</td>
+                                        <td class="min-w-48 max-w-64 whitespace-pre-wrap break-words text-[11px] leading-4 text-[#cbd5e1]">@finding.Impact</td>
+                                        <td class="min-w-48 max-w-64 whitespace-pre-wrap break-words text-[11px] leading-4 text-[#cbd5e1]">@finding.SuggestedFix</td>
+                                        <td class="min-w-40 max-w-56 whitespace-pre-wrap break-words text-[11px] leading-4 text-[#cbd5e1]">@finding.TestGap</td>
+                                        <td>
+                                            <span data-testid="audit-finding-status" data-status="@finding.Status" class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] @FindingStatusTone(finding.Status)">@UiText.Audit.FindingStatusLabel(finding.Status)</span>
+                                            @if (finding.Status == AuditFindingStatus.Dismissed && !string.IsNullOrWhiteSpace(finding.DismissReason))
+                                            {
+                                                <p class="mt-1 max-w-40 break-words text-[10px] leading-4 text-[#94a3b8]">@string.Format(CultureInfo.CurrentCulture, UiText.Audit.DismissedReason, finding.DismissReason)</p>
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (finding.RemediationTaskId is { } taskId)
+                                            {
+                                                <a data-testid="audit-finding-task" href="@($"/?project={report.ProjectId}")" class="inline-flex max-w-48 flex-col rounded-lg border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-1 text-[10px] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:text-white">
+                                                    <span class="font-mono uppercase tracking-[0.08em]">@UiText.Audit.ViewTask</span>
+                                                    <span class="truncate" title="@finding.RemediationTaskTitle">@finding.RemediationTaskTitle</span>
+                                                </a>
+                                            }
+                                            else if (finding.Status == AuditFindingStatus.Open)
+                                            {
+                                                <span class="font-mono text-[10px] text-[#64748b]">—</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </section>
+
+            <details data-testid="audit-raw-report" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827]/60 p-4">
+                <summary class="cursor-pointer font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Audit.RawReport</summary>
+                <p class="mt-2 text-[11px] leading-5 text-[#64748b]">@UiText.Audit.RawReportHint</p>
+                @if (string.IsNullOrWhiteSpace(report.LatestRunSummary))
+                {
+                    <p class="mt-2 font-mono text-[11px] text-[#64748b]">@UiText.Audit.NoRawReport</p>
+                }
+                else
+                {
+                    <pre class="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[#243044] bg-[#0b1120] p-3 font-mono text-[11px] leading-5 text-[#cbd5e1]">@report.LatestRunSummary</pre>
+                }
+            </details>
+        }
+    </main>
+</div>
+
+@code {
+    private static readonly AuditSeverity[] ThresholdChoices =
+    [
+        AuditSeverity.Critical,
+        AuditSeverity.High,
+        AuditSeverity.Medium,
+        AuditSeverity.Low,
+        AuditSeverity.Info
+    ];
+
+    [Parameter] public Guid AuditId { get; set; }
+
+    private AuditReportView? _report;
+    private Guid? _projectId;
+    private bool _canManage;
+    private bool _notFound;
+    private string? _error;
+    private bool _busy;
+    private string? _actionMessage;
+    private string? _actionError;
+    private string? _dismissReason;
+    private AuditSeverity _selectThreshold = AuditSeverity.High;
+    private readonly HashSet<Guid> _selected = [];
+    private Guid? _loadedAuditId;
+
+    private IReadOnlyList<AuditFindingView> OpenFindings =>
+        _report?.Findings.Where(finding => finding.Status == AuditFindingStatus.Open).ToArray() ?? [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // A root re-render re-applies the same parameters. Reloading then would throw away the
+        // user's checkbox selection and the action message on every click; only a route change
+        // starts a fresh read.
+        if (_loadedAuditId == AuditId)
+        {
+            return;
+        }
+
+        _loadedAuditId = AuditId;
+        _report = null;
+        _notFound = false;
+        _error = null;
+        _selected.Clear();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _projectId = await Audits.FindProjectAsync(AuditId);
+            if (_projectId is not { } projectId)
+            {
+                _notFound = true;
+                return;
+            }
+
+            _canManage = (await Access.CheckAsync(projectId, ProjectCapability.ManageProject)).Allowed;
+            var report = await Audits.GetAsync(projectId, AuditId);
+            if (report is null)
+            {
+                _notFound = true;
+                return;
+            }
+
+            _report = report;
+            _projectId = report.ProjectId;
+            _selected.RemoveWhere(id => report.Findings.All(finding => finding.Id != id));
+        }
+        catch (Exception exception)
+        {
+            _error = exception.Message;
+        }
+    }
+
+    private void Toggle(Guid findingId, ChangeEventArgs args)
+    {
+        if (args.Value is true)
+        {
+            _selected.Add(findingId);
+        }
+        else
+        {
+            _selected.Remove(findingId);
+        }
+    }
+
+    private void SelectAbove()
+    {
+        foreach (var finding in OpenFindings.Where(finding =>
+                     AuditSeverityRules.MeetsThreshold(finding.Severity, _selectThreshold)))
+        {
+            _selected.Add(finding.Id);
+        }
+    }
+
+    private void ClearSelection() => _selected.Clear();
+
+    private async Task CreateSelectedAsync()
+    {
+        if (_report is not { } report)
+        {
+            return;
+        }
+
+        if (_selected.Count == 0)
+        {
+            _actionError = UiText.Audit.NoSelection;
+            return;
+        }
+
+        _busy = true;
+        _actionMessage = null;
+        _actionError = null;
+        try
+        {
+            var result = await Audits.CreateTasksAsync(report.ProjectId, report.Id, _selected.ToArray());
+            if (result.NotFound)
+            {
+                _notFound = true;
+                return;
+            }
+
+            if (result.Result is { } body)
+            {
+                _actionMessage = string.Format(
+                    CultureInfo.CurrentCulture,
+                    UiText.Audit.CreateSucceeded,
+                    body.Created,
+                    body.Existing,
+                    body.Skipped,
+                    body.RoleUnresolved);
+            }
+
+            if (!result.Succeeded)
+            {
+                _actionError = result.Error ?? UiText.Audit.CreateFailed;
+            }
+
+            _selected.Clear();
+            await LoadAsync();
+        }
+        catch (Exception exception)
+        {
+            _actionError = UiText.Audit.CreateFailed + " " + exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task DismissSelectedAsync()
+    {
+        if (_report is not { } report)
+        {
+            return;
+        }
+
+        if (_selected.Count == 0)
+        {
+            _actionError = UiText.Audit.NoSelection;
+            return;
+        }
+
+        _busy = true;
+        _actionMessage = null;
+        _actionError = null;
+        try
+        {
+            var result = await Audits.DismissAsync(
+                report.ProjectId,
+                report.Id,
+                _selected.ToArray(),
+                _dismissReason);
+            if (result.NotFound)
+            {
+                _notFound = true;
+                return;
+            }
+
+            if (result.Result is { } body)
+            {
+                _actionMessage = string.Format(
+                    CultureInfo.CurrentCulture,
+                    UiText.Audit.DismissSucceeded,
+                    body.Dismissed);
+            }
+
+            if (!result.Succeeded)
+            {
+                _actionError = result.Error ?? UiText.Audit.DismissFailed;
+            }
+
+            _dismissReason = null;
+            _selected.Clear();
+            await LoadAsync();
+        }
+        catch (Exception exception)
+        {
+            _actionError = UiText.Audit.DismissFailed + " " + exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string StatusTone(ProjectAuditStatus status) => status switch
+    {
+        ProjectAuditStatus.ReportReady => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        ProjectAuditStatus.Completed => "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#7dd3fc]",
+        ProjectAuditStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
+        ProjectAuditStatus.Failed => "border-[#f87171]/35 bg-[#f87171]/10 text-[#fecaca]",
+        ProjectAuditStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+        _ => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]"
+    };
+
+    private static string SeverityTone(AuditSeverity severity) => severity switch
+    {
+        AuditSeverity.Critical => "border-[#f87171]/40 bg-[#f87171]/15 text-[#fecaca]",
+        AuditSeverity.High => "border-[#fb923c]/40 bg-[#fb923c]/15 text-[#fed7aa]",
+        AuditSeverity.Medium => "border-[#fbbf24]/40 bg-[#fbbf24]/15 text-[#fde68a]",
+        AuditSeverity.Low => "border-[#38bdf8]/35 bg-[#38bdf8]/10 text-[#bae6fd]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+    };
+
+    private static string FindingStatusTone(AuditFindingStatus status) => status switch
+    {
+        AuditFindingStatus.Created => "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#7dd3fc]",
+        AuditFindingStatus.Dismissed => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+        _ => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]"
+    };
+}

@@ -13,6 +13,7 @@ public class EnglishText : AtriumText
     public override BoardText Board { get; } = new();
     public override TaskText Task { get; } = new();
     public override DesignText Design { get; } = new();
+    public override AuditText Audit { get; } = new();
     public override PriorityText Priority { get; } = new();
     public override SearchText Search { get; } = new();
     public override IntakeText Intake { get; } = new();
@@ -20,6 +21,7 @@ public class EnglishText : AtriumText
     public override LoopText Loop { get; } = new();
     public override ProjectPanelText ProjectPanel { get; } = new();
     public override AutonomyText Autonomy { get; } = new();
+    public override WorkingHoursText WorkingHours { get; } = new();
     public override OfficeText Office { get; } = new();
     public override DeskText Desk { get; } = new();
     public override RunsText Runs { get; } = new();
@@ -32,8 +34,10 @@ public class EnglishText : AtriumText
     public override StatusText Status { get; } = new();
     public override RoleText Roles { get; } = new();
     public override TeamText Team { get; } = new();
+    public override KnowledgeText Knowledge { get; } = new();
     public override MessagesText Messages { get; } = new();
     public override FailureText Failure { get; } = new();
     public override RemediationChatText RemediationChat { get; } = new();
+    public override RoleAssistantText RoleAssistant { get; } = new();
     public override AdminText Admin { get; } = new();
 }

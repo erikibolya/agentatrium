@@ -260,6 +260,28 @@ public sealed class DapperTaskQueue(
                   WHERE "Id" = @projectId
                     AND "ArchivedAt" IS NULL
               )
+              AND (
+                  COALESCE(
+                      a."WorkerId",
+                      (SELECT live_project."DefaultWorkerId"
+                       FROM "Projects" AS live_project
+                       WHERE live_project."Id" = t."ProjectId")) IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM "Workers" AS live_worker
+                      WHERE live_worker."Id" = COALESCE(
+                                a."WorkerId",
+                                (SELECT live_project."DefaultWorkerId"
+                                 FROM "Projects" AS live_project
+                                 WHERE live_project."Id" = t."ProjectId"))
+                        AND live_worker."RevokedAt" IS NULL
+                        AND live_worker."LastSeenAt" IS NOT NULL
+                        AND live_worker."LastSeenAt" >= @now - make_interval(
+                            secs => GREATEST(
+                                180,
+                                COALESCE(live_worker."HeartbeatSeconds", 60) * 3))
+                  )
+              )
               AND {WorkerCapacityPredicateSql}
             ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC, a."DeskIndex" ASC, a."Id" ASC
             LIMIT 1

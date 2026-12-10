@@ -15,11 +15,14 @@ public enum WorkItemStatus
 /// What a task produces. <see cref="Implementation"/> is the normal delivery task. A
 /// <see cref="DesignStudy"/> task belongs to the Design Studio: it is created in Backlog, is not
 /// claimable until its brief is approved, and never merges into the application.
+/// <see cref="Audit"/> is a read-only project audit: the run reads the repository/dossier, stores a
+/// structured report and never commits, verifies, reviews or merges.
 /// </summary>
 public enum TaskKind
 {
     Implementation,
-    DesignStudy
+    DesignStudy,
+    Audit
 }
 
 public enum RunStatus
@@ -72,6 +75,13 @@ public enum LoopStopReason
 
     /// <summary>A deployment drain paused the loop; the next app process resumes it.</summary>
     PausedForDeploy,
+
+    /// <summary>
+    /// The project's working-hours schedule paused the loop at the end of a window. In-flight runs
+    /// and reviewers finish; the same schedule resumes the loop at the next window. This is never a
+    /// run cancellation. A human pause/stop and every safety gate win over it.
+    /// </summary>
+    PausedBySchedule,
     MaxAttempts,
     UnexpectedError,
 
@@ -131,7 +141,29 @@ public enum TaskStopReason
     /// A task or loop budget was reached. The run is stopped and the task is blocked; it is never
     /// retried automatically, because a retry would keep spending.
     /// </summary>
-    BudgetExhausted
+    BudgetExhausted,
+
+    /// <summary>
+    /// The reviewer rejected the run again with the same feedback signature beyond the configured
+    /// limit, and the task was split into a smaller Orchestrator remediation goal. The original
+    /// branch, worktree and review evidence are kept; the original task is not claimable.
+    /// </summary>
+    ReviewFeedbackSplit,
+
+    /// <summary>
+    /// The reviewer feedback stopped changing, but the task could not be split safely: automatic
+    /// splitting is disabled, the split depth is exhausted, the project has no Orchestrator, or
+    /// another bound would create an unsafe loop. The task is blocked for a human instead of being
+    /// retried blindly.
+    /// </summary>
+    ReviewFeedbackStalled,
+
+    /// <summary>
+    /// A read-only audit produced a report that the parser refused (malformed, ambiguous, oversized
+    /// or over the finding cap). The audit task is blocked for a human; it is never retried, because
+    /// a retry would spend another audit without changing the output contract.
+    /// </summary>
+    AuditFailed
 }
 
 /// <summary>

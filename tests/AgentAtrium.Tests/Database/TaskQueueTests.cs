@@ -50,6 +50,56 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task TryClaim_RevokedOrOfflineWorker_IsNotClaimed()
+    {
+        var graph = await SeedGraphAsync();
+        var workerId = await AddWorkerAsync();
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.SingleAsync(row => row.Id == graph.Agent.Id);
+            agent.WorkerId = workerId;
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = await db.Workers.SingleAsync(row => row.Id == workerId);
+            worker.RevokedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Null(await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "claim-gate-worker",
+            TimeSpan.FromMinutes(1)));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = await db.Workers.SingleAsync(row => row.Id == workerId);
+            worker.RevokedAt = null;
+            worker.LastSeenAt = DateTimeOffset.UtcNow.AddMinutes(-10);
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Null(await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "claim-gate-worker",
+            TimeSpan.FromMinutes(1)));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = await db.Workers.SingleAsync(row => row.Id == workerId);
+            worker.LastSeenAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.NotNull(await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "claim-gate-worker",
+            TimeSpan.FromMinutes(1)));
+    }
+
+    [Fact]
     public async Task TryClaim_MapsThePersistedRetryGuidanceOntoTheClaimedTaskAndPrompt()
     {
         var now = DateTimeOffset.UtcNow;

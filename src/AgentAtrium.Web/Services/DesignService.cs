@@ -2,6 +2,7 @@ using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 
@@ -305,7 +306,9 @@ public sealed class DesignService(
     IDbContextFactory<AtriumDbContext> factory,
     TimeProvider time,
     IProjectAccess? access = null,
-    IDesignDecisionService? decisions = null) : IDesignService
+    IDesignDecisionService? decisions = null,
+    SupervisorSignal? signal = null,
+    SupervisorEvents? supervisorEvents = null) : IDesignService
 {
     public const int DefaultMaxRounds = 3;
     public const int DefaultVariantCount = 3;
@@ -424,6 +427,10 @@ public sealed class DesignService(
         db.DesignStudies.Add(study);
         await db.SaveChangesAsync(cancellationToken);
 
+        // Creation is not claimable yet (the study is a Draft and its task is Backlog), but the
+        // signal keeps the board and any waiting supervisor pass in sync with the new row.
+        NotifySupervisor();
+
         return DesignOperationResult.Ok(ToView(study));
     }
 
@@ -521,6 +528,11 @@ public sealed class DesignService(
         study.Task.AvailableAt = now;
         study.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
+
+        // The approval is what makes the design task claimable. A busy supervisor pool may be
+        // waiting for an in-flight pipeline with a free slot; the signal (and the worker's own
+        // claim probe) starts the Designer in the same pass, and the live board re-reads at once.
+        NotifySupervisor();
 
         return DesignOperationResult.Ok(ToView(study));
     }
@@ -626,6 +638,10 @@ public sealed class DesignService(
         study.Task.AvailableAt = now;
         study.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
+
+        // A revision round is claimable immediately; it must not wait for an unrelated in-flight
+        // pipeline to finish before the Designer is woken.
+        NotifySupervisor();
 
         return DesignOperationResult.Ok(ToView(study));
     }
@@ -1130,6 +1146,17 @@ public sealed class DesignService(
         await db.SaveChangesAsync(cancellationToken);
 
         return DesignOperationResult.Ok(ToView(study));
+    }
+
+    /// <summary>
+    /// Wakes the supervisor and the live board after a persisted design transition that can make
+    /// work claimable. The optional dependencies keep a host-only or test slice working without a
+    /// supervisor; the supervisor's own probe is the fallback while a pool pass is busy.
+    /// </summary>
+    private void NotifySupervisor()
+    {
+        signal?.Signal();
+        supervisorEvents?.NotifyChanged();
     }
 
     private async Task<Guid?> ResolveActorAsync(Guid? actorAccountId, CancellationToken cancellationToken) =>

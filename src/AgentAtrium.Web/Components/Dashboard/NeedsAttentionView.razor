@@ -46,7 +46,7 @@
                     </p>
                     <p data-testid="needs-attention-summary"
                        class="mt-1 break-words text-[12px] leading-5 text-[#e2e8f0]">
-                        @(ExplanationFor(task.Id)?.Summary ?? UiText.Failure.ResolveFallbackSummary)
+                        @TaskResolutionPlan.CardSummary(task, ExplanationFor(task.Id))
                     </p>
                     <p data-testid="needs-attention-history"
                        class="mt-0.5 break-words text-[11px] leading-5 text-[#fca5a5]/85">

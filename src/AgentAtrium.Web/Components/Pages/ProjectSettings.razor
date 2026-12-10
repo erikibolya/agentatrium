@@ -3,11 +3,13 @@
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Components.Projects
 @using AgentAtrium.Web.Models
+@using Microsoft.Extensions.Options
 @inject ProjectSettingsService Settings
 @inject IProjectDirectory Directory
 @inject NavigationManager Navigation
 @inject IMetricsService Metrics
 @inject IServiceProvider Services
+@inject IOptions<RolePromptAssistantOptions> RoleAssistantSettings
 @inject ILogger<ProjectSettings> Logger
 
 <PageTitle>@UiText.Settings.PageTitle</PageTitle>
@@ -155,6 +157,113 @@
                     <div class="md:col-span-2">
                         <button type="submit" data-testid="settings-save-project" class="@ButtonClass">@UiText.Settings.SaveProject</button>
                     </div>
+                </form>
+            </section>
+
+            <section data-testid="settings-working-hours"
+                     class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-sky-300/80">@UiText.WorkingHours.Heading</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.WorkingHours.Subtitle</h2>
+                    </div>
+                    @if (_settings.SupervisorSchedule is { } persistedSchedule)
+                    {
+                        <div class="text-right font-mono text-[9px] uppercase tracking-[0.12em] text-slate-500">
+                            <p data-testid="settings-schedule-next">
+                                @UiText.WorkingHours.NextStart: @FormatScheduleInstant(persistedSchedule.NextStartAt)
+                                · @UiText.WorkingHours.NextStop: @FormatScheduleInstant(persistedSchedule.NextStopAt)
+                            </p>
+                            @if (persistedSchedule.HasRow)
+                            {
+                                <p data-testid="settings-schedule-updated">
+                                    @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.WorkingHours.LastSaved, persistedSchedule.UpdatedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"), persistedSchedule.UpdatedBy ?? UiText.Loop.None)
+                                </p>
+                            }
+                        </div>
+                    }
+                </div>
+
+                @if (_settings.SupervisorSchedule is { HasRow: false })
+                {
+                    <p data-testid="settings-schedule-no-row" class="mt-2 text-[11px] text-slate-500">@UiText.WorkingHours.NoRow</p>
+                }
+                @if (_settings.SupervisorSchedule is { ManualOverrideActive: true, ManualOverrideUntil: { } overrideUntil })
+                {
+                    <p data-testid="settings-schedule-override" class="mt-2 rounded-xl border border-sky-300/20 bg-sky-300/[0.06] px-3 py-2 text-[11px] text-sky-100">
+                        @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.WorkingHours.ManualOverride, FormatScheduleInstant(overrideUntil))
+                    </p>
+                }
+                @if (_settings.SupervisorSchedule is { PausedBySchedule: true })
+                {
+                    <p data-testid="settings-schedule-paused" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-3 py-2 text-[11px] text-amber-100">
+                        @UiText.WorkingHours.PausedBySchedule
+                    </p>
+                }
+
+                <form class="mt-4 space-y-3" @onsubmit="SaveScheduleAsync" @onsubmit:preventDefault>
+                    <div class="flex flex-wrap items-center gap-4">
+                        <label class="flex items-center gap-2">
+                            <input data-testid="settings-schedule-enabled" type="checkbox" @bind="_schedule.Enabled" class="h-4 w-4 rounded border-white/20 bg-black/30" />
+                            <span class="text-[12px] font-medium text-slate-200">@UiText.WorkingHours.Enabled</span>
+                        </label>
+                        <label class="flex items-center gap-2">
+                            <input data-testid="settings-schedule-finish-in-progress" type="checkbox" checked="@(_schedule.FinishInProgress ? "checked" : null)" disabled class="h-4 w-4 rounded border-white/20 bg-black/30 opacity-60" />
+                            <span class="text-[12px] text-slate-300">@UiText.WorkingHours.FinishInProgress</span>
+                        </label>
+                        <label class="flex min-w-[14rem] items-center gap-2">
+                            <span class="@LabelClass mb-0">@UiText.WorkingHours.TimeZone</span>
+                            <select data-testid="settings-schedule-timezone" class="@InputClass" @bind="_schedule.TimeZoneId">
+                                @if (!SupervisorScheduleLimits.SuggestedTimeZoneIds.Contains(_schedule.TimeZoneId))
+                                {
+                                    <option value="@_schedule.TimeZoneId">@_schedule.TimeZoneId</option>
+                                }
+                                @foreach (var zone in SupervisorScheduleLimits.SuggestedTimeZoneIds)
+                                {
+                                    <option value="@zone">@zone</option>
+                                }
+                            </select>
+                        </label>
+                    </div>
+
+                    <p class="text-[10px] leading-5 text-slate-500">@UiText.WorkingHours.EnabledHint</p>
+                    <p class="text-[10px] leading-5 text-slate-500">@UiText.WorkingHours.FinishInProgressHint</p>
+
+                    <div class="space-y-2">
+                        @for (var i = 0; i < _schedule.Windows.Count; i++)
+                        {
+                            var index = i;
+                            var window = _schedule.Windows[index];
+                            <div data-testid="settings-schedule-window" data-window-index="@index" class="rounded-2xl border border-white/10 bg-black/20 p-3">
+                                <div class="flex flex-wrap items-end gap-2">
+                                    <div class="flex flex-wrap gap-1.5">
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-mon" type="checkbox" @bind="window.Monday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Monday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-tue" type="checkbox" @bind="window.Tuesday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Tuesday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-wed" type="checkbox" @bind="window.Wednesday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Wednesday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-thu" type="checkbox" @bind="window.Thursday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Thursday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-fri" type="checkbox" @bind="window.Friday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Friday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-sat" type="checkbox" @bind="window.Saturday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Saturday</label>
+                                        <label class="flex items-center gap-1 text-[10px] text-slate-300"><input data-testid="settings-schedule-day-@(index)-sun" type="checkbox" @bind="window.Sunday" class="h-3.5 w-3.5 rounded border-white/20 bg-black/30" />@UiText.WorkingHours.Sunday</label>
+                                    </div>
+                                    <label class="w-24">
+                                        <span class="@LabelClass">@UiText.WorkingHours.Start</span>
+                                        <input data-testid="settings-schedule-start-@index" type="time" class="@InputClass" value="@window.Start" @onchange="args => window.Start = args.Value?.ToString() ?? string.Empty" />
+                                    </label>
+                                    <label class="w-24">
+                                        <span class="@LabelClass">@UiText.WorkingHours.End</span>
+                                        <input data-testid="settings-schedule-end-@index" type="time" class="@InputClass" value="@window.End" @onchange="args => window.End = args.Value?.ToString() ?? string.Empty" />
+                                    </label>
+                                    <button type="button" data-testid="settings-schedule-remove-@index" class="@LifecycleButtonClass" @onclick="() => RemoveScheduleWindow(index)">@UiText.WorkingHours.RemoveWindow</button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" data-testid="settings-schedule-add" class="@LifecycleButtonClass" @onclick="AddScheduleWindow">@UiText.WorkingHours.AddWindow</button>
+                        <button type="submit" data-testid="settings-schedule-save" class="@ButtonClass" disabled="@_busy">@UiText.Common.Save</button>
+                    </div>
+                    <p class="text-[10px] leading-5 text-slate-500">@UiText.WorkingHours.SafetyNote</p>
                 </form>
             </section>
 
@@ -674,12 +783,22 @@
             </section>
 
             <section data-testid="settings-role-library" class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">@UiText.Settings.RoleLibrary</p>
-                    <span data-testid="settings-role-library-scope" class="rounded-full border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-amber-200">@UiText.Team.SharedLibrary</span>
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">@UiText.Settings.RoleLibrary</p>
+                            <span data-testid="settings-role-library-scope" class="rounded-full border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-amber-200">@UiText.Team.SharedLibrary</span>
+                        </div>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.RoleLibrarySubtitle</h2>
+                        <p class="mt-1 text-[11px] leading-5 text-slate-500">@UiText.Settings.RoleLibraryHint</p>
+                        <p class="mt-1 text-[11px] leading-5 text-slate-500">@UiText.Team.SharedLibraryHint</p>
+                    </div>
+                    <a href="@($"/knowledge/{_settings.ProjectId}")"
+                       data-testid="settings-knowledge-link"
+                       class="rounded-xl border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/50">
+                        @UiText.Knowledge.OpenFromSettings
+                    </a>
                 </div>
-                <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.RoleLibrarySubtitle</h2>
-                <p class="mt-1 text-[11px] leading-5 text-slate-500">@UiText.Team.SharedLibraryHint</p>
 
                 <div class="mt-4 space-y-2">
                     @if (SharedRoles.Count == 0)
@@ -724,6 +843,149 @@
                         </details>
                     }
                 </div>
+
+                <div data-testid="settings-role-new" class="mt-4 rounded-2xl border border-[#334155] bg-[#172033] p-3">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h3 class="text-[14px] font-semibold text-white">@UiText.Settings.NewRole</h3>
+                            <p class="mt-1 max-w-2xl text-[11px] leading-5 text-slate-500">@UiText.Settings.NewRoleHint</p>
+                        </div>
+                        <button type="button"
+                                data-testid="role-ai-draft"
+                                class="@SmallButtonClass"
+                                disabled="@(!_canUseRoleAssistant)"
+                                title="@(!_canUseRoleAssistant ? UiText.RoleAssistant.AdminOnly : null)"
+                                @onclick="OpenRoleAssistant">
+                            @UiText.Settings.DraftWithAi
+                        </button>
+                    </div>
+                    <form data-testid="role-new-form" class="mt-3 grid gap-3 md:grid-cols-2" @onsubmit="CreateNewRoleAsync" @onsubmit:preventDefault>
+                        <label>
+                            <span class="@LabelClass">@UiText.Settings.RoleName</span>
+                            <input data-testid="role-new-name" class="@InputClass" placeholder="@UiText.Settings.RoleNamePlaceholder" @bind="_newRole.Name" />
+                        </label>
+                        <label>
+                            <span class="@LabelClass">@UiText.Settings.OpenCodeAgentName</span>
+                            <input data-testid="role-new-agent-name" class="@InputClass" @bind="_newRole.AgentName" />
+                        </label>
+                        <label>
+                            <span class="@LabelClass">@UiText.Settings.Model</span>
+                            <input data-testid="role-new-model" class="@InputClass" placeholder="@UiText.Settings.ProviderModel" @bind="_newRole.Model" />
+                        </label>
+                        <label class="md:col-span-2">
+                            <span class="@LabelClass">@UiText.Settings.SystemPrompt</span>
+                            <textarea data-testid="role-new-prompt" class="@InputClass min-h-20" @bind="_newRole.SystemPrompt"></textarea>
+                        </label>
+                        <label class="md:col-span-2">
+                            <span class="@LabelClass">@UiText.Settings.PermissionsJson</span>
+                            <input data-testid="role-new-permissions" class="@InputClass font-mono" @bind="_newRole.PermissionsJson" />
+                        </label>
+                        <div class="md:col-span-2">
+                            <button type="submit" data-testid="role-new-save" class="@SmallButtonClass">@UiText.Settings.CreateRole</button>
+                        </div>
+                    </form>
+                </div>
+
+                @if (_roleAiOpen)
+                {
+                    <section data-testid="role-ai-dialog" data-scope="shared" role="dialog" aria-labelledby="role-ai-title" class="mt-4 rounded-2xl border border-sky-300/30 bg-[#0b1220] p-4">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <h3 id="role-ai-title" class="text-[15px] font-semibold text-white">@UiText.RoleAssistant.Title</h3>
+                                <p class="mt-1 text-[11px] text-sky-200/80">@UiText.RoleAssistant.Subtitle</p>
+                            </div>
+                            <button type="button" data-testid="role-ai-cancel" class="@SmallButtonClass" @onclick="CloseRoleAssistant">@UiText.RoleAssistant.Cancel</button>
+                        </div>
+                        <p class="mt-2 text-[10px] leading-4 text-slate-500">@UiText.RoleAssistant.ReadOnlyNotice</p>
+
+                        <div class="mt-3 grid gap-3 lg:grid-cols-2">
+                            <label>
+                                <span class="@LabelClass">@UiText.RoleAssistant.Brief</span>
+                                <textarea data-testid="role-ai-brief"
+                                          class="@InputClass min-h-24"
+                                          maxlength="@RoleAssistantMaxBrief"
+                                          disabled="@_roleAiBusy"
+                                          @bind="_roleAiBrief"
+                                          @bind:event="oninput"></textarea>
+                                <span data-testid="role-ai-brief-count" class="mt-1 block font-mono text-[9px] text-slate-500">@UiText.RoleAssistant.CharacterCount(_roleAiBrief.Length, RoleAssistantMaxBrief)</span>
+                                <span class="mt-1 block text-[10px] text-slate-500">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.BriefHint, RoleAssistantMaxBrief)</span>
+                            </label>
+                            <div data-testid="role-ai-context" class="rounded-xl border border-white/10 bg-black/20 p-3 text-[10px] leading-5 text-slate-400">
+                                <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.RoleAssistant.Context</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextProject, _settings.Name, _settings.DefaultBranch, _settings.ReviewMode == ReviewMode.Human ? UiText.Settings.HumanReview : UiText.Settings.AutonomousReview)</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextTeam, UiText.Settings.RoleLibrary)</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextLanguage, System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "cs" ? "cs" : "en")</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextRoles, string.Join(", ", _settings.Roles.Select(role => role.Name)))</p>
+                                <p>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.RoleAssistant.ContextAgents, string.Join(", ", _settings.Agents.Select(agent => agent.DisplayName)))</p>
+                            </div>
+                        </div>
+
+                        @if (_roleAiUnavailable)
+                        {
+                            <p data-testid="role-ai-unavailable" role="status" class="mt-3 rounded-xl border border-amber-300/25 bg-amber-300/[0.06] px-3 py-2 text-[11px] text-amber-100">@_roleAiError</p>
+                        }
+                        else if (_roleAiError is not null)
+                        {
+                            <p data-testid="role-ai-error" data-reason="@_roleAiErrorCode" role="alert" class="mt-3 rounded-xl border border-red-300/25 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_roleAiError</p>
+                        }
+
+                        @if (_roleAiBusy)
+                        {
+                            <p data-testid="role-ai-busy" aria-busy="true" role="status" class="mt-3 rounded-xl border border-sky-300/25 bg-sky-300/[0.06] px-3 py-2 text-[11px] text-sky-100">@UiText.RoleAssistant.Generating</p>
+                        }
+                        else if (_roleAiDraft is null)
+                        {
+                            <p data-testid="role-ai-idle" class="mt-3 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2 text-[11px] text-slate-400">@UiText.RoleAssistant.Idle</p>
+                        }
+
+                        @if (_roleAiDraft is { } draft)
+                        {
+                            <div data-testid="role-ai-preview" class="mt-3 rounded-xl border border-lime-300/25 bg-lime-300/[0.04] p-3">
+                                <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-lime-200/80">@UiText.RoleAssistant.Preview</p>
+                                <div class="mt-2 grid gap-2 md:grid-cols-2">
+                                    <label>
+                                        <span class="@LabelClass">@UiText.RoleAssistant.DisplayName</span>
+                                        <input data-testid="role-ai-display-name" class="@InputClass" @bind="draft.DisplayName" />
+                                    </label>
+                                    <label>
+                                        <span class="@LabelClass">@UiText.RoleAssistant.AgentName</span>
+                                        <input data-testid="role-ai-agent-name" class="@InputClass" @bind="draft.AgentName" />
+                                    </label>
+                                    <label>
+                                        <span class="@LabelClass">@UiText.RoleAssistant.Model</span>
+                                        <input data-testid="role-ai-model" class="@InputClass" @bind="draft.Model" />
+                                    </label>
+                                    <label class="md:col-span-2">
+                                        <span class="@LabelClass">@UiText.RoleAssistant.Prompt</span>
+                                        <textarea data-testid="role-ai-prompt" class="@InputClass min-h-24" @bind="draft.SystemPrompt"></textarea>
+                                    </label>
+                                    <label class="md:col-span-2">
+                                        <span class="@LabelClass">@UiText.RoleAssistant.Permissions</span>
+                                        <input data-testid="role-ai-permissions" class="@InputClass font-mono" @bind="draft.PermissionsJson" />
+                                    </label>
+                                </div>
+                            </div>
+                        }
+
+                        <div class="mt-3 flex flex-wrap items-center gap-2">
+                            <button type="button"
+                                    data-testid="role-ai-generate"
+                                    class="@ButtonClass"
+                                    disabled="@(_roleAiBusy || _roleAiUnavailable)"
+                                    @onclick="GenerateRoleAsync">
+                                @(_roleAiBusy ? UiText.RoleAssistant.Generating : UiText.RoleAssistant.Generate)
+                            </button>
+                            @if (_roleAiDraft is not null || _roleAiError is not null)
+                            {
+                                <button type="button" data-testid="role-ai-discard" class="@SmallButtonClass" disabled="@_roleAiBusy" @onclick="DiscardRoleDraft">@UiText.RoleAssistant.Discard</button>
+                            }
+                            @if (_roleAiDraft is not null)
+                            {
+                                <button type="button" data-testid="role-ai-apply" class="@ButtonClass" disabled="@_roleAiBusy" @onclick="ApplyRoleDraft">@UiText.RoleAssistant.Apply</button>
+                            }
+                        </div>
+                    </section>
+                }
             </section>
 
             <section id="metrics-thresholds" class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
@@ -1000,15 +1262,44 @@
     /// <summary>Test/automation seam for the add-agent form; the page binds the same object.</summary>
     public AgentSettingsInput NewAgentDraft => _newAgent;
 
+    /// <summary>Test/automation seam for the new-role form; the AI draft only prefills these values.</summary>
+    public RoleSettingsInput NewRoleDraft => _newRole;
+
+    /// <summary>The visible assistant draft, exposed for interaction tests.</summary>
+    public RolePromptDraft? RoleAssistantDraft => _roleAiDraft?.ToDraft();
+
+    /// <summary>Test seam for the assistant brief; the page binds the same value.</summary>
+    public string RoleAssistantBriefDraft
+    {
+        get => _roleAiBrief;
+        set => _roleAiBrief = value;
+    }
+
+    /// <summary>Stable maximum the assistant brief field renders and the service enforces.</summary>
+    private int RoleAssistantMaxBrief => RoleAssistantSettings.Value.ClampedBriefChars;
+
     /// <summary>Test/automation seam for the metrics threshold form.</summary>
     public MetricsSettingsUpdate MetricsDraft => _metrics;
 
+    /// <summary>Test/automation seam for the Working hours form.</summary>
+    public SupervisorScheduleInput SupervisorScheduleDraft => _schedule;
+
     private ProjectSettingsView? _settings;
     private ProjectSettingsUpdate _project = new();
+    private SupervisorScheduleInput _schedule = new();
     private AgentSettingsInput _newAgent = new();
+    private RoleSettingsInput _newRole = new() { PermissionsJson = "{}" };
     private MetricsSettingsUpdate _metrics = new();
     private readonly List<AgentDraft> _agents = [];
     private readonly List<RoleDraft> _roles = [];
+    private bool _roleAiOpen;
+    private bool _roleAiBusy;
+    private bool _roleAiUnavailable;
+    private bool _canUseRoleAssistant = true;
+    private string _roleAiBrief = string.Empty;
+    private string? _roleAiError;
+    private string? _roleAiErrorCode;
+    private RoleDraftForm? _roleAiDraft;
     private string? _message;
     private string? _error;
     private string? _metricsMessage;
@@ -1094,7 +1385,7 @@
     public TeamCreateInput TeamDraft => _teamDraft;
 
     /// <summary>Test seam for the team-role editor; the page binds the same object.</summary>
-    public TeamRoleInput NewRoleDraft => _roleDraft;
+    public TeamRoleInput TeamRoleDraft => _roleDraft;
 
     /// <summary>The team whose role editor is open, if any.</summary>
     public Guid? RoleEditorTeamId => _roleEditorTeamId;
@@ -1151,10 +1442,12 @@
     public async Task LoadAsync()
     {
         _forbidden = false;
+        _canUseRoleAssistant = true;
         if (Services.GetService<IProjectAccess>() is { } access &&
             !await access.IsAdminAsync())
         {
             _forbidden = true;
+            _canUseRoleAssistant = false;
             _settings = null;
             _members.Clear();
             _teams.Clear();
@@ -1357,6 +1650,8 @@
             _roles.Add(new RoleDraft(role));
         }
 
+        _schedule = SupervisorScheduleInput.From(settings.SupervisorSchedule);
+
         // Active externalists physically occupy their desks until the boost ends and the unique
         // (ProjectId, DeskIndex) index enforces it, so the add-agent prefill must count them too.
         // Otherwise the form defaults to a temporary desk and the save is refused.
@@ -1514,6 +1809,93 @@
         _busy = false;
     }
 
+    /// <summary>Adds one default Monday-Friday 09:00-17:00 window to the draft.</summary>
+    public void AddScheduleWindow()
+    {
+        if (_schedule.Windows.Count >= SupervisorScheduleLimits.MaxWindows)
+        {
+            _error = UiText.WorkingHours.ValidationMsg(SupervisorScheduleError.TooManyWindows);
+            return;
+        }
+
+        _schedule.Windows.Add(SupervisorScheduleWindowInput.Default());
+    }
+
+    /// <summary>Removes the window at <paramref name="index"/> from the draft.</summary>
+    public void RemoveScheduleWindow(int index)
+    {
+        if (index >= 0 && index < _schedule.Windows.Count)
+        {
+            _schedule.Windows.RemoveAt(index);
+        }
+    }
+
+    /// <summary>Saves the Working hours draft through the real settings service and re-reads it.</summary>
+    public async Task SaveScheduleAsync()
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Settings.UpdateScheduleAsync(_settings.ProjectId, _schedule);
+            if (!result.Succeeded)
+            {
+                _error = result.Error ?? UiText.WorkingHours.ValidationMsg(SupervisorScheduleError.None);
+                return;
+            }
+
+            Apply(result.Settings!);
+            _message = UiText.WorkingHours.Saved;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The project working hours could not be saved.");
+            _error = UiText.Settings.WriteFailedHint;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>
+    /// Formats a schedule boundary in the configured zone so the next start/stop is meaningful to
+    /// the human who entered local times. A missing boundary says so instead of fabricating one.
+    /// </summary>
+    private string FormatScheduleInstant(DateTimeOffset? at)
+    {
+        if (at is null)
+        {
+            return UiText.WorkingHours.NotScheduled;
+        }
+
+        var zoneId = _schedule.TimeZoneId;
+        try
+        {
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneId);
+            var local = TimeZoneInfo.ConvertTime(at.Value, zone);
+            return string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                "{0:yyyy-MM-dd HH:mm} ({1})",
+                local,
+                zone.Id);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            return at.Value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'");
+        }
+        catch (InvalidTimeZoneException)
+        {
+            return at.Value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'");
+        }
+    }
+
     private async Task SaveAgentAsync(AgentDraft draft)
     {
         if (_settings is null || _busy)
@@ -1567,6 +1949,135 @@
             UiText.Settings.RoleSaved);
         _busy = false;
     }
+
+    /// <summary>Opens the read-only draft dialog from the New role form. It writes no row.</summary>
+    public void OpenRoleAssistant()
+    {
+        _roleAiOpen = true;
+        _roleAiBrief = string.Empty;
+        _roleAiError = null;
+        _roleAiErrorCode = null;
+        _roleAiUnavailable = false;
+        _roleAiDraft = null;
+    }
+
+    private void CloseRoleAssistant()
+    {
+        _roleAiOpen = false;
+        _roleAiBusy = false;
+    }
+
+    private void DiscardRoleDraft()
+    {
+        _roleAiDraft = null;
+        _roleAiError = null;
+        _roleAiErrorCode = null;
+        _roleAiUnavailable = false;
+    }
+
+    /// <summary>
+    /// Runs the bounded assistant and keeps the typed draft in dialog state only. A failure is
+    /// rendered as the typed code; no partial role row is created on any path.
+    /// </summary>
+    public async Task GenerateRoleAsync()
+    {
+        if (_settings is null || _roleAiBusy)
+        {
+            return;
+        }
+
+        _roleAiBusy = true;
+        _roleAiError = null;
+        _roleAiErrorCode = null;
+        _roleAiUnavailable = false;
+        _roleAiDraft = null;
+        try
+        {
+            var result = await Settings.DraftRoleAsync(_settings.ProjectId, _roleAiBrief);
+            if (result.Succeeded && result.Draft is not null)
+            {
+                _roleAiDraft = new RoleDraftForm(result.Draft);
+                return;
+            }
+
+            var code = result.Code ?? RolePromptAssistantFailureCode.ProtocolError;
+            _roleAiErrorCode = code.ToString();
+            _roleAiError = RoleAssistantErrorText(code);
+            _roleAiUnavailable = code is RolePromptAssistantFailureCode.Disabled
+                or RolePromptAssistantFailureCode.AdminOnly
+                or RolePromptAssistantFailureCode.RoleMissing
+                or RolePromptAssistantFailureCode.RoleUnsafe
+                or RolePromptAssistantFailureCode.ModelInvalid;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The role assistant call failed.");
+            _roleAiErrorCode = RolePromptAssistantFailureCode.ProtocolError.ToString();
+            _roleAiError = UiText.RoleAssistant.ProtocolError;
+        }
+        finally
+        {
+            _roleAiBusy = false;
+        }
+    }
+
+    /// <summary>Copies the reviewed draft into the ordinary create-role form; it still saves nothing.</summary>
+    private void ApplyRoleDraft()
+    {
+        if (_roleAiDraft is not { } draft)
+        {
+            return;
+        }
+
+        _newRole.Name = draft.DisplayName;
+        _newRole.AgentName = draft.AgentName;
+        _newRole.Model = draft.Model;
+        _newRole.SystemPrompt = draft.SystemPrompt;
+        _newRole.PermissionsJson = draft.PermissionsJson;
+        _roleAiOpen = false;
+        _message = UiText.RoleAssistant.Applied;
+    }
+
+    /// <summary>The only write path: the human-confirmed create-role form.</summary>
+    public async Task CreateNewRoleAsync()
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        await RunAsync(
+            () => Settings.CreateRoleAsync(_settings.ProjectId, _newRole),
+            UiText.Settings.RoleCreated);
+        if (string.IsNullOrWhiteSpace(_error))
+        {
+            _newRole = new RoleSettingsInput { PermissionsJson = "{}" };
+            _roleAiDraft = null;
+            _roleAiOpen = false;
+        }
+
+        _busy = false;
+    }
+
+    private static string RoleAssistantErrorText(RolePromptAssistantFailureCode code) => code switch
+    {
+        RolePromptAssistantFailureCode.AdminOnly => UiText.RoleAssistant.AdminOnly,
+        RolePromptAssistantFailureCode.Disabled => UiText.RoleAssistant.Disabled,
+        RolePromptAssistantFailureCode.RoleMissing => UiText.RoleAssistant.RoleMissing,
+        RolePromptAssistantFailureCode.RoleUnsafe => UiText.RoleAssistant.RoleUnsafe,
+        RolePromptAssistantFailureCode.ModelInvalid => UiText.RoleAssistant.ModelInvalid,
+        RolePromptAssistantFailureCode.BriefRequired => UiText.RoleAssistant.BriefRequired,
+        RolePromptAssistantFailureCode.BriefTooLong => UiText.RoleAssistant.BriefTooLong,
+        RolePromptAssistantFailureCode.Busy => UiText.RoleAssistant.Busy,
+        RolePromptAssistantFailureCode.ProjectGone => UiText.RoleAssistant.ProjectGone,
+        RolePromptAssistantFailureCode.Timeout => UiText.RoleAssistant.Timeout,
+        RolePromptAssistantFailureCode.Cancelled => UiText.RoleAssistant.Cancelled,
+        RolePromptAssistantFailureCode.EmptyOutput => UiText.RoleAssistant.EmptyOutput,
+        RolePromptAssistantFailureCode.OutputTooLarge => UiText.RoleAssistant.OutputTooLarge,
+        RolePromptAssistantFailureCode.InvalidOutput => UiText.RoleAssistant.InvalidOutput,
+        _ => UiText.RoleAssistant.ProtocolError
+    };
 
     public async Task SaveMetricsAsync()
     {
@@ -2147,6 +2658,7 @@
             View = view;
             Input = new RoleSettingsInput
             {
+                Name = view.Name,
                 AgentName = view.AgentName,
                 Model = view.Model,
                 SystemPrompt = view.SystemPrompt,
@@ -2157,5 +2669,27 @@
         public RoleSettingsView View { get; }
 
         public RoleSettingsInput Input { get; }
+    }
+
+    /// <summary>Editable dialog copy of a validated draft. It is never written until Apply and Save.</summary>
+    private sealed class RoleDraftForm
+    {
+        public RoleDraftForm(RolePromptDraft draft)
+        {
+            DisplayName = draft.DisplayName;
+            AgentName = draft.AgentName;
+            Model = draft.Model;
+            SystemPrompt = draft.SystemPrompt;
+            PermissionsJson = draft.PermissionsJson;
+        }
+
+        public string DisplayName { get; set; }
+        public string AgentName { get; set; }
+        public string? Model { get; set; }
+        public string SystemPrompt { get; set; }
+        public string PermissionsJson { get; set; }
+
+        public RolePromptDraft ToDraft() =>
+            new(DisplayName, AgentName, Model, SystemPrompt, PermissionsJson);
     }
 }
