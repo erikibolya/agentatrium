@@ -27,7 +27,31 @@ public sealed record DashboardSnapshot(
     bool CanManage = true,
     bool CanReview = true,
     ProjectSyncReport? ProjectSync = null,
-    bool CanSubmitTask = true);
+    bool CanSubmitTask = true,
+    /// <summary>
+    /// Every team of the rendered project, default first, then active by name, then archived.
+    /// <c>null</c> is only the old-fake/test state; the UI renders its corrupt-read state instead
+    /// of inventing a team.
+    /// </summary>
+    IReadOnlyList<TeamCard>? Teams = null);
+
+/// <summary>
+/// One persisted project team and its board-visible counts. The board panel and the office roster
+/// read this list and never query teams themselves, so the two projections cannot disagree.
+/// </summary>
+public sealed record TeamCard(
+    Guid Id,
+    string Name,
+    string Slug,
+    string Color,
+    string? Description,
+    bool IsDefault,
+    bool Archived,
+    int AgentCount,
+    int RetainedAgentCount,
+    int BusyAgentCount,
+    int RoleCount,
+    int TaskCount);
 
 /// <summary>Active temporary capacity shown beside the permanent roster.</summary>
 /// <param name="TaskSetSize">
@@ -60,7 +84,11 @@ public sealed record AgentCard(
     string Avatar = AgentAvatars.DefaultId,
     int CharacterRow = 0,
     bool IsTemporary = false,
-    Guid? TemporaryBoostId = null);
+    Guid? TemporaryBoostId = null,
+    Guid? TeamId = null,
+    string? TeamName = null,
+    string? TeamColor = null,
+    bool TeamArchived = false);
 
 public sealed record TaskCard(
     Guid Id,
@@ -95,6 +123,9 @@ public sealed record TaskCard(
     Guid? DesignStudyId = null,
     string? DesignStudyTitle = null,
     DesignStudyStatus? DesignStudyStatus = null,
+    Guid? TeamId = null,
+    string? TeamName = null,
+    string? TeamColor = null,
     Guid? AuditId = null,
     ProjectAuditStatus? AuditStatus = null)
 {

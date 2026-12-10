@@ -39,6 +39,7 @@ public abstract class AtriumText
     public abstract ErrorsText Errors { get; }
     public abstract StatusText Status { get; }
     public abstract RoleText Roles { get; }
+    public abstract TeamText Team { get; }
     public abstract KnowledgeText Knowledge { get; }
     public abstract MessagesText Messages { get; }
     public abstract FailureText Failure { get; }
@@ -85,6 +86,7 @@ public static class UiText
     public static ErrorsText Errors => Current.Errors;
     public static StatusText Status => Current.Status;
     public static RoleText Roles => Current.Roles;
+    public static TeamText Team => Current.Team;
     public static KnowledgeText Knowledge => Current.Knowledge;
     public static MessagesText Messages => Current.Messages;
     public static FailureText Failure => Current.Failure;
@@ -1054,6 +1056,11 @@ public class ProjectPanelText
     public virtual string RunningTool => "{0} · {1}";
     public virtual string Running => "running";
     public virtual string LastEvent => "last event {0}";
+    public virtual string Teams => "Teams";
+    public virtual string TeamEmpty => "No teams in this snapshot.";
+    public virtual string TeamNoAgents => "No agents in this team.";
+    public virtual string TeamToggle => "Show or hide team {0}";
+    public virtual string TeamArchived => "Archived team";
 }
 
 public class AutonomyText
@@ -1246,6 +1253,16 @@ public class OfficeText
     public virtual string ApprovalOne => "1 in review";
     public virtual string ApprovalCount => "{0} in review";
     public virtual string ApprovalNoRead => "Review gate — no read yet.";
+    public virtual string TeamLabel => "Team";
+    public virtual string TeamArchived => "Archived team";
+    public virtual string TeamNoAgents => "No agents in this team.";
+    public virtual string TeamToggle => "Show or hide team {0}";
+
+    /// <summary>The team heading count: busy agents from the persisted snapshot, total roster.</summary>
+    public virtual string TeamCount(int busy, int total) =>
+        total == 1
+            ? $"{busy} busy / 1 agent"
+            : $"{busy} busy / {total} agents";
 }
 
 public class DeskText
@@ -1775,6 +1792,43 @@ public class ErrorsText
     public virtual string SessionPaused => "The session has been paused by the server.";
     public virtual string ResumeFailed => "Failed to resume the session. Please retry or reload the page.";
     public virtual string Resume => "Resume";
+    public virtual string TeamNameRequired => "Enter a team name.";
+    public virtual string TeamNameTooLong => "The team name is longer than 60 characters.";
+    public virtual string TeamNameInvalid => "The team name contains characters that are not allowed.";
+    public virtual string TeamNameTaken => "A team with this name already exists in this project.";
+    public virtual string TeamNameMismatch => "The name does not match. Nothing was deleted.";
+    public virtual string TeamSlugInvalid => "Use lower-case letters, digits and hyphens only.";
+    public virtual string TeamSlugTaken => "This slug is already used in this project.";
+    public virtual string TeamSlugReserved => "This slug is reserved.";
+    public virtual string TeamColorInvalid => "Use a colour in #rrggbb form.";
+    public virtual string TeamDescriptionTooLong => "The description is longer than 400 characters.";
+    public virtual string TeamLastActive => "A project must keep one active team.";
+    public virtual string TeamDefault => "The default team cannot be archived.";
+    public virtual string TeamArchived => "This team is archived. Restore it first.";
+    public virtual string TeamInUse => "The team has agents, tasks, roles or boosts. Archive it instead.";
+    public virtual string TeamInvariantBroken => "The project has no valid team assignment. Reload or contact an administrator.";
+    public virtual string TeamGone => "The team no longer exists. Reload the page.";
+    public virtual string ProjectGone => "The project no longer exists. Reload the page.";
+    public virtual string ProjectArchived => "This project is archived. Restore it first.";
+    public virtual string AdminOnly => "Only an administrator can change teams and roles.";
+    public virtual string AgentGone => "The agent no longer exists. Reload the page.";
+    public virtual string AgentBusy => "The agent is running or reserved for a task. Try again when it is idle.";
+    public virtual string AgentTeamMismatch => "A team role can only be assigned inside its own team.";
+    public virtual string RoleGone => "The role no longer exists. Reload the page.";
+    public virtual string RoleTeamMismatch => "This role belongs to another team.";
+    public virtual string RoleNameRequired => "Enter a role name.";
+    public virtual string RoleNameTooLong => "The role name is longer than 120 characters.";
+    public virtual string RoleNameInvalid => "The role name contains characters that are not allowed.";
+    public virtual string RoleNameTaken => "A role with this name already exists in this scope.";
+    public virtual string RoleAgentNameInvalid => "Use 1–120 letters, digits, dots, underscores or hyphens; start with a letter or digit.";
+    public virtual string RoleModelInvalid => "The model must be a valid OpenCode reference, for example provider/model.";
+    public virtual string RolePromptRequired => "Enter a system prompt.";
+    public virtual string RolePromptTooLong => "The system prompt is longer than 16,384 characters.";
+    public virtual string RolePermissionsInvalid => "Use a JSON object with only edit, shell and subagent, each allow, ask or deny.";
+    public virtual string RoleInUseAgents => "The role is used by an agent and cannot be deleted.";
+    public virtual string RoleInUseRuns => "The role has run history and cannot be deleted.";
+    public virtual string RoleInUseTasks => "The role is used by an open task and cannot be deleted.";
+    public virtual string RoleScopeImmutable => "A role cannot change between shared and team scope. Create a new role instead.";
 }
 
 public class StatusText
@@ -1905,6 +1959,82 @@ public class RoleText
     public virtual string Designer => "Designer";
     public virtual string Reviewer => "Reviewer";
     public virtual string QA => "QA";
+}
+
+/// <summary>
+/// Team, team-role and role-editor copy. Count methods take the numbers and return the whole
+/// phrase, so Razor never concatenates a number with a noun fragment.
+/// </summary>
+public class TeamText
+{
+    public virtual string Title => "Teams";
+    public virtual string Subtitle => "Groups of agents and roles inside this project";
+    public virtual string New => "New team";
+    public virtual string Name => "Team name";
+    public virtual string Slug => "Slug";
+    public virtual string SlugHint => "Lower-case letters, digits and hyphens. It cannot change later.";
+    public virtual string Color => "Colour";
+    public virtual string Description => "Description";
+    public virtual string DescriptionPlaceholder => "What this team owns (optional)";
+    public virtual string Preset => "Preset";
+    public virtual string PresetDevelopment => "Development";
+    public virtual string PresetMarketing => "Marketing";
+    public virtual string PresetHr => "HR";
+    public virtual string PresetAccounting => "Accounting";
+    public virtual string PresetCustom => "Custom";
+    public virtual string DefaultBadge => "Default";
+    public virtual string ArchivedBadge => "Archived";
+    public virtual string Edit => "Edit team";
+    public virtual string Archive => "Archive team";
+    public virtual string Restore => "Restore team";
+    public virtual string Delete => "Delete team";
+    public virtual string Save => "Save team";
+    public virtual string Cancel => "Cancel";
+    public virtual string DeleteTitle => "Delete \"{0}\"?";
+    public virtual string DeleteWarning => "This permanently deletes the team. Teams with agents, tasks, roles or boosts cannot be deleted; archive them instead.";
+    public virtual string DeleteNameLabel => "Type the team name to confirm";
+    public virtual string DeleteConfirm => "Delete team permanently";
+    public virtual string DeleteNameMismatch => "The name does not match. Nothing was deleted.";
+    public virtual string Loading => "Loading teams…";
+    public virtual string Empty => "No teams yet. Create the first team.";
+    public virtual string Roles => "Team roles";
+    public virtual string RolesEmpty => "This team has no roles yet.";
+    public virtual string RolesLoading => "Loading roles…";
+    public virtual string NewRole => "New role";
+    public virtual string NoAgents => "No agents in this team.";
+    public virtual string ArchivedHint => "This team is archived. New work, hires and role changes are paused.";
+    public virtual string SharedLibrary => "Shared library";
+    public virtual string SharedLibraryHint => "Roles available to every team in every project.";
+    public virtual string SharedRolesEmpty => "No shared roles.";
+    public virtual string AdminOnly => "Admin only";
+    public virtual string ScopeTeam => "Team role";
+    public virtual string ScopeShared => "Shared role";
+    public virtual string MoveAgent => "Move to team";
+    public virtual string MoveAgentTitle => "Move {0} to another team";
+    public virtual string MoveAgentBusy => "The agent is running or reserved for a task.";
+    public virtual string MoveAgentTemporary => "A temporary agent belongs to its boost.";
+    public virtual string AgentTeam => "Team";
+    public virtual string HireInto => "Hire into team";
+    public virtual string RoleName => "Role name";
+    public virtual string RoleAgentName => "OpenCode agent name";
+    public virtual string RoleModel => "Model (optional)";
+    public virtual string RolePrompt => "System prompt";
+    public virtual string RolePermissions => "Permissions JSON";
+    public virtual string RoleScope => "Scope";
+    public virtual string RoleSave => "Save role";
+    public virtual string RoleDelete => "Delete role";
+    public virtual string RoleDeleteTitle => "Delete role \"{0}\"?";
+    public virtual string RoleDeleteBlocked => "This role has agents or run history and cannot be deleted.";
+    public virtual string RolesHeader => "Roles";
+    public virtual string AgentsHeader => "Agents";
+    public virtual string AgentCount(int count) => count == 1 ? "1 agent" : $"{count} agents";
+    public virtual string RoleCount(int count) => count == 1 ? "1 role" : $"{count} roles";
+    public virtual string TaskCount(int count) => count == 1 ? "1 active task" : $"{count} active tasks";
+    public virtual string Capacity(int busy, int total) =>
+        total == 1 ? $"{busy} busy / 1 agent" : $"{busy} busy / {total} agents";
+    public virtual string RetainedAgents(int count) =>
+        count == 1 ? "1 retained temporary agent" : $"{count} retained temporary agents";
+
 }
 
 /// <summary>Copy for the human knowledge page and its navigation entry.</summary>
@@ -2099,6 +2229,15 @@ public class MessagesText
     public virtual string AdminUserInvalidRole => "Choose a valid account role.";
     public virtual string AdminUserAlreadyActive => "The account is already active.";
     public virtual string AdminUserAlreadyDeactivated => "The account is already deactivated.";
+    public virtual string TeamSaved => "Team saved.";
+    public virtual string TeamCreated => "Team created.";
+    public virtual string TeamArchived => "Team archived.";
+    public virtual string TeamRestored => "Team restored.";
+    public virtual string TeamDeleted => "Team deleted.";
+    public virtual string TeamDefaultChanged => "Default team changed.";
+    public virtual string AgentMoved => "Agent moved to {0}.";
+    public virtual string RoleSaved => "Role saved.";
+    public virtual string RoleDeleted => "Role deleted.";
 }
 
 /// <summary>

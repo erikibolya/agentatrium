@@ -92,6 +92,8 @@ internal static class CapacityRosterReader
                 agent.ProjectId,
                 agent.RoleId,
                 RoleName = agent.Role.Name,
+                agent.TeamId,
+                TeamName = agent.Team != null ? agent.Team.Name : null,
                 agent.TemporaryUntil,
                 agent.TemporaryBoostId
             })
@@ -158,7 +160,9 @@ internal static class CapacityRosterReader
                 agent.ProjectId,
                 agent.RoleId,
                 agent.RoleName,
-                agent.TemporaryBoostId is not null));
+                agent.TemporaryBoostId is not null,
+                agent.TeamId,
+                agent.TeamName));
         }
 
         return eligible;
@@ -191,7 +195,9 @@ internal sealed record CapacityAgent(
     Guid ProjectId,
     Guid RoleId,
     string RoleName,
-    bool IsTemporary);
+    bool IsTemporary,
+    Guid? TeamId = null,
+    string? TeamName = null);
 
 /// <summary>
 /// Reads the per-project roster at the start of a pool pass and again before every refill. A newly
@@ -434,7 +440,9 @@ public sealed record RoleCapacityView(
     string Role,
     int Agents,
     int Busy,
-    int TemporaryAgents = 0)
+    int TemporaryAgents = 0,
+    Guid? TeamId = null,
+    string? TeamName = null)
 {
     public int Available => Math.Max(0, Agents - Busy);
 
@@ -481,14 +489,21 @@ public static class ProjectRoleCapacity
             .Concat(activeRunAgentIds)
             .ToHashSet();
 
+        // Capacity is per team and role: the same shared role staffed in two teams is two rows,
+        // never one merged number, because a claim requires the agent's team to match the role's
+        // team scope.
         return agents
-            .GroupBy(agent => agent.RoleName)
-            .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
+            .GroupBy(agent => new { agent.RoleId, agent.TeamId })
+            .OrderBy(group => group.First().RoleName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(group => group.First().TeamName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(group => group.Key.TeamId)
             .Select(group => new RoleCapacityView(
-                group.Key,
+                group.First().RoleName,
                 group.Count(),
                 group.Count(agent => busy.Contains(agent.Id)),
-                group.Count(agent => agent.IsTemporary)))
+                group.Count(agent => agent.IsTemporary),
+                group.Key.TeamId,
+                group.First().TeamName))
             .ToArray();
     }
 }

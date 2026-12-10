@@ -33,6 +33,7 @@ public class EnglishText : AtriumText
     public override ErrorsText Errors { get; } = new();
     public override StatusText Status { get; } = new();
     public override RoleText Roles { get; } = new();
+    public override TeamText Team { get; } = new();
     public override KnowledgeText Knowledge { get; } = new();
     public override MessagesText Messages { get; } = new();
     public override FailureText Failure { get; } = new();

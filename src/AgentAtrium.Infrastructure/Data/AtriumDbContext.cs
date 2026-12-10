@@ -13,6 +13,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
 {
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<Project> Projects => Set<Project>();
+    public DbSet<Team> Teams => Set<Team>();
     public DbSet<ProjectMembership> ProjectMemberships => Set<ProjectMembership>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<AgentInstance> Agents => Set<AgentInstance>();
@@ -168,7 +169,54 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Model).HasMaxLength(200);
             entity.Property(x => x.SystemPrompt).IsRequired();
             entity.Property(x => x.PermissionsJson).HasColumnType("jsonb");
-            entity.HasIndex(x => x.Name).IsUnique();
+            entity.HasIndex(x => x.TeamId).HasDatabaseName("ix_roles_team_id");
+
+            // Name uniqueness is scope-dependent and partial, so it is created by raw SQL in the
+            // AddProjectTeams migration (ux_roles_shared_name, ux_roles_team_name) instead of the
+            // EF model. The old global IX_Roles_Name is dropped by that migration.
+            entity.HasOne(x => x.Team)
+                .WithMany(team => team.Roles)
+                .HasForeignKey(x => x.TeamId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Team>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(Team.MaxNameLength).IsRequired();
+            entity.Property(x => x.Slug).HasMaxLength(Team.MaxSlugLength).IsRequired();
+            entity.Property(x => x.Color).HasMaxLength(7).IsRequired();
+            entity.Property(x => x.Description).HasMaxLength(Team.MaxDescriptionLength);
+            entity.Property(x => x.IsDefault).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // The alternate key lets the agent foreign key prove that an agent and its team are in
+            // the same project instead of trusting two independent columns.
+            entity.HasAlternateKey(x => new { x.Id, x.ProjectId })
+                .HasName("ux_teams_id_project");
+
+            entity.HasIndex(x => new { x.ProjectId, x.Slug })
+                .IsUnique()
+                .HasDatabaseName("ux_teams_project_slug");
+
+            entity.HasIndex(x => x.ProjectId)
+                .HasDatabaseName("ix_teams_project_active")
+                .HasFilter("\"ArchivedAt\" IS NULL");
+
+            // The case-insensitive name uniqueness and the one-default-team rule are partial
+            // indexes created by raw SQL in AddProjectTeams; PostgreSQL needs the predicates.
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint("ck_teams_color", "\"Color\" ~ '^#[0-9a-f]{6}$'");
+                table.HasCheckConstraint("ck_teams_slug", "\"Slug\" ~ '^[a-z0-9]+(-[a-z0-9]+)*$'");
+                table.HasCheckConstraint("ck_teams_name", "\"Name\" <> ''");
+            });
+
+            entity.HasOne(x => x.Project)
+                .WithMany(project => project.Teams)
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<AgentInstance>(entity =>
@@ -184,6 +232,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.CostToday).HasPrecision(18, 4);
             entity.HasIndex(x => new { x.ProjectId, x.DeskIndex }).IsUnique();
             entity.HasIndex(x => x.RoleId);
+            entity.HasIndex(x => x.TeamId).HasDatabaseName("ix_agents_team_id");
             entity.HasIndex(x => x.WorkerId);
             entity.HasIndex(x => x.TemporaryBoostId);
 
@@ -195,6 +244,12 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasOne(x => x.Role)
                 .WithMany(x => x.Agents)
                 .HasForeignKey(x => x.RoleId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.Team)
+                .WithMany(x => x.Agents)
+                .HasForeignKey(x => new { x.TeamId, x.ProjectId })
+                .HasPrincipalKey(x => new { x.Id, x.ProjectId })
                 .OnDelete(DeleteBehavior.Restrict);
 
             entity.HasOne(x => x.Worker)
@@ -330,11 +385,20 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.CreatedBy).HasMaxLength(64).IsRequired();
             entity.HasIndex(x => new { x.ProjectId, x.Status });
             entity.HasIndex(x => new { x.Status, x.ExpiresAt });
+            entity.HasIndex(x => x.TeamId).HasDatabaseName("ix_boosts_team_id");
 
             entity.HasOne(x => x.Project)
                 .WithMany(x => x.TemporaryBoosts)
                 .HasForeignKey(x => x.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            // The composite key proves the boost and its team are in the same project; it is the
+            // same alternate-key pattern the agent binding uses.
+            entity.HasOne(x => x.Team)
+                .WithMany(team => team.TemporaryBoosts)
+                .HasForeignKey(x => new { x.TeamId, x.ProjectId })
+                .HasPrincipalKey(x => new { x.Id, x.ProjectId })
+                .OnDelete(DeleteBehavior.Restrict);
 
             var roleMix = new ValueConverter<List<TemporaryBoostRoleAllocation>, string>(
                 allocations => JsonSerializer.Serialize(allocations, DependsOnJsonOptions),

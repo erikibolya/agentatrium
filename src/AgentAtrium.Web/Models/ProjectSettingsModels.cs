@@ -27,7 +27,9 @@ public sealed record ProjectSettingsView(
     /// </summary>
     IReadOnlyList<AgentSettingsView>? TemporaryAgents = null,
     /// <summary>The project working-hours schedule, or an empty default when none is configured.</summary>
-    SupervisorScheduleView? SupervisorSchedule = null)
+    SupervisorScheduleView? SupervisorSchedule = null,
+    /// <summary>Every team of the project, default first, then active by name, then archived.</summary>
+    IReadOnlyList<TeamSettingsView>? Teams = null)
 {
     public bool IsArchived => ArchivedAt is not null;
 }
@@ -48,7 +50,9 @@ public sealed record AgentSettingsView(
     Guid? WorkerId = null,
     string? WorkerName = null,
     bool IsTemporary = false,
-    Guid? TemporaryBoostId = null)
+    Guid? TemporaryBoostId = null,
+    Guid? TeamId = null,
+    string? TeamName = null)
 {
     public bool CanDelete => RunCount == 0;
 }
@@ -64,7 +68,9 @@ public sealed record RoleSettingsView(
     string? Model,
     string SystemPrompt,
     string PermissionsJson,
-    int AgentsInProject);
+    int AgentsInProject,
+    Guid? TeamId = null,
+    string? TeamName = null);
 
 /// <summary>Mutable form model for the project section.</summary>
 public sealed class ProjectSettingsUpdate
@@ -93,6 +99,12 @@ public sealed class AgentSettingsInput
     public int DeskIndex { get; set; }
     public string? Model { get; set; }
     public Guid? WorkerId { get; set; }
+
+    /// <summary>
+    /// The target team. A null value keeps the current team on an edit and resolves the project's
+    /// default team on an add. A team role always forces its own team.
+    /// </summary>
+    public Guid? TeamId { get; set; }
 }
 
 /// <summary>
@@ -105,6 +117,9 @@ public sealed class HireAgentInput
     public string DisplayName { get; set; } = string.Empty;
     public string Avatar { get; set; } = AgentAvatars.Default.Id;
     public string? Model { get; set; }
+
+    /// <summary>The team to hire into. Null resolves the role's team or the project's default team.</summary>
+    public Guid? TeamId { get; set; }
 }
 
 /// <summary>Mutable form model for the reusable role library.</summary>
@@ -120,7 +135,8 @@ public sealed class RoleSettingsInput
 /// <summary>Typed result of a settings write; the returned view is always re-read from the database.</summary>
 public sealed record ProjectSettingsResult(
     ProjectSettingsView? Settings,
-    string? Error)
+    string? Error,
+    string? Code = null)
 {
     public bool Succeeded => Settings is not null && string.IsNullOrWhiteSpace(Error);
 }

@@ -113,7 +113,10 @@ public static class OfficeFloor
                 Pose: PoseFor(agent.State),
                 Task: agent.CurrentTask,
                 Temporary: agent.IsTemporary,
-                Idle: idle));
+                Idle: idle,
+                TeamId: agent.TeamId,
+                TeamName: agent.TeamName,
+                TeamColor: agent.TeamColor));
         }
 
         return desks;
@@ -325,7 +328,10 @@ public sealed record OfficeDesk(
     string Pose,
     string? Task,
     bool Temporary,
-    OfficeIdlePlan? Idle);
+    OfficeIdlePlan? Idle,
+    Guid? TeamId = null,
+    string? TeamName = null,
+    string? TeamColor = null);
 
 public sealed record OfficeRoom(string Id, string Label, bool Decoration, string Note);
 

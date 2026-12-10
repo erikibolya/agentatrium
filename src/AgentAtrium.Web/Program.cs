@@ -196,6 +196,7 @@ builder.Services.AddScoped<AutonomySessionReviewService>();
 builder.Services.AddScoped<IAutonomySessionReviewService>(
     services => services.GetRequiredService<AutonomySessionReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
+builder.Services.AddScoped<TeamSettingsService>();
 builder.Services.AddScoped<TemporaryBoostService>();
 builder.Services.AddSingleton<TemporaryBoostAutoScheduler>();
 builder.Services.AddSingleton<AgentAtrium.Supervisor.IAutoBoostScheduler>(
