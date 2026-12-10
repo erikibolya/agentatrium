@@ -19,6 +19,7 @@ public sealed class CzechText : EnglishText
     public override BoardText Board { get; } = new CzechBoardText();
     public override TaskText Task { get; } = new CzechTaskText();
     public override DesignText Design { get; } = new CzechDesignText();
+    public override AuditText Audit { get; } = new CzechAuditText();
     public override PriorityText Priority { get; } = new CzechPriorityText();
     public override SearchText Search { get; } = new CzechSearchText();
     public override IntakeText Intake { get; } = new CzechIntakeText();
@@ -362,6 +363,7 @@ public sealed class CzechNavText : NavText
     public override string Board => "Nástěnka";
     public override string Office => "Kancelář";
     public override string Designs => "Designy";
+    public override string Audits => "Audity";
     public override string Runs => "Běhy";
     public override string Knowledge => "Znalosti";
     public override string Projects => "Projekty";

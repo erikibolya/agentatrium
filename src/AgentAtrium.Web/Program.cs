@@ -224,6 +224,7 @@ builder.Services.AddHttpClient(AgentAtrium.Web.Api.DesignLivePreviewApi.HttpClie
     client.Timeout = TimeSpan.FromSeconds(20);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<ITaskService, TaskService>();
+builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
 builder.Services.AddScoped<ITaskRunNowService, TaskRunNowService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();
@@ -423,6 +424,7 @@ app.MapProjectSyncApi();
 // call; the project page only renders the same controls after the same check.
 app.MapProjectMembershipApi();
 app.MapTaskApi();
+app.MapAuditApi();
 
 // Administrator-only account administration: paginated users, global role changes and
 // deactivation. A regular user is refused by the same server-side check on every call.

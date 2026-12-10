@@ -293,6 +293,8 @@ public sealed class DashboardService(
                 DesignStudyStatus = t.Kind == TaskKind.DesignStudy
                     ? (t.DesignStudy != null ? t.DesignStudy.Status : (DesignStudyStatus?)null)
                     : (t.SourceDesignStudy != null ? t.SourceDesignStudy.Status : (DesignStudyStatus?)null),
+                AuditId = t.AuditReport != null ? t.AuditReport.Id : (Guid?)null,
+                AuditStatus = t.AuditReport != null ? t.AuditReport.Status : (ProjectAuditStatus?)null,
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
@@ -448,7 +450,9 @@ public sealed class DashboardService(
                 t.Kind,
                 t.DesignStudyId,
                 t.DesignStudyTitle,
-                t.DesignStudyStatus)));
+                t.DesignStudyStatus,
+                t.AuditId,
+                t.AuditStatus)));
 
         var activeWorkers = tasks
             .Where(t => t.LatestRun is { } run &&

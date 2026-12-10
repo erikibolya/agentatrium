@@ -94,13 +94,18 @@ public sealed record TaskCard(
     TaskKind Kind = TaskKind.Implementation,
     Guid? DesignStudyId = null,
     string? DesignStudyTitle = null,
-    DesignStudyStatus? DesignStudyStatus = null)
+    DesignStudyStatus? DesignStudyStatus = null,
+    Guid? AuditId = null,
+    ProjectAuditStatus? AuditStatus = null)
 {
     /// <summary>A design task belongs to the Design Studio, not the implementation lane.</summary>
     public bool IsDesignTask => Kind == TaskKind.DesignStudy;
 
     /// <summary>An implementation task created from an approved design study.</summary>
     public bool IsFromDesign => Kind == TaskKind.Implementation && DesignStudyId is not null;
+
+    /// <summary>A read-only audit report task; it never merges and links to its report.</summary>
+    public bool IsAuditTask => Kind == TaskKind.Audit;
 }
 
 /// <summary>
