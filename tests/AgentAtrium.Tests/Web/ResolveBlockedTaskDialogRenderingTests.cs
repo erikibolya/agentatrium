@@ -94,6 +94,47 @@ public sealed class ResolveBlockedTaskDialogRenderingTests
             html.IndexOf("resolve-discuss", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Dialog_SplitByReviewerFeedback_ShowsTheSignatureRepeatCountAndChildren()
+    {
+        var split = new FailureSplitEvidence(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            2,
+            Guid.Parse("dddddddd-dddd-4ddd-8ddd-dddddddddddd"),
+            "Split: Keep the parser guard",
+            WorkItemStatus.Ready,
+            [new FailureSplitChild(Guid.Parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), "Add the parser null guard", WorkItemStatus.Ready)],
+            ReviewFeedbackPolicy.ReasonSameSignature);
+        var explanation = Explanation(
+            FailureClassification.Review,
+            "review_feedback_split",
+            "The reviewer kept returning the same feedback, so the task was split into smaller child work.",
+            TaskStopReason.ReviewFeedbackSplit,
+            ReviewVerdict.Reject,
+            split: split,
+            feedbackSignature: split.Signature,
+            feedbackRepeat: 2,
+            feedbackDistinct: 1,
+            reviewerFeedback: "Add the missing null guard in the parser.");
+        await using var host = await DialogHost.StartAsync(BuildTask(), explanation);
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"resolve-review-feedback\"", html);
+        Assert.Contains("data-testid=\"resolve-review-feedback-signature\"", html);
+        Assert.Contains("0123456789ab", rendered);
+        Assert.Contains("repeated 2×", rendered);
+        Assert.Contains("data-testid=\"resolve-split\"", html);
+        Assert.Contains("Add the missing null guard in the parser.", rendered);
+        Assert.Contains("Split: Keep the parser guard", rendered);
+        Assert.Contains("Add the parser null guard", rendered);
+        Assert.Contains("atrium/blocked-verify", rendered);
+        Assert.Contains("the reviewer repeated the same feedback", rendered);
+        Assert.DoesNotContain("resolve-option-auto-repair", html);
+        Assert.DoesNotContain("Let the orchestrator repair it", rendered);
+    }
+
     [Theory]
     [InlineData(FailureClassification.Configuration, "configuration", "I fixed the configuration - retry", false)]
     [InlineData(FailureClassification.Budget, "budget", "I raised the budget - retry", false)]
@@ -227,10 +268,15 @@ public sealed class ResolveBlockedTaskDialogRenderingTests
         ReviewVerdict? verdict,
         int agentAttempts = 3,
         int maxAttempts = 3,
-        int infrastructureAttempts = 0)
+        int infrastructureAttempts = 0,
+        FailureSplitEvidence? split = null,
+        string? feedbackSignature = null,
+        int? feedbackRepeat = null,
+        int? feedbackDistinct = null,
+        string? reviewerFeedback = "Reviewer feedback")
     {
         var review = verdict is { } value
-            ? new FailureReviewEvidence(value, "Review summary", "Reviewer feedback", [], "Nova", null, null)
+            ? new FailureReviewEvidence(value, "Review summary", reviewerFeedback, [], "Nova", null, null)
             : null;
         var run = new FailureLatestRunEvidence(
             RunId,
@@ -251,7 +297,12 @@ public sealed class ResolveBlockedTaskDialogRenderingTests
             18400,
             Now.AddMinutes(-12),
             Now.AddMinutes(-2),
-            Review: review);
+            Review: review,
+            DecisionFeedbackSignature: feedbackSignature,
+            DecisionFeedbackRepeat: feedbackRepeat,
+            DecisionFeedbackDistinct: feedbackDistinct,
+            SplitGoalTaskId: split?.GoalTaskId,
+            SplitReason: split?.Reason);
 
         return new TaskFailureExplanation(
             TaskId,
@@ -280,7 +331,8 @@ public sealed class ResolveBlockedTaskDialogRenderingTests
                 null),
             new FailureBranchEvidence("dev", "atrium/blocked-verify", @"D:\worktrees\blocked", FailureBranchState.None, null),
             [],
-            Now);
+            Now,
+            split);
     }
 
     private sealed class DialogHost : IAsyncDisposable

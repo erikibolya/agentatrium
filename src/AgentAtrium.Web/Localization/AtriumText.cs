@@ -1573,6 +1573,8 @@ public class StatusText
     public virtual string StopReviewCheckoutNotReady => "Checkout not ready";
     public virtual string StopReviewerConfigFailed => "Reviewer configuration blocked";
     public virtual string StopAutonomySessionEnded => "Autonomy session ended";
+    public virtual string StopReviewFeedbackSplit => "Reviewer feedback stalled - split";
+    public virtual string StopReviewFeedbackStalled => "Reviewer feedback stalled";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";
@@ -1836,6 +1838,8 @@ public class FailureText
     public virtual string SummaryVerifyFailedNoExit => "The run failed at verify without a recorded exit code, so the check did not pass.";
     public virtual string SummaryReviewRejected => "The reviewer rejected the run: {0}";
     public virtual string SummaryReviewError => "The reviewer could not produce a verdict, so the review gate never passed.";
+    public virtual string SummaryReviewFeedbackSplit => "The reviewer kept returning the same feedback, so the task was split into smaller child work.";
+    public virtual string SummaryReviewFeedbackStalled => "The reviewer kept returning the same feedback, and the task could not be split safely, so the supervisor stopped.";
     public virtual string SummaryBranchNotReady => "The merge checkout is not ready: {0}";
     public virtual string SummaryMergeFailed => "The approved branch could not be merged into {0}.";
     public virtual string SummaryWorktreeFailed => "The run worktree could not be created or reused.";
@@ -1864,6 +1868,8 @@ public class FailureText
     public virtual string EvidenceReviewerFeedback => "Reviewer feedback: {0}";
     public virtual string EvidenceReviewerSummary => "Reviewer summary: {0}";
     public virtual string EvidenceReviewerFindings => "Reviewer findings: {0}";
+    public virtual string EvidenceReviewFeedbackSignature => "Reviewer feedback signature {0} · repeated {1}× · {2} distinct";
+    public virtual string EvidenceReviewSplitReason => "Split reason: {0}";
     public virtual string EvidenceDecisionError => "Review decision error: {0}";
     public virtual string EvidenceBranch => "Run branch {0} · project default {1}";
     public virtual string EvidenceWorktree => "Worktree: {0}";
@@ -1905,6 +1911,7 @@ public class FailureText
     public virtual string ActionFixConfiguration => "Fix the role, prompt or verify command, then retry.";
     public virtual string ActionInspect => "Inspect the run evidence before retrying.";
     public virtual string ActionRetry => "Retry the task when the cause is addressed.";
+    public virtual string ActionReviewChildren => "Review the child tasks created for the split; the original branch is kept for reference.";
 
     public virtual string ResolveDialogTitle => "Resolve blocked task";
     public virtual string ResolveDialogHint => "The orchestrator already stopped automatic work on this task. Choose the remaining human action; nothing runs until you confirm.";
@@ -1921,6 +1928,20 @@ public class FailureText
     public virtual string ResolveBranchValue => "{0} · default {1}";
     public virtual string ResolveLatestRunValue => "{0} · attempt {1}";
     public virtual string ResolveWhatHappened => "What happened";
+    public virtual string ResolveReviewFeedbackTitle => "Reviewer feedback across attempts";
+    public virtual string ResolveReviewFeedbackSignature => "Signature {0} · repeated {1}× across {2} distinct signature(s)";
+    public virtual string ResolveReviewFeedbackExplanation => "The supervisor hashes the reviewer verdict, typed error, summary, feedback and blocker/major findings. A new signature means the feedback changed; the same signature means the builder is stuck on the same requirement.";
+    public virtual string ResolveReviewFeedbackStalled => "The same reviewer feedback repeated beyond the configured limit, so the task was stopped instead of retried blindly.";
+    public virtual string ResolveSplitTitle => "Split into smaller tasks";
+    public virtual string ResolveSplitReviewer => "The reviewer kept requiring: {0}";
+    public virtual string ResolveSplitGoal => "The Orchestrator remediation goal is '{0}' ({1}).";
+    public virtual string ResolveSplitChildren => "Child tasks: {0}";
+    public virtual string ResolveSplitNoChildren => "The Orchestrator goal is still planning; its child tasks will appear here.";
+    public virtual string ResolveSplitOriginalWork => "The original branch {0} and its worktree are kept for reference.";
+    public virtual string ResolveSplitReason => "Split reason: {0}";
+    public virtual string ResolveSplitReasonSameSignature => "the reviewer repeated the same feedback";
+    public virtual string ResolveSplitReasonMultipleBlockers => "the reviewer reported several independent blockers";
+    public virtual string ResolveSplitReasonDistinctLimit => "the reviewer kept finding new work";
     public virtual string ResolveHistoryMergeFailed => "The reviewer approved the code, but the automatic merge into {0} could not produce a passing build. The orchestrator stopped after {1} of {2} agent attempts instead of forcing the merge. This usually means {0} changed the same files, or the branch needs a merge that keeps both changes.";
     public virtual string ResolveHistoryBranch => "The task branch or its checkout could not be prepared for review, so the orchestrator stopped after {0} of {1} attempts. It cannot safely rebuild the branch without a human decision.";
     public virtual string ResolveHistoryVerify => "The project verify command failed, so the orchestrator stopped after {0} of {1} agent attempts. It will not retry the same code by itself.";
@@ -1929,6 +1950,8 @@ public class FailureText
     public virtual string ResolveHistoryBudget => "A task, project or daily budget is exhausted. Retrying without raising the limit would keep spending, so the orchestrator stopped.";
     public virtual string ResolveHistoryInfrastructure => "The worker or OpenCode lane failed before the agent could finish. The orchestrator stopped; check the lane before asking for another run.";
     public virtual string ResolveHistoryReview => "The reviewer rejected the run and the task reached its attempt limit. The orchestrator stopped after {0} of {1} attempts; the next run must answer the reviewer's findings.";
+    public virtual string ResolveHistoryReviewSplit => "The reviewer kept returning the same feedback after {0} of {1} attempts. The supervisor stopped this task and created a smaller Orchestrator goal; its child tasks carry the work.";
+    public virtual string ResolveHistoryReviewStalled => "The reviewer kept returning the same feedback after {0} of {1} attempts, and the task could not be split safely. The supervisor stopped instead of retrying blindly.";
     public virtual string ResolveHistoryTimeout => "The run timed out and the orchestrator stopped after {0} of {1} attempts. It will not retry the same oversized step by itself.";
     public virtual string ResolveHistoryCancelled => "The run was cancelled before it finished. The orchestrator stopped and left the task for a human decision.";
     public virtual string ResolveHistoryUnknown => "The records do not name a single cause, so the orchestrator stopped instead of guessing. Inspect the technical details or talk it through before choosing a retry.";
@@ -1940,6 +1963,8 @@ public class FailureText
     public virtual string ResolveCardHistoryBudget => "Not repairable automatically: a budget limit is exhausted.";
     public virtual string ResolveCardHistoryInfrastructure => "Automatic retry stopped: the worker or OpenCode lane failed.";
     public virtual string ResolveCardHistoryReview => "The reviewer rejected it at the attempt limit; a human decision is needed.";
+    public virtual string ResolveCardHistoryReviewSplit => "The reviewer kept returning the same feedback; the task was split into child work.";
+    public virtual string ResolveCardHistoryReviewStalled => "The reviewer kept returning the same feedback and the split was not possible; a human decision is needed.";
     public virtual string ResolveCardHistoryTimeout => "Automatic retry stopped after {0} of {1} attempts.";
     public virtual string ResolveCardHistoryCancelled => "The run was cancelled; a human decision is needed.";
     public virtual string ResolveCardHistoryUnknown => "A human decision is needed; the records do not name a cause.";

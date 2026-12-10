@@ -2,6 +2,7 @@ using System.Text;
 using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -566,6 +567,34 @@ public sealed class RunLifecycle(
                 delegatedTaskIds = completion.ChildTaskIds
             },
             CancellationToken.None);
+
+        // A split remediation goal carries the source task and stall signature in its description.
+        // The children did not exist when the original task.split event was written, so this second
+        // event links them: same source/goal ids, now with the delegated child ids. The normal
+        // task.delegated event remains the per-goal evidence.
+        if (ReviewSplitMarker.TryParse(claim.Task.Description, out var splitMarker))
+        {
+            await EmitSafeAsync(
+                outcome.RunId,
+                "task.split",
+                new
+                {
+                    stage = "children_created",
+                    sourceTaskId = splitMarker.SourceTaskId,
+                    goalTaskId = claim.TaskId,
+                    childTaskIds = completion.ChildTaskIds,
+                    childCount = completion.ChildTaskIds.Length,
+                    splitDepth = splitMarker.Depth,
+                    reviewFeedbackSignature = splitMarker.Signature,
+                    reason = "review.split.children",
+                    actor = SupervisorActor,
+                    detail,
+                    runId = outcome.RunId,
+                    agentId = run?.AgentInstanceId,
+                    costUsd = costAdded
+                },
+                CancellationToken.None);
+        }
 
         logger.LogInformation(
             "Orchestrator run {RunId} for goal {TaskId} completed with {Count} delegated task(s); agent cost added: {CostUsd}.",
@@ -1374,17 +1403,26 @@ public sealed class RunLifecycle(
 
         var now = time.GetUtcNow();
         var run = await LoadRunAsync(outcome.RunId, cancellationToken);
-        var configurationFailure = IsConfigurationFailure(outcome.FailureReason);
+        var splitPlanFailure =
+            outcome.FailureReason == RunFailureReason.DelegationPlanInvalid &&
+            ReviewSplitMarker.TryParse(claim.Task.Description, out _);
+        // A normal goal may retry a malformed plan, but a split goal exists only because the
+        // original reviewer loop already stalled. A malformed split plan is terminal for that
+        // goal: block it with the typed stalled reason instead of spending a retry on the same
+        // unsafe decomposition.
+        var configurationFailure = IsConfigurationFailure(outcome.FailureReason) || splitPlanFailure;
         var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
         var exhausted = TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task);
         // A budget stop is never retried: the next attempt would keep spending past the limit.
         var block = configurationFailure || budgetExhausted || exhausted;
-        var detail = BuildFailureDetail(outcome, claim, configurationFailure, block);
+        var detail = BuildFailureDetail(outcome, claim, configurationFailure, block, splitPlanFailure);
 
         if (block)
         {
             var stopReason = configurationFailure
-                ? TaskStopReason.HumanBlocked
+                ? splitPlanFailure
+                    ? TaskStopReason.ReviewFeedbackStalled
+                    : TaskStopReason.HumanBlocked
                 : budgetExhausted
                     ? TaskStopReason.BudgetExhausted
                     : MapStopReason(outcome.FailureReason, outcome.Status);
@@ -1869,18 +1907,21 @@ public sealed class RunLifecycle(
         RunOutcome outcome,
         TaskClaim claim,
         bool configurationFailure,
-        bool block)
+        bool block,
+        bool splitPlanFailure = false)
     {
         var status = outcome.Status?.ToString() ?? "NotStarted";
         var reason = FailureReasonName(outcome);
         var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
-        var detail = configurationFailure
-            ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} could not start ({reason}); the task is blocked until the configuration is fixed."
-            : budgetExhausted
-                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and is not retried because a retry would keep spending."
-                : block
-                    ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
-                    : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
+        var detail = splitPlanFailure
+            ? $"The split goal could not produce a valid Orchestrator plan ({reason}); it is blocked with ReviewFeedbackStalled so no child task is invented. Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status}."
+            : configurationFailure
+                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} could not start ({reason}); the task is blocked until the configuration is fixed."
+                : budgetExhausted
+                    ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and is not retried because a retry would keep spending."
+                    : block
+                        ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
+                        : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
 
         if (!string.IsNullOrWhiteSpace(outcome.Feedback))
         {

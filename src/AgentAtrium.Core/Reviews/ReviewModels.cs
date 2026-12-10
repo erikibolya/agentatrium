@@ -265,4 +265,22 @@ public sealed record ReviewDecisionPayload
     public string? ErrorCode { get; init; }
     public string? Error { get; init; }
     public DateTimeOffset DecidedAt { get; init; }
+
+    /// <summary>
+    /// SHA-256 of the reviewer evidence that drove this automatic retry/block/split. Null on a
+    /// human decision or an older automatic decision written before the signature existed.
+    /// </summary>
+    public string? ReviewFeedbackSignature { get; init; }
+
+    /// <summary>How many consecutive automatic attempts carried this same signature.</summary>
+    public int? ReviewFeedbackRepeat { get; init; }
+
+    /// <summary>How many distinct reviewer signatures the task has seen, including this one.</summary>
+    public int? ReviewFeedbackDistinct { get; init; }
+
+    /// <summary>The deterministic policy reason when the task was split.</summary>
+    public string? SplitReason { get; init; }
+
+    /// <summary>The Orchestrator remediation goal created for a split, when one exists.</summary>
+    public Guid? SplitGoalTaskId { get; init; }
 }

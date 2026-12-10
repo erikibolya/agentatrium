@@ -164,6 +164,10 @@ public static class TaskResolutionPlan
             FailureClassification.Configuration => text.ResolveCardHistoryConfiguration,
             FailureClassification.Budget => text.ResolveCardHistoryBudget,
             FailureClassification.Infrastructure => text.ResolveCardHistoryInfrastructure,
+            FailureClassification.Review when explanation.Cause == "review_feedback_split" =>
+                text.ResolveCardHistoryReviewSplit,
+            FailureClassification.Review when explanation.Cause == "review_feedback_stalled" =>
+                text.ResolveCardHistoryReviewStalled,
             FailureClassification.Review => string.Format(
                 CultureInfo.CurrentCulture,
                 text.ResolveCardHistoryReview,
@@ -224,6 +228,16 @@ public static class TaskResolutionPlan
             FailureClassification.Configuration => text.ResolveHistoryConfiguration,
             FailureClassification.Budget => text.ResolveHistoryBudget,
             FailureClassification.Infrastructure => text.ResolveHistoryInfrastructure,
+            FailureClassification.Review when explanation.Cause == "review_feedback_split" => string.Format(
+                CultureInfo.CurrentCulture,
+                text.ResolveHistoryReviewSplit,
+                attempts,
+                maxAttempts),
+            FailureClassification.Review when explanation.Cause == "review_feedback_stalled" => string.Format(
+                CultureInfo.CurrentCulture,
+                text.ResolveHistoryReviewStalled,
+                attempts,
+                maxAttempts),
             FailureClassification.Review => string.Format(
                 CultureInfo.CurrentCulture,
                 text.ResolveHistoryReview,
