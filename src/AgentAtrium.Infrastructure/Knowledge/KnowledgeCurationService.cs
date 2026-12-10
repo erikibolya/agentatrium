@@ -995,45 +995,31 @@ public sealed class KnowledgeCurationService(
                 "Knowledge approval requires an authenticated human account.");
         }
 
-        if (entry.Scope == KnowledgeScope.Project && IsAuthor(entry, actor))
-        {
-            throw new KnowledgeAccessDeniedException(
-                "The author of a project knowledge entry cannot approve or reject it.");
-        }
-
         if (account.Role == AccountRole.Admin)
         {
             return;
         }
 
-        if (entry.Scope == KnowledgeScope.Role)
-        {
-            var canReview = await db.ProjectMemberships
-                .AsNoTracking()
-                .AnyAsync(
-                    membership => membership.ProjectId == entry.ProjectId &&
-                                  membership.AccountId == account.Id &&
-                                  membership.CanReview,
-                    cancellationToken);
-            if (canReview)
-            {
-                return;
-            }
-
-            throw new KnowledgeAccessDeniedException(
-                "A role knowledge entry may only be approved by a review-capable project member or an administrator.");
-        }
-
-        var project = await db.Projects
+        // A human reviewer is a project member with CanReview. Both scopes use the same rule: the
+        // reviewer trust bit is on the project that owns the knowledge. A human reviewer may
+        // approve their own proposal (§8.4); only agents and members without CanReview are refused.
+        // The agent check already happened above, because an agent principal has no account.
+        var canReview = await db.ProjectMemberships
             .AsNoTracking()
-            .SingleAsync(project => project.Id == entry.ProjectId, cancellationToken);
-        if (project.OwnerAccountId == account.Id)
+            .AnyAsync(
+                membership => membership.ProjectId == entry.ProjectId &&
+                              membership.AccountId == account.Id &&
+                              membership.CanReview,
+                cancellationToken);
+        if (canReview)
         {
             return;
         }
 
         throw new KnowledgeAccessDeniedException(
-            "A project knowledge entry may only be approved by a project owner or an administrator.");
+            entry.Scope == KnowledgeScope.Role
+                ? "A role knowledge entry may only be approved by a review-capable project member or an administrator."
+                : "A project knowledge entry may only be approved by a review-capable project member or an administrator.");
     }
 
     private async Task EnsureProjectWriteAccessAsync(
@@ -1092,16 +1078,6 @@ public sealed class KnowledgeCurationService(
         return await db.Accounts
             .AsNoTracking()
             .SingleOrDefaultAsync(account => account.Id == accountId, cancellationToken);
-    }
-
-    private static bool IsAuthor(KnowledgeEntry entry, KnowledgeActor actor)
-    {
-        if (entry.AuthorAccountId is { } authorId && actor.AccountId is { } actorId)
-        {
-            return authorId == actorId;
-        }
-
-        return string.Equals(entry.Author, actor.Name, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task EnsureProjectAsync(

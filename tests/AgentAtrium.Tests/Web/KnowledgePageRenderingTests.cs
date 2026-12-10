@@ -74,6 +74,59 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task ProjectKnowledge_ReviewerAuthorIsOfferedSaveAndApprove_AndMemberIsNot()
+    {
+        var seed = await SeedAsync();
+        var factory = Database.CreateFactory();
+
+        await using (var reviewerProvider = KnowledgeUiTestSupport.CreateProvider(
+                         factory,
+                         new StubKnowledgeAccess
+                         {
+                             IsAdmin = false,
+                             CanReview = true,
+                             AccountId = seed.Member.Id
+                         },
+                         new StubCurrentAccount(seed.Member.Id)))
+        {
+            var reviewerHtml = await KnowledgeUiTestSupport.RenderAsync<ProjectKnowledge>(
+                reviewerProvider,
+                new Dictionary<string, object?>
+                {
+                    ["ProjectId"] = seed.Graph.ProjectId,
+                    ["OpenEditorOnLoad"] = true
+                });
+
+            Assert.Contains("data-testid=\"knowledge-editor\"", reviewerHtml);
+            Assert.Contains("data-testid=\"knowledge-editor-save-approve\"", reviewerHtml);
+            Assert.Contains("Save and approve", WebUtility.HtmlDecode(reviewerHtml));
+        }
+
+        await using (var memberProvider = KnowledgeUiTestSupport.CreateProvider(
+                         factory,
+                         new StubKnowledgeAccess
+                         {
+                             IsAdmin = false,
+                             CanReview = false,
+                             AccountId = seed.Member.Id
+                         },
+                         new StubCurrentAccount(seed.Member.Id)))
+        {
+            var memberHtml = await KnowledgeUiTestSupport.RenderAsync<ProjectKnowledge>(
+                memberProvider,
+                new Dictionary<string, object?>
+                {
+                    ["ProjectId"] = seed.Graph.ProjectId,
+                    ["OpenEditorOnLoad"] = true
+                });
+
+            Assert.Contains("data-testid=\"knowledge-editor\"", memberHtml);
+            Assert.Contains("data-testid=\"knowledge-editor-submit\"", memberHtml);
+            Assert.DoesNotContain("data-testid=\"knowledge-editor-save-approve\"", memberHtml);
+        }
+    }
+
+    [Fact]
     public async Task KnowledgePages_RenderTheDesignClassesAndKeepCardsSingleAnchors()
     {
         var seed = await SeedAsync();

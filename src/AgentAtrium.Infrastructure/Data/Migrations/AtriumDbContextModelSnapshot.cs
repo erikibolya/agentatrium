@@ -2387,6 +2387,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<string>("Feedback")
                         .HasColumnType("text");
 
+                    b.Property<bool>("KnowledgeCitationsRecorded")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("OpenCodeSessionId")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");

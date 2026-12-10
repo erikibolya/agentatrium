@@ -658,6 +658,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.CostUsd).HasPrecision(18, 4);
             entity.Property(x => x.ReviewCostUsd).HasPrecision(18, 4);
             entity.Property(x => x.Summary);
+            entity.Property(x => x.KnowledgeCitationsRecorded).HasDefaultValue(false);
             entity.HasIndex(x => new { x.TaskId, x.StartedAt });
             entity.HasIndex(x => x.OpenCodeSessionId);
             entity.HasIndex(x => x.WorkerId);

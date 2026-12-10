@@ -40,14 +40,11 @@ public sealed record KnowledgeAccess(
     public bool CanAdminister => CanRead && !ProjectArchived && IsAdmin;
 
     /// <summary>
-    /// Project-scope approval refuses the author (the curation service enforces the same rule), so
-    /// the page hides the decision for that proposal even when the account can review.
+    /// A human reviewer may decide their own proposal, in both scopes. Agents have no web session
+    /// and the curation service still refuses a machine principal, so the author is never a reason
+    /// to hide the decision from a reviewer or an administrator.
     /// </summary>
-    public bool CanDecideProposal(KnowledgeScope scope, string? author) =>
-        CanDecide &&
-        !(scope == KnowledgeScope.Project &&
-          !string.IsNullOrEmpty(author) &&
-          string.Equals(author, ActorName, StringComparison.OrdinalIgnoreCase));
+    public bool CanDecideProposal(KnowledgeScope scope, string? author) => CanDecide;
 }
 
 /// <summary>Filters and paging for the project, role and inbox lists. Values mirror the URL.</summary>

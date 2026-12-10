@@ -139,7 +139,7 @@ public sealed class KnowledgeRunDetailRenderingTests(PostgresFixture fixture) : 
     }
 
     [Fact]
-    public async Task RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection()
+    public async Task RunDetail_WithoutCitations_RendersTheRecordedNoneState()
     {
         KnowledgeGraph graph;
         await using (var seed = Database.CreateDbContext())
@@ -150,9 +150,37 @@ public sealed class KnowledgeRunDetailRenderingTests(PostgresFixture fixture) : 
         var html = await RenderAsync<RunDetailPage>(
             new RecordingNavigationManager(),
             new Dictionary<string, object?> { ["Id"] = graph.RunId });
+        var rendered = WebUtility.HtmlDecode(html);
 
-        Assert.DoesNotContain("data-testid=\"run-knowledge\"", html);
-        Assert.DoesNotContain("Knowledge used in this run", WebUtility.HtmlDecode(html));
+        // The block renders for every run; a run that recorded citations and injected none says so.
+        Assert.Contains("data-testid=\"run-knowledge\"", html);
+        Assert.Contains("Knowledge used in this run", rendered);
+        Assert.Contains("data-testid=\"run-knowledge-empty\"", html);
+        Assert.Contains("No persisted knowledge was injected into this run.", rendered);
+        Assert.DoesNotContain("data-testid=\"run-knowledge-citation\"", html);
+    }
+
+    [Fact]
+    public async Task RunDetail_LegacyRunWithoutCitationRecording_RendersTheNotRecordedState()
+    {
+        KnowledgeGraph graph;
+        await using (var seed = Database.CreateDbContext())
+        {
+            graph = await KnowledgeTestSupport.SeedGraphAsync(seed);
+            var run = await seed.Runs.SingleAsync(row => row.Id == graph.RunId);
+            run.KnowledgeCitationsRecorded = false;
+            await seed.SaveChangesAsync();
+        }
+
+        var html = await RenderAsync<RunDetailPage>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Id"] = graph.RunId });
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"run-knowledge\"", html);
+        Assert.Contains("data-testid=\"run-knowledge-empty\"", html);
+        Assert.Contains("Citations were not recorded for this run.", rendered);
+        Assert.DoesNotContain("No persisted knowledge was injected into this run.", rendered);
     }
 
     private async Task<string> RenderAsync<TComponent>(

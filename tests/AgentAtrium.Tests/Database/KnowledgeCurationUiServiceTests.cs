@@ -267,6 +267,77 @@ public sealed class KnowledgeCurationUiServiceTests(PostgresFixture fixture) : D
     }
 
     [Fact]
+    public async Task ReviewerAuthor_SaveAndApproveProjectEntry_PersistsTheVersionAndAuditsTheReviewer()
+    {
+        KnowledgeGraph graph;
+        await using (var seed = Database.CreateDbContext())
+        {
+            graph = await KnowledgeTestSupport.SeedGraphAsync(seed);
+        }
+
+        var factory = Database.CreateFactory();
+        var reviewer = await KnowledgeUiTestSupport.AddAccountAsync(
+            factory,
+            AccountRole.User,
+            "Ui Reviewer Author");
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            db.ProjectMemberships.Add(new ProjectMembership
+            {
+                ProjectId = graph.ProjectId,
+                AccountId = reviewer.Id,
+                CanReview = true
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var access = new StubKnowledgeAccess
+        {
+            IsAdmin = false,
+            CanReview = true,
+            AccountId = reviewer.Id
+        };
+        var current = new StubCurrentAccount(reviewer.Id);
+        var service = new KnowledgeCurationUiService(
+            new KnowledgeCurationService(factory, TimeProvider.System),
+            new KnowledgeAccessService(factory, access),
+            factory,
+            current);
+
+        // The editor's Save and approve control is driven by this server-side decision. A reviewer
+        // author is offered it and the intended path succeeds instead of failing with Forbidden.
+        var decision = await service.GetAccessAsync(graph.ProjectId);
+        Assert.True(decision.CanDecideProposal(KnowledgeScope.Project, "Ui Reviewer Author"));
+
+        var approved = await service.SaveAndApproveAsync(
+            graph.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Reviewer authored runbook",
+            "A reviewer may approve their own project entry.",
+            ["reviewer"]);
+
+        Assert.Equal(KnowledgeStatus.Active, approved.Status);
+        Assert.Equal("Ui Reviewer Author", approved.ApprovedBy);
+
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var row = await db.KnowledgeEntries
+                .AsNoTracking()
+                .Include(entry => entry.Audits)
+                .Include(entry => entry.Versions)
+                .SingleAsync(entry => entry.Id == approved.Id);
+
+            Assert.Equal(KnowledgeStatus.Active, row.Status);
+            Assert.Equal("Ui Reviewer Author", row.ApprovedBy);
+            Assert.Contains(row.Audits, audit =>
+                audit.Action == KnowledgeAuditAction.Approved && audit.Actor == "Ui Reviewer Author");
+            Assert.Contains(row.Versions, version => version.Kind == KnowledgeVersionKind.Created);
+            Assert.Contains(row.Versions, version => version.Kind == KnowledgeVersionKind.Approved);
+        }
+    }
+
+    [Fact]
     public async Task MemberWithoutReviewCannotSeeProposalsAsDecidable_AndReviewerCanDecideRoleKnowledge()
     {
         KnowledgeGraph graph;

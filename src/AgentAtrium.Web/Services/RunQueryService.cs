@@ -4,6 +4,7 @@ using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace AgentAtrium.Web.Services;
 
@@ -24,7 +25,8 @@ public sealed record RunListQuery(
 public sealed class RunQueryService(
     IDbContextFactory<AtriumDbContext> factory,
     IReviewEvidenceStore? evidence = null,
-    IProjectAccess? access = null) : IRunQueryService
+    IProjectAccess? access = null,
+    ILogger<RunQueryService>? logger = null) : IRunQueryService
 {
     public async Task<IReadOnlyList<RunListItem>> ListAsync(
         Guid? projectId,
@@ -471,28 +473,42 @@ public sealed class RunQueryService(
             }
         }
 
-        var knowledgeCitations = await db.KnowledgeCitations
-            .AsNoTracking()
-            .Where(citation => citation.RunId == runId)
-            .OrderBy(citation => citation.CreatedAt)
-            .ThenBy(citation => citation.Id)
-            .Select(citation => new KnowledgeCitationView(
-                citation.DocumentId,
-                citation.Scope,
-                citation.Title,
-                citation.Excerpt,
-                citation.CreatedAt,
-                citation.Document.Status,
-                citation.Document.ReviewAfter,
-                citation.Document.SupersededByDocumentId,
-                null,
-                null,
-                citation.Document.UpdatedAt > citation.CreatedAt,
-                db.KnowledgeDocuments
-                    .Where(document => document.Id == citation.Document.SupersededByDocumentId)
-                    .Select(document => document.Title)
-                    .FirstOrDefault()))
-            .ToListAsync(cancellationToken);
+        IReadOnlyList<KnowledgeCitationView> knowledgeCitations = [];
+        var knowledgeCitationsFailed = false;
+        try
+        {
+            knowledgeCitations = await db.KnowledgeCitations
+                .AsNoTracking()
+                .Where(citation => citation.RunId == runId)
+                .OrderBy(citation => citation.CreatedAt)
+                .ThenBy(citation => citation.Id)
+                .Select(citation => new KnowledgeCitationView(
+                    citation.DocumentId,
+                    citation.Scope,
+                    citation.Title,
+                    citation.Excerpt,
+                    citation.CreatedAt,
+                    citation.Document.Status,
+                    citation.Document.ReviewAfter,
+                    citation.Document.SupersededByDocumentId,
+                    null,
+                    null,
+                    citation.Document.UpdatedAt > citation.CreatedAt,
+                    db.KnowledgeDocuments
+                        .Where(document => document.Id == citation.Document.SupersededByDocumentId)
+                        .Select(document => document.Title)
+                        .FirstOrDefault()))
+                .ToListAsync(cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Citations are evidence, not a prerequisite: a failed read must not hide the run.
+            logger?.LogWarning(
+                exception,
+                "Knowledge citations for run {RunId} could not be read.",
+                runId);
+            knowledgeCitationsFailed = true;
+        }
 
         return new RunDetail(
             run.Id,
@@ -537,6 +553,8 @@ public sealed class RunQueryService(
             task?.ProjectId ?? Guid.Empty,
             task?.AutonomySessionId,
             canReview,
-            knowledgeCitations);
+            knowledgeCitations,
+            run.KnowledgeCitationsRecorded,
+            knowledgeCitationsFailed);
     }
 }
