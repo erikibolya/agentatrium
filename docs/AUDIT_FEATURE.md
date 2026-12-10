@@ -55,9 +55,11 @@ repository; later phases add operations, knowledge and task/decision dossiers wi
    - **Auto-create**: the app creates remediation tasks for findings at/above the threshold, up to
      the max; those findings become `Created`; the report status is `Completed` when at least one
      task was created (or `ReportReady` if none qualified).
-5. The remediation tasks are Ready and the normal loop runs them. Each has the finding's evidence,
-   suggested fix and acceptance/test gap; its title, role, priority and budget come from the
-   finding/severity mapping.
+5. The remediation tasks are Ready and the normal loop runs them. The title and acceptance
+   criteria are app-authored; the finding's title, evidence, impact, suggested fix and test gap are
+   fenced as untrusted evidence inside the description. Role and priority come from the
+   finding/severity mapping. An audit finding is model output over untrusted repository text, so the
+   task must not read as an instruction from the audit.
 6. The audit report page links every finding to its remediation task. A finding can be dismissed.
    A later phase adds "rerun audit"/verification; a dismissed finding stays as history.
 
@@ -204,10 +206,12 @@ auto-create and the manual UI:
   present, else Orchestrator; if no eligible role, leave the finding `Open` and report the
   reason);
 - create a normal `TaskItem` (`Kind=Implementation`, `Status=Ready`) with:
-  - title = finding title (bounded; prefix `Audit: ` is not required);
-  - description = audit/finding context + evidence + impact + suggested fix + test gap (bounded;
-    claims redacted);
-  - acceptance criteria = the test gap/fix expectation (bounded; a sensible default if empty);
+  - title = app-authored `Remediate <severity> audit finding <short id>`; the finding title is not
+    used as the task title (a title is read as the task instruction);
+  - description = audit/finding context + a non-instruction banner + a fenced
+    `UNTRUSTED AUDIT EVIDENCE` block containing the finding title, area, evidence, impact,
+    suggested fix and test gap (bounded; claims redacted);
+  - acceptance criteria = the fixed app-authored verification contract, not the finding's test gap;
   - role = resolved; priority = severity mapping (Critical/High -> 1, Medium -> 2, Low/Info -> 3,
     clamped to the project's queue);
   - no parent task (top-level; the audit is Done); the finding stores `RemediationTaskId`;
