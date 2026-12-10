@@ -91,6 +91,17 @@ public sealed class ReviewGate(
             return ReviewGateResult.Skipped;
         }
 
+        // A design task never runs the code reviewer. Its review is the human design decision in
+        // the studio; the executor leaves the task in Review and the design branch is retained.
+        if (context.Task.Kind == TaskKind.DesignStudy)
+        {
+            logger.LogInformation(
+                "Run {RunId} task {TaskId} is a design study; the code reviewer was not started. The human design review owns the task.",
+                runId,
+                taskId);
+            return ReviewGateResult.Skipped;
+        }
+
         if (context.ExistingApproval is { } existing)
         {
             if (!ShouldRetryInfrastructureFailure(context, existing))

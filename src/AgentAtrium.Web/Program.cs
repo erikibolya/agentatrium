@@ -398,6 +398,7 @@ app.MapAdminUserApi();
 
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
+app.MapDesignPreviewApi();
 app.MapAutonomyReportApi();
 app.MapKnowledgeApi();
 

@@ -1,0 +1,175 @@
+namespace AgentAtrium.Core.Design;
+
+/// <summary>
+/// Limits and locations for the Design Studio render phase. The renderer is a separate process
+/// with a bounded wall clock and bounded output; the deployment container adds the CPU, memory and
+/// network boundary.
+/// </summary>
+public sealed class DesignStudioOptions
+{
+    public const string SectionName = "DesignStudio";
+
+    /// <summary>Default renderer adapter key; <c>static-html</c> is the fallback.</summary>
+    public const string BlazorStaticAdapterKey = "blazor-static";
+    public const string StaticHtmlAdapterKey = "static-html";
+
+    /// <summary>When false, a design run refuses to render until a human enables the studio.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>The adapter used when a study has no explicit key.</summary>
+    public string Adapter { get; set; } = BlazorStaticAdapterKey;
+
+    /// <summary>Maximum variants per round.</summary>
+    public int VariantCount { get; set; } = 3;
+
+    /// <summary>Maximum rounds per study.</summary>
+    public int MaxRounds { get; set; } = 3;
+
+    /// <summary>Wall-clock limit for the whole renderer process, including the project build.</summary>
+    public int RenderTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>Wall-clock limit the renderer gives the project build itself.</summary>
+    public int BuildTimeoutSeconds { get; set; } = 240;
+
+    /// <summary>Wall-clock limit the renderer gives the Tailwind rebuild.</summary>
+    public int TailwindTimeoutSeconds { get; set; } = 120;
+
+    /// <summary>Maximum bytes of one saved variant (HTML + CSS + component + assets).</summary>
+    public int MaxArtifactBytes { get; set; } = 5 * 1024 * 1024;
+
+    /// <summary>Maximum bytes of one rendered HTML document.</summary>
+    public int MaxHtmlBytes { get; set; } = 2 * 1024 * 1024;
+
+    /// <summary>Maximum bytes of one rendered stylesheet.</summary>
+    public int MaxCssBytes { get; set; } = 2 * 1024 * 1024;
+
+    /// <summary>Maximum files in one saved variant.</summary>
+    public int MaxFiles { get; set; } = 100;
+
+    /// <summary>
+    /// Durable design artifact root. When empty, the store uses a writable
+    /// <c>AgentAtrium/designs</c> folder in the user profile. Point it at a mounted volume in a
+    /// container deployment so the review copy survives a container recreate.
+    /// </summary>
+    public string? ArtifactRoot { get; set; }
+
+    /// <summary>
+    /// Renderer entry point. When <see cref="RendererDllPath"/> is empty the adapter runs
+    /// <c>dotnet run --project &lt;RendererProjectPath&gt;</c>; a relative project path is resolved
+    /// from the run worktree so the renderer travels with the design branch.
+    /// </summary>
+    public string? RendererProjectPath { get; set; }
+
+    /// <summary>Pre-built renderer DLL. Takes precedence over <see cref="RendererProjectPath"/>.</summary>
+    public string? RendererDllPath { get; set; }
+
+    /// <summary>
+    /// The isolation used for the renderer process. <c>bubblewrap</c> (the default) runs it in
+    /// Linux user/mount/network/pid namespaces with a read-only source mount and only the output
+    /// and a temp work tree writable. <c>docker</c> uses a sibling container with no network,
+    /// read-only root, CPU/memory/pids limits. <c>process</c> is a development-only escape hatch
+    /// and requires <see cref="AllowUnsandboxedRenderer"/>.
+    /// </summary>
+    public string Isolation { get; set; } = "bubblewrap";
+
+    /// <summary>
+    /// Must be explicitly true before the renderer may run as an ordinary child process. It is
+    /// never enabled by the deployment defaults; unit tests and local development set it.
+    /// </summary>
+    public bool AllowUnsandboxedRenderer { get; set; }
+
+    /// <summary>Docker image used by <c>Isolation=docker</c>.</summary>
+    public string RendererImage { get; set; } = "agentatrium-design-renderer:dev";
+
+    /// <summary>User the sandboxed renderer runs as. Non-root by default.</summary>
+    public string SandboxUser { get; set; } = "65534:65534";
+
+    /// <summary>Container memory limit for the renderer (Docker isolation).</summary>
+    public string MemoryLimit { get; set; } = "2g";
+
+    /// <summary>Container CPU limit for the renderer (Docker isolation).</summary>
+    public string CpuLimit { get; set; } = "1";
+
+    /// <summary>Container pid limit for the renderer (Docker isolation).</summary>
+    public int PidsLimit { get; set; } = 256;
+
+    /// <summary>Size of the writable <c>/work</c> tmpfs in megabytes (Docker isolation).</summary>
+    public int WorkTmpfsMegabytes { get; set; } = 1024;
+
+    /// <summary>
+    /// Address-space limit for bubblewrap isolation, in megabytes. .NET reserves virtual address
+    /// space generously, so the default is deliberately larger than the managed heap. The managed
+    /// heap is also capped through <c>DOTNET_GCHeapHardLimit</c>.
+    /// </summary>
+    public int MemoryLimitMegabytes { get; set; } = 4096;
+
+    /// <summary>Tailwind CLI path inside the sandbox (or on the host for process isolation).</summary>
+    public string? TailwindCliPath { get; set; }
+
+    /// <summary>Directory that holds the Tailwind CLI node_modules, mounted read-only in bubblewrap.</summary>
+    public string TailwindRoot { get; set; } = "/opt/atrium/tailwind";
+
+    /// <summary>Read-only NuGet package cache mounted into the sandbox, if it exists.</summary>
+    public string? NuGetCachePath { get; set; }
+
+    /// <summary>Bubblewrap executable; empty means <c>bwrap</c> on PATH.</summary>
+    public string BubblewrapPath { get; set; } = "bwrap";
+
+    /// <summary>Docker CLI executable.</summary>
+    public string DockerPath { get; set; } = "docker";
+
+    /// <summary>Reserved for the phase-2 hybrid live preview; not implemented in this slice.</summary>
+    public bool LivePreviewEnabled { get; set; }
+
+    /// <summary>Reserved for the phase-2 live preview TTL.</summary>
+    public int PreviewRetentionHours { get; set; } = 24;
+
+    public string ResolveArtifactRoot()
+    {
+        if (!string.IsNullOrWhiteSpace(ArtifactRoot))
+        {
+            return Path.GetFullPath(ArtifactRoot);
+        }
+
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(local))
+        {
+            local = Path.GetTempPath();
+        }
+
+        return Path.GetFullPath(Path.Combine(local, "AgentAtrium", "designs"));
+    }
+
+    /// <summary>
+    /// Resolves the read-only NuGet cache mounted into the sandbox. The package cache is not a
+    /// secret; without it a real Web project cannot build offline.
+    /// </summary>
+    public string? ResolveNuGetCache()
+    {
+        var configured = string.IsNullOrWhiteSpace(NuGetCachePath)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".nuget",
+                "packages")
+            : NuGetCachePath;
+
+        return !string.IsNullOrWhiteSpace(configured) && Directory.Exists(configured)
+            ? Path.GetFullPath(configured)
+            : null;
+    }
+
+    /// <summary>
+    /// Resolves the renderer project. An absolute configured path is used as is; a relative one is
+    /// resolved from the run worktree. The default travels with the repository under design.
+    /// </summary>
+    public string ResolveRendererProject(string worktreePath)
+    {
+        var configured = string.IsNullOrWhiteSpace(RendererProjectPath)
+            ? Path.Combine("src", "AgentAtrium.DesignRenderer", "AgentAtrium.DesignRenderer.csproj")
+            : RendererProjectPath;
+
+        return Path.IsPathRooted(configured)
+            ? Path.GetFullPath(configured)
+            : Path.GetFullPath(Path.Combine(worktreePath, configured));
+    }
+}
