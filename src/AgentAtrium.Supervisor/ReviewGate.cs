@@ -1534,7 +1534,9 @@ public sealed class ReviewGate(
                 return null;
             }
 
-            await knowledge.RecordCitationsAsync(context.Run.Id, context.Project.Id, block, cancellationToken);
+            // Persist citations only after the read succeeded, and in its own guard, so a
+            // persistence failure cannot discard the knowledge already loaded for the prompt.
+            await PersistCitationsAsync(context, block, cancellationToken);
             return block;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -1543,6 +1545,29 @@ public sealed class ReviewGate(
                 "Reviewer knowledge for run {RunId} could not be read; the review continues without it.",
                 context.Run.Id);
             return null;
+        }
+    }
+
+    /// <summary>Persists reviewer citation evidence; a citation failure never fails the review.</summary>
+    private async Task PersistCitationsAsync(
+        GateContext context,
+        KnowledgePromptContext block,
+        CancellationToken cancellationToken)
+    {
+        if (knowledge is null || block.Citations.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledge.RecordCitationsAsync(context.Run.Id, context.Project.Id, block, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex,
+                "Reviewer knowledge citations for run {RunId} could not be persisted; the review continues.",
+                context.Run.Id);
         }
     }
 

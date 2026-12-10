@@ -25,6 +25,26 @@ public sealed partial class KnowledgeService(
     IOptions<KnowledgeOptions>? options = null) : IKnowledgeService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// Common English words never used for ranking. Without this every ordinary document would
+    /// match "the" or "and" and be selected as task-relevant, consuming the project cap.
+    /// </summary>
+    private static readonly HashSet<string> Stopwords = new(StringComparer.Ordinal)
+    {
+        "a", "about", "after", "again", "against", "all", "also", "am", "an", "and", "any",
+        "are", "as", "at", "be", "because", "been", "before", "being", "below", "between",
+        "both", "but", "by", "can", "could", "did", "do", "does", "doing", "down", "during",
+        "each", "few", "for", "from", "further", "had", "has", "have", "having", "he", "her",
+        "here", "hers", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its",
+        "itself", "just", "me", "more", "most", "my", "no", "nor", "not", "now", "of", "off",
+        "on", "once", "only", "or", "other", "our", "ours", "out", "over", "own", "same",
+        "she", "should", "so", "some", "such", "than", "that", "the", "their", "theirs",
+        "them", "then", "there", "these", "they", "this", "those", "through", "to", "too",
+        "under", "until", "up", "very", "was", "we", "were", "what", "when", "where", "which",
+        "while", "who", "whom", "why", "will", "with", "would", "you", "your", "yours"
+    };
+
     private readonly KnowledgeOptions _options = options?.Value ?? new KnowledgeOptions();
 
     public Task<KnowledgePromptContext> BuildPromptContextAsync(
@@ -809,7 +829,10 @@ public sealed partial class KnowledgeService(
             block.Append("Review failure pattern: ");
         }
 
-        block.Append(document.Title.Trim());
+        // Titles are stored data. Collapse them to a single line so a newline in a title cannot
+        // open its own prompt section or impersonate a constraint heading.
+        var title = KnowledgeText.SingleLine(document.Title);
+        block.Append(title.Length == 0 ? "(untitled)" : title);
         if (document.Pinned)
         {
             block.Append(KnowledgeCaps.PinnedLabel);
@@ -951,7 +974,7 @@ public sealed partial class KnowledgeService(
 
         void Flush()
         {
-            if (current.Length >= 2)
+            if (current.Length >= 2 && !Stopwords.Contains(current.ToString()))
             {
                 tokens.Add(current.ToString());
             }
@@ -1071,6 +1094,9 @@ public sealed partial class KnowledgeService(
     }
 
     private static bool IsSelected(ScoredDocument item, bool hasQuery, KnowledgePromptRequest request) =>
+        // A role guideline belongs to the role, not to one task. Task relevance ranks it but never
+        // removes it: only the explicit cap may truncate it, always with the marker.
+        item.Document.Scope == KnowledgeScope.Role ||
         item.Document.Pinned ||
         (request.IncludeReviewFailurePatterns && item.IsReviewFailurePattern) ||
         !hasQuery ||
@@ -1087,7 +1113,7 @@ public sealed partial class KnowledgeService(
                 .ToLowerInvariant()
                 .Split([' ', '\t', '\n', ',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '{', '}'],
                     StringSplitOptions.RemoveEmptyEntries)
-                .Where(token => token.Length >= 2)
+                .Where(token => token.Length >= 2 && !Stopwords.Contains(token))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
 
