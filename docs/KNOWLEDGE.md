@@ -316,9 +316,16 @@ Rules:
   reaches `Done` after review runs it once. A goal the orchestrator closes as already done runs it
   once. It does not run after every model message or every successful builder run.
 - **Input.** The step receives the project/task/run ids, the task title, acceptance criteria, run
-  summary and the reviewer feedback/findings. It reads the current active guideline for each owned
-  key and merges the new lesson into that document. A proposed ledger row is not copied or
-  activated.
+  summary and the reviewer feedback/findings, but it deliberately copies **no freeform text** into
+  active knowledge. Only a normalized severity word and a validated `file:line` location are kept;
+  the title, summary, feedback and finding messages stay in the run/review record. A body without
+  the structured-format marker is not carried forward, so a pre-v2 model-authored sentence cannot
+  survive the next publish. A proposed ledger row is not copied or activated.
+- **Trust boundary.** The four auto-curated documents are injected into prompts, so treating their
+  text as data inside a sentence is not sufficient. The auto-curator therefore emits deterministic
+  bullets only; richer, semantic lessons must go through the human/MCP proposal lane and a human
+  decision. This is the boundary that prevents a builder or reviewer from writing an instruction
+  that later runs in another role's prompt.
 - **Writer.** `KnowledgeAutoCurator` writes `KnowledgeDocument` rows directly. `CreatedBy` and
   `ApprovedBy` are the fixed actor `orchestrator:auto-curator`; `ActivatedAt` and `ReviewAfter` are
   stamped. A changed guideline creates a new active row, marks the previous active row

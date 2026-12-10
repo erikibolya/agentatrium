@@ -275,26 +275,30 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
                 .ToListAsync();
             Assert.Contains(active, document =>
                 document.Key == KnowledgeAutoCuratorKeys.ProjectGuidelines &&
-                document.Body.Contains("Add the regression test before resubmitting.", StringComparison.Ordinal) &&
-                document.Body.Contains("Missing regression coverage", StringComparison.Ordinal));
+                document.Body.Contains("A review rejected work", StringComparison.Ordinal) &&
+                document.Body.Contains("blocker finding at verified.marker:1", StringComparison.Ordinal) &&
+                !document.Body.Contains("Add the regression test", StringComparison.Ordinal));
             Assert.Contains(active, document =>
                 document.Key == KnowledgeAutoCuratorKeys.ProgrammerGuidelines &&
-                document.Body.Contains("Address the reviewer feedback", StringComparison.Ordinal));
+                document.Body.Contains("Address every reviewer finding", StringComparison.Ordinal));
             Assert.Contains(active, document =>
                 document.Key == KnowledgeAutoCuratorKeys.ReviewerGuidelines &&
-                document.Body.Contains("against its acceptance criteria", StringComparison.Ordinal));
+                document.Body.Contains("Review against the acceptance criteria", StringComparison.Ordinal));
             Assert.All(active, document => Assert.Equal(KnowledgeActors.Orchestrator, document.CreatedBy));
             Assert.Equal(0, await db.KnowledgeEntries.CountAsync());
         }
 
         var autoCuratedPrompt = await knowledge.BuildPromptContextAsync(seeded.ProjectId, seeded.RoleId);
-        Assert.Contains("Add the regression test before resubmitting.", autoCuratedPrompt.Text, StringComparison.Ordinal);
+        Assert.Contains("blocker finding at verified.marker:1", autoCuratedPrompt.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Add the regression test before resubmitting.", autoCuratedPrompt.Text, StringComparison.Ordinal);
         Assert.Contains(KnowledgeCaps.Guard, autoCuratedPrompt.Text, StringComparison.Ordinal);
     }
 
     private KnowledgeAutoCurator CreateAutoCurator() =>
         new(
-            Database.CreateFactory(),
+            // The production context uses EnableRetryOnFailure; the review-gate integration must
+            // exercise the execution strategy, not only the plain test factory.
+            Database.CreateRetryingFactory(),
             TimeProvider.System,
             Options.Create(new KnowledgeAutoCurationOptions
             {
