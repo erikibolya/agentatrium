@@ -8,10 +8,9 @@ namespace AgentAtrium.Web.Api;
 /// </summary>
 /// <remarks>
 /// Reading a boost needs project read access. Previewing, starting and stopping one needs the
-/// <see cref="ProjectCapability.HireAgent"/> capability, which the auth model reserves for an
-/// administrator or a project member the owner deliberately allowed to manage the roster. The
-/// estimate is read-only and never creates agents. Start and stop record the authenticated account
-/// id as the boost actor; the body cannot choose it.
+/// <see cref="ProjectCapability.HireAgent"/> capability, which <see cref="ProjectAccessService"/>
+/// grants only to an administrator; a regular project member cannot be granted it. The estimate is
+/// read-only and never creates agents.
 /// </remarks>
 public static class TemporaryBoostApi
 {
