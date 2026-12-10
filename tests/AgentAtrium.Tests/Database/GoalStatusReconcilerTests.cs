@@ -89,6 +89,33 @@ public sealed class GoalStatusReconcilerTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task ReconcileAllAsync_WhenTheLastOpenChildIsDeleted_ClosesTheParent()
+    {
+        var graph = await SeedGoalAsync(
+            WorkItemStatus.Backlog,
+            [WorkItemStatus.Done, WorkItemStatus.Running]);
+        var openChild = graph.Children[1];
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.TaskItems.SingleAsync(task => task.Id == openChild.Id);
+            db.TaskItems.Remove(row);
+            await db.SaveChangesAsync();
+        }
+
+        var changes = await CreateReconciler().ReconcileAllAsync();
+
+        var change = Assert.Single(changes);
+        Assert.Equal(graph.Goal.Id, change.GoalId);
+        Assert.Equal(WorkItemStatus.Done, change.To);
+        Assert.Equal(Clock, change.CompletedAt);
+
+        var parent = await ReadTaskAsync(graph.Goal.Id);
+        Assert.Equal(WorkItemStatus.Done, parent.Status);
+        Assert.Equal(Clock, parent.CompletedAt);
+    }
+
+    [Fact]
     public async Task ReconcileForTaskAsync_WhenAChildIsReopened_ReopensTheParentAndClosesItAgain()
     {
         var graph = await SeedGoalAsync(

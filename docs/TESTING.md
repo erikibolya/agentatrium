@@ -1661,6 +1661,8 @@ derived projection of those children, not an independently editable field:
 - while any child is open the goal must not be `Done` (`Backlog` is the open projection);
 - when every child is closed the goal becomes `Done` with `CompletedAt`;
 - a task with no children is not a goal and is never rewritten;
+- deleting the last open child counts exactly like closing it: the tick sweep sees the remaining
+  closed children and completes the goal;
 - the rule is idempotent and is applied by the supervisor tick, the run lifecycle, review
   decisions, retries, remediation-child creation and autonomy cancellations.
 
@@ -1676,6 +1678,7 @@ re-evaluates it. A repeated tick does not bump the completion timestamp.
 | The pure rule keeps a goal open for every open child status, closes it for Done/Cancelled children, treats cancelled as closed and leaves a childless task alone | `ParentGoalStatusRuleTests.Derive_WithAnyOpenChild_KeepsTheGoalOpen` / `Derive_WhenEveryChildIsDone_CompletesTheGoal` / `Derive_WhenEveryChildIsCancelled_CompletesTheGoal` / `Derive_MixingDoneAndCancelledChildren_CountsBothAsClosed` / `Derive_WithNoChildren_ReturnsNullSoAPlainTaskIsNeverRewritten` | ✅ |
 | `Next` is idempotent, reopens a Done goal with an open child and completes a non-Done goal whose children are all closed | `ParentGoalStatusRuleTests.Next_ReopensADoneGoalWhileAChildIsOpen` / `Next_CompletesANonDoneGoalWhenEveryChildIsClosed` / `Next_IsIdempotentForAGoalThatAlreadyAgrees` / `Next_WithNoChildren_LeavesTheTaskAlone` | ✅ |
 | The last Done child closes the persisted parent with `CompletedAt`; an open child reopens a stale Done parent; only cancelled children close it | `GoalStatusReconcilerTests.ReconcileForTaskAsync_WhenTheLastChildReachesDone_ClosesTheParentWithCompletedAt` / `ReconcileForTaskAsync_WhileAChildIsOpen_ReopensAStaleDoneParent` / `ReconcileGoalAsync_WhenOnlyCancelledChildrenRemain_ClosesTheParent` | ✅ |
+| Deleting the last open child lets the tick sweep close the parent | `GoalStatusReconcilerTests.ReconcileAllAsync_WhenTheLastOpenChildIsDeleted_ClosesTheParent` | ✅ |
 | Reopening a child reopens the parent and completing it again closes the parent | `GoalStatusReconcilerTests.ReconcileForTaskAsync_WhenAChildIsReopened_ReopensTheParentAndClosesItAgain` | ✅ |
 | Creating a new Ready child under a Done goal reopens the parent | `GoalStatusReconcilerTests.ReconcileForTaskAsync_WhenANewChildIsCreatedUnderADoneGoal_ReopensTheParent` | ✅ |
 | Repeated sweeps are idempotent and never bump `CompletedAt`; a childless task is untouched | `GoalStatusReconcilerTests.ReconcileAllAsync_RepeatedTicksAreIdempotentAndDoNotBumpCompletedAt` / `ReconcileGoalAsync_WithNoChildren_LeavesTheTaskAlone` | ✅ |
