@@ -1,7 +1,10 @@
-# Read-only Atrium MCP server
+# Atrium MCP server — read-only reads plus one deliberate knowledge proposal
 
-AgentAtrium exposes its persisted state to external AI clients and humans through a **read-only**
-Model Context Protocol server. It is not a control surface: the supervisor is the only writer.
+AgentAtrium exposes its persisted state to external AI clients and humans through a Model Context
+Protocol server. It is not a general control surface: the supervisor is the only writer of task,
+run, project and loop state. The one deliberate exception is `knowledge.propose`, which can only
+create a **Proposed** knowledge entry for human curation; it can never activate, approve or reject
+anything.
 
 The endpoint is app-hosted, so it reuses the running `AgentAtrium.Web` process, the existing
 LAN/VPN boundary and the same read services as the board, office, run history and project pages.
@@ -158,10 +161,12 @@ Codex sends the named environment variable as `Authorization: Bearer ...`.
 
 ## 4. Tool catalog
 
-Every tool is annotated with `readOnlyHint: true`, `destructiveHint: false` and
-`idempotentHint: true`. The catalog is closed; unknown tool names are rejected.
+Every read tool is annotated with `readOnlyHint: true`, `destructiveHint: false` and
+`idempotentHint: true`. `knowledge.propose` is the single exception: it is annotated
+`readOnlyHint: false`, `destructiveHint: false` and `idempotentHint: true`. The catalog is closed;
+unknown tool names are rejected.
 
-| Tool | Reads | Parameters |
+| Tool | Reads or writes | Parameters |
 |---|---|---|
 | `atrium_list_projects` | Persisted projects | `includeArchived`, `limit`, `offset` |
 | `atrium_get_project` | One project | `projectId` |
@@ -177,6 +182,32 @@ Every tool is annotated with `readOnlyHint: true`, `destructiveHint: false` and
 | `atrium_get_loop` | Durable loop row, stop reason, deadline, this project's roster capacity and the process-wide supervisor pool | `projectId` |
 | `atrium_list_task_transitions` | Persisted `task.transitioned`, `task.retried`, `task.delegated`, `task.reassigned` and `review.pending` events | `projectId?`, `since?`, `limit`, `offset` |
 | `atrium_get_metrics` | The `/metrics` dashboard read model: throughput, durations, queue waits, per-role utilization, trends and the evidence-based hiring projection | `projectId?`, `roleId?`, `windowDays`, `timeZoneId?` |
+| `knowledge.list` | Active project- or role-scoped knowledge only. Proposed, rejected, archived and superseded rows are excluded | `projectId`, `scope?`, `roleId?`, `limit`, `offset` |
+| `knowledge.search` | Active knowledge only, full-text and trigram search | `projectId`, `query?`, `scope?`, `roleId?`, `limit`, `offset` |
+| `knowledge.get` | One active knowledge entry. A proposed id reads as not found | `projectId`, `entryId` |
+| `knowledge.propose` | **Writes one Proposed knowledge entry.** Never activates, approves or rejects | `projectId`, `scope`, `title`, `body`, `roleId?`, `tags?`, `source?` |
+
+### Knowledge tool contract
+
+- `knowledge.list` and `knowledge.search` return the same active-only set the prompt builder can
+  inject. A proposed row is invisible to both.
+- `knowledge.get` uses `GetActiveAsync`; an id that exists only as Proposed, Rejected, Archived or
+  Superseded is reported as not found.
+- `knowledge.propose` maps its parameters to `KnowledgeProposeRequest`:
+  - `projectId` selects the project and is checked before any write;
+  - `scope` is `Project` or `Role`;
+  - `roleId` is required for `Role` and rejected for `Project`;
+  - `title` and `body` pass the same length, secret-scanner and markdown-sanitization rules as the
+    human API;
+  - `tags` are optional and normalized;
+  - `source` is `Manual` (default), `Task`, `Run`, `Import` or `System`; any other label is
+    recorded as a machine-source (`System`) proposal.
+- The stored row always has `Status=Proposed` and author `agent:mcp`. The tool has no approve,
+  reject, edit, pin, archive or supersede parameter. Repeating an identical proposal is idempotent;
+  a changed body under the same title becomes a revision proposal, still Proposed.
+- The proposal appears in the curation inbox (`GET /api/knowledge/{projectId}/inbox`) for a human
+  decision. Only an administrator or a review-capable project member can approve a role entry; a
+  project entry also needs an administrator or the project owner and may never be self-approved.
 
 Resources:
 
@@ -226,33 +257,41 @@ Resources:
 | Situation | Response |
 |---|---|
 | Missing/wrong bearer token | HTTP `401`, JSON `{ "error": "unauthorized", ... }`, before MCP |
-| Unknown MCP tool | JSON-RPC error / tool error; no mutation route exists |
+| Unknown MCP tool | JSON-RPC error / tool error; no general mutation route exists (the only write is `knowledge.propose`) |
 | Unknown project, task, run or agent id | MCP tool error: `Project '<id>' was not found.` |
 | Metrics when no project exists | MCP tool error: `No project exists, so there are no metrics to read.` |
 | Invalid status, priority or window | MCP tool error naming the valid values/bounds |
+| `knowledge.propose` with a missing role id, a project scope plus role id or a secret-bearing body | MCP tool error; no row is written |
 | Empty database | Empty pages and an empty board, not invented demo data |
 
 The server never returns a fabricated success. There is no write result to fabricate.
 
-## 6. Read-only guarantee
+## 6. Write guarantee
 
-- The tool catalog is exactly the 14 methods on `AtriumMcpTools`. There is no create, update,
-  delete, approve, reject, start, pause, resume, stop, retry, merge, archive, restore or loop-control
-  tool.
+- The tool catalog is exactly the 18 methods on `AtriumMcpTools`. Seventeen are read-only. The only
+  write is `knowledge.propose`, which stores a Proposed entry and has no route to activation,
+  approval, rejection, editing, pinning, archiving or superseding.
+- There is no create-task, update-task, delete, approve, reject, start, pause, resume, stop, retry,
+  merge, archive, restore or loop-control tool.
 - `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist`,
-  `McpCatalogTests.ToolCatalog_HasNoMutationOrControlVerb` and
-  `McpCatalogTests.ToolType_DependsOnlyOnReadServices` fail if a mutation tool or a write service is
-  added.
-- Every query service uses `AsNoTracking` and has no `SaveChanges` path.
+  `McpCatalogTests.ToolCatalog_HasNoMutationOrControlVerbExceptTheDeliberateProposal` and
+  `McpCatalogTests.ToolType_DependsOnlyOnReadServicesAndTheCurationProposalService` fail if a second
+  write tool or an unexpected service dependency is added.
+- Every read query service uses `AsNoTracking` and has no `SaveChanges` path. `knowledge.list`,
+  `knowledge.search` and `knowledge.get` use the active-only curation reads; they never expose a
+  proposed row.
 - `atrium_get_loop` uses `ProjectLoopStore.GetAsync`, not `GetOrCreateAsync`. A project with no loop
   row reads as `Stopped` and **no row is written**;
   `McpServerTests.AgentsAndLoop_ReadPersistedState_AndCreatingNoLoopRowWritesNothing` proves the
   `ProjectLoops` table is still empty after the read.
-- The supervisor remains the only writer. MCP tools cannot claim, release, requeue, block, start a
-  run, approve a review or change a project.
-- A read-only database role is not required for this slice because the tool layer and the closed
-  catalog enforce read-only. An optional read-only connection is a future deployment hardening
-  step, not a substitute for the tests.
+- The supervisor remains the only writer of task, run, project and loop state. MCP tools cannot
+  claim, release, requeue, block, start a run, approve a review or change a project.
+- A read-only database role is not required for the read surface because the tool layer and the
+  closed catalog enforce it. The propose exception writes only the knowledge tables through the
+  same curation service a human uses; it cannot touch task, run or project tables.
+- Post-run extraction is **not** an MCP tool. It is a deterministic, configuration-gated service
+  inside the supervisor that creates Proposed rows from successful runs and reviewer verdicts. It
+  also never activates anything.
 
 ## 7. Secret and data exposure
 
@@ -314,11 +353,12 @@ asserts that equality for the same project and window.
 
 | What | Test |
 |---|---|
-| Closed read-only catalog and read-only service dependencies | `McpCatalogTests` |
+| Closed catalog, one deliberate write exception and read-only service dependencies | `McpCatalogTests` |
 | Bearer exact-match, loopback-only fallback, forwarded-request refusal and short-token refusal | `AtriumMcpAuthTests` (`SpoofedForwardedLoopback_FromAProxyNetworkPeer_IsStillRefused`) |
 | A machine path that overlaps an app or framework route is refused at startup | `AtriumMcpAuthTests.McpPathOverAnAppRoute_IsRejectedAtStartup` |
 | Every real page route (derived from the `@page` directives, including `/office-preview`) is reserved and refused as the machine path | `AtriumMcpAuthTests.McpPathOverEveryRealPageRoute_IsRejectedAtStartup` |
-| Real Streamable HTTP handshake, tools/list annotations and no mutation tool | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` |
+| Real Streamable HTTP handshake, tools/list annotations and no general mutation tool | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` |
+| `knowledge.propose` schema, Proposed-only persistence and active-only knowledge reads | `McpServerTests.KnowledgePropose_IsTheOnlyWrite_AndAlwaysPersistsProposed` |
 | Auth refusal before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` |
 | Loopback preview boundary and forwarded-request refusal | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary`, `McpServerTests.NoTokenOnLoopback_RefusesAForwardedRequest` |
 | Project/task filters (project, status, priority, role, parent, search), pagination and task detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` |

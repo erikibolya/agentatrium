@@ -3,6 +3,7 @@ using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Knowledge;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Tests.Database;
@@ -92,6 +93,7 @@ internal sealed class AtriumMcpHost : IAsyncDisposable
         builder.Services.AddSingleton(new MetricsSettingsStore(factory, time));
         builder.Services.AddScoped<MetricsService>();
         builder.Services.AddScoped<IMetricsService>(services => services.GetRequiredService<MetricsService>());
+        builder.Services.AddScoped<AgentAtrium.Core.Knowledge.IKnowledgeCurationService, KnowledgeCurationService>();
         builder.Services.AddAtriumMcp(builder.Configuration);
 
         var app = builder.Build();

@@ -45,7 +45,8 @@ public sealed class ReviewGate(
     ILogger<ReviewGate> logger,
     ILanguageSettingSource? language = null,
     IKnowledgeService? knowledge = null,
-    IDesignHandoffService? designHandoff = null) : IReviewGate
+    IDesignHandoffService? designHandoff = null,
+    IKnowledgeProposalExtractor? knowledgeExtractor = null) : IReviewGate
 {
     /// <summary>Event written after every reviewer pass, including a typed failure.</summary>
     public const string CompletedEventType = "review.completed";
@@ -757,6 +758,7 @@ public sealed class ReviewGate(
 
         await CompleteAttemptQuietlyAsync(claim, ReviewAttemptStatus.Completed);
         await EmitCompletedAsync(context, approval.Id, payload, cancellationToken);
+        await ExtractKnowledgeQuietlyAsync(context, verdict);
 
         logger.LogInformation(
             "Reviewer {Reviewer} returned {Verdict} for run {RunId} (task {TaskId}) with {FindingCount} finding(s); the task stays in Review.",
@@ -1600,6 +1602,52 @@ public sealed class ReviewGate(
         }
 
         return Encoding.UTF8.GetString(bytes, 0, length) + marker;
+    }
+
+    /// <summary>
+    /// Derives proposed knowledge from the reviewer's findings after the verdict is persisted. The
+    /// reviewer is evidence, not a decision: this writes only Proposed entries and never changes
+    /// the task status or a review decision.
+    /// </summary>
+    private async Task ExtractKnowledgeQuietlyAsync(GateContext context, ReviewVerdictResult verdict)
+    {
+        if (knowledgeExtractor is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledgeExtractor.ExtractAsync(
+                new KnowledgeExtractionRequest
+                {
+                    ProjectId = context.Task.ProjectId,
+                    TaskId = context.Task.Id,
+                    RunId = context.Run.Id,
+                    RoleId = context.Task.RoleId,
+                    TaskTitle = context.Task.Title,
+                    RunSummary = context.Run.Summary,
+                    DiffStat = context.Run.DiffStat,
+                    ReviewerFeedback = verdict.Feedback,
+                    Findings = verdict.Findings
+                        .Select(finding => new KnowledgeExtractionFinding(
+                            finding.File,
+                            finding.Line,
+                            finding.Severity.ToString(),
+                            finding.Message))
+                        .ToArray(),
+                    Phase = KnowledgeExtractionPhase.ReviewVerdict
+                },
+                CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                exception,
+                "Reviewer-verdict knowledge extraction for run {RunId} task {TaskId} failed; the verdict is unchanged.",
+                context.Run.Id,
+                context.Task.Id);
+        }
     }
 
     private sealed record GateContext(
