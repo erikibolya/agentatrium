@@ -36,6 +36,47 @@ public sealed class SupervisorScheduleStore(
     }
 
     /// <summary>
+    /// Returns whether the project is currently allowed to start new work. A missing or disabled
+    /// schedule is unrestricted; an enabled schedule is restricted to its windows plus an active
+    /// manual override. A malformed enabled row fails closed: the schedule cannot describe a safe
+    /// window, so keep-alive and platform maintenance must not start work behind it.
+    /// </summary>
+    public async Task<bool> IsWithinEffectiveWindowAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var schedule = await db.ProjectSupervisorSchedules
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.ProjectId == projectId, cancellationToken);
+
+        if (schedule is null || !schedule.Enabled || schedule.Windows.Count == 0)
+        {
+            return true;
+        }
+
+        if (schedule.IsManualOverrideActive(now))
+        {
+            return true;
+        }
+
+        try
+        {
+            return SupervisorScheduleCalculator.IsActiveAt(
+                now,
+                schedule.Windows,
+                schedule.TimeZoneId);
+        }
+        catch (ArgumentException)
+        {
+            // The scheduler reports the invalid row; work must not start outside an unreadable
+            // schedule. A human save repairs it.
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Lists configured schedules for non-archived projects. A project without a row is disabled
     /// and is not returned; the scheduler has nothing to do for it.
     /// </summary>

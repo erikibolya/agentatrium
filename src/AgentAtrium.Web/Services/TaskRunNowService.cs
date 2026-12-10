@@ -312,6 +312,16 @@ public sealed class TaskRunNowService(
             return;
         }
 
+        // Run now is a SubmitTask action: a member may promote the task, but extending the
+        // working-hours window or resuming a schedule-paused loop is loop control. Require the
+        // same ManageLoop capability as the Loop panel. A null access service is the documented
+        // internal/test convention (production always registers one).
+        if (access is not null &&
+            !await access.AllowsAsync(projectId, ProjectCapability.ManageLoop, cancellationToken))
+        {
+            return;
+        }
+
         try
         {
             await _schedules.TrySetManualOverrideOutsideWindowsAsync(

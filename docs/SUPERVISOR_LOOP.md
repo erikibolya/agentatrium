@@ -951,7 +951,10 @@ claims or while this app instance is a passive supervisor. For each configured n
 - **Outside every window**: a `Running` loop pauses with `PausedBySchedule` and actor `scheduler`;
   a `PausedBySchedule` loop is a no-op. In-flight runs, leases and reviewer sessions are not
   cancelled or interrupted. The pause blocks new claims only, so "finish in progress" is the
-  same bounded-pool pause semantics as a human Pause (§4.3).
+  same bounded-pool pause semantics as a human Pause (§4.3). The window is also a **start gate**:
+  keep-alive and platform maintenance ask `SupervisorScheduleStore.IsWithinEffectiveWindowAsync`
+  before restarting a `Stopped`/`QueueEmpty` loop, so work that arrives outside the hours waits for
+  the next window instead of starting and being paused 45 seconds later.
 - **Disabled**: only a `PausedBySchedule` loop resumes. Turning the schedule off cannot strand a
   project, and a human/deploy pause or any safety stop stays untouched.
 
@@ -959,15 +962,19 @@ The schedule never starts or resumes a `StoppedByHuman`, `PausedByHuman`, `Pause
 `BudgetExhausted`, `Deadline`, `RepeatedFailure`, `NoProgress`, `OpenCodeUnavailable`,
 `UnexpectedError` or `MaxAttempts` loop. Only the safe `null`/`QueueEmpty` stop is startable. The
 keep-alive path refuses `PausedBySchedule`, and maintenance classifies every `Paused` loop as owned
-by its pause, so neither restarts it.
+by its pause, so neither restarts it. Both paths also refuse the `QueueEmpty` restart outside the
+effective window (or an active override); the schedule poll is not their only fence.
 
-**Manual override.** A human Start/Resume outside the windows, or a task-level Run now queued while
-the schedule is inactive, writes `ManualOverrideUntil = now +
+**Manual override.** A human Start/Resume outside the windows, or a task-level Run now by an actor
+with `ManageLoop`, writes `ManualOverrideUntil = now +
 SupervisorSchedule:ManualOverrideMinutes` (default 60) on the schedule row. While it is in the
 future the schedule treats the project as inside a window and does not pause the loop. A Run now on
 a `PausedBySchedule` loop resumes it as the human actor, so the existing Run now/task flow is not
-weakened. An explicit human Pause/Stop clears the override. Disabling the schedule also clears it.
-The settings panel shows the active override, the schedule-pause state and the next start/stop.
+weakened. A member with only `SubmitTask` can still promote the task to Ready, but Run now does not
+create the override or resume a schedule pause; that would let the member extend the administrator's
+working-hours policy. An explicit human Pause/Stop clears the override. Disabling the schedule also
+clears it. The settings panel shows the active override, the schedule-pause state and the next
+start/stop.
 
 Source: `ProjectSupervisorSchedule`, `SupervisorScheduleCalculator`, `SupervisorScheduleStore`,
 `SupervisorScheduleService`, `ProjectLoopStore.PauseByScheduleAsync`/`ResumeByScheduleAsync`.
