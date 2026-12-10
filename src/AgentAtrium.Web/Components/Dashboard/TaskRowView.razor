@@ -131,6 +131,21 @@
         </span>
     </button>
 
+    @if (Task.DesignStudyId is { } designStudyId)
+    {
+        @* A design task opens its studio; an implementation task links back to the approved
+           study. The link is a sibling of the selection button, never a nested interactive
+           element, so selecting the row and opening the studio stay separate actions. *@
+        <a href="@($"/designs/{designStudyId}")"
+           data-testid="design-studio-link"
+           data-design-study-id="@designStudyId"
+           title="@(Task.IsDesignTask ? UiText.Design.OpenStudio : UiText.Design.ViewDesign)"
+           aria-label="@(Task.IsDesignTask ? UiText.Design.OpenStudio : UiText.Design.ViewDesign)"
+           class="shrink-0 self-stretch rounded-lg border border-[#c084fc]/35 bg-[#c084fc]/10 px-2 py-1 text-center font-mono text-[9px] uppercase tracking-[0.08em] text-[#e9d5ff] transition hover:border-[#c084fc]/70 hover:text-white">
+            @(Task.IsDesignTask ? UiText.Design.OpenStudio : UiText.Design.ViewDesign)
+        </a>
+    }
+
     <TaskPriorityControl Task="Task"
                          Editable="PriorityEditable"
                          Busy="PriorityBusy"

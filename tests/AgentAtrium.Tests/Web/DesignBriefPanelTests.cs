@@ -225,5 +225,24 @@ public sealed class DesignBriefPanelTests
             Guid? actorAccountId = null,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
+
+        public Task<IReadOnlyList<DesignListItem>> ListAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<DesignStudioView?> GetStudioAsync(
+            Guid studyId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<DesignOperationResult> AddCommentAsync(
+            Guid projectId,
+            Guid studyId,
+            string body,
+            Guid? variantId = null,
+            Guid? actorAccountId = null,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 }

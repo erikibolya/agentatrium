@@ -276,6 +276,14 @@ builder.Services.AddHostedService(
 
 var app = builder.Build();
 
+// The artifact root is operational state, not a secret: one line makes a preview that cannot
+// find its stored file diagnosable without guessing the deployment volume.
+app.Logger.LogInformation(
+    "Design Studio artifact root: {RootPath}.",
+    app.Services
+        .GetRequiredService<Microsoft.Extensions.Options.IOptions<AgentAtrium.Core.Design.DesignStudioOptions>>()
+        .Value.ResolveArtifactRoot());
+
 // Capture the raw peer address before forwarded headers rewrite it. The MCP loopback boundary
 // trusts only a direct local connection, never a spoofed X-Forwarded-For from the proxy network.
 app.UseAtriumClientOrigin();

@@ -381,6 +381,15 @@ else
                         {
                             <p class="mt-3 text-[13px] leading-5 text-[#94a3b8]">@selectedTask.Description</p>
                         }
+                        @if (selectedTask.DesignStudyId is { } selectedDesignStudyId)
+                        {
+                            <a href="@($"/designs/{selectedDesignStudyId}")"
+                               data-testid="sidebar-design-link"
+                               data-design-study-id="@selectedDesignStudyId"
+                               class="mt-3 inline-flex items-center gap-1 rounded-lg border border-[#c084fc]/35 bg-[#c084fc]/10 px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#e9d5ff] transition hover:border-[#c084fc]/70 hover:text-white">
+                                @(selectedTask.IsDesignTask ? UiText.Design.OpenStudio : UiText.Design.ViewDesign)
+                            </a>
+                        }
                         @if (selectedTask.IsDesignTask)
                         {
                             <DesignBriefPanel ProjectId="@Snapshot.ProjectId!.Value"

@@ -1,0 +1,274 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Tests.Web;
+using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace AgentAtrium.Tests.Database;
+
+/// <summary>
+/// DS-14's persistence half: a comment added through the real Design Studio page is stored by the
+/// real DesignService with its author and round, and a fresh page render reads it back from
+/// PostgreSQL instead of local component state.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 10, 9, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task DS13_ListAndStudioProjectionsTranslateAgainstPostgres()
+    {
+        var (projectId, studyId, accountId) = await SeedReviewStudyAsync();
+        var service = new DesignService(Database.CreateFactory(), TimeProvider.System, new AllowAccess(accountId));
+
+        var list = await service.ListAsync(projectId);
+        var item = Assert.Single(list);
+        Assert.Equal(studyId, item.StudyId);
+        Assert.Equal(DesignStudyStatus.Review, item.Status);
+        Assert.Equal(1, item.Round);
+        Assert.Equal(3, item.MaxRounds);
+        Assert.Equal(3, item.MaxVariants);
+        Assert.Equal(3, item.CurrentVariantCount);
+        Assert.Equal("Ada Admin", item.OwnerName);
+
+        var studio = await service.GetStudioAsync(studyId);
+        Assert.NotNull(studio);
+        Assert.Equal(3, studio!.CurrentRoundVariants.Count);
+        Assert.Equal("Variant 0", studio.CurrentRoundVariants[0].Name);
+        Assert.True(studio.CurrentRoundVariants[0].IsPreviewable);
+        Assert.False(studio.RoundLimitReached);
+        Assert.True(studio.CanRequestRevision);
+    }
+
+    [Fact]
+    public async Task DS14_CommentPersistsAcrossAReloadWithAuthorAndRound()
+    {
+        var (projectId, studyId, accountId) = await SeedReviewStudyAsync();
+        var service = new DesignService(Database.CreateFactory(), TimeProvider.System, new AllowAccess(accountId));
+
+        await using (var first = CreateRenderer(service, projectId, accountId))
+        {
+            var page = await first.RenderAsync<DesignStudioPage>(Parameters(studyId));
+            await first.Dispatcher.InvokeAsync(() => first.DispatchEventAsync(
+                page.ComponentId,
+                "data-testid",
+                "design-comment-input",
+                "onchange",
+                new ChangeEventArgs { Value = "Persisted note: keep the queue rail visible." }));
+            await first.Dispatcher.InvokeAsync(() => first.ClickAsync(
+                page.ComponentId,
+                "design-comment-submit"));
+
+            var html = first.GetHtml(page.ComponentId);
+            Assert.Contains("Persisted note: keep the queue rail visible.", html);
+            Assert.Contains("Ada Admin · round 1", html);
+        }
+
+        await using (var second = CreateRenderer(service, projectId, accountId))
+        {
+            var page = await second.RenderAsync<DesignStudioPage>(Parameters(studyId));
+            var html = second.GetHtml(page.ComponentId);
+            Assert.Contains("Persisted note: keep the queue rail visible.", html);
+            Assert.Contains("Ada Admin · round 1", html);
+            Assert.Contains("data-design-status=\"Review\"", html);
+        }
+
+        await using var db = Database.CreateDbContext();
+        var comment = await db.DesignComments.AsNoTracking().SingleAsync(row => row.StudyId == studyId);
+        Assert.Equal("Persisted note: keep the queue rail visible.", comment.Body);
+        Assert.Equal(accountId, comment.AuthorAccountId);
+        Assert.Equal(DesignCommentAuthorKind.Human, comment.AuthorKind);
+        Assert.Equal(1, comment.Round);
+    }
+
+    [Fact]
+    public async Task DS14_VariantCommentPersistsWithItsVariantId()
+    {
+        var (projectId, studyId, accountId) = await SeedReviewStudyAsync();
+        var service = new DesignService(Database.CreateFactory(), TimeProvider.System, new AllowAccess(accountId));
+        Guid variantId;
+        await using (var db = Database.CreateDbContext())
+        {
+            variantId = await db.DesignVariants
+                .Where(variant => variant.StudyId == studyId && variant.Index == 0)
+                .Select(variant => variant.Id)
+                .SingleAsync();
+        }
+
+        await using (var first = CreateRenderer(service, projectId, accountId))
+        {
+            var page = await first.RenderAsync<DesignStudioPage>(Parameters(studyId));
+            await first.Dispatcher.InvokeAsync(() => first.DispatchEventAsync(
+                page.ComponentId,
+                "data-testid",
+                "design-variant-comment-input-0",
+                "onchange",
+                new ChangeEventArgs { Value = "Keep the rail visible at 390 px." }));
+            await first.Dispatcher.InvokeAsync(() => first.ClickAsync(
+                page.ComponentId,
+                "design-variant-comment-submit-0"));
+
+            var html = first.GetHtml(page.ComponentId);
+            Assert.Contains("Keep the rail visible at 390 px.", html);
+            Assert.Contains($"data-variant-id=\"{variantId}\"", html);
+        }
+
+        await using (var second = CreateRenderer(service, projectId, accountId))
+        {
+            var page = await second.RenderAsync<DesignStudioPage>(Parameters(studyId));
+            Assert.Contains("Keep the rail visible at 390 px.", second.GetHtml(page.ComponentId));
+        }
+
+        await using var verify = Database.CreateDbContext();
+        var comment = await verify.DesignComments
+            .AsNoTracking()
+            .SingleAsync(row => row.StudyId == studyId && row.VariantId != null);
+        Assert.Equal(variantId, comment.VariantId);
+        Assert.Equal(1, comment.Round);
+        Assert.Equal("Keep the rail visible at 390 px.", comment.Body);
+    }
+
+    private ComponentTestRenderer CreateRenderer(IDesignService service, Guid projectId, Guid accountId)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(service);
+        services.AddSingleton<IProjectAccess>(new AllowAccess(accountId));
+        services.AddSingleton<IProjectDirectory>(new StubDirectory(projectId));
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
+        return new ComponentTestRenderer(services.BuildServiceProvider());
+    }
+
+    private static ParameterView Parameters(Guid studyId) =>
+        ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(DesignStudioPage.StudyId)] = studyId
+        });
+
+    private async Task<(Guid ProjectId, Guid StudyId, Guid AccountId)> SeedReviewStudyAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N");
+        var account = new Account
+        {
+            DisplayName = "Ada Admin",
+            Email = $"ada-{suffix}@example.test",
+            NormalizedEmail = $"ada-{suffix}@example.test",
+            PasswordHash = "not-a-real-hash",
+            SecurityStamp = "stamp",
+            Role = AccountRole.Admin,
+            CreatedAt = Now
+        };
+        var project = new Project
+        {
+            Name = "design-page-" + suffix,
+            RepoPath = Path.Combine(Path.GetTempPath(), "atrium-design-page", suffix),
+            DefaultBranch = "dev",
+            CreatedAt = Now
+        };
+        var role = new Role
+        {
+            Name = "Designer",
+            AgentName = "Designer " + suffix[..6],
+            Model = "fake/fake-model",
+            SystemPrompt = "Design.",
+            PermissionsJson = "{}"
+        };
+        var task = new TaskItem
+        {
+            Project = project,
+            Role = role,
+            Kind = TaskKind.DesignStudy,
+            Title = "Compact board study",
+            Description = "A denser board built from the real components.",
+            AcceptanceCriteria = "Three variants are rendered.",
+            Status = WorkItemStatus.Review,
+            Attempts = 1,
+            MaxAttempts = 5,
+            OwnerAccount = account,
+            CreatedByAccount = account,
+            CreatedAt = Now,
+            AvailableAt = Now
+        };
+        var study = new DesignStudy
+        {
+            ProjectId = project.Id,
+            Task = task,
+            Title = task.Title,
+            Brief = "A denser board built from the real components.",
+            Status = DesignStudyStatus.Review,
+            Round = 1,
+            MaxRounds = 3,
+            VariantCount = 3,
+            AdapterKey = "blazor-static",
+            CreatedAt = Now,
+            UpdatedAt = Now
+        };
+
+        for (var index = 0; index < 3; index++)
+        {
+            study.Variants.Add(new DesignVariant
+            {
+                Study = study,
+                Round = 1,
+                Index = index,
+                Name = $"Variant {index}",
+                Rationale = $"Rationale {index}.",
+                RenderPath = $"render/{index}",
+                ContentHash = $"hash-{index}",
+                Status = DesignVariantStatus.Rendered,
+                CreatedAt = Now
+            });
+        }
+
+        db.AddRange(account, project, role, task, study);
+        await db.SaveChangesAsync();
+
+        return (project.Id, study.Id, account.Id);
+    }
+
+    private sealed class AllowAccess(Guid accountId) : IProjectAccess
+    {
+        public Task<ProjectAccessDecision> CheckAsync(
+            Guid projectId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.AllowedAccess(projectId, isAdmin: true, canReview: true));
+
+        public Task<ProjectAccessDecision> CheckRunAsync(
+            Guid runId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<ProjectAccessDecision> CheckAutonomySessionAsync(
+            Guid sessionId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<bool> IsAdminAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(true);
+
+        public Task<Guid?> GetAccountIdAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<Guid?>(accountId);
+
+        public Task<IReadOnlySet<Guid>?> GetVisibleProjectIdsAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlySet<Guid>?>(null);
+    }
+
+    private sealed class StubDirectory(Guid projectId) : IProjectDirectory
+    {
+        public Task<IReadOnlyList<ProjectOption>> ListAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ProjectOption>>(
+            [
+                new ProjectOption(projectId, "Design page project")
+            ]);
+    }
+}

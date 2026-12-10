@@ -267,10 +267,27 @@ public sealed class DesignArtifactStore(
             round.ToString(),
             variantId.ToString("N"));
 
-        if (!DesignPathPolicy.TryResolveUnderRoot(variantDirectory, relativePath, out var fullPath)
-            || !File.Exists(fullPath)
-            || DesignPathPolicy.HasReparsePointOnPath(variantDirectory, fullPath))
+        if (!DesignPathPolicy.TryResolveUnderRoot(variantDirectory, relativePath, out var fullPath))
         {
+            logger.LogWarning(
+                "Design artifact path {RelativePath} escapes the variant folder under {RootPath}.",
+                relativePath,
+                RootPath);
+            return Task.FromResult<DesignArtifactFile?>(null);
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            logger.LogWarning(
+                "Design artifact {Path} is missing under the artifact root {RootPath}.",
+                fullPath,
+                RootPath);
+            return Task.FromResult<DesignArtifactFile?>(null);
+        }
+
+        if (DesignPathPolicy.HasReparsePointOnPath(variantDirectory, fullPath))
+        {
+            logger.LogWarning("Design artifact {Path} resolves through a reparse point.", fullPath);
             return Task.FromResult<DesignArtifactFile?>(null);
         }
 
