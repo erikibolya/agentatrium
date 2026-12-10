@@ -111,6 +111,34 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task DesignRender_ClaimsOnlyOnTheDesignRenderLane()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var design = await InsertPendingCommandAsync(
+            workerId,
+            start,
+            start.Add(WorkerCommandTimeouts.DesignRender),
+            WorkerCommandKinds.DesignRender,
+            """{"projectId":"00000000-0000-0000-0000-000000000001"}""");
+
+        // A worker whose design lane is full can never claim the render for another lane.
+        Assert.Null(await commands.NextAsync(workerId, ["Git", "CommandRun", "FileWrite"]));
+
+        var claimed = await commands.NextAsync(workerId, ["DesignRender"]);
+        Assert.NotNull(claimed);
+        Assert.Equal(design, claimed!.Id);
+        Assert.Equal(
+            start + WorkerCommandTimeouts.DesignRender,
+            claimed.ExpiresAt);
+    }
+
+    [Fact]
     public async Task NextAsync_ResolvesReviewerAndChatPayloadsIntoTheirReservedLanes()
     {
         var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);

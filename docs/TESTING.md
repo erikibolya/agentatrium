@@ -1975,6 +1975,9 @@ renderer is tested with a real throwaway Razor project, so every render exercise
 |---|---|---|
 | DS-05 (renderer part) — a successful design run calls the design adapter instead of the project verify command, leaves the task in Review, starts no code reviewer and never merges the design branch | `DesignRunExecutorTests.DS05_DesignRunUsesTheAdapterNotVerifyAndNeverMergesOrReviews` / `DesignReviewGateTests.DS05_CodeReviewerIsSkippedForADesignTask` | ✅ |
 | DS-05 — adapter variants are stored with SHA-256 hashes and variant rows, the study moves to Review, and a failed render emits `design.render_failed` with actionable feedback and leaves the study retryable | `DesignRunServiceTests.DS05_AdapterVariantsAreStoredWithHashesAndTheStudyMovesToReview` / `DesignRunServiceTests.DS05_InvalidVariantFailsTheRunWithActionableFeedbackAndTheStudyIsRetryable` | ✅ |
+| DS-21 — a worker-owned design run sends one `design.render` command with the mapped server worktree path, stores the worker variants and hash, moves the study to Review, emits `design.variants_ready`, and never runs the server adapter or a server worktree command; a server-local run still uses the renderer and never the worker bridge | `DesignRunServiceTests.DS21_WorkerOwnedDesignRunRendersOnTheWorkerStoresVariantsAndNeverOpensTheServerWorktree` / `DesignRunServiceTests.DS05_AdapterVariantsAreStoredWithHashesAndTheStudyMovesToReview` | ✅ |
+| DS-21 — the worker executor maps a server path through its `WorkerPathMapper`, renders a toy study, rejects a missing or invalid manifest with the exact validation issue, and the payload/result round-trip without secrets | `WorkerDesignExecutorTests.DesignRender_MapsTheServerPathAndReturnsTheRenderedVariantWithHash` / `WorkerDesignExecutorTests.DesignRender_AMissingManifestReturnsTheExactValidationIssue` / `WorkerDesignExecutorTests.DesignRender_AnInvalidManifestReturnsTheExactValidationIssue` / `WorkerDesignExecutorTests.DesignRenderPayloadAndResult_RoundTripAsJson` | ✅ |
+| DS-21 — a worker validation failure restores `BriefApproved`, keeps the exact worker message on the run and, through the lifecycle, requeues the task; `design.render` resolves to its own lane and a 16-minute server waiter over a 15-minute worker deadline | `DesignRunServiceTests.DS21_WorkerValidationFailureRestoresBriefApprovedAndKeepsTheExactWorkerMessage` / `DesignRunExecutorTests.DS21_WorkerValidationFailureFailsTheRunAndTheLifecycleRequeuesTheTask` / `WorkerDesignExecutorTests.DesignRenderKindUsesItsOwnLaneAndABoundedDeadline` / `WorkerCommandServiceTests.DesignRender_ClaimsOnlyOnTheDesignRenderLane` | ✅ |
 | DS-07 — a real two-variant Razor fixture renders valid HTML and CSS through the renderer, including a full build/render inside the Docker sandbox; each document carries the variant marker, the real stylesheet and a hash manifest; the stylesheet is rebuilt from the source tree and a stale committed `wwwroot/app.css` is never copied | `DesignRendererTests.DS07_TwoVariantFixtureRendersValidHtmlAndCssThroughTheRealRenderer` / `DesignRendererTests.DS07_FixtureActuallyRendersInsideTheDockerSandbox` / `DesignRendererTests.DS07_TailwindIsRebuiltFromTheRealSourceInsteadOfCopyingTheCommittedStylesheet` | ✅ |
 | DS-08 — a component outside the study's Design Lab folder, and a changed production path, fail validation with an actionable message | `DesignRendererTests.DS08_AComponentOutsideTheStudyFolderFailsValidationWithAnActionableMessage` | ✅ |
 | DS-09 — a script, iframe, form, `on*` handler, `javascript:` URL, external resource, production-route link, CSS import (external stylesheet, `<style>` block or `style` attribute) or oversized document is rejected; a complete static document is normalized to the stored asset URL; the store also rejects a traversal asset name | `DesignRendererTests.DS09_ScriptExternalResourceFormAndOversizedOutputAreRejected` / `DesignRendererTests.DS09_StaticCompleteDocumentLinksTheStoredStylesheetAndCarriesTheVariantMarker` / `DesignArtifactStoreTests.DS12_SaveRejectsUnsafeHtmlAndAnOversizedVariant` | ✅ |
@@ -2052,3 +2055,15 @@ Result: `Passed: 25, Failed: 0, Skipped: 0` across the five affected test classe
 localization and intake classes (`DesignImplementationHandoffTests`, `DesignStudioServiceTests`,
 `DesignDecisionServiceTests`, `DesignPreviewApiTests`, `DesignStudioPagePersistenceTests`,
 `LocalizationCatalogTests`, `LocalizationRenderingTests`, `TaskIntakeServiceTests`) passed 68/68.
+
+### DS-21 focused run evidence (2026-12-10)
+
+Recorded after adding the worker-owned `design.render` path:
+
+```bash
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj \
+  --filter "FullyQualifiedName~DesignRunServiceTests|FullyQualifiedName~DesignRunExecutorTests|FullyQualifiedName~WorkerDesignExecutorTests|FullyQualifiedName~WorkerCommandServiceTests|FullyQualifiedName~WorkerCoreTests|FullyQualifiedName~WorkerRuntimeLivenessTests"
+```
+
+Result: `Passed: 98, Failed: 0, Skipped: 0`. `dotnet build AgentAtrium.slnx` also exits 0.
+No migration was added; the worker path reuses the existing design tables and artifact store.
