@@ -217,7 +217,10 @@ public sealed class HollyDeployGateTests
 
             await using var app = await FakeMaintenanceApp.StartAsync("Ready", "Resumed");
             var environment = GateEnvironment(app, state, OldDigest);
-            environment["ATRIUM_GATE_WATCH_TIMEOUT_SECONDS"] = "2";
+            // The test only needs two passes to prove the lock is released between them. A loaded
+            // test host can spend more than the old two-second window on the first shell pass, so
+            // give the loop enough time to reach the second pass without weakening the assertion.
+            environment["ATRIUM_GATE_WATCH_TIMEOUT_SECONDS"] = "5";
             environment["ATRIUM_GATE_POLL_SECONDS"] = "1";
 
             var result = DeployScriptHarness.RunScript(

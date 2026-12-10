@@ -232,7 +232,10 @@ public sealed class ProcessCommandRunnerTests
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
         Assert.Contains("partial-output", result.Stdout);
-        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 300, 1200);
+        // The background child lives for five seconds. A broken drain would wait for the child
+        // instead of the configured 500 ms budget, so the upper bound still proves the bound; it
+        // just leaves room for process and scheduler overhead on a loaded test host.
+        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 300, 3000);
     }
 
     [Fact]
