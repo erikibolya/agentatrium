@@ -6,66 +6,63 @@
 <aside data-testid="project-panel"
        data-panel="project"
        class="hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex">
-    <div data-testid="project-panel-project" class="border-b border-[#334155] p-5">
-        <div class="flex items-center justify-between gap-2">
-            <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Project</p>
-            <span data-testid="live-indicator"
-                  data-live="@LiveState"
-                  title="@LiveTitle"
-                  class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-medium uppercase tracking-[0.1em] @OfficeDisplay.LiveChip(LiveState)">
-                <span class="h-1.5 w-1.5 rounded-full @OfficeDisplay.LiveDot(LiveState)"></span>
-                @LiveText
-            </span>
-        </div>
-        <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4">
-            <div class="flex items-start justify-between gap-2">
-                <p class="text-[15px] font-semibold text-white">@Snapshot.ProjectName</p>
-                <span class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[11px] uppercase tracking-[0.1em] text-[#7dd3fc]">@Snapshot.Branch</span>
-            </div>
-            <p class="mt-1 truncate font-mono text-[11px] text-[#94a3b8]" title="@Snapshot.ProjectPath">@Snapshot.ProjectPath</p>
-            <div class="mt-4 grid grid-cols-2 gap-3">
-                <div>
-                    <p class="text-[22px] font-semibold text-white">@Snapshot.Agents.Count</p>
-                    <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.ProjectPanel.Agents</p>
-                </div>
-                <div>
-                    <p class="text-[22px] font-semibold text-white">@Snapshot.Tasks.Count</p>
-                    <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.ProjectPanel.Tasks</p>
-                </div>
-            </div>
+    @* The fixed top is one two-line rail: the project mark, its name and one meta line with the
+       live read, agents, tasks and branch. The path and the repository sync strip moved into the
+       scroll flow below, so the panel spends its height on the roster instead of stacked cards. *@
+    <div data-testid="project-panel-project" class="flex shrink-0 items-center gap-2.5 border-b border-[#334155] px-3 py-2.5">
+        <span data-testid="project-panel-mark"
+              title="@Snapshot.ProjectName"
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#38bdf8]/15 font-mono text-[10px] font-bold text-[#7dd3fc]">@ProjectMark</span>
+        <div class="min-w-0 flex-1">
+            <p class="truncate text-[12.5px] font-semibold leading-tight text-white" title="@Snapshot.ProjectName">@Snapshot.ProjectName</p>
+            <p data-testid="live-indicator"
+               data-live="@LiveState"
+               title="@RailTitle"
+               class="mt-0.5 flex items-center gap-1.5 font-mono text-[9.5px] uppercase tracking-[0.08em] text-[#64748b]">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full @OfficeDisplay.LiveDot(LiveState)"></span>
+                <span class="truncate">@RailMeta</span>
+            </p>
         </div>
     </div>
 
-    @if (Snapshot.ProjectSync is { } sync)
-    {
-        <section data-testid="project-sync"
-                 data-sync-state="@sync.State"
-                 class="border-b border-[#334155] p-5">
-            <div class="flex items-center justify-between gap-2">
-                <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.RepositorySync</p>
-                <span data-testid="project-sync-state"
-                      class="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] @SyncTone(sync.State)">@sync.State</span>
-            </div>
-            <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4">
-                <p data-testid="project-sync-message" class="text-[12px] leading-5 text-[#cbd5e1]">@sync.Message</p>
-                @if (sync.Branch is { Length: > 0 } syncBranch)
-                {
-                    <p data-testid="project-sync-branch" class="mt-2 truncate font-mono text-[10px] text-[#94a3b8]" title="@syncBranch">@syncBranch</p>
-                }
-                @if (sync.PullRequestUrl is { Length: > 0 } pullRequestUrl)
-                {
-                    <a data-testid="project-sync-pr"
-                       href="@pullRequestUrl"
-                       target="_blank"
-                       rel="noreferrer"
-                       class="mt-2 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:text-white">@UiText.ProjectPanel.PullRequest</a>
-                }
-            </div>
-        </section>
-    }
+    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto scrollbar-thin">
+        <div data-testid="project-panel-path" class="flex items-center gap-2 border-b border-[#334155]/70 px-3 py-2">
+            <span class="shrink-0 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">@UiText.ProjectPanel.Project</span>
+            <span class="min-w-0 flex-1 truncate font-mono text-[10px] text-[#94a3b8]" title="@Snapshot.ProjectPath">@Snapshot.ProjectPath</span>
+        </div>
 
-    <div class="flex-1 overflow-y-auto p-5 scrollbar-thin">
-        <section data-testid="project-panel-team" aria-labelledby="project-panel-team-heading">
+        @if (Snapshot.ProjectSync is { } sync)
+        {
+            <section data-testid="project-sync"
+                     data-sync-state="@sync.State"
+                     class="border-b border-[#334155]/70 px-3 py-2">
+                <div class="flex items-center gap-2">
+                    <span class="h-1.5 w-1.5 shrink-0 rounded-full @SyncDot(sync.State)"></span>
+                    <p data-testid="project-sync-message" class="min-w-0 flex-1 truncate text-[11px] leading-4 text-[#cbd5e1]" title="@sync.Message">@sync.Message</p>
+                    @if (sync.PullRequestUrl is { Length: > 0 } pullRequestUrl)
+                    {
+                        <a data-testid="project-sync-pr"
+                           href="@pullRequestUrl"
+                           target="_blank"
+                           rel="noreferrer"
+                           aria-label="@UiText.ProjectPanel.PullRequest"
+                           title="@UiText.ProjectPanel.PullRequest"
+                           class="shrink-0 rounded border border-[#334155] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#7dd3fc] transition hover:text-white">PR</a>
+                    }
+                    <span data-testid="project-sync-state"
+                          class="shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] @SyncTone(sync.State)">@sync.State</span>
+                </div>
+                <div class="mt-1 flex items-center gap-2 pl-3.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">
+                    <span class="shrink-0">@UiText.ProjectPanel.RepositorySync</span>
+                    @if (sync.Branch is { Length: > 0 } syncBranch)
+                    {
+                        <span data-testid="project-sync-branch" class="min-w-0 truncate" title="@syncBranch">@syncBranch</span>
+                    }
+                </div>
+            </section>
+        }
+
+        <section data-testid="project-panel-team" aria-labelledby="project-panel-team-heading" class="border-b border-[#334155]/70 p-3">
             <div class="flex items-center justify-between gap-2">
                 <p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Team</p>
                 <div class="flex items-center gap-1.5">
@@ -120,12 +117,12 @@
             </div>
         </section>
 
-        <section data-testid="project-panel-supervisor" class="mt-7" aria-labelledby="project-panel-supervisor-heading">
+        <section data-testid="project-panel-supervisor" class="border-b border-[#334155]/70 p-3" aria-labelledby="project-panel-supervisor-heading">
             <p id="project-panel-supervisor-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Supervisor</p>
             <LoopPanel ProjectId="ProjectId" CanManage="CanManage" />
         </section>
 
-        <section data-testid="project-panel-opencode" class="mt-7" aria-labelledby="project-panel-opencode-heading">
+        <section data-testid="project-panel-opencode" class="p-3" aria-labelledby="project-panel-opencode-heading">
             <p id="project-panel-opencode-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.OpenCode</p>
             <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4" data-testid="opencode-card">
                 <div class="flex items-center gap-2">
@@ -282,6 +279,62 @@
 
     private IReadOnlyList<OpenCodeLiveSession> LiveSessions => Snapshot.LiveSessions ?? [];
 
+    /// <summary>
+    /// The rail mark is derived from the real project name, never a fixed "AA": two words give
+    /// their initials, one word gives its first two letters.
+    /// </summary>
+    private string ProjectMark
+    {
+        get
+        {
+            var words = Snapshot.ProjectName.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length >= 2)
+            {
+                return string.Concat(
+                    char.ToUpperInvariant(words[0][0]),
+                    char.ToUpperInvariant(words[1][0])).ToString();
+            }
+
+            var name = Snapshot.ProjectName.Trim();
+            return name.Length >= 2 ? name[..2].ToUpperInvariant() : name.ToUpperInvariant();
+        }
+    }
+
+    /// <summary>
+    /// The rail's tooltip keeps the detail the compact line drops: the last good read (or the
+    /// paused reason) and the host's re-read hint.
+    /// </summary>
+    private string RailTitle => string.Join(
+        " · ",
+        new[] { LiveText, LiveTitle }
+            .Where(part => !string.IsNullOrWhiteSpace(part))
+            .Distinct(StringComparer.Ordinal));
+
+    /// <summary>
+    /// The one rail meta line. It carries the same facts the old stacked card showed as cards:
+    /// the live read, the agent count, the task count and the branch.
+    /// </summary>
+    private string RailMeta
+    {
+        get
+        {
+            // The rail carries the state, not the full "updated at" read: the timestamp stays in
+            // the indicator's tooltip so agents, tasks and the branch fit on the same line.
+            var parts = new List<string> { OfficeDisplay.LiveLabel(LiveState) };
+            parts.Add(string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.ProjectPanel.RailMeta,
+                Snapshot.Agents.Count,
+                Snapshot.Tasks.Count));
+            if (!string.IsNullOrWhiteSpace(Snapshot.Branch))
+            {
+                parts.Add(Snapshot.Branch);
+            }
+
+            return string.Join(" · ", parts);
+        }
+    }
+
     private string OpenCodeDot => Snapshot.OpenCodeProbeDelayed
         ? "bg-[#fbbf24]"
         : Snapshot.OpenCode.IsOnline
@@ -334,6 +387,17 @@
         AgentState.Done => "bg-[#34d399]",
         AgentState.Idle => "bg-[#64748b]",
         _ => "bg-[#475569]"
+    };
+
+    /// <summary>The dot repeats the sync state carried by the labelled chip beside it.</summary>
+    private static string SyncDot(ProjectSyncState state) => state switch
+    {
+        ProjectSyncState.Published or ProjectSyncState.Superseded
+            or ProjectSyncState.Synchronized or ProjectSyncState.UpToDate => "bg-[#34d399]",
+        ProjectSyncState.Busy or ProjectSyncState.Disabled or ProjectSyncState.NoWorker
+            or ProjectSyncState.NoRemote => "bg-[#fbbf24]",
+        ProjectSyncState.Blocked or ProjectSyncState.Failed => "bg-[#f87171]",
+        _ => "bg-[#64748b]"
     };
 
     /// <summary>The last platform sync result is evidence, so its tone never claims success for a block.</summary>

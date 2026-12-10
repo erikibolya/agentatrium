@@ -1089,6 +1089,7 @@ public sealed class CzechProjectPanelText : ProjectPanelText
     public override string Project => "Projekt";
     public override string Agents => "Agenti";
     public override string Tasks => "Úkoly";
+    public override string RailMeta => "{0} agentů · {1} úkolů";
     public override string Team => "Tým";
     public override string HireAgent => "Přijmout agenta";
     public override string StatusRings => "Stavové prstence";
