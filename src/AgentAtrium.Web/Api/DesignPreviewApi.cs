@@ -26,8 +26,8 @@ public static class DesignPreviewApi
     /// frames, forms and any external origin are denied.
     /// </summary>
     public const string PreviewContentSecurityPolicy =
-        "default-src 'none'; style-src 'unsafe-inline'; img-src data: 'self'; "
-        + "font-src data: 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+        + "font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
     private static readonly Regex StylesheetLinkPattern = new(
         @"<link\b[^>]*>",

@@ -350,13 +350,14 @@ live stack that Komodo manages.
 ## Design renderer sandbox
 
 Design variants are Razor components, so they are C# and must be treated as untrusted. The app
-image includes `bubblewrap`, Node 20 and a pre-installed Tailwind CLI. A design render copies the
-worktree into a writable temp tree, builds it there, rebuilds Tailwind from the real source
-(including the new Design Lab components), and runs the renderer inside a user/mount/pid/network
-namespace: the source is read-only, only the temp output is writable, there is no network, and
-`prlimit` bounds CPU/address space. The app container needs `security_opt: seccomp=unconfined`
-for bubblewrap to create user namespaces; the untrusted code still runs inside that namespace,
-not in the app.
+image includes `bubblewrap`, Node 20 and a pre-installed Tailwind CLI. Before each render the
+adapter takes a sanitized source snapshot that excludes `.git`, `.env`, `appsettings*.json`,
+`secrets.json` and signing material. The renderer sees only that snapshot (read-only), copies it
+into a writable temp tree, builds it there, rebuilds Tailwind from the real source (including the
+new Design Lab components), and runs inside a user/mount/pid/network namespace: only the temp
+output is writable, there is no network, and `prlimit` bounds CPU/address space/file size. The app
+container needs `security_opt: seccomp=unconfined` for bubblewrap to create user namespaces; the
+untrusted code still runs inside that namespace, not in the app.
 
 If the host cannot use user namespaces, set `DesignStudio:Isolation=docker` and use the renderer
 image from `deploy/design-renderer/Dockerfile` with a Docker socket. That mode gives the renderer

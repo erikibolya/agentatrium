@@ -94,7 +94,7 @@ public sealed class DesignStudioOptions
     public int PidsLimit { get; set; } = 256;
 
     /// <summary>Size of the writable <c>/work</c> tmpfs in megabytes (Docker isolation).</summary>
-    public int WorkTmpfsMegabytes { get; set; } = 512;
+    public int WorkTmpfsMegabytes { get; set; } = 1024;
 
     /// <summary>
     /// Address-space limit for bubblewrap isolation, in megabytes. .NET reserves virtual address

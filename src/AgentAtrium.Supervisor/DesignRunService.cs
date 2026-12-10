@@ -325,7 +325,9 @@ public sealed class DesignRunService(
             return ([], "The worktree has no base ref, so the allowed-path contract cannot be checked.", false);
         }
 
-        var commandLine = $"git diff --name-only \"{context.Handle.BaseRef}...{context.CommitSha}\"";
+        // --no-renames makes a move show its old and new path, so a production file cannot leave
+        // the allowlist inside a rename record.
+        var commandLine = $"git diff --name-only --no-renames \"{context.Handle.BaseRef}...{context.CommitSha}\"";
         CommandResult result;
         try
         {

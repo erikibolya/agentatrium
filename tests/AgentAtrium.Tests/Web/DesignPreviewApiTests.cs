@@ -90,11 +90,12 @@ public sealed class DesignPreviewApiTests(PostgresFixture fixture) : IAsyncLifet
         Assert.Contains("<style>", html);
 
         var csp = Assert.Single(GetHeaders(preview, "Content-Security-Policy"));
+        Assert.Equal(AgentAtrium.Web.Api.DesignPreviewApi.PreviewContentSecurityPolicy, csp);
         Assert.DoesNotContain("sandbox", csp);
         Assert.Contains("default-src 'none'", csp);
         Assert.Contains("style-src 'unsafe-inline'", csp);
-        Assert.Contains("img-src data: 'self'", csp);
-        Assert.Contains("font-src data: 'self'", csp);
+        Assert.Contains("img-src data:;", csp);
+        Assert.Contains("font-src data:;", csp);
         Assert.Contains("base-uri 'none'", csp);
         Assert.Contains("form-action 'none'", csp);
         Assert.Contains("frame-ancestors 'self'", csp);

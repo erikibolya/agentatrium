@@ -28,7 +28,8 @@ public sealed record DesignRendererLaunchPlan(
     string ResponsePath,
     string HostOutputRoot,
     DesignRendererIsolation Isolation,
-    string? CleanupCommandLine = null)
+    string? CleanupCommandLine = null,
+    string? SourceSnapshotPath = null)
 {
     public static DesignRendererLaunchPlan Failed(string error) => new(
         false,
@@ -51,6 +52,10 @@ public sealed record DesignRendererLaunchPlan(
 public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
 {
     private readonly DesignStudioOptions _options = options.Value;
+
+    /// <summary>Removes the sanitized source snapshot created for a launch plan.</summary>
+    public static void DiscardSnapshot(DesignRendererLaunchPlan plan) =>
+        DesignSourceSnapshot.Delete(plan.SourceSnapshotPath);
 
     public DesignRendererLaunchPlan CreatePlan(
         string worktreePath,
@@ -89,23 +94,46 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             Variants = variants.ToList()
         };
 
-        return isolation switch
+        if (isolation == DesignRendererIsolation.Process)
+        {
+            // The development-only escape hatch keeps the real worktree; production never reaches
+            // this branch because AllowUnsandboxedRenderer is false by default.
+            return CreateProcessPlan(worktree, output, hostOut, rendererDll, rendererProject, request);
+        }
+
+        // The sandbox gets a sanitized copy, not the live worktree. Git metadata, .env files,
+        // appsettings and signing material are absent even from a read-only mount.
+        var snapshot = DesignSourceSnapshot.Create(worktree);
+        if (snapshot.Path is null)
+        {
+            return DesignRendererLaunchPlan.Failed(
+                "The renderer source snapshot could not be prepared: " + snapshot.Error);
+        }
+
+        var plan = isolation switch
         {
             DesignRendererIsolation.Docker => CreateDockerPlan(
-                worktree, output, hostOut, rendererDll, request),
+                snapshot.Path, output, hostOut, rendererDll, request, snapshot.Path),
             DesignRendererIsolation.Bubblewrap => CreateBubblewrapPlan(
-                worktree, output, hostOut, rendererDll, request),
-            _ => CreateProcessPlan(
-                worktree, output, hostOut, rendererDll, rendererProject, request)
+                snapshot.Path, output, hostOut, rendererDll, request, snapshot.Path),
+            _ => DesignRendererLaunchPlan.Failed("The configured renderer isolation is not supported.")
         };
+
+        if (!plan.Succeeded)
+        {
+            DesignSourceSnapshot.Delete(snapshot.Path);
+        }
+
+        return plan;
     }
 
     private DesignRendererLaunchPlan CreateDockerPlan(
-        string worktree,
+        string sourceRoot,
         string output,
         string hostOut,
         string? rendererDll,
-        DesignRendererRequest request)
+        DesignRendererRequest request,
+        string snapshotPath)
     {
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() && !OperatingSystem.IsWindows())
         {
@@ -123,6 +151,9 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             ? "/opt/atrium/tailwind/node_modules/.bin/tailwindcss"
             : _options.TailwindCliPath;
         SetSandboxPaths(request, "/source", "/work/build", "/output/out", tailwind);
+        var temp = Path.Combine(output, "tmp");
+        var home = Path.Combine(output, "dotnet-home");
+        EnsureSandboxWritable(output, hostOut, temp, home);
 
         var requestPath = Path.Combine(output, "render-request.json");
         var responsePath = Path.Combine(output, "render-response.json");
@@ -133,6 +164,7 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             _options.DockerPath,
             "run",
             "--rm",
+            "--init",
             "--name", containerName,
             "--network", "none",
             "--read-only",
@@ -143,9 +175,9 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges",
             "--user", _options.SandboxUser,
-            "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m",
-            "--tmpfs", $"/work:rw,nosuid,nodev,size={Math.Max(64, _options.WorkTmpfsMegabytes)}m",
-            "--mount", Mount(worktree, "/source", readOnly: true),
+            "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=256m",
+            "--tmpfs", $"/work:rw,nosuid,nodev,size={Math.Max(256, _options.WorkTmpfsMegabytes)}m",
+            "--mount", Mount(sourceRoot, "/source", readOnly: true),
             "--mount", Mount(output, "/output", readOnly: false),
             "--mount", Mount(rendererDirectory, "/renderer", readOnly: true),
             "-e", "HOME=/tmp",
@@ -186,22 +218,24 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             true,
             null,
             request,
-            string.Join(' ', a.Select(Quote)),
-            worktree,
+            Compose(a),
+            sourceRoot,
             DockerEnvironment(),
             requestPath,
             responsePath,
             hostOut,
             DesignRendererIsolation.Docker,
-            CleanupCommandLine: Quote(_options.DockerPath) + " rm -f " + Quote(containerName));
+            CleanupCommandLine: Compose([_options.DockerPath, "rm", "-f", containerName]),
+            SourceSnapshotPath: snapshotPath);
     }
 
     private DesignRendererLaunchPlan CreateBubblewrapPlan(
-        string worktree,
+        string sourceRoot,
         string output,
         string hostOut,
         string? rendererDll,
-        DesignRendererRequest request)
+        DesignRendererRequest request,
+        string snapshotPath)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -245,7 +279,7 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
         bwrap.Add(rendererDirectory);
         bwrap.Add("/renderer");
         bwrap.Add("--ro-bind");
-        bwrap.Add(worktree);
+        bwrap.Add(sourceRoot);
         bwrap.Add("/source");
 
         var nuget = _options.ResolveNuGetCache();
@@ -303,13 +337,14 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             true,
             null,
             request,
-            string.Join(' ', command.Select(Quote)),
-            worktree,
+            Compose(command),
+            sourceRoot,
             UnixEnvironment(),
             requestPath,
             responsePath,
             hostOut,
-            DesignRendererIsolation.Bubblewrap);
+            DesignRendererIsolation.Bubblewrap,
+            SourceSnapshotPath: snapshotPath);
     }
 
     private DesignRendererLaunchPlan CreateProcessPlan(
@@ -376,6 +411,38 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
         request.TailwindCli = tailwind;
     }
 
+    /// <summary>
+    /// The container runs as an unprivileged uid that is different from the app user, so the
+    /// bind-mounted output directory must be writable by an unrelated uid. Only the temporary
+    /// render folder is opened; the source mount stays read-only and no host path outside the
+    /// output root is touched.
+    /// </summary>
+    private static void EnsureSandboxWritable(params string[] directories)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        const UnixFileMode mode =
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+            | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+            | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+        foreach (var directory in directories)
+        {
+            Directory.CreateDirectory(directory);
+            try
+            {
+                File.SetUnixFileMode(directory, mode);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                // The mount may already be writable or the filesystem may not expose POSIX modes.
+            }
+        }
+    }
+
     private string? ResolveHostTailwind(string worktree)
     {
         if (!string.IsNullOrWhiteSpace(_options.TailwindCliPath) && File.Exists(_options.TailwindCliPath))
@@ -435,7 +502,9 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
     }
 
     private static string Mount(string source, string target, bool readOnly) =>
-        $"type=bind,source={source},target={target}{(readOnly ? ",readonly" : string.Empty)}";
+        // Docker accepts forward slashes on every host; backslashes in a Windows drive path can
+        // be read as an escape by the mount parser.
+        $"type=bind,source={source.Replace('\\', '/')},target={target}{(readOnly ? ",readonly" : string.Empty)}";
 
     private static string? ResolveExecutable(string name)
     {
@@ -538,4 +607,24 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
     }
 
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
+
+    /// <summary>
+    /// Builds the shell command line for <see cref="ProcessCommandRunner"/>. The executable must
+    /// not be the first quoted token on Windows: <c>cmd.exe /c</c> strips the outer quote pair and
+    /// turns <c>"docker" "run"</c> into <c>docker" "run</c>, which is not a command. When the
+    /// executable path itself contains a space, <c>call</c> keeps the quoted path intact.
+    /// </summary>
+    private static string Compose(IReadOnlyList<string> arguments)
+    {
+        if (arguments.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var executable = arguments[0];
+        var command = OperatingSystem.IsWindows() && executable.Contains(' ')
+            ? "call " + Quote(executable)
+            : executable;
+        return command + " " + string.Join(' ', arguments.Skip(1).Select(Quote));
+    }
 }

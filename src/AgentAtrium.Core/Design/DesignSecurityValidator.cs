@@ -21,7 +21,14 @@ public static class DesignSecurityValidator
         (new Regex(@"<\s*embed\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "embed", "<embed>"),
         (new Regex(@"<\s*form\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "form", "<form>"),
         (new Regex(@"<\s*base\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "base", "<base>"),
-        (new Regex(@"<\s*meta\b[^>]*http-equiv\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "meta_refresh", "<meta http-equiv>"),
+        (
+            // Only a refresh is a navigation vector. A charset/content-type meta is legitimate
+            // static markup and must not be rejected as a redirect.
+            new Regex(
+                @"<\s*meta\b[^>]*http-equiv\s*=\s*[""']?\s*refresh\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+            "meta_refresh",
+            "a <meta http-equiv=\"refresh\"> redirect"),
         (new Regex(@"\ssrcdoc\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "srcdoc", "the srcdoc attribute"),
         (new Regex(@"\son[a-z]{2,}\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "event_handler", "an inline on* event handler"),
         (new Regex(@"\b(?:javascript|vbscript)\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "javascript_url", "a javascript:/vbscript: URL"),
@@ -48,10 +55,26 @@ public static class DesignSecurityValidator
         (new Regex(@"@import\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "external_import", "a CSS @import")
     ];
 
+    private static readonly Regex StyleBlockPattern = new(
+        @"<\s*style\b[^>]*>(?<css>.*?)<\s*/\s*style\s*>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex StyleAttributePattern = new(
+        @"\bstyle\s*=\s*(?<quote>[""'])(?<css>.*?)\k<quote>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled);
+
     private static readonly (Regex Pattern, string Code, string Label)[] CssRules =
     [
         (new Regex(@"@import\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "external_import", "a CSS @import"),
         (new Regex(@"url\(\s*[""']?\s*(?:https?:)?//", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "external_resource", "an external url(...) resource"),
+        (
+            // A stylesheet cannot opt into a production route either. Only relative preview
+            // assets (assets/...) and data: content belong to a static variant.
+            new Regex(
+                @"url\(\s*[""']?\s*(?:~/|/(?!/))",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+            "production_route",
+            "a production-route url(...)"),
         (new Regex(@"\bexpression\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "css_expression", "a CSS expression()"),
         (new Regex(@"\bbehavior\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "css_behavior", "a CSS behavior: binding"),
         (new Regex(@"\b(?:javascript|vbscript)\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "javascript_url", "a javascript:/vbscript: URL"),
@@ -70,6 +93,19 @@ public static class DesignSecurityValidator
 
         AddSizeIssue(issues, "HTML", Encoding.UTF8.GetByteCount(html), maxBytes);
         AddRuleIssues(issues, html, HtmlRules, "HTML");
+
+        // Inline CSS is part of the untrusted document: a <style> block or a style attribute
+        // must obey the same external-resource and JavaScript rules as the external stylesheet.
+        foreach (Match match in StyleBlockPattern.Matches(html))
+        {
+            AddRuleIssues(issues, match.Groups["css"].Value, CssRules, "inline stylesheet");
+        }
+
+        foreach (Match match in StyleAttributePattern.Matches(html))
+        {
+            AddRuleIssues(issues, match.Groups["css"].Value, CssRules, "inline style attribute");
+        }
+
         return issues;
     }
 

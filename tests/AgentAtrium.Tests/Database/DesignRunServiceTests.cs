@@ -73,7 +73,8 @@ public sealed class DesignRunServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(1, adapter.RenderCalls);
         Assert.Contains(
             commands.Commands,
-            command => command.StartsWith("git diff --name-only", StringComparison.Ordinal));
+            command => command.StartsWith("git diff --name-only", StringComparison.Ordinal)
+                && command.Contains("--no-renames", StringComparison.Ordinal));
 
         await using var db = Database.CreateDbContext();
         var study = await db.DesignStudies

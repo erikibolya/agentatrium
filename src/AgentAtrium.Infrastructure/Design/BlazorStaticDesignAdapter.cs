@@ -97,6 +97,8 @@ public sealed class BlazorStaticDesignAdapter(
             ]);
         }
 
+        try
+        {
         var request = plan.Request;
         await File.WriteAllTextAsync(
             plan.RequestPath,
@@ -280,6 +282,11 @@ public sealed class BlazorStaticDesignAdapter(
         return issues.Count == 0 && rendered.Count == load.Entries.Count
             ? DesignRenderResult.Ok(rendered)
             : DesignRenderResult.Failed(Distinct(issues));
+        }
+        finally
+        {
+            DesignSourceSnapshot.Delete(plan.SourceSnapshotPath);
+        }
     }
 
     private (DesignManifestLoadResult Load, List<DesignValidationIssue> Issues) Load(
@@ -322,6 +329,7 @@ public sealed class BlazorStaticDesignAdapter(
 
     private async Task TryCleanupAsync(DesignRendererLaunchPlan plan)
     {
+        DesignSourceSnapshot.Delete(plan.SourceSnapshotPath);
         if (string.IsNullOrWhiteSpace(plan.CleanupCommandLine))
         {
             return;

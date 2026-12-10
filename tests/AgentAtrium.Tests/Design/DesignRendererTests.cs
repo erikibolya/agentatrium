@@ -107,6 +107,43 @@ public sealed class DesignRendererTests
     }
 
     [Fact]
+    public async Task DS07_FixtureActuallyRendersInsideTheDockerSandbox()
+    {
+        // Unlike the process-isolation fixture below, this test runs the untrusted Razor build
+        // inside the real boundary used in production: no network, a read-only source mount, a
+        // read-only root, a non-root user and CPU/memory/pid limits.
+        var rendererDll = RendererDllPath();
+        Assert.True(File.Exists(rendererDll), $"The renderer must be built at {rendererDll}.");
+
+        using var fixture = DesignRenderFixture.Create();
+        var options = DesignRenderFixture.Options();
+        options.AllowUnsandboxedRenderer = false;
+        options.Isolation = "docker";
+        options.RendererDllPath = rendererDll;
+        options.RendererImage = Environment.GetEnvironmentVariable("ATRIUM_DESIGN_RENDERER_IMAGE")
+            ?? "mcr.microsoft.com/dotnet/sdk:10.0";
+        options.RenderTimeoutSeconds = 300;
+        options.BuildTimeoutSeconds = 240;
+
+        var adapter = CreateAdapter(options);
+        var context = fixture.Context();
+        var validation = await adapter.ValidateAsync(context);
+        Assert.True(validation.Succeeded, validation.Describe());
+
+        var render = await adapter.RenderAsync(
+            new DesignRenderContext(context, DesignRenderFixture.NewOutputRoot("ds07-docker")));
+
+        Assert.True(render.Succeeded, render.Describe());
+        Assert.Equal(2, render.Variants.Count);
+        Assert.All(render.Variants, variant =>
+        {
+            Assert.Contains($"data-design-variant=\"{variant.Id}\"", variant.Html);
+            Assert.DoesNotContain("<script", variant.Html, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("color-scheme: light", variant.Css);
+        });
+    }
+
+    [Fact]
     public async Task DS07_TailwindIsRebuiltFromTheRealSourceInsteadOfCopyingTheCommittedStylesheet()
     {
         using var fixture = DesignRenderFixture.Create();
@@ -212,6 +249,27 @@ public sealed class DesignRendererTests
             1024 * 1024);
         Assert.Contains(cssIssues, issue => issue.Code == "external_import");
         Assert.Contains(cssIssues, issue => issue.Code == "external_resource");
+
+        var cssRouteIssues = DesignSecurityValidator.ValidateCss(
+            ".route { background: url('/tasks'); }",
+            1024 * 1024);
+        Assert.Contains(cssRouteIssues, issue => issue.Code == "production_route");
+
+        // Inline CSS cannot smuggle what an external stylesheet is not allowed to contain.
+        var styledHtml = """
+            <div style="background: url('//evil.example/x.png')">
+              <style>@import url(https://evil.example/app.css);</style>
+            </div>
+            """;
+        var styledIssues = DesignSecurityValidator.ValidateHtml(styledHtml, 1024 * 1024);
+        Assert.Contains(
+            styledIssues,
+            issue => issue.Code == "external_import"
+                && issue.Message.Contains("inline stylesheet", StringComparison.Ordinal));
+        Assert.Contains(
+            styledIssues,
+            issue => issue.Code == "external_resource"
+                && issue.Message.Contains("inline style attribute", StringComparison.Ordinal));
 
         var sizeIssues = DesignSecurityValidator.ValidateHtml("<p>ok</p>", 4);
         Assert.Contains(sizeIssues, issue => issue.Code == "size_cap");
@@ -369,6 +427,16 @@ public sealed class DesignRendererTests
         Assert.DoesNotContain("ConnectionStrings", command, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("OPENCODE", command, StringComparison.OrdinalIgnoreCase);
 
+        // A plain child process is never an accepted production boundary: without the explicit
+        // development switch the adapter refuses to start untrusted design C#.
+        var refusedOptions = DesignRenderFixture.Options();
+        refusedOptions.Isolation = "process";
+        refusedOptions.AllowUnsandboxedRenderer = false;
+        var refused = await CreateAdapter(refusedOptions).RenderAsync(
+            new DesignRenderContext(fixture.Context(), DesignRenderFixture.NewOutputRoot("ds10-refused")));
+        Assert.False(refused.Succeeded);
+        Assert.Contains("unsandboxed", refused.Describe(), StringComparison.OrdinalIgnoreCase);
+
         // The adapter passes only sandbox/renderer-safe variables; the host connection string and
         // OpenCode secrets are not part of the child environment.
         var capturing = new CapturingCommandRunner();
@@ -411,6 +479,69 @@ public sealed class DesignRendererTests
         Assert.True(
             timeout.Duration < TimeSpan.FromSeconds(20),
             $"The renderer was not killed promptly: {timeout.Duration}.");
+    }
+
+    [Fact]
+    public async Task DS10_SandboxMountsASanitizedSourceSnapshotWithoutSecretsOrGitMetadata()
+    {
+        var rendererDll = RendererDllPath();
+        Assert.True(File.Exists(rendererDll), $"The renderer must be built at {rendererDll}.");
+
+        using var fixture = DesignRenderFixture.Create();
+        await File.WriteAllTextAsync(Path.Combine(fixture.Root, ".env"), "ATRIUM_SECRET_TOKEN=host-only\n");
+        var gitDirectory = Path.Combine(fixture.Root, ".git");
+        Directory.CreateDirectory(gitDirectory);
+        await File.WriteAllTextAsync(
+            Path.Combine(gitDirectory, "config"),
+            "[remote \"origin\"]\n\turl = https://token@example.test/repo.git\n");
+        await File.WriteAllTextAsync(
+            Path.Combine(fixture.Root, "src", "AgentAtrium.Web", "appsettings.Production.json"),
+            "{\"ConnectionStrings\":{\"Atrium\":\"Host=production\"}}");
+
+        var options = DesignRenderFixture.Options();
+        options.Isolation = "docker";
+        options.RendererDllPath = rendererDll;
+        options.RendererImage = "mcr.microsoft.com/dotnet/sdk:10.0";
+        var sandbox = new DesignRendererSandbox(Options.Create(options));
+        var plan = sandbox.CreatePlan(
+            fixture.Root,
+            DesignRenderFixture.NewOutputRoot("ds10-snapshot"),
+            rendererDll,
+            rendererProject: null,
+            fixture.Variants());
+
+        try
+        {
+            Assert.True(plan.Succeeded, plan.Error);
+            Assert.NotNull(plan.SourceSnapshotPath);
+            Assert.NotEqual(Path.GetFullPath(fixture.Root), Path.GetFullPath(plan.SourceSnapshotPath!));
+
+            // The untrusted component can only read this sanitized tree. Nothing secret travels
+            // with it, but the real Design Lab source does.
+            Assert.False(File.Exists(Path.Combine(plan.SourceSnapshotPath!, ".env")));
+            Assert.False(Directory.Exists(Path.Combine(plan.SourceSnapshotPath!, ".git")));
+            Assert.False(File.Exists(Path.Combine(
+                plan.SourceSnapshotPath!,
+                "src",
+                "AgentAtrium.Web",
+                "appsettings.Production.json")));
+            Assert.True(File.Exists(Path.Combine(
+                plan.SourceSnapshotPath!,
+                fixture.StudyFolder.Replace('/', Path.DirectorySeparatorChar),
+                "VariantA.razor")));
+            Assert.Contains(
+                plan.SourceSnapshotPath!.Replace('\\', '/'),
+                plan.CommandLine,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                "source=" + fixture.Root.Replace('\\', '/'),
+                plan.CommandLine,
+                StringComparison.Ordinal);
+        }
+        finally
+        {
+            DesignRendererSandbox.DiscardSnapshot(plan);
+        }
     }
 
     [Fact]
