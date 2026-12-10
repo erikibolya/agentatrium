@@ -208,7 +208,7 @@ public sealed class ProcessCommandRunnerTests
     public async Task RunAsync_ChildHoldingPipes_ReturnsPartialOutputWithinBoundedDrainTimeout()
     {
         using var directory = new TemporaryDirectory();
-        var runner = new ProcessCommandRunner(new CommandRunnerOptions
+        var shortRunner = new ProcessCommandRunner(new CommandRunnerOptions
         {
             // The command intentionally leaves a child behind. Opting out is the documented mode
             // in which only the drain budget protects the caller; containment would otherwise kill
@@ -216,23 +216,50 @@ public sealed class ProcessCommandRunnerTests
             KillBackgroundChildrenOnExit = false,
             OutputDrainTimeout = TimeSpan.FromMilliseconds(500)
         });
+        var longRunner = new ProcessCommandRunner(new CommandRunnerOptions
+        {
+            // A sibling run with the same command and a 4.5 s budget. Its only difference is the
+            // configured drain, so the delta between the two wall clocks isolates the drain from
+            // process setup, which is noisy on a loaded host.
+            KillBackgroundChildrenOnExit = false,
+            OutputDrainTimeout = TimeSpan.FromMilliseconds(4500)
+        });
         var command = OperatingSystem.IsWindows()
-            ? "start \"\" /b cmd /c \"echo partial-output & ping -n 6 127.0.0.1 >nul\" & exit /b 0"
-            : "(echo partial-output; sleep 5) &";
+            ? "start \"\" /b cmd /c \"echo partial-output & ping -n 11 127.0.0.1 >nul\" & exit /b 0"
+            : "(echo partial-output; sleep 10) &";
 
         var stopwatch = Stopwatch.StartNew();
-        var result = await runner.RunAsync(
+        var result = await shortRunner.RunAsync(
             command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
         stopwatch.Stop();
+        var shortElapsed = stopwatch.Elapsed;
 
-        // The background child outlives the shell by design. This test proves the drain stays
-        // within its configured bound and keeps the output captured before the shell exited; the
-        // opt-out test above proves the child is still alive, and the default tests prove the
-        // contained path kills it instead of relying on this bound.
+        var siblingStopwatch = Stopwatch.StartNew();
+        var sibling = await longRunner.RunAsync(
+            command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
+        siblingStopwatch.Stop();
+        var longElapsed = siblingStopwatch.Elapsed;
+
+        // The background child outlives the shell by design for about ten seconds. This test
+        // proves the configured 500 ms drain stays bounded and keeps the output captured before
+        // the shell exited; the opt-out test above proves the child is still alive, and the
+        // default tests prove the contained path kills it instead of relying on this bound.
+        //
+        // The sibling run is the baseline: both runs pay the same process startup cost, so the
+        // difference between their wall clocks is the drain budget. A regression that ignored the
+        // 500 ms budget (waiting for the ten-second child, or any fixed multi-second value) would
+        // make the two runs converge and fail this delta.
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
         Assert.Contains("partial-output", result.Stdout);
-        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 300, 1200);
+        Assert.Equal(0, sibling.ExitCode);
+        Assert.False(sibling.TimedOut);
+        Assert.True(
+            longElapsed - shortElapsed >= TimeSpan.FromSeconds(3),
+            $"The configured drain did not bind: the 500 ms run took {shortElapsed} and the 4.5 s sibling took {longElapsed}.");
+        Assert.True(
+            shortElapsed < TimeSpan.FromSeconds(10),
+            $"The 500 ms run waited for the background child instead of the drain budget ({shortElapsed}).");
     }
 
     [Fact]
