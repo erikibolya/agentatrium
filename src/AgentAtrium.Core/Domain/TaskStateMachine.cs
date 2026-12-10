@@ -42,4 +42,19 @@ public static class TaskStateMachine
 
         return to;
     }
+
+    /// <summary>
+    /// The dedicated read-only audit completion: Running -> Done without Review. It is not in the
+    /// normal transition table, so a builder or implementation task can never take this path.
+    /// </summary>
+    public static WorkItemStatus CompleteAudit(WorkItemStatus from)
+    {
+        if (from != WorkItemStatus.Running)
+        {
+            throw new InvalidOperationException(
+                $"An audit task can complete only from Running, not {from}.");
+        }
+
+        return WorkItemStatus.Done;
+    }
 }

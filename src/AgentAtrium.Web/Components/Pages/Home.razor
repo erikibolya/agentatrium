@@ -60,6 +60,12 @@ else
                             title="Add temporary externalists that expire and never change the permanent roster"
                             class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
                             @onclick="OpenBoostAsync"><span class="hidden sm:inline">Temporary boost</span><span class="sm:hidden">Boost</span></button>
+                    @if (Snapshot.ProjectId is { } auditProjectId)
+                    {
+                        <RunAuditDialog ProjectId="auditProjectId"
+                                        CanManage="CanManage"
+                                        OnStarted="OpenAuditAsync" />
+                    }
                     <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
                 }
             </Actions>
@@ -2825,6 +2831,9 @@ else
 
     /// <summary>Switches to the board and keeps the address bar addressable.</summary>
     public Task ShowBoardAsync() => SetViewAsync("board");
+
+    /// <summary>Opens the new audit report after the start dialog creates its task and report.</summary>
+    public void OpenAuditAsync(Guid auditId) => Navigation.NavigateTo($"/audits/{auditId}");
 
     /// <summary>Switches to the office and keeps the address bar addressable.</summary>
     public Task ShowOfficeAsync() => SetViewAsync("office");

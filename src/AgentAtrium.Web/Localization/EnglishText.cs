@@ -13,6 +13,7 @@ public class EnglishText : AtriumText
     public override BoardText Board { get; } = new();
     public override TaskText Task { get; } = new();
     public override DesignText Design { get; } = new();
+    public override AuditText Audit { get; } = new();
     public override PriorityText Priority { get; } = new();
     public override SearchText Search { get; } = new();
     public override IntakeText Intake { get; } = new();

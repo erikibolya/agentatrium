@@ -19,6 +19,7 @@ public abstract class AtriumText
     public abstract BoardText Board { get; }
     public abstract TaskText Task { get; }
     public abstract DesignText Design { get; }
+    public abstract AuditText Audit { get; }
     public abstract PriorityText Priority { get; }
     public abstract SearchText Search { get; }
     public abstract IntakeText Intake { get; }
@@ -64,6 +65,7 @@ public static class UiText
     public static BoardText Board => Current.Board;
     public static TaskText Task => Current.Task;
     public static DesignText Design => Current.Design;
+    public static AuditText Audit => Current.Audit;
     public static PriorityText Priority => Current.Priority;
     public static SearchText Search => Current.Search;
     public static IntakeText Intake => Current.Intake;
@@ -163,6 +165,7 @@ public class NavText
     public virtual string Board => "Board";
     public virtual string Office => "Office";
     public virtual string Designs => "Designs";
+    public virtual string Audits => "Audits";
     public virtual string Runs => "Runs";
     public virtual string Knowledge => "Knowledge";
     public virtual string Projects => "Projects";
@@ -576,6 +579,158 @@ public class DesignText
         DesignStudyStatus.Cancelled => StatusCancelled,
         _ => status.ToString()
     };
+}
+
+public class AuditText
+{
+    public virtual string RunAudit => "Run audit";
+    public virtual string RunAuditTitle => "Run a read-only audit of this project";
+    public virtual string DialogTitle => "Run a read-only audit";
+    public virtual string DialogHint => "The audit reads the project and returns findings. It never changes code, tasks or knowledge. Findings are proposals.";
+    public virtual string Scope => "Scope";
+    public virtual string Mode => "Mode";
+    public virtual string Threshold => "Auto-create at or above";
+    public virtual string MaxTasks => "Maximum auto tasks";
+    public virtual string Budget => "Audit budget (USD, optional)";
+    public virtual string Focus => "Focus note (optional)";
+    public virtual string FocusPlaceholder => "For example: authentication and the deploy gate";
+    public virtual string Start => "Start audit";
+    public virtual string Starting => "Starting…";
+    public virtual string Cancel => "Cancel";
+    public virtual string StartFailed => "The audit could not be started.";
+    public virtual string OrchestratorMissing => "This project has no Orchestrator agent. Staff the Orchestrator role before running an audit.";
+    public virtual string Archived => "An archived project cannot start an audit.";
+    public virtual string SecretRefused => "The focus note looks like it contains a credential. Remove it and try again.";
+    public virtual string DialogMaxHint => "1 to 20; findings beyond the maximum stay Open for manual selection.";
+    public virtual string DialogAutoHint => "Auto-create only creates tasks at or above the selected severity.";
+
+    public virtual string ListPageTitle => "AgentAtrium — Audits";
+    public virtual string ListKicker => "Project audits";
+    public virtual string ListHeading => "Read-only findings, human decisions";
+    public virtual string ListDescription => "Audits inspect the project without changing it. Review the findings, then create ordinary remediation tasks or dismiss them.";
+    public virtual string ListEmptyTitle => "No audits yet";
+    public virtual string ListEmptyHeading => "Run the first read-only audit";
+    public virtual string ListEmptyHint => "Choose code, docs or both. The report appears here; nothing is created until you select findings.";
+    public virtual string ListLoading => "Loading the audit history…";
+    public virtual string ListLoadFailed => "The audit history could not be read.";
+    public virtual string History => "Audit history";
+    public virtual string OpenReport => "Open report";
+    public virtual string FindingCount => "{0} finding(s)";
+    public virtual string CreatedAt => "Started";
+    public virtual string CompletedAt => "Completed";
+    public virtual string AutoSummary => "Auto-create: {0} and above, max {1}";
+    public virtual string CreatedTasksSummary => "{0} task(s) created";
+
+    public virtual string ReportPageTitle => "Audit report";
+    public virtual string ReportKicker => "Read-only audit report";
+    public virtual string BackToList => "All audits";
+    public virtual string ReportLoading => "Loading the audit report…";
+    public virtual string ReportNotFound => "The audit report was not found or you cannot read it.";
+    public virtual string ReportLoadFailed => "The audit report could not be read.";
+    public virtual string ReadOnlyBannerTitle => "This audit is read-only";
+    public virtual string ReadOnlyBanner => "The audit only read the project. It did not change code, tasks, knowledge or configuration. Findings are proposals, not actions.";
+    public virtual string ProposalNote => "Creating a task makes it an ordinary Ready task. It will be built, reviewed and merged through the normal pipeline; it is not an automatic approval.";
+    public virtual string AutoNote => "Auto-create created tasks for findings at or above the configured threshold. Findings beyond the maximum remain Open for manual selection.";
+    public virtual string Summary => "Summary";
+    public virtual string FocusNote => "Focus note";
+    public virtual string ThresholdLabel => "Auto-create threshold";
+    public virtual string MaxTasksLabel => "Auto maximum";
+    public virtual string AuditTask => "Audit task";
+    public virtual string AuditTaskLink => "Open the audit task on the board";
+    public virtual string LatestRun => "Latest audit run";
+    public virtual string ErrorLabel => "Audit error";
+    public virtual string RawReport => "Raw agent report";
+    public virtual string RawReportHint => "Collapsed by default. The structured findings above are the primary surface.";
+    public virtual string NoRawReport => "No raw run summary is stored.";
+    public virtual string Findings => "Findings";
+    public virtual string FindingsHint => "Select Open findings to create ordinary remediation tasks. A finding with a task is never duplicated.";
+    public virtual string FindingsTable => "Findings";
+    public virtual string NoFindings => "No findings were reported.";
+    public virtual string NoFindingsHint => "The audit completed without a structured finding. No task was created.";
+    public virtual string Severity => "Severity";
+    public virtual string Area => "Area";
+    public virtual string TitleColumn => "Title";
+    public virtual string Evidence => "Evidence";
+    public virtual string Impact => "Impact";
+    public virtual string SuggestedFix => "Suggested fix";
+    public virtual string TestGap => "Test gap";
+    public virtual string SuggestedRole => "Suggested role";
+    public virtual string Priority => "Priority";
+    public virtual string Status => "Status";
+    public virtual string Task => "Task";
+    public virtual string Select => "Select";
+    public virtual string SelectAllAbove => "Select all at or above";
+    public virtual string SelectNone => "Clear selection";
+    public virtual string SelectedCount => "{0} selected";
+    public virtual string CreateSelected => "Create selected tasks";
+    public virtual string Creating => "Creating…";
+    public virtual string CreateSucceeded => "{0} task(s) created, {1} already existed, {2} skipped, {3} role(s) unresolved.";
+    public virtual string CreateFailed => "The selected tasks could not all be created; the findings remain Open.";
+    public virtual string DismissSelected => "Dismiss selected";
+    public virtual string Dismissing => "Dismissing…";
+    public virtual string DismissReason => "Dismiss reason (optional)";
+    public virtual string DismissReasonPlaceholder => "Why is this finding not being actioned?";
+    public virtual string DismissSucceeded => "{0} finding(s) dismissed.";
+    public virtual string DismissFailed => "The selected findings could not be dismissed.";
+    public virtual string DismissHint => "Only Open findings can be dismissed. A finding with a task keeps its task.";
+    public virtual string ManagerOnly => "Only a project manager can create or dismiss findings. You can read the report.";
+    public virtual string NoSelection => "Select at least one Open finding.";
+    public virtual string RoleUnresolved => "No eligible role";
+    public virtual string TaskCreated => "Task created";
+    public virtual string ViewTask => "Open task";
+    public virtual string DismissedReason => "Dismissed: {0}";
+
+    public virtual string AuditBadge => "Audit report";
+    public virtual string AuditTaskBadge => "Audit";
+    public virtual string AuditReportLink => "Open audit report";
+    public virtual string AuditStatusTitle => "Audit status: {0}";
+
+    public virtual string ScopeLabel(AuditScope scope) => scope switch
+    {
+        AuditScope.Code => "Code",
+        AuditScope.Docs => "Docs",
+        AuditScope.All => "All (code and docs)",
+        _ => scope.ToString()
+    };
+
+    public virtual string ModeLabel(AuditMode mode) => mode switch
+    {
+        AuditMode.ReportOnly => "Report only",
+        AuditMode.AutoCreate => "Auto-create tasks",
+        _ => mode.ToString()
+    };
+
+    public virtual string SeverityLabel(AuditSeverity severity) => severity switch
+    {
+        AuditSeverity.Critical => "Critical",
+        AuditSeverity.High => "High",
+        AuditSeverity.Medium => "Medium",
+        AuditSeverity.Low => "Low",
+        AuditSeverity.Info => "Info",
+        _ => severity.ToString()
+    };
+
+    public virtual string StatusLabel(ProjectAuditStatus status) => status switch
+    {
+        ProjectAuditStatus.Queued => "Queued",
+        ProjectAuditStatus.Running => "Running",
+        ProjectAuditStatus.ReportReady => "Report ready",
+        ProjectAuditStatus.Completed => "Completed",
+        ProjectAuditStatus.Failed => "Failed",
+        ProjectAuditStatus.Cancelled => "Cancelled",
+        _ => status.ToString()
+    };
+
+    public virtual string FindingStatusLabel(AuditFindingStatus status) => status switch
+    {
+        AuditFindingStatus.Open => "Open",
+        AuditFindingStatus.Created => "Task created",
+        AuditFindingStatus.Dismissed => "Dismissed",
+        _ => status.ToString()
+    };
+
+    public virtual string SeverityCounts(int critical, int high, int medium, int low, int info) =>
+        $"{critical} critical · {high} high · {medium} medium · {low} low · {info} info";
 }
 
 public class PriorityText

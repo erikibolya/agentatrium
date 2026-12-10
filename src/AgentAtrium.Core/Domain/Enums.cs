@@ -15,11 +15,14 @@ public enum WorkItemStatus
 /// What a task produces. <see cref="Implementation"/> is the normal delivery task. A
 /// <see cref="DesignStudy"/> task belongs to the Design Studio: it is created in Backlog, is not
 /// claimable until its brief is approved, and never merges into the application.
+/// <see cref="Audit"/> is a read-only project audit: the run reads the repository/dossier, stores a
+/// structured report and never commits, verifies, reviews or merges.
 /// </summary>
 public enum TaskKind
 {
     Implementation,
-    DesignStudy
+    DesignStudy,
+    Audit
 }
 
 public enum RunStatus
@@ -153,7 +156,14 @@ public enum TaskStopReason
     /// another bound would create an unsafe loop. The task is blocked for a human instead of being
     /// retried blindly.
     /// </summary>
-    ReviewFeedbackStalled
+    ReviewFeedbackStalled,
+
+    /// <summary>
+    /// A read-only audit produced a report that the parser refused (malformed, ambiguous, oversized
+    /// or over the finding cap). The audit task is blocked for a human; it is never retried, because
+    /// a retry would spend another audit without changing the output contract.
+    /// </summary>
+    AuditFailed
 }
 
 /// <summary>

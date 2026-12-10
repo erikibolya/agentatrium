@@ -38,6 +38,16 @@
                     @UiText.Design.FromDesignBadge
                 </span>
             }
+            @if (Task.IsAuditTask)
+            {
+                <span data-testid="audit-task-badge"
+                      data-audit-id="@Task.AuditId"
+                      data-audit-status="@Task.AuditStatus"
+                      title="@string.Format(CultureInfo.CurrentCulture, UiText.Audit.AuditStatusTitle, Task.AuditStatus is { } auditState ? UiText.Audit.StatusLabel(auditState) : UiText.Audit.AuditTaskBadge)"
+                      class="mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border border-[#f59e0b]/35 bg-[#f59e0b]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fcd34d]">
+                    @UiText.Audit.AuditTaskBadge@(Task.AuditStatus is { } cardAuditState ? " · " + UiText.Audit.StatusLabel(cardAuditState) : string.Empty)
+                </span>
+            }
             @if (Task.StopReason is { } stopReason && stopReason != TaskStopReason.None)
             {
                 <span data-testid="task-stop-badge"
@@ -127,6 +137,16 @@
        data-design-study-id="@designStudyId"
        class="mt-2 inline-flex rounded-lg border border-[#c084fc]/35 bg-[#c084fc]/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[#e9d5ff] transition hover:border-[#c084fc]/70 hover:text-white">
         @(Task.IsDesignTask ? UiText.Design.OpenStudio : UiText.Design.ViewDesign)
+    </a>
+}
+
+@if (Task.AuditId is { } auditReportId)
+{
+    <a href="@($"/audits/{auditReportId}")"
+       data-testid="audit-report-link"
+       data-audit-id="@auditReportId"
+       class="mt-2 inline-flex rounded-lg border border-[#f59e0b]/35 bg-[#f59e0b]/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[#fcd34d] transition hover:border-[#f59e0b]/70 hover:text-white">
+        @UiText.Audit.OpenReport
     </a>
 }
 

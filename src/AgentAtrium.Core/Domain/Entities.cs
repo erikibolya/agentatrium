@@ -76,6 +76,7 @@ public sealed class Project
     public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
     public List<ProjectMembership> Memberships { get; set; } = [];
     public List<DesignStudy> DesignStudies { get; set; } = [];
+    public List<ProjectAudit> Audits { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
 
@@ -359,6 +360,9 @@ public sealed class TaskItem
 
     /// <summary>The study this task is the design task of; null for implementation tasks.</summary>
     public DesignStudy? DesignStudy { get; set; }
+
+    /// <summary>The report owned by an <see cref="TaskKind.Audit"/> task; null for every other kind.</summary>
+    public ProjectAudit? AuditReport { get; set; }
 
     public List<Run> Runs { get; set; } = [];
 }

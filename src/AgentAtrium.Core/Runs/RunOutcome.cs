@@ -42,6 +42,14 @@ public sealed record RunOutcome
     /// </summary>
     public bool CompletesTask { get; init; }
 
+    /// <summary>
+    /// True when a succeeded read-only audit run owns the task's completion. The lifecycle moves
+    /// the audit task Running -> Done without a reviewer, merge or review.pending event. It is
+    /// separate from <see cref="CompletesTask"/> so an audit can never be mistaken for a
+    /// delegation plan.
+    /// </summary>
+    public bool AuditCompleted { get; init; }
+
     /// <summary>The validated child tasks a successful orchestrator run delegates.</summary>
     public IReadOnlyList<DelegatedTaskSpec>? DelegatedTasks { get; init; }
 

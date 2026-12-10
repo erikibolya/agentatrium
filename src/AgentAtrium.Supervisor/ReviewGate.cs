@@ -97,12 +97,15 @@ public sealed class ReviewGate(
 
         // A design task never runs the code reviewer. Its review is the human design decision in
         // the studio; the executor leaves the task in Review and the design branch is retained.
-        if (context.Task.Kind == TaskKind.DesignStudy)
+        // An audit task is read-only and never enters Review; if a legacy row did, the reviewer must
+        // still not run over a report that has no code change.
+        if (context.Task.Kind is TaskKind.DesignStudy or TaskKind.Audit)
         {
             logger.LogInformation(
-                "Run {RunId} task {TaskId} is a design study; the code reviewer was not started. The human design review owns the task.",
+                "Run {RunId} task {TaskId} is {Kind}; the code reviewer was not started.",
                 runId,
-                taskId);
+                taskId,
+                context.Task.Kind);
             return ReviewGateResult.Skipped;
         }
 

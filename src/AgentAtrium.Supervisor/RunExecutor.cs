@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Text;
 using System.Text.Json;
+using AgentAtrium.Core.Audit;
 using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
@@ -81,7 +82,8 @@ public sealed class RunExecutor(
     IDesignRunService? designRuns = null,
     IDesignHandoffService? designHandoff = null,
     IKnowledgeProposalExtractor? knowledgeExtractor = null,
-    IKnowledgeAutoCurator? knowledgeAutoCurator = null) : IRunExecutor
+    IKnowledgeAutoCurator? knowledgeAutoCurator = null,
+    IAuditRemediationService? auditRemediation = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
@@ -224,6 +226,22 @@ public sealed class RunExecutor(
         // session stopped. Any next attempt must remove/recreate it instead of adopting a checkout
         // an orphan may still be editing, including the orchestrator's plan session.
         var unsafeWorktree = await LoadUnsafeWorktreeAsync(claim, cancellationToken);
+
+        // An audit task is a read-only report. It is dispatched before the role-based orchestrator
+        // path so the audit contract, not the role name, decides how the run is executed.
+        if (claim.Task.Kind == TaskKind.Audit)
+        {
+            return await ExecuteAuditAsync(
+                claim,
+                project,
+                role,
+                agent,
+                model,
+                run,
+                execution,
+                unsafeWorktree,
+                cancellationToken);
+        }
 
         // The Orchestrator does not edit code. It reads the goal and returns a JSON plan; the
         // lifecycle creates the child tasks and completes the goal without a worktree or verify.
@@ -1202,6 +1220,632 @@ public sealed class RunExecutor(
     }
 
     /// <summary>
+    /// The read-only audit path. It resolves the project/role/agent exactly like the orchestrator,
+    /// prepares the existing read-only planning worktree, renders one bounded prompt, reads one JSON
+    /// report and persists the report/findings. It never verifies, commits, reviews or merges. The
+    /// run is marked Succeeded with no commit; the lifecycle moves the audit task Running -> Done.
+    /// </summary>
+    private async Task<RunOutcome> ExecuteAuditAsync(
+        TaskClaim claim,
+        Project project,
+        Role role,
+        AgentInstance agent,
+        OpenCodeModelRef? model,
+        Run run,
+        ExecutionState execution,
+        UnsafeWorktree? unsafeWorktree,
+        CancellationToken cancellationToken)
+    {
+        var settings = options.Value;
+        var lease = TimeSpan.FromSeconds(settings.LeaseSeconds);
+
+        var audit = await LoadAuditReportAsync(claim.TaskId, cancellationToken);
+        if (audit is null)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.PromptFailed,
+                "The audit task has no ProjectAudit report row; start the audit from the project surface instead of creating the task directly.");
+        }
+
+        // A crash after the report was persisted but before the lifecycle completed the task is a
+        // replay, not a second audit. The existing report and its findings/tasks are the stronger
+        // durable fact; reusing them also prevents duplicate remediation tasks.
+        if (audit.Status is ProjectAuditStatus.ReportReady or ProjectAuditStatus.Completed)
+        {
+            if (!await queue.RenewAsync(claim, time.GetUtcNow() + lease, cancellationToken))
+            {
+                return await FailAsync(
+                    execution,
+                    RunFailureReason.LeaseLost,
+                    "The task lease could not be renewed before the existing audit report was reused.");
+            }
+
+            var summary = string.IsNullOrWhiteSpace(audit.Summary)
+                ? $"Audit report reused with {audit.FindingCount} finding(s)."
+                : audit.Summary;
+            await UpdateRunAsync(
+                run.Id,
+                row => row.PromptText = "The existing audit report was reused after a crash; no new audit session was started.",
+                CancellationToken.None);
+            if (!await TryTransitionToRunningAsync(run.Id, cancellationToken))
+            {
+                await InterruptOnceAsync(execution);
+                var stored = await LoadRunAsync(run.Id, CancellationToken.None);
+                return RunOutcome.FromRun(stored);
+            }
+
+            if (!await TrySetAuditRunSucceededAsync(
+                    execution,
+                    summary,
+                    worktreePath: null,
+                    branch: null,
+                    CancellationToken.None))
+            {
+                return await FailAsync(
+                    execution,
+                    RunFailureReason.LeaseLost,
+                    "The existing audit report could not be attached to a succeeded run under its lease.");
+            }
+
+            await EmitSafeAsync(
+                run.Id,
+                "run.succeeded",
+                new
+                {
+                    mode = "audit",
+                    reused = true,
+                    auditId = audit.Id,
+                    findingCount = audit.FindingCount,
+                    summary,
+                    costUsd = 0m,
+                    tokens = 0
+                },
+                CancellationToken.None);
+
+            return new RunOutcome
+            {
+                RunId = run.Id,
+                Status = RunStatus.Succeeded,
+                Summary = summary,
+                AuditCompleted = true
+            };
+        }
+
+        if (!await queue.RenewAsync(claim, time.GetUtcNow() + lease, cancellationToken))
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease could not be renewed before the audit session started.");
+        }
+
+        var worktree = await EnsureWorktreeAsync(
+            run,
+            project,
+            claim.Task,
+            execution,
+            unsafeWorktree,
+            cancellationToken);
+        if (worktree.Outcome is not null)
+        {
+            return worktree.Outcome;
+        }
+
+        var handle = worktree.Handle!;
+        var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
+        var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
+        var outputLanguage = await ResolveOutputLanguageAsync("audit", cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(project.Id, role.Id, cancellationToken);
+        var dossier = await BuildAuditDossierAsync(project.Id, knowledge, cancellationToken);
+
+        string prompt;
+        try
+        {
+            prompt = AuditPromptRenderer.Render(new AuditPromptInput
+            {
+                ProjectName = project.Name,
+                RepositoryPath = promptRepository,
+                WorktreePath = promptWorktree,
+                DefaultBranch = project.DefaultBranch,
+                Scope = audit.Scope,
+                FocusNote = audit.FocusNote,
+                KnowledgeContext = knowledge?.Text,
+                Dossier = dossier,
+                OutputLanguage = outputLanguage
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.PromptFailed,
+                "The audit prompt could not be rendered: " + ex.Message);
+        }
+
+        await PersistCitationsAsync(run.Id, project.Id, knowledge, cancellationToken);
+        await MarkAuditRunningAsync(audit.Id, cancellationToken);
+        await UpdateRunAsync(run.Id, row => row.PromptText = prompt, cancellationToken);
+        await EmitSafeAsync(
+            run.Id,
+            "prompt.rendered",
+            new
+            {
+                attempt = claim.Attempt,
+                characters = prompt.Length,
+                mode = "audit",
+                auditId = audit.Id,
+                scope = audit.Scope.ToString()
+            },
+            cancellationToken);
+
+        await using var heartbeat = new LeaseHeartbeat(
+            claim,
+            queue,
+            settings,
+            time,
+            logger,
+            cancellationToken);
+
+        SessionResult session;
+        try
+        {
+            session = await CreateSessionAsync(
+                run,
+                handle,
+                claim.Task,
+                agent.DisplayName,
+                execution,
+                heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost while OpenCode was creating the audit session.");
+        }
+
+        if (session.Outcome is not null)
+        {
+            return session.Outcome;
+        }
+
+        var created = session.Session!;
+
+        try
+        {
+            await openCode.SetAgentAsync(created.Id, role.AgentName, model, heartbeat.Token);
+            await openCode.PromptAsync(created.Id, prompt, heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost before the audit prompt was sent.");
+        }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.Infrastructure,
+                $"The worker or OpenCode lane could not start the audit: {ex.Message}");
+        }
+        catch (OpenCodeException ex)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.OpenCodeFailed,
+                $"OpenCode could not start the audit: {ex.Message}");
+        }
+
+        await MarkRetryGuidanceAppliedAsync(claim, cancellationToken);
+
+        if (heartbeat.Failure is not null || heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                heartbeat.LeaseLost ? RunFailureReason.LeaseLost : RunFailureReason.Unexpected,
+                heartbeat.LeaseLost
+                    ? "The task lease was lost before the audit started waiting."
+                    : $"The lease heartbeat failed: {heartbeat.Failure!.Message}");
+        }
+
+        await EmitSafeAsync(
+            run.Id,
+            "prompt.sent",
+            new
+            {
+                sessionId = created.Id,
+                agent = role.AgentName,
+                model = model?.Id,
+                characters = prompt.Length,
+                mode = "audit"
+            },
+            cancellationToken);
+
+        if (!await TryTransitionToRunningAsync(run.Id, cancellationToken))
+        {
+            await InterruptOnceAsync(execution);
+            var stored = await LoadRunAsync(run.Id, CancellationToken.None);
+            return RunOutcome.FromRun(stored);
+        }
+
+        await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
+
+        var wait = await WaitForIdleAsync(
+            claim,
+            execution,
+            created.Id,
+            handle,
+            heartbeat,
+            settings,
+            cancellationToken);
+        if (wait is not null)
+        {
+            return wait;
+        }
+
+        OpenCodeMessages messages;
+        OpenCodeStats stats;
+        try
+        {
+            messages = await openCode.GetMessagesAsync(created.Id, heartbeat.Token);
+            stats = await openCode.GetStatsAsync(created.Id, heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost while collecting the audit result.");
+        }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.Infrastructure,
+                $"The worker or OpenCode lane could not collect the audit result: {ex.Message}");
+        }
+        catch (OpenCodeException ex)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.OpenCodeFailed,
+                $"The audit result could not be collected: {ex.Message}");
+        }
+
+        var evidence = new OpenCodeEvidence(messages, stats, null, null);
+        evidence = await PersistEvidenceAsync(run.Id, evidence, cancellationToken);
+
+        if (heartbeat.Failure is not null)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.Unexpected,
+                $"The lease heartbeat failed: {heartbeat.Failure.Message}");
+        }
+
+        if (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost after the audit became idle.");
+        }
+
+        var openCodeFailure = DescribeOpenCodeFailure(evidence, requireDiff: false);
+        if (openCodeFailure is not null)
+        {
+            return await FailAsync(execution, RunFailureReason.OpenCodeFailed, openCodeFailure);
+        }
+
+        var parsed = AuditReportParser.Parse(messages.Summary);
+        if (!parsed.Succeeded)
+        {
+            await PersistAuditFailureAsync(audit.Id, parsed, messages.Summary, cancellationToken);
+            return await FailAsync(
+                execution,
+                RunFailureReason.AuditReportInvalid,
+                $"The audit report was not accepted ({parsed.Error}): {parsed.Message}");
+        }
+
+        var report = parsed.Report!;
+        await PersistAuditReportAsync(audit.Id, report, cancellationToken);
+
+        AuditRemediationResult? remediation = null;
+        if (audit.Mode == AuditMode.AutoCreate && auditRemediation is not null)
+        {
+            try
+            {
+                remediation = await auditRemediation.AutoCreateAsync(
+                    project.Id,
+                    audit.Id,
+                    "audit:" + run.Id,
+                    CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(
+                    ex,
+                    "The audit {AuditId} report was stored, but automatic remediation tasks failed; the findings remain Open.",
+                    audit.Id);
+            }
+        }
+
+        var refreshed = await LoadAuditReportAsync(claim.TaskId, CancellationToken.None);
+        var findingCount = refreshed?.FindingCount ?? report.Findings.Count;
+        var reportStatus = refreshed?.Status ?? ProjectAuditStatus.ReportReady;
+        var summaryText = string.IsNullOrWhiteSpace(report.Summary)
+            ? $"Audit complete with {findingCount} finding(s); the report is {reportStatus}."
+            : report.Summary;
+
+        await EmitSafeAsync(
+            run.Id,
+            "audit.report.stored",
+            new
+            {
+                auditId = audit.Id,
+                scope = audit.Scope.ToString(),
+                mode = audit.Mode.ToString(),
+                status = reportStatus.ToString(),
+                findingCount,
+                createdTasks = remediation?.Created ?? 0,
+                existingTasks = remediation?.Existing ?? 0,
+                unresolvedRoles = remediation?.RoleUnresolved ?? 0
+            },
+            cancellationToken);
+
+        if (!await TrySetAuditRunSucceededAsync(
+                execution,
+                summaryText,
+                handle.Path,
+                handle.Branch,
+                CancellationToken.None))
+        {
+            var stored = await LoadRunAsync(run.Id, CancellationToken.None);
+            if (stored.Status == RunStatus.Succeeded)
+            {
+                return new RunOutcome
+                {
+                    RunId = stored.Id,
+                    Status = stored.Status,
+                    Summary = stored.Summary,
+                    WorktreePath = stored.WorktreePath,
+                    BranchName = stored.BranchName,
+                    AuditCompleted = true
+                };
+            }
+
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The audit run could not be marked succeeded under its lease.");
+        }
+
+        await EmitSafeAsync(
+            run.Id,
+            "run.succeeded",
+            new
+            {
+                mode = "audit",
+                auditId = audit.Id,
+                status = reportStatus.ToString(),
+                findingCount,
+                createdTasks = remediation?.Created ?? 0,
+                existingTasks = remediation?.Existing ?? 0,
+                summary = summaryText,
+                costUsd = stats.Cost,
+                tokens = stats.Tokens,
+                repository = handle.Path
+            },
+            CancellationToken.None);
+
+        logger.LogInformation(
+            "Audit run {RunId} for task {TaskId} stored {Count} finding(s) with status {Status}; no commit, verify, reviewer or merge.",
+            run.Id,
+            claim.TaskId,
+            findingCount,
+            reportStatus);
+
+        return new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = summaryText,
+            WorktreePath = handle.Path,
+            BranchName = handle.Branch,
+            AuditCompleted = true
+        };
+    }
+
+    /// <summary>
+    /// Marks a finished audit run Succeeded without changing the task. The lifecycle owns the
+    /// Running -> Done transition, and the row must never carry a commit: an audit is not a change.
+    /// </summary>
+    private async Task<bool> TrySetAuditRunSucceededAsync(
+        ExecutionState execution,
+        string summary,
+        string? worktreePath,
+        string? branch,
+        CancellationToken cancellationToken)
+    {
+        var succeeded = RunStateMachine.Transition(RunStatus.Running, RunStatus.Succeeded).ToString();
+        var endedAt = time.GetUtcNow();
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "Runs"
+            SET "Status" = {succeeded},
+                "EndedAt" = {endedAt},
+                "Summary" = {CapText(summary, 8000)},
+                "WorktreePath" = {worktreePath},
+                "BranchName" = {branch},
+                "CommitSha" = NULL,
+                "DiffStat" = NULL,
+                "FailureReason" = NULL
+            WHERE "Id" = {execution.RunId}
+              AND "Status" = 'Running'
+            """,
+            cancellationToken);
+
+        return rows == 1;
+    }
+
+    private async Task<ProjectAudit?> LoadAuditReportAsync(
+        Guid auditTaskId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await db.ProjectAudits
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.AuditTaskId == auditTaskId, cancellationToken);
+    }
+
+    private async Task MarkAuditRunningAsync(Guid auditId, CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await db.ProjectAudits
+            .Where(row => row.Id == auditId &&
+                          row.Status != ProjectAuditStatus.Completed &&
+                          row.Status != ProjectAuditStatus.Cancelled)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(row => row.Status, ProjectAuditStatus.Running)
+                    .SetProperty(row => row.StartedAt, row => row.StartedAt ?? now)
+                    .SetProperty(row => row.UpdatedAt, now),
+                cancellationToken);
+    }
+
+    private async Task PersistAuditReportAsync(
+        Guid auditId,
+        AuditReport report,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var audit = await db.ProjectAudits
+            .Include(row => row.Findings)
+            .SingleAsync(row => row.Id == auditId, cancellationToken);
+
+        db.AuditFindings.RemoveRange(audit.Findings);
+
+        audit.Summary = report.Summary;
+        audit.Status = ProjectAuditStatus.ReportReady;
+        audit.FindingCount = report.Findings.Count;
+        audit.Error = null;
+        audit.StartedAt ??= now;
+        audit.CompletedAt = now;
+        audit.UpdatedAt = now;
+
+        var order = 0;
+        foreach (var finding in report.Findings)
+        {
+            db.AuditFindings.Add(new AuditFinding
+            {
+                ProjectId = audit.ProjectId,
+                ProjectAuditId = audit.Id,
+                ReportOrder = order++,
+                Severity = finding.Severity,
+                Area = finding.Area,
+                Title = finding.Title,
+                Evidence = finding.Evidence,
+                Impact = finding.Impact,
+                SuggestedFix = finding.SuggestedFix,
+                TestGap = finding.TestGap,
+                SuggestedRole = finding.SuggestedRole,
+                Priority = AuditSeverityRules.PriorityFor(finding.Severity),
+                Status = AuditFindingStatus.Open,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task PersistAuditFailureAsync(
+        Guid auditId,
+        AuditReportParseResult parsed,
+        string? rawOutput,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var excerpt = CapText(
+            KnowledgeSecretScanner.Redact(KnowledgeText.Clean(rawOutput)),
+            1200);
+        var error = CapText(
+            $"{parsed.Error}: {parsed.Message}" +
+            (string.IsNullOrWhiteSpace(excerpt) ? string.Empty : $"\nRaw excerpt: {excerpt}"),
+            4000);
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var audit = await db.ProjectAudits
+            .Include(row => row.Findings)
+            .SingleAsync(row => row.Id == auditId, cancellationToken);
+        db.AuditFindings.RemoveRange(audit.Findings);
+        audit.Status = ProjectAuditStatus.Failed;
+        audit.Summary = string.Empty;
+        audit.FindingCount = 0;
+        audit.Error = error;
+        audit.StartedAt ??= now;
+        audit.CompletedAt = now;
+        audit.UpdatedAt = now;
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task<AuditDossier> BuildAuditDossierAsync(
+        Guid projectId,
+        KnowledgePromptContext? knowledge,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var counts = await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.ProjectId == projectId)
+            .GroupBy(task => task.Status)
+            .Select(group => new { Status = group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+
+        var recent = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.Task.ProjectId == projectId)
+            .OrderByDescending(run => run.StartedAt)
+            .ThenByDescending(run => run.Id)
+            .Take(10)
+            .Select(run => new
+            {
+                run.Task.Title,
+                run.Status,
+                run.FailureReason,
+                run.StartedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        var titles = knowledge?.Citations
+            .Select(citation => citation.Title)
+            .Where(title => !string.IsNullOrWhiteSpace(title))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(20)
+            .ToArray() ?? [];
+
+        return new AuditDossier(
+            counts.Select(row => new AuditDossierStatus(row.Status, row.Count)).ToArray(),
+            recent.Select(row => new AuditDossierRun(
+                row.Title,
+                row.Status,
+                row.FailureReason,
+                row.StartedAt)).ToArray(),
+            counts.Where(row => row.Status == WorkItemStatus.Review).Sum(row => row.Count),
+            counts.Where(row => row.Status == WorkItemStatus.Blocked).Sum(row => row.Count),
+            titles);
+    }
+
+    /// <summary>
     /// Marks a finished orchestrator run Succeeded. This is deliberately a separate transaction
     /// from the lifecycle transaction that moves the goal and creates its children, so a crash in
     /// between leaves a Succeeded run with no commit while the goal is still Running. Lease
@@ -1384,7 +2028,7 @@ public sealed class RunExecutor(
         }
 
         if (!IsOrchestrator(role)
-            && claim.Task.Kind != TaskKind.DesignStudy
+            && claim.Task.Kind is not (TaskKind.DesignStudy or TaskKind.Audit)
             && string.IsNullOrWhiteSpace(project.VerifyCommand))
         {
             return Resolution.Failed(

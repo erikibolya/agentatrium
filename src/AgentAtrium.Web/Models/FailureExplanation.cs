@@ -876,7 +876,8 @@ public static class TaskFailureAnalyzer
         HasReason(run, RunFailureReason.AgentMissing) ||
         HasReason(run, RunFailureReason.ProjectMissing) ||
         HasReason(run, RunFailureReason.PromptFailed) ||
-        HasReason(run, RunFailureReason.DelegationPlanInvalid);
+        HasReason(run, RunFailureReason.DelegationPlanInvalid) ||
+        HasReason(run, RunFailureReason.AuditReportInvalid);
 
     private static bool HasReason(FailureLatestRunEvidence? run, RunFailureReason reason) =>
         run?.FailureReason is { Length: > 0 } value &&
