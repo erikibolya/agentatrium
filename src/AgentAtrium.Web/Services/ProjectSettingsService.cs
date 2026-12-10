@@ -126,10 +126,14 @@ public sealed class ProjectSettingsService(
             return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ProjectNameTaken, name));
         }
 
+        // The project reviewer is a shared role: the reviewer picker only offers the shared
+        // library, and a team role of this or any project is never accepted here. A team task
+        // still resolves its own team reviewer through ReviewerRoleResolver.
         var reviewer = await db.Roles
             .AsNoTracking()
             .SingleOrDefaultAsync(
-                row => row.Name.ToLower() == reviewerRole.ToLower(),
+                row => row.TeamId == null &&
+                       row.Name.ToLower() == reviewerRole.ToLower(),
                 cancellationToken);
         if (reviewer is null)
         {
@@ -193,8 +197,16 @@ public sealed class ProjectSettingsService(
             return Failure(validation);
         }
 
-        var role = await db.Roles.AsNoTracking()
-            .SingleAsync(row => row.Id == input.RoleId, cancellationToken);
+        // A role id may only name a shared role or a team role of this project. A role scoped to
+        // another project's team is never assignable here.
+        var role = await ProjectRoles(db, projectId)
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == input.RoleId, cancellationToken);
+        if (role is null)
+        {
+            return Failure(UiText.Messages.ChooseExistingRole);
+        }
+
         var team = await ResolveAgentTeamAsync(
             db,
             projectId,
@@ -253,7 +265,7 @@ public sealed class ProjectSettingsService(
             return Failure(UiText.Messages.ProjectGone);
         }
 
-        var role = await db.Roles
+        var role = await ProjectRoles(db, projectId)
             .AsNoTracking()
             .SingleOrDefaultAsync(row => row.Id == input.RoleId, cancellationToken);
         if (role is null)
@@ -357,8 +369,14 @@ public sealed class ProjectSettingsService(
             return Failure(validation);
         }
 
-        var role = await db.Roles.AsNoTracking()
-            .SingleAsync(row => row.Id == input.RoleId, cancellationToken);
+        var role = await ProjectRoles(db, projectId)
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == input.RoleId, cancellationToken);
+        if (role is null)
+        {
+            return Failure(UiText.Messages.ChooseExistingRole);
+        }
+
         var team = await ResolveAgentTeamAsync(
             db,
             projectId,
@@ -483,7 +501,8 @@ public sealed class ProjectSettingsService(
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var role = await db.Roles.SingleOrDefaultAsync(row => row.Id == roleId, cancellationToken);
+        var role = await ProjectRoles(db, projectId)
+            .SingleOrDefaultAsync(row => row.Id == roleId, cancellationToken);
         if (role is null)
         {
             return Failure(UiText.Messages.RoleGoneGeneric);
@@ -505,7 +524,7 @@ public sealed class ProjectSettingsService(
         Guid? excludeAgentId,
         CancellationToken cancellationToken)
     {
-        var role = await db.Roles
+        var role = await ProjectRoles(db, projectId)
             .AsNoTracking()
             .SingleOrDefaultAsync(row => row.Id == input.RoleId, cancellationToken);
         if (role is null)
@@ -762,7 +781,9 @@ public sealed class ProjectSettingsService(
             .Select(group => new { AgentId = group.Key, Count = group.Count() })
             .ToDictionaryAsync(row => row.AgentId, row => row.Count, cancellationToken);
 
-        var roles = await db.Roles
+        // The pickers show the shared library plus this project's own team roles. A team role of
+        // another project never appears, so it can neither be assigned nor edited from here.
+        var roles = await ProjectRoles(db, project.Id)
             .AsNoTracking()
             .Include(role => role.Team)
             .OrderBy(role => role.Name)
@@ -877,6 +898,16 @@ public sealed class ProjectSettingsService(
             temporaryAgents.Select(ToSettingsAgent).ToArray(),
             teamViews);
     }
+
+    /// <summary>
+    /// Roles a project may read, assign and edit: the shared library plus the team roles of this
+    /// project. A role scoped to another project's team is never returned, so no settings write
+    /// can borrow, assign or edit it.
+    /// </summary>
+    private static IQueryable<Role> ProjectRoles(AtriumDbContext db, Guid projectId) =>
+        db.Roles.Where(role =>
+            role.TeamId == null ||
+            role.Team!.ProjectId == projectId);
 
     private static ProjectSettingsResult Failure(string message) => new(null, message);
 

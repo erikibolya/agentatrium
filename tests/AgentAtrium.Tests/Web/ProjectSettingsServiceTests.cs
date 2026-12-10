@@ -7,6 +7,7 @@ using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Components;
@@ -598,6 +599,176 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.DoesNotContain("The project lifecycle options could not be read from the database.", html);
     }
 
+    [Fact]
+    public async Task UpdateProjectAsync_WithSharedAndTeamReviewerRoles_PersistsTheSharedReviewer()
+    {
+        var seed = await SeedAsync();
+        var roles = await SeedTeamRolesAsync(seed.Graph.Project.Id);
+        var service = CreateService();
+
+        var result = await service.UpdateProjectAsync(
+            seed.Graph.Project.Id,
+            new ProjectSettingsUpdate
+            {
+                Name = seed.Graph.Project.Name,
+                RepoPath = seed.Graph.Project.RepoPath,
+                DefaultBranch = "dev",
+                BudgetUsd = 25m,
+                DailyBudgetUsd = null,
+                ReviewMode = ReviewMode.Human,
+                ReviewerRoleName = "Reviewer"
+            });
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal("Reviewer", result.Settings!.ReviewerRoleName);
+
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects.AsNoTracking().SingleAsync(row => row.Id == seed.Graph.Project.Id);
+        Assert.Equal("Reviewer", project.ReviewerRoleName);
+
+        // The shared Reviewer won; neither the project's own team Reviewer nor the foreign team
+        // Reviewer was borrowed.
+        var shared = await db.Roles.AsNoTracking().SingleAsync(row => row.Id == seed.Reviewer.Id);
+        Assert.Null(shared.TeamId);
+        Assert.Equal("reviewer", shared.AgentName);
+        var ownTeam = await db.Roles.AsNoTracking().SingleAsync(row => row.Id == roles.OwnReviewerRoleId);
+        Assert.Equal(roles.OwnTeamId, ownTeam.TeamId);
+        var foreign = await db.Roles.AsNoTracking().SingleAsync(row => row.Id == roles.ForeignReviewerRoleId);
+        Assert.Equal(roles.ForeignTeamId, foreign.TeamId);
+    }
+
+    [Fact]
+    public async Task GetAsync_ListsSharedAndOwnTeamRoles_ButNoForeignTeamRole()
+    {
+        var seed = await SeedAsync();
+        var roles = await SeedTeamRolesAsync(seed.Graph.Project.Id);
+
+        var view = await CreateService().GetAsync(seed.Graph.Project.Id);
+
+        Assert.NotNull(view);
+        var roleIds = view!.Roles.Select(role => role.Id).ToHashSet();
+        Assert.Contains(seed.Reviewer.Id, roleIds);
+        Assert.Contains(seed.Graph.Role.Id, roleIds);
+        Assert.Contains(roles.OwnReviewerRoleId, roleIds);
+        Assert.Contains(roles.CopywriterRoleId, roleIds);
+        Assert.DoesNotContain(roles.ForeignReviewerRoleId, roleIds);
+        Assert.DoesNotContain(roles.ForeignProgrammerRoleId, roleIds);
+        Assert.DoesNotContain(roles.ForeignDesignerRoleId, roleIds);
+
+        Assert.Null(view.Roles.Single(role => role.Id == seed.Reviewer.Id).TeamId);
+        Assert.Equal(roles.OwnTeamId, view.Roles.Single(role => role.Id == roles.OwnReviewerRoleId).TeamId);
+    }
+
+    [Fact]
+    public async Task SettingsPage_OffersOwnTeamRolesOnly_AndDefaultsTheNewAgentRoleToShared()
+    {
+        var seed = await SeedAsync();
+        var roles = await SeedTeamRolesAsync(seed.Graph.Project.Id);
+        await using var provider = CreateSettingsPageProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await renderer.RenderAsync<ProjectSettings>(ParameterView.FromDictionary(
+            new Dictionary<string, object?>
+            {
+                ["ProjectId"] = seed.Graph.Project.Id
+            }));
+
+        // The add-agent default is a shared role, never a team role of this or another project.
+        var defaultRoleId = component.Component.NewAgentDraft.RoleId;
+        Assert.NotEqual(Guid.Empty, defaultRoleId);
+        Assert.NotEqual(roles.OwnReviewerRoleId, defaultRoleId);
+        Assert.NotEqual(roles.ForeignReviewerRoleId, defaultRoleId);
+        await using (var db = Database.CreateDbContext())
+        {
+            var defaultRole = await db.Roles.AsNoTracking().SingleAsync(role => role.Id == defaultRoleId);
+            Assert.Null(defaultRole.TeamId);
+        }
+
+        var html = renderer.GetHtml(component.ComponentId);
+
+        // The agent role pickers offer the own team role and never a foreign team role.
+        Assert.Contains($"value=\"{roles.CopywriterRoleId}\"", html);
+        Assert.DoesNotContain(roles.ForeignReviewerRoleId.ToString(), html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(roles.ForeignProgrammerRoleId.ToString(), html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(roles.ForeignDesignerRoleId.ToString(), html, StringComparison.OrdinalIgnoreCase);
+
+        // The reviewer picker is shared-only: one Reviewer option, no team-scoped role.
+        var reviewerSelect = SliceBetween(html, "data-testid=\"settings-reviewer-role\"", "</select>");
+        Assert.Equal(1, CountOccurrences(reviewerSelect, "<option value=\"Reviewer\""));
+        Assert.Contains($">{UiText.Roles.Display("Reviewer")}<", reviewerSelect);
+        Assert.DoesNotContain("Copywriter", reviewerSelect);
+        Assert.DoesNotContain("foreign", reviewerSelect, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AddUpdateAgentAndSaveRole_CannotUseAnotherProjectsTeamRole()
+    {
+        var seed = await SeedAsync();
+        var roles = await SeedTeamRolesAsync(seed.Graph.Project.Id);
+        var service = CreateService();
+
+        var added = await service.AddAgentAsync(
+            seed.Graph.Project.Id,
+            new AgentSettingsInput
+            {
+                RoleId = roles.ForeignProgrammerRoleId,
+                DisplayName = "Stolen Programmer",
+                Initials = "SP",
+                Color = "#94a3b8",
+                DeskIndex = 5,
+                Avatar = AgentAvatars.Default.Id
+            });
+        Assert.False(added.Succeeded);
+        Assert.Equal(UiText.Messages.ChooseExistingRole, added.Error);
+
+        var updated = await service.UpdateAgentAsync(
+            seed.Graph.Project.Id,
+            seed.Graph.Agent.Id,
+            new AgentSettingsInput
+            {
+                RoleId = roles.ForeignReviewerRoleId,
+                DisplayName = seed.Graph.Agent.DisplayName,
+                Initials = seed.Graph.Agent.Initials,
+                Color = seed.Graph.Agent.Color,
+                DeskIndex = seed.Graph.Agent.DeskIndex,
+                Avatar = AgentAvatars.Default.Id
+            });
+        Assert.False(updated.Succeeded);
+        Assert.Equal(UiText.Messages.ChooseExistingRole, updated.Error);
+
+        var saved = await service.UpdateRoleAsync(
+            seed.Graph.Project.Id,
+            roles.ForeignReviewerRoleId,
+            new RoleSettingsInput
+            {
+                AgentName = "hijacked-reviewer",
+                SystemPrompt = "Hijacked.",
+                PermissionsJson = "{}"
+            });
+        Assert.False(saved.Succeeded);
+        Assert.Equal(UiText.Messages.RoleGoneGeneric, saved.Error);
+
+        // The hire flow is a settings write path too, so it refuses the same foreign role id.
+        var hired = await service.HireAgentAsync(
+            seed.Graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = roles.ForeignProgrammerRoleId,
+                DisplayName = "Stolen Hire",
+                Avatar = AgentAvatars.Default.Id
+            });
+        Assert.False(hired.Succeeded);
+        Assert.Equal(UiText.Messages.ChooseExistingRole, hired.Error);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.Agents.AnyAsync(agent => agent.DisplayName == "Stolen Programmer"));
+        Assert.False(await db.Agents.AnyAsync(agent => agent.DisplayName == "Stolen Hire"));
+        var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seed.Graph.Agent.Id);
+        Assert.Equal(seed.Graph.Role.Id, agent.RoleId);
+        var foreign = await db.Roles.AsNoTracking().SingleAsync(row => row.Id == roles.ForeignReviewerRoleId);
+        Assert.Equal("foreign-reviewer", foreign.AgentName);
+        Assert.Equal(roles.ForeignTeamId, foreign.TeamId);
+    }
+
     private ServiceProvider CreateSettingsPageProvider(IProjectDirectory? directory = null)
     {
         var factory = Database.CreateFactory();
@@ -655,6 +826,109 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     private sealed record SettingsSeed(TaskGraph Graph, Role Reviewer);
+
+    /// <summary>
+    /// Adds a default team with a Reviewer and a Copywriter role to the seeded project, and a
+    /// second project whose team owns Reviewer, Programmer and Designer roles. Role names may
+    /// repeat across the shared and the team scopes; only the scope separates them.
+    /// </summary>
+    private async Task<TeamRoleSeed> SeedTeamRolesAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects.SingleAsync(row => row.Id == projectId);
+        var now = DateTimeOffset.UtcNow;
+
+        var ownTeam = new Team
+        {
+            Project = project,
+            Name = Team.DefaultName,
+            Slug = Team.DefaultSlug,
+            Color = Team.DefaultColor,
+            IsDefault = true,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var ownReviewer = TeamRole(ownTeam, "Reviewer", "team-reviewer", "An own team Reviewer role.");
+        var copywriter = TeamRole(ownTeam, "Copywriter", "copywriter", "An own team Copywriter role.");
+
+        var foreignProject = new Project
+        {
+            Name = $"foreign-project-{Guid.NewGuid():N}",
+            RepoPath = "/tmp/foreign-project",
+            DefaultBranch = "dev",
+            CreatedAt = now
+        };
+        var foreignTeam = new Team
+        {
+            Project = foreignProject,
+            Name = "Delivery",
+            Slug = "delivery",
+            Color = "#f472b6",
+            IsDefault = true,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var foreignReviewer = TeamRole(foreignTeam, "Reviewer", "foreign-reviewer", "A foreign Reviewer role.");
+        var foreignProgrammer = TeamRole(foreignTeam, "Programmer", "foreign-programmer", "A foreign Programmer role.");
+        var foreignDesigner = TeamRole(foreignTeam, "Designer", "foreign-designer", "A foreign Designer role.");
+
+        db.Teams.Add(ownTeam);
+        db.Projects.Add(foreignProject);
+        db.Teams.Add(foreignTeam);
+        db.Roles.AddRange(ownReviewer, copywriter, foreignReviewer, foreignProgrammer, foreignDesigner);
+        await db.SaveChangesAsync();
+
+        return new TeamRoleSeed(
+            ownTeam.Id,
+            ownReviewer.Id,
+            copywriter.Id,
+            foreignProject.Id,
+            foreignTeam.Id,
+            foreignReviewer.Id,
+            foreignProgrammer.Id,
+            foreignDesigner.Id);
+
+        static Role TeamRole(Team team, string name, string agentName, string prompt) => new()
+        {
+            Name = name,
+            AgentName = agentName,
+            SystemPrompt = prompt,
+            PermissionsJson = "{}",
+            Team = team
+        };
+    }
+
+    private sealed record TeamRoleSeed(
+        Guid OwnTeamId,
+        Guid OwnReviewerRoleId,
+        Guid CopywriterRoleId,
+        Guid ForeignProjectId,
+        Guid ForeignTeamId,
+        Guid ForeignReviewerRoleId,
+        Guid ForeignProgrammerRoleId,
+        Guid ForeignDesignerRoleId);
+
+    private static string SliceBetween(string html, string startMarker, string endMarker)
+    {
+        var start = html.IndexOf(startMarker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"The marker '{startMarker}' was not rendered.");
+        var end = html.IndexOf(endMarker, start, StringComparison.Ordinal);
+        Assert.True(end > start, $"The marker '{endMarker}' was not rendered after '{startMarker}'.");
+        return html[start..end];
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
+    }
 
     /// <summary>Adds the seeded role library names the production seed installs on first start.</summary>
     private async Task SeedRoleLibraryAsync()

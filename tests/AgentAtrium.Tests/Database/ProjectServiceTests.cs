@@ -51,6 +51,95 @@ public sealed class ProjectServiceTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task CreateAsync_WithAnotherProjectsTeamRoles_StaffsOnlySharedRoles()
+    {
+        await Database.SeedAsync();
+        await SeedForeignTeamRolesAsync();
+        var sharedRoleIds = new HashSet<Guid>();
+        await using (var before = Database.CreateDbContext())
+        {
+            sharedRoleIds.UnionWith(await before.Roles
+                .AsNoTracking()
+                .Where(role => role.TeamId == null)
+                .Select(role => role.Id)
+                .ToListAsync());
+        }
+
+        var service = new ProjectService(Database.CreateFactory(), TimeProvider.System);
+        var result = await service.CreateAsync(new ProjectCreateInput
+        {
+            Name = "Third floor",
+            RepoPath = @"D:\dev\ThirdFloor"
+        });
+
+        Assert.True(result.Succeeded, result.Error);
+
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects
+            .Include(row => row.Agents)
+            .ThenInclude(agent => agent.Role)
+            .Include(row => row.Agents)
+            .ThenInclude(agent => agent.Team)
+            .SingleAsync(row => row.Id == result.ProjectId);
+        var defaultTeam = await db.Teams.AsNoTracking()
+            .SingleAsync(team => team.ProjectId == project.Id && team.IsDefault);
+
+        // The foreign team Reviewer/Programmer/Designer never staffed the new project; every agent
+        // uses the shared library and the new project's own default team.
+        Assert.Equal(5, project.Agents.Count);
+        Assert.All(project.Agents, agent => Assert.Null(agent.Role.TeamId));
+        Assert.All(project.Agents, agent => Assert.Contains(agent.RoleId, sharedRoleIds));
+        Assert.All(project.Agents, agent => Assert.Equal(defaultTeam.Id, agent.TeamId));
+        Assert.Equal("Reviewer", project.ReviewerRoleName);
+        Assert.Contains(project.Agents, agent =>
+            agent.Role.Name == "Reviewer" &&
+            agent.Role.TeamId == null &&
+            agent.DisplayName == "Iris");
+    }
+
+    /// <summary>
+    /// Creates another project with its own team and team roles carrying the same names as the
+    /// shared library. Both scopes are legal; only the team rows must stay out of the new project.
+    /// </summary>
+    private async Task SeedForeignTeamRolesAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var project = new Project
+        {
+            Name = "Foreign floor",
+            RepoPath = "/tmp/foreign-floor",
+            DefaultBranch = "dev",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        var team = new Team
+        {
+            Project = project,
+            Name = "Delivery",
+            Slug = "delivery",
+            Color = "#f472b6",
+            IsDefault = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+
+        foreach (var name in new[] { "Reviewer", "Programmer", "Designer" })
+        {
+            db.Roles.Add(new Role
+            {
+                Name = name,
+                AgentName = $"foreign-{name.ToLowerInvariant()}",
+                SystemPrompt = $"Foreign {name}.",
+                PermissionsJson = "{}",
+                Team = team
+            });
+        }
+
+        db.Projects.Add(project);
+        db.Teams.Add(team);
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
     public async Task CreateAsync_RejectsADuplicateNameAndABlankRepository()
     {
         await Database.SeedAsync();
