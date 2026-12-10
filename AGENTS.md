@@ -42,8 +42,13 @@ npm run build --prefix web
 - The outer loop must be deterministic. Do not implement "keep going" as a prompt.
 - One git worktree per task run. Never let two coding agents share a checkout.
 - Knowledge is shared, project- and role-scoped state, not agent-private memory. Agents and MCP
-  clients may only propose; a human activates. Never let an agent approve, reject, edit active
-  knowledge or auto-activate a proposal. See `docs/KNOWLEDGE.md`.
+  clients may only propose; a human activates, with one deliberate exception: the trusted
+  **Orchestrator auto-curator** may maintain the four stable guideline documents
+  (`project-guidelines`, `role-guidelines-programmer`, `role-guidelines-reviewer`,
+  `role-guidelines-orchestrator`). It writes active documents only through its dedicated trusted
+  path, with caps, secret scanning, stable-key supersede history and audit. Never let any other
+  agent approve, reject, edit active knowledge or auto-activate a general proposal. See
+  `docs/KNOWLEDGE.md` §6.4.
 
 ## Testing rules
 

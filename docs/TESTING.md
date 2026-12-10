@@ -1806,12 +1806,13 @@ Test layers used by the knowledge slice:
 
 | Layer | Harness | Tests |
 |---|---|---|
-| Real EF service + PostgreSQL | `DatabaseTestBase`, `PostgresFixture`, real DI-free service construction | `KnowledgeServiceTests`, `KnowledgeCurationServiceTests`, `KnowledgeProposalExtractorTests` |
-| Supervisor integration | Real `RunExecutor`, `ReviewGate` and prompt renderers against PostgreSQL | `RunExecutorKnowledgeIntegrationTests` |
+| Real EF service + PostgreSQL | `DatabaseTestBase`, `PostgresFixture`, real DI-free service construction | `KnowledgeServiceTests`, `KnowledgeCurationServiceTests`, `KnowledgeProposalExtractorTests`, `KnowledgeAutoCuratorTests` |
+| Supervisor integration | Real `RunExecutor`, `ReviewGate`, `ReviewDecisionCoordinator` and prompt renderers against PostgreSQL | `RunExecutorKnowledgeIntegrationTests`, `ReviewDecisionServiceTests.Approve_MovesTaskToDone_AndPublishesOrchestratorAutoGuidelines` |
 | Migration and schema | `TemporaryDatabase` + `MigrateAsync`; `SchemaCatalog` and the EF model snapshot | `KnowledgeMigrationTests`, `KnowledgeSchemaTests` |
 | Authenticated HTTP host | `AtriumWebFactory`, cookie login and the real endpoints | `KnowledgeApiTests`, `KnowledgeCurationApiTests` |
 | MCP transport | Real Streamable HTTP endpoint and `ModelContextProtocol.Client`; reflection over the catalog | `McpServerTests`, `McpCatalogTests` |
 | Razor rendering | `HtmlRenderer` with the real read model and PostgreSQL | `KnowledgeRunDetailRenderingTests` |
+| Razor interaction | `ComponentTestRenderer` with the real page service and PostgreSQL | `KnowledgePageRenderingTests` |
 | Design integration | Real design service/render path; rendered design page | `DesignLivePreviewTests.DS18_*`, `DesignStudioUiTests.DS18_*` |
 
 | Behaviour | Test(s) | Status |
@@ -1831,6 +1832,16 @@ Test layers used by the knowledge slice:
 | A brand-new database applies the `AddKnowledge` migration and persists knowledge documents and citations with every column | `KnowledgeMigrationTests.FreshDatabase_AppliesTheKnowledgeMigrationAndPersistsBothTables` | ✅ |
 | A run without citations renders no knowledge section | `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | ✅ |
 | An anonymous knowledge API caller returns 401; a member without `CanReview` cannot approve | `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | ✅ |
+| A human can disable an active guideline through the real HTTP route; the row becomes `Archived` and an anonymous caller is refused | `KnowledgeApiTests.HumanCanDisableAnActiveGuideline_AndAnonymousCallsAreRefused` | ✅ |
+| The trusted auto-curator publishes active project and role guidelines on task completion, merges a later reviewer rejection into the same stable-key documents, and supersedes the previous active row with both links | `KnowledgeAutoCuratorTests.Curate_CompletesAndRejects_WritesScopedGuidelinesAndSupersedesHistory` | ✅ |
+| Auto-curated project and programmer documents reach the builder prompt; the project document reaches the reviewer/orchestrator prompts; the role document is absent from another role; the citations identify the exact active rows | Same test | ✅ |
+| Only the four stable keys are accepted; an unknown key, a secret-bearing bullet, an oversized proposal and a role/key mismatch are skipped without a row or an exception | `KnowledgeAutoCuratorTests.Publish_RejectsUnknownKeysSecretsOversizeAndMalformedRoleIds` | ✅ |
+| Auto-curation is project- and role-isolated; a general Proposed document never enters the prompt | `KnowledgeAutoCuratorTests.Curate_IsProjectAndRoleIsolated_AndProposedRowsNeverEnterThePrompt` | ✅ |
+| The existing document path still refuses an agent edit, disable and approval; a human can edit the active auto guideline and disable it so it leaves the next prompt, and the next auto-curation pass does not recreate the disabled key | `KnowledgeAutoCuratorTests.ExistingHumanDocumentPath_RefusesAgents_AndHumanCanEditAndDisableAutoGuidelines` | ✅ |
+| A reviewer rejection triggers the trusted auto-curator through the real review gate, writes only the document lane, and leaves the curation ledger empty | `RunExecutorKnowledgeIntegrationTests.ReviewGate_RejectedVerdict_PublishesActiveOrchestratorGuidelines` | ✅ |
+| A task that reaches Done after an approved review triggers the trusted auto-curator through the real review decision coordinator | `ReviewDecisionServiceTests.Approve_MovesTaskToDone_AndPublishesOrchestratorAutoGuidelines` | ✅ |
+| The knowledge page renders project/programmer/reviewer/orchestrator tabs, filters role documents, shows author/time/source/citation count/history, and hides a foreign project's guideline | `KnowledgePageRenderingTests.Page_RendersProjectAndRoleGuidelines_WithRoleFilteringAndCitations`, `KnowledgePageRenderingTests.Page_IsProjectIsolated_AndDoesNotRenderTheForeignGuideline` | ✅ |
+| A human edit through the page persists and changes the next prompt; disabling through the page persists `Archived` and removes the guideline from the next prompt | `KnowledgePageRenderingTests.Page_HumanEditAndDisable_PersistAndChangeTheNextPrompt` | ✅ |
 
 ## 10. Knowledge domain and curation
 

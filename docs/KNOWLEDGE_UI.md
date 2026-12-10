@@ -1,8 +1,11 @@
 # Knowledge curation UI — project knowledge, role knowledge, proposals and citations
 
-Status: **design contract for implementation**. This document is docs-only. The implementation
-task that follows it builds the pages, components, service calls, catalog entries and tests
-described here. Nothing in this document is implemented by the docs task.
+Status: **design contract with a pragmatic implemented subset**. The project knowledge page
+(`/knowledge/{projectId}`) implements the four guideline tabs (Project, Programmer, Reviewer,
+Orchestrator), the active document card with author/time/source/citation count, human edit and
+disable, a recent-revision list and a read-only proposal list. The richer routes, filters,
+pagination, proposal inbox decisions and Markdown renderer described below remain the target
+contract. See `docs/KNOWLEDGE.md` §6.4 and §16 for the exact current boundary.
 
 Cross-references:
 

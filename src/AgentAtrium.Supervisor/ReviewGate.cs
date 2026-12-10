@@ -46,7 +46,8 @@ public sealed class ReviewGate(
     ILanguageSettingSource? language = null,
     IKnowledgeService? knowledge = null,
     IDesignHandoffService? designHandoff = null,
-    IKnowledgeProposalExtractor? knowledgeExtractor = null) : IReviewGate
+    IKnowledgeProposalExtractor? knowledgeExtractor = null,
+    IKnowledgeAutoCurator? knowledgeAutoCurator = null) : IReviewGate
 {
     /// <summary>Event written after every reviewer pass, including a typed failure.</summary>
     public const string CompletedEventType = "review.completed";
@@ -759,6 +760,10 @@ public sealed class ReviewGate(
         await CompleteAttemptQuietlyAsync(claim, ReviewAttemptStatus.Completed);
         await EmitCompletedAsync(context, approval.Id, payload, cancellationToken);
         await ExtractKnowledgeQuietlyAsync(context, verdict);
+        if (verdict.Verdict == ReviewVerdict.Reject)
+        {
+            await CurateReviewKnowledgeQuietlyAsync(context, verdict);
+        }
 
         logger.LogInformation(
             "Reviewer {Reviewer} returned {Verdict} for run {RunId} (task {TaskId}) with {FindingCount} finding(s); the task stays in Review.",
@@ -1602,6 +1607,52 @@ public sealed class ReviewGate(
         }
 
         return Encoding.UTF8.GetString(bytes, 0, length) + marker;
+    }
+
+    /// <summary>
+    /// Runs the trusted Orchestrator auto-curator after a reviewer rejection is persisted. The
+    /// reviewer itself never activates knowledge; the supervisor-owned step derives bounded active
+    /// guidelines from the persisted verdict. A failure is logged and the verdict is unchanged.
+    /// </summary>
+    private async Task CurateReviewKnowledgeQuietlyAsync(GateContext context, ReviewVerdictResult verdict)
+    {
+        if (knowledgeAutoCurator is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledgeAutoCurator.CurateAsync(
+                new KnowledgeAutoCurationRequest
+                {
+                    ProjectId = context.Task.ProjectId,
+                    TaskId = context.Task.Id,
+                    RunId = context.Run.Id,
+                    RoleId = context.Task.RoleId,
+                    TaskTitle = context.Task.Title,
+                    AcceptanceCriteria = context.Task.AcceptanceCriteria,
+                    RunSummary = context.Run.Summary,
+                    ReviewerFeedback = verdict.Feedback,
+                    Findings = verdict.Findings
+                        .Select(finding => new KnowledgeAutoCurationFinding(
+                            finding.File,
+                            finding.Line,
+                            finding.Severity.ToString(),
+                            finding.Message))
+                        .ToArray(),
+                    Trigger = KnowledgeAutoCurationTrigger.ReviewRejected
+                },
+                CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                exception,
+                "Orchestrator auto-curation for rejected run {RunId} task {TaskId} failed; the reviewer verdict is unchanged.",
+                context.Run.Id,
+                context.Task.Id);
+        }
     }
 
     /// <summary>

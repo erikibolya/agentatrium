@@ -37,6 +37,7 @@ public abstract class AtriumText
     public abstract ErrorsText Errors { get; }
     public abstract StatusText Status { get; }
     public abstract RoleText Roles { get; }
+    public abstract KnowledgeText Knowledge { get; }
     public abstract MessagesText Messages { get; }
     public abstract FailureText Failure { get; }
     public abstract RemediationChatText RemediationChat { get; }
@@ -79,6 +80,7 @@ public static class UiText
     public static ErrorsText Errors => Current.Errors;
     public static StatusText Status => Current.Status;
     public static RoleText Roles => Current.Roles;
+    public static KnowledgeText Knowledge => Current.Knowledge;
     public static MessagesText Messages => Current.Messages;
     public static FailureText Failure => Current.Failure;
     public static RemediationChatText RemediationChat => Current.RemediationChat;
@@ -158,6 +160,7 @@ public class NavText
     public virtual string Office => "Office";
     public virtual string Designs => "Designs";
     public virtual string Runs => "Runs";
+    public virtual string Knowledge => "Knowledge";
     public virtual string Projects => "Projects";
     public virtual string Settings => "Settings";
     public virtual string Workers => "Workers";
@@ -1662,6 +1665,56 @@ public class RoleText
     public virtual string Designer => "Designer";
     public virtual string Reviewer => "Reviewer";
     public virtual string QA => "QA";
+}
+
+/// <summary>Copy for the human knowledge page and its navigation entry.</summary>
+public class KnowledgeText
+{
+    public virtual string PageTitle => "Knowledge";
+    public virtual string Kicker => "Floor 01 / Knowledge";
+    public virtual string Heading => "Knowledge guidelines";
+    public virtual string Subtitle => "Project and role guidance injected into every run. The trusted Orchestrator auto-curator maintains these documents; a human can edit or disable them.";
+    public virtual string TabProject => "Project";
+    public virtual string Active => "Active";
+    public virtual string Author => "Author";
+    public virtual string Updated => "Updated";
+    public virtual string Source => "Source";
+    public virtual string SourceAutoCurator => "Orchestrator auto-curator";
+    public virtual string SourceHuman => "Human edit";
+    public virtual string Citations => "Citations";
+    public virtual string CitationCount => "Used in {0} run(s)";
+    public virtual string StableKey => "Key";
+    public virtual string ApprovedBy => "Approved by";
+    public virtual string ReviewAfter => "Review after";
+    public virtual string Stale => "Review due";
+    public virtual string Edit => "Edit guideline";
+    public virtual string Disable => "Disable";
+    public virtual string DisableHint => "Disabling removes the guideline from the next prompt. The row and its citations stay as history.";
+    public virtual string EditTitle => "Title";
+    public virtual string EditBody => "Body";
+    public virtual string EditHint => "Short bullets only: at most 12 bullets and 4 KB. A secret-bearing body is refused.";
+    public virtual string Save => "Save guideline";
+    public virtual string Saving => "Saving…";
+    public virtual string Cancel => "Cancel";
+    public virtual string Saved => "Guideline saved. The next run uses the new text.";
+    public virtual string SaveFailed => "The guideline could not be saved.";
+    public virtual string SecretRefused => "The guideline contains a possible secret and was not saved.";
+    public virtual string Disabled => "Guideline disabled. The next prompt no longer injects it.";
+    public virtual string DisableFailed => "The guideline could not be disabled.";
+    public virtual string LoadFailed => "Knowledge guidelines could not be loaded.";
+    public virtual string NotFound => "This project has no knowledge page, or you cannot read it.";
+    public virtual string Forbidden => "You do not have permission to change knowledge guidelines for this project.";
+    public virtual string ReadOnlyArchived => "This project is archived. Knowledge guidelines are read-only history.";
+    public virtual string RoleNotConfigured => "This project has no {0} role in its role library, so there is no role guideline yet.";
+    public virtual string EmptyTitle => "No active guideline yet";
+    public virtual string EmptyHint => "The trusted Orchestrator auto-curator writes this document after a task completes or a reviewer rejects a run. It never writes arbitrary keys or unbounded text.";
+    public virtual string RecentRevisions => "Recent revisions";
+    public virtual string NoRevisions => "No revisions recorded yet.";
+    public virtual string Proposals => "Proposed knowledge";
+    public virtual string ProposalsHint => "Lessons proposed by builders and reviewers wait here for a human. They are not injected.";
+    public virtual string NoProposals => "No proposed knowledge is waiting.";
+    public virtual string OpenFromSettings => "Open knowledge";
+    public virtual string ProposalsCount => "{0} waiting";
 }
 
 public class MessagesText

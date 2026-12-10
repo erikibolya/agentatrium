@@ -330,9 +330,18 @@
             </section>
 
             <section class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
-                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">@UiText.Settings.RoleLibrary</p>
-                <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.RoleLibrarySubtitle</h2>
-                <p class="mt-1 text-[11px] leading-5 text-slate-500">@UiText.Settings.RoleLibraryHint</p>
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">@UiText.Settings.RoleLibrary</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.RoleLibrarySubtitle</h2>
+                        <p class="mt-1 text-[11px] leading-5 text-slate-500">@UiText.Settings.RoleLibraryHint</p>
+                    </div>
+                    <a href="@($"/knowledge/{_settings.ProjectId}")"
+                       data-testid="settings-knowledge-link"
+                       class="rounded-xl border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/50">
+                        @UiText.Knowledge.OpenFromSettings
+                    </a>
+                </div>
 
                 <div class="mt-4 space-y-2">
                     @foreach (var role in _roles)

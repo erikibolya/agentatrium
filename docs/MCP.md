@@ -193,6 +193,10 @@ spine (`KnowledgeDocuments`, `KnowledgeCitations`). The two lanes and their boun
 in [KNOWLEDGE.md](KNOWLEDGE.md) §3; in particular, an active curation entry is not yet copied into
 a prompt, and `knowledge.propose` cannot write a document.
 
+The MCP surface remains **propose-only**. The supervisor's trusted Orchestrator auto-curator
+([KNOWLEDGE.md](KNOWLEDGE.md) §6.4) is not an MCP tool: a client cannot invoke it, cannot name its
+stable keys and cannot approve, reject, edit or disable active knowledge through MCP.
+
 ### Knowledge tool contract
 
 - `knowledge.list` and `knowledge.search` return only the curation service's active set. A proposed,

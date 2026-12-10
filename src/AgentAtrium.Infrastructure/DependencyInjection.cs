@@ -207,6 +207,15 @@ public static class DependencyInjection
             configuration.GetSection(KnowledgeExtractionOptions.SectionName));
         services.AddSingleton<IKnowledgeProposalExtractor, KnowledgeProposalExtractor>();
 
+        // The one trusted non-human writer of active guideline documents. It owns only the four
+        // stable keys and never calls the human approval methods; every other machine writer stays
+        // on the propose-only path.
+        services.Configure<KnowledgeAutoCurationOptions>(
+            configuration.GetSection(KnowledgeAutoCurationOptions.SectionName));
+        services.AddSingleton<KnowledgeAutoCurator>();
+        services.AddSingleton<IKnowledgeAutoCurator>(provider =>
+            provider.GetRequiredService<KnowledgeAutoCurator>());
+
         return services;
     }
 }

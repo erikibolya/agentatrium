@@ -18,9 +18,12 @@ agent notebook.
 - There are exactly two scopes: `KnowledgeScope.Project` and `KnowledgeScope.Role`.
 - Every row belongs to one project. Role knowledge is per **project and role**, never global.
 - Only an **active** row may reach an agent prompt. Agents and machine clients may **propose**;
-  only a human may **activate**.
+  only a human may **activate**, with exactly one deliberate exception: the trusted **Orchestrator
+  auto-curator** may maintain four bounded, stable-key guideline documents in the document lane
+  (§6.4). Every other agent and MCP client remains propose-only and cannot approve, reject, edit
+  active knowledge or auto-activate a general proposal.
 - Every state change is attributable to an actor and, in the curation lane, written to an immutable
-  version/audit trail.
+  version/audit trail. The document lane records the actor on the supersede chain.
 - Knowledge is reference data. It can never override the task, the acceptance criteria, the hard
   constraints or the agent's role.
 - Agent-private memory is an explicit non-goal (§2.2, §15).
@@ -82,7 +85,7 @@ carry-over between runs. Adding one would be an architecture change, not a setti
 | Tables | `KnowledgeDocuments`, `KnowledgeCitations` |
 | Service | `IKnowledgeService` / `KnowledgeService` |
 | Migration | `20261209002400_AddKnowledge` |
-| Writers | Document proposal API, document edit API, design approval (`DesignDecisionService` → `DesignKnowledgeProposal`), tests |
+| Writers | Document proposal API, document edit API, human disable API, design approval (`DesignDecisionService` → `DesignKnowledgeProposal`), the trusted Orchestrator auto-curator (§6.4), tests |
 | Readers | `RunExecutor` builder and orchestrator prompts, `ReviewGate` reviewer prompt, run detail citations, document/history/search API |
 | Guarantees | Active-only injection, 4 KiB/8 KiB caps, persisted citations, optional embeddings |
 
@@ -107,10 +110,16 @@ shared `Rejected` value, described in §4.3).
 
 - An **active `KnowledgeEntry` is not automatically copied to `KnowledgeDocuments`**, and the two
   services do not read each other. A curation approval changes ledger state only.
-- The document API is today the human path that writes the injection spine. The design approval
-  writes a **Proposed document** for the same reason.
+- The document API is the human path that writes the injection spine. The design approval writes a
+  **Proposed document** for the same reason.
+- The trusted Orchestrator auto-curator is the one non-human path that writes the injection spine
+  directly, and only for its four owned stable keys. It has a dedicated service and never calls the
+  human-only `KnowledgeService.ApproveAsync`; the general document approval rules are unchanged.
 - MCP `knowledge.propose` writes the ledger and returns a ledger row. It cannot write
-  `KnowledgeDocuments`.
+  `KnowledgeDocuments`, and no MCP tool can invoke the auto-curator.
+- The general proposal path is still one-way: a `Proposed` `KnowledgeEntry` or `KnowledgeDocument`
+  never reaches an active read or an agent prompt until a human activates it. The auto-curator does
+  not copy, approve or activate a general proposal.
 - The lanes also use different retrieval: the document lane can use embeddings (§8.1); the
   curation lane uses PostgreSQL full-text/trigram (§8.2).
 - Consequences and the follow-up are recorded as an explicit known gap in §16. The rest of this
@@ -277,13 +286,68 @@ Notes:
 `supervisor` as an agent. The HTTP document API maps a machine identity to `agent:mcp` and a human
 to the literal `human`. The MCP and extractor lanes never call these methods.
 
-### 6.3 No automatic activation
+### 6.3 No automatic activation on the general path
 
 - `KnowledgeProposalExtractor` only proposes.
 - MCP `knowledge.propose` only proposes.
 - Design approval writes a **Proposed** document.
 - A reviewer verdict may create proposals, but the reviewer never approves knowledge.
-- `Knowledge:Extraction:Enabled` can disable extraction, but no option turns on auto-approval.
+- `Knowledge:Extraction:Enabled` can disable extraction; no option turns on general auto-approval.
+- The single exception is §6.4. It is a separate trusted path with its own service, stable keys,
+  caps and audit; it cannot decide a general proposal.
+
+### 6.4 The trusted Orchestrator auto-curator (deliberate exception)
+
+The Orchestrator auto-curator is a deterministic supervisor step, not a prompt instruction to
+"keep going". The supervisor decides when it runs; the step reads persisted evidence and publishes
+only the four documents below. It never calls `KnowledgeService.ApproveAsync`, never creates an
+active `KnowledgeEntry`, and never writes a key it does not own.
+
+| Stable key | Scope | Selection |
+|---|---|---|
+| `project-guidelines` | `Project` | Every prompt in the project |
+| `role-guidelines-programmer` | `Role` | The project's canonical Programmer role id |
+| `role-guidelines-reviewer` | `Role` | The project's canonical Reviewer role id |
+| `role-guidelines-orchestrator` | `Role` | The project's canonical Orchestrator role id |
+
+Rules:
+
+- **Triggers.** A reviewer rejection runs the step after the verdict is persisted. A task that
+  reaches `Done` after review runs it once. A goal the orchestrator closes as already done runs it
+  once. It does not run after every model message or every successful builder run.
+- **Input.** The step receives the project/task/run ids, the task title, acceptance criteria, run
+  summary and the reviewer feedback/findings. It reads the current active guideline for each owned
+  key and merges the new lesson into that document. A proposed ledger row is not copied or
+  activated.
+- **Writer.** `KnowledgeAutoCurator` writes `KnowledgeDocument` rows directly. `CreatedBy` and
+  `ApprovedBy` are the fixed actor `orchestrator:auto-curator`; `ActivatedAt` and `ReviewAfter` are
+  stamped. A changed guideline creates a new active row, marks the previous active row
+  `Superseded`, and sets both `SupersedesDocumentId` and `SupersededByDocumentId`. An unchanged
+  guideline is a no-op, so repeated evidence is idempotent. The actor, both timestamps and both
+  supersede links are the audit evidence; the document lane has no separate audit table.
+- **Bounds.** One active row per stable key per project. The body is at most 4 KB, a document has
+  at most 12 bullets, a bullet is at most 320 characters, and one pass writes at most four
+  documents. Old bullets are dropped oldest-first when the cap is reached; the superseded rows
+  remain as history. The publish transaction locks the project row, so two supervisor instances
+  cannot create two active rows with the same key.
+- **Validation.** Each candidate title and every bullet is scanned with
+  `KnowledgeSecretScanner`; the joined body is scanned too. A secret, an unknown key, a role id
+  that does not match its stable key, a duplicate key, an over-limit body, too many bullets or a
+  malformed title is skipped and logged. It never throws into the run and never changes the task,
+  run or verdict.
+- **Injection.** The four documents use the existing document lane, so
+  `KnowledgeService.BuildPromptContextAsync` injects them and `RecordCitationsAsync` cites them.
+  There is no second prompt lane. The role document is selected by the exact project role id.
+- **Human control.** The Knowledge page lists the active document per tab with author, update
+  time, source, citation count and supersede history. A human may edit the active body or disable
+  the document. Disable sets `Archived` and removes it from the next prompt; the row and citations
+  remain history. The newest row for a stable key being `Archived` is the durable disable fence:
+  the auto-curator skips that key instead of recreating it. A later human activation of the same
+  key makes it eligible again. The general document approval API still refuses an agent or MCP
+  actor.
+- **Config.** `Knowledge:AutoCurator:Enabled` (default `true`) is the kill switch. It does not
+  affect human proposals or approvals. `Knowledge:Extraction:Enabled` is unrelated and can remain
+  disabled.
 
 ## 7. Prompt injection: selection, byte caps and citations
 
@@ -299,6 +363,8 @@ persisted state for identical ids.
   document lane; it orders curation reads only.
 - `RunExecutor` uses the task's role for the builder, the orchestrator role for the orchestrator,
   and `ReviewGate` uses the reviewer role for the reviewer.
+- The auto-curator uses the same read: `project-guidelines` is in every project prompt and the
+  matching `role-guidelines-*` document is in the prompt only for that role id (§6.4).
 - A knowledge read failure is logged and the prompt continues without knowledge. Knowledge is
   evidence, not a prerequisite for a run.
 
@@ -503,8 +569,9 @@ Typed errors map to `400` (`invalid`, `invalid_scope`, `invalid_source`, `secret
 
 The injection spine uses the same prefix with different paths: `GET/POST /proposals`,
 `POST /proposals/{documentId}/approve|reject`, `GET/PUT /documents/{documentId}`,
-`GET /history?key=...` and `GET /search?q=...`. These routes read and write `KnowledgeDocuments`
-and never `KnowledgeEntries`.
+`POST /documents/{documentId}/disable`, `GET /history?key=...` and `GET /search?q=...`. These
+routes read and write `KnowledgeDocuments` and never `KnowledgeEntries`. The disable route is
+human-only; a machine principal is mapped to `agent:mcp` and refused exactly like an active edit.
 
 A design approval calls `DesignDecisionService.ProposeKnowledgeAsync`, which builds a body with
 `DesignKnowledgeProposal.BuildBody` (approved direction, rejected reasons and feedback), uses the
@@ -560,6 +627,8 @@ Application:
 - **Document lane:** `Validate` scans the cleaned **body** on propose/edit; `ApproveAsync` scans it
   again. A finding returns `KnowledgeError.SecretDetected` and no row/update. The document title is
   not scanned (a known gap, §16).
+- **Auto-curator:** the candidate title, every individual bullet and the joined body are scanned.
+  A finding skips the whole candidate, is logged and writes nothing.
 - **Extraction:** a secret candidate is skipped and logged, never forced.
 - The scan is intentionally conservative: a false positive requires the author to rephrase; a
   false negative would persist a credential in a prompt and in run evidence.
@@ -600,12 +669,20 @@ The other sections use the defaults below when absent.
 | `Knowledge:Embedding:TimeoutSeconds` | int | `10` | `HttpClient.Timeout`, at least 1 second |
 | `Knowledge:Extraction:Enabled` | bool | `false` | Post-run extraction writes nothing when false |
 | `Knowledge:Extraction:MaxProposalsPerRun` | int | `8` | Clamped to 1–32; extra candidates are counted as skipped |
+| `Knowledge:AutoCurator:Enabled` | bool | `true` | Runs the trusted Orchestrator step; false performs no auto-curation and leaves human proposal/approval untouched |
+| `Knowledge:AutoCurator:MaxBodyBytes` | int | `4096` | Maximum UTF-8 body of one auto-curated guideline; longer candidates are skipped |
+| `Knowledge:AutoCurator:MaxBullets` | int | `12` | Maximum bullets per guideline; a larger proposal is skipped |
+| `Knowledge:AutoCurator:MaxBulletLength` | int | `320` | Maximum characters in one bullet |
+| `Knowledge:AutoCurator:MaxFindings` | int | `6` | Maximum reviewer findings copied into one step |
+| `Knowledge:AutoCurator:MaxDocumentsPerPass` | int | `4` | Maximum documents one publish pass may write |
 
 Safe default behaviour:
 
 - A fresh install needs no model host and writes no curation inbox rows.
 - A document can still be proposed and activated; its `EmbeddingStatus` becomes `Unavailable` and
   search uses full-text.
+- The trusted auto-curator is enabled by default. Set `Knowledge:AutoCurator:Enabled=false` to
+  stop it writing active guidelines; existing guidelines stay active and human-editable.
 - The documented body caps are different on purpose: the document lane caps at 64 KiB by config,
   while the curated entry body has a fixed 20,000-character cap. Do not copy one value into the
   other.
@@ -627,6 +704,8 @@ Safe default behaviour:
 | Agent tries to approve/reject/activate | `403 AgentCannotActivate` for documents; `KnowledgeAccessDeniedException` for curation |
 | Citation write fails | Logged; run/review continues; run detail may show no section |
 | Extraction fails | Logged; the successful run and verdict are unchanged |
+| Auto-curation fails, or a candidate is secret/oversized/malformed | Logged and skipped; the task, run, review verdict and merge are unchanged |
+| Auto-curator disabled | No active guideline is written by the supervisor; existing rows stay active and human-editable |
 
 Configuration is read through `IOptions` at startup; changing these values requires an app restart
 like other sections. The migration `20261209002400_AddKnowledge` and
@@ -637,8 +716,9 @@ like other sections. The migration `20261209002400_AddKnowledge` and
 - **Agent-private memory**, per-agent notebooks, session recall and automatic carry-over between
   runs. Durable lessons must be proposed as shared knowledge (§2.2).
 - **Global or cross-project knowledge**, a shared library or cross-project search.
-- **Automatic activation, online learning or self-approval** by an agent, reviewer, extractor, MCP
-  client or design approval.
+- **General automatic activation, online learning or self-approval** by an agent, reviewer,
+  extractor, MCP client or design approval. The sole exception is the bounded Orchestrator
+  auto-curator in §6.4; it cannot decide a general proposal.
 - **Per-entry ACLs.** Access is project membership plus the approval matrix; a reader sees all
   knowledge in a project they can read.
 - **File attachments, images, binary assets or rendered raw HTML** in knowledge bodies.
@@ -647,19 +727,20 @@ like other sections. The migration `20261209002400_AddKnowledge` and
 - **A vector database or `pgvector`.** Vectors are JSON text and cosine is computed in process for
   the document lane.
 - **A hosted-provider authentication story.** The embedding client sends no API key header.
-- **The full curation UI.** `KNOWLEDGE_UI.md` is a design contract; only the run-detail citations
-  and the design-studio notice/status read are implemented.
+- **A full `KNOWLEDGE_UI.md` curation UI.** The implemented human surface is the project knowledge
+  page (four guideline tabs, read/edit/disable, revision list and a read-only proposal list), the
+  run-detail citations and the design-studio knowledge notice/status read.
 - **Automatic re-embedding/backfill** after a model or endpoint change.
 - **A single unified knowledge table.** See §16.
 
 ## 16. Known gaps (follow-up work, not current guarantees)
 
-1. **The two lanes are not bridged.** An approved `KnowledgeEntry` is not copied to
-   `KnowledgeDocuments`, so it is not injected and cannot be cited. The document API/design
-   approval are the only writes that can later reach a prompt. A follow-up should either make the
-   curation ledger the single source and project active entries into the prompt, or add an
-   explicit publish step with a stable id. Until then, do not describe curation approval as
-   "available to agents".
+1. **The general two lanes are still not bridged.** An approved `KnowledgeEntry` is not copied to
+   `KnowledgeDocuments`, so it is not injected and cannot be cited. The document API, design
+   approval and the §6.4 auto-curator are the only writes that can later reach a prompt. A
+   follow-up should either make the curation ledger the single source and project active entries
+   into the prompt, or add an explicit publish step with a stable id. Until then, do not describe
+   general curation approval as "available to agents".
 2. **Status semantics differ** (`Rejected` vs `Archived`, §4.3). Any unification needs a data
    migration and a UI decision.
 3. **The approval matrix differs from `KNOWLEDGE_UI.md`.** The implemented project-entry matrix is
@@ -672,8 +753,15 @@ like other sections. The migration `20261209002400_AddKnowledge` and
    parser's other branches are unverified (see `TESTING.md` §10.2).
 6. **The document lane does not scan its title for secrets**, while the curation lane scans
    title/body/tags. A title can therefore carry a token into a prompt.
-7. **No curation pages.** The run detail citations and the design-studio knowledge notice are the
-   only visible knowledge surfaces; `KNOWLEDGE_UI.md` remains the target contract.
+7. **The knowledge page is a pragmatic subset of `KNOWLEDGE_UI.md`.** It implements the four
+   guideline tabs, read/edit/disable and a read-only proposal list; the full proposal inbox,
+   approval workflow, rich Markdown rendering, filters, pagination and entry detail routes remain
+   the target contract.
+8. **The auto-curator is deterministic and role-name based.** It curates the canonical Programmer,
+   Reviewer and Orchestrator role names only; a renamed or custom role gets no auto-curated role
+   guideline. It derives bullets from run/review evidence rather than a model-authored curation
+   prompt, so it cannot invent a broader policy. A future model-assisted curator would still need
+   the same stable keys, caps, secret scan and human override.
 
 ## 17. Tests and verify commands
 
@@ -685,6 +773,9 @@ The inventory and test layers are in [TESTING.md](TESTING.md) §9, §10 and §10
 | Injection spine integration | `RunExecutorKnowledgeIntegrationTests` | Real executor/review gate against PostgreSQL |
 | Injection spine migration | `KnowledgeMigrationTests` | `TemporaryDatabase` + full `MigrateAsync` |
 | Curation service | `KnowledgeCurationServiceTests` | Real EF service against PostgreSQL |
+| Trusted auto-curator | `KnowledgeAutoCuratorTests` | Real `KnowledgeAutoCurator` against PostgreSQL |
+| Human knowledge page | `KnowledgePageRenderingTests` | `ComponentTestRenderer` + real page service against PostgreSQL |
+| Review/completion triggers | `RunExecutorKnowledgeIntegrationTests`, `ReviewDecisionServiceTests` | Real review gate/decision against PostgreSQL |
 | Curation schema | `KnowledgeSchemaTests` | `TemporaryDatabase` + `SchemaCatalog` |
 | Curation HTTP | `KnowledgeCurationApiTests` | Real authenticated web host |
 | Document HTTP | `KnowledgeApiTests` | Real authenticated web host |

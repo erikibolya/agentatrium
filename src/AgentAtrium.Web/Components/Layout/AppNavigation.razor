@@ -38,6 +38,11 @@
        aria-current="@(Current == "runs" ? "page" : null)"
        class="@ItemClass(Current == "runs")">@UiText.Nav.Runs</a>
 
+    <a href="@KnowledgeHref"
+       data-testid="nav-knowledge"
+       aria-current="@(Current == "knowledge" ? "page" : null)"
+       class="@ItemClass(Current == "knowledge")">@UiText.Nav.Knowledge</a>
+
     <a href="/metrics"
        data-testid="nav-metrics"
        aria-current="@(Current == "metrics" ? "page" : null)"
@@ -143,6 +148,8 @@
     private string DesignsHref => ProjectHref("/designs");
 
     private string RunsHref => ProjectHref("/runs");
+
+    private string KnowledgeHref => ProjectHref("/knowledge");
 
     private string ProjectHref(string path) =>
         ProjectId is { } projectId ? $"{path}?project={projectId}" : path;
