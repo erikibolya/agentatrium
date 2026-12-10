@@ -122,6 +122,8 @@ public sealed class DesignDecisionService(
             .Include(row => row.Project)
             .Include(row => row.Task)
             .Include(row => row.Variants)
+            .Include(row => row.Comments)
+            .Include(row => row.Decisions)
             .SingleAsync(row => row.Id == studyId && row.ProjectId == projectId, cancellationToken);
         var approvedTask = await sideEffectsDb.TaskItems
             .SingleAsync(row => row.Id == approved.ImplementationTaskId, cancellationToken);
