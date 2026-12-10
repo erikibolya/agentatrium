@@ -382,11 +382,20 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.CreatedBy).HasMaxLength(64).IsRequired();
             entity.HasIndex(x => new { x.ProjectId, x.Status });
             entity.HasIndex(x => new { x.Status, x.ExpiresAt });
+            entity.HasIndex(x => x.TeamId).HasDatabaseName("ix_boosts_team_id");
 
             entity.HasOne(x => x.Project)
                 .WithMany(x => x.TemporaryBoosts)
                 .HasForeignKey(x => x.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            // The composite key proves the boost and its team are in the same project; it is the
+            // same alternate-key pattern the agent binding uses.
+            entity.HasOne(x => x.Team)
+                .WithMany(team => team.TemporaryBoosts)
+                .HasForeignKey(x => new { x.TeamId, x.ProjectId })
+                .HasPrincipalKey(x => new { x.Id, x.ProjectId })
+                .OnDelete(DeleteBehavior.Restrict);
 
             var roleMix = new ValueConverter<List<TemporaryBoostRoleAllocation>, string>(
                 allocations => JsonSerializer.Serialize(allocations, DependsOnJsonOptions),
