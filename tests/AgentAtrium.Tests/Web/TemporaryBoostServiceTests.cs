@@ -476,6 +476,65 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task TaskSetSnapshot_DoesNotDeadlockWhenTheDependentSortsBeforeItsPrerequisite()
+    {
+        // Regression: the snapshot used the same oldest-first scope order as the claim. A
+        // dependent whose id sorted before its prerequisite became the scope head, so neither
+        // task entered the snapshot and the boost could not start.
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now, seedPermanentAgent: false);
+        var root = new TaskItem
+        {
+            Id = Guid.Parse("00000000-0000-0000-0000-000000000002"),
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "Root task",
+            Description = "The prerequisite.",
+            AcceptanceCriteria = "It is done.",
+            Status = WorkItemStatus.Ready,
+            Priority = 1,
+            CreatedAt = now,
+            AvailableAt = now,
+            WorkScope = "ui-shell"
+        };
+        var dependent = new TaskItem
+        {
+            Id = Guid.Parse("00000000-0000-0000-0000-000000000001"),
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "Dependent task",
+            Description = "Waits for the root.",
+            AcceptanceCriteria = "It is done.",
+            Status = WorkItemStatus.Ready,
+            Priority = 1,
+            CreatedAt = now,
+            AvailableAt = now,
+            WorkScope = "ui-shell",
+            DependsOnTaskIds = [root.Id]
+        };
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TaskItems.AddRange(root, dependent);
+            await db.SaveChangesAsync();
+        }
+
+        var started = await NewService(clock).StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.TaskSet(graph.Role.Id, 1));
+
+        Assert.True(started.Succeeded, started.Error);
+        Assert.NotNull(started.Boost);
+        await using (var db = Database.CreateDbContext())
+        {
+            var boost = await db.TemporaryBoosts.AsNoTracking()
+                .SingleAsync(row => row.Id == started.Boost!.Id);
+            Assert.Contains(root.Id, boost.TaskSetTaskIds);
+            Assert.DoesNotContain(dependent.Id, boost.TaskSetTaskIds);
+        }
+    }
+
+    [Fact]
     public async Task TaskSet_EndsOnlyWhenTheWholeSnapshotIsTerminal_AndTheQueueNeverClaimsOutsideIt()
     {
         var now = DateTimeOffset.UtcNow;
