@@ -98,6 +98,11 @@ public sealed class DapperTaskQueue(
                   WHERE earlier."ProjectId" = t."ProjectId"
                     AND earlier."WorkScope" = t."WorkScope"
                     AND earlier."Id" <> t."Id"
+                    -- An explicit dependency outranks the scope's oldest-first order. Without
+                    -- this, two same-scope tasks created in the same instant can deadlock when
+                    -- the dependent's UUID sorts first: it waits for its dependency while the
+                    -- dependency is deferred to it as the scope head.
+                    AND NOT (earlier."DependsOnTaskIds" ? t."Id"::text)
                     AND (
                         earlier."CreatedAt" < t."CreatedAt"
                         OR (

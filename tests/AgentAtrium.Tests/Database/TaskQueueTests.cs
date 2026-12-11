@@ -415,6 +415,36 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(newer.Id)).Status);
     }
 
+    [Fact]
+    public async Task TryClaim_SameScopeDependentDoesNotDeferItsOwnPrerequisite()
+    {
+        // Regression: two same-scope tasks created in the same instant sort by id. When the
+        // dependent's id sorts first it used to become the scope head, so it waited for its
+        // dependency while the dependency was deferred to it: neither task could ever claim.
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var root = TestData.NewTask(project, "root", createdAt: now, workScope: "checkout");
+        root.Id = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var dependent = TestData.NewTask(
+            project,
+            "dependent",
+            createdAt: now,
+            dependsOn: [root.Id],
+            workScope: "checkout");
+        dependent.Id = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        await SaveAsync(project, root, dependent);
+
+        Assert.Equal(1, await Queue.CountReadyAsync(project.Id));
+
+        var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(claim);
+        Assert.Equal(root.Id, claim.TaskId);
+
+        Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
+        Assert.Equal(1, await Queue.CountDeferredReadyAsync(project.Id));
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(dependent.Id)).Status);
+    }
+
     [Theory]
     [InlineData(WorkItemStatus.Running)]
     [InlineData(WorkItemStatus.Review)]
