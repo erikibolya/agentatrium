@@ -209,15 +209,41 @@ public sealed class ProjectSwitcherTests
 
         component.Component.SearchText = string.Empty;
         await component.Component.RefreshUiAsync();
-        await component.Component.HandlePopoverKeyDownAsync(new KeyboardEventArgs { Key = "ArrowDown" });
+        await component.Component.HandleListKeyDownAsync(new KeyboardEventArgs { Key = "ArrowDown" });
         Assert.Equal(1, component.Component.FocusIndex);
         Assert.Contains(js.Module.CallsFor("focusById"), call =>
             (string?)call.Args![0] == $"project-switcher-option-{projects[1].Id}");
 
-        await component.Component.HandlePopoverKeyDownAsync(new KeyboardEventArgs { Key = "Escape" });
+        await component.Component.HandleListKeyDownAsync(new KeyboardEventArgs { Key = "Escape" });
         Assert.False(component.Component.IsOpen);
         Assert.Contains(js.Module.CallsFor("focusById"), call =>
             (string?)call.Args![0] == "project-switcher-trigger");
+    }
+
+    [Fact]
+    public async Task ProjectSwitcher_ListKeysLeaveEnterAndTabToTheFocusedControl()
+    {
+        var navigation = new StubNavigationManager("http://localhost/runs?project=" + First);
+        var services = CreateServices(
+            new FixedDirectory(
+                new ProjectOption(First, "First"),
+                new ProjectOption(Second, "Second")),
+            navigation);
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await RenderAsync(renderer, First);
+        await component.Component.OpenAsync();
+        await component.Component.RefreshUiAsync();
+
+        // The option button owns Enter, so the list handler must not select a second time; Tab
+        // must move on instead of closing before the footer actions are reachable.
+        await component.Component.HandleListKeyDownAsync(new KeyboardEventArgs { Key = "Enter" });
+        await component.Component.HandleListKeyDownAsync(new KeyboardEventArgs { Key = "Tab" });
+
+        Assert.True(component.Component.IsOpen);
+        Assert.Empty(navigation.Navigations);
+        var html = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"project-switcher-settings\"", html);
     }
 
     [Fact]

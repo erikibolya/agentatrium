@@ -35,7 +35,7 @@
              role="dialog"
              aria-label="@UiText.Projects.SwitcherAria"
              class="absolute right-0 z-50 mt-2 w-[min(92vw,22rem)] rounded-2xl border border-[#334155] bg-[#0f172a] p-2 shadow-2xl shadow-black/60"
-             @onkeydown="HandlePopoverKeyDownAsync">
+             @onkeydown="HandleDialogKeyDownAsync">
             @if (Projects.Count > SearchThreshold)
             {
                 <label class="mb-2 block">
@@ -56,7 +56,8 @@
 
             <div role="listbox"
                  aria-label="@UiText.Projects.SwitcherAria"
-                 class="max-h-[min(55vh,18rem)] overflow-y-auto scrollbar-thin">
+                 class="max-h-[min(55vh,18rem)] overflow-y-auto scrollbar-thin"
+                 @onkeydown="HandleListKeyDownAsync">
                 @if (FilteredProjects.Count == 0)
                 {
                     <p data-testid="project-switcher-empty" class="px-3 py-4 text-center text-[12px] text-[#94a3b8]">
@@ -304,8 +305,21 @@
         }
     }
 
-    /// <summary>Roving list focus, Enter to select and Escape/Tab to close.</summary>
-    public async Task HandlePopoverKeyDownAsync(KeyboardEventArgs args)
+    /// <summary>Escape closes the popover even when focus is on a footer action.</summary>
+    public async Task HandleDialogKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await CloseAsync();
+        }
+    }
+
+    /// <summary>
+    /// Roving list focus. Enter and Space use the option button's native activation, so a keypress
+    /// selects exactly once, and Tab keeps moving through the options and footer actions instead of
+    /// closing the popover before Project settings or New project is reachable.
+    /// </summary>
+    public async Task HandleListKeyDownAsync(KeyboardEventArgs args)
     {
         switch (args.Key)
         {
@@ -321,16 +335,7 @@
             case "End":
                 await MoveFocusAsync(Math.Max(0, FilteredProjects.Count - 1));
                 break;
-            case "Enter":
-                if (_focusIndex >= 0 && _focusIndex < FilteredProjects.Count)
-                {
-                    await ChooseAsync(FilteredProjects[_focusIndex]);
-                }
-                break;
             case "Escape":
-                await CloseAsync();
-                break;
-            case "Tab":
                 await CloseAsync();
                 break;
         }

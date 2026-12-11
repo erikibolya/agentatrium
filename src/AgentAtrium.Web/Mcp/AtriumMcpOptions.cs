@@ -103,7 +103,6 @@ public sealed class AtriumMcpOptions
         "/designs",
         "/audits",
         "/knowledge",
-        "/projects",
         "/runs",
         "/settings",
         "/workers",
