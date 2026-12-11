@@ -206,3 +206,22 @@ memory, which is appropriate for the single-team scale; the indexes keep the ran
   charts and queue-wait gaps, stale-read wording, hire/no-hire text and the Hire link.
 - `tests/AgentAtrium.Tests/Web/ProjectSettingsServiceTests.cs` — threshold save through the real
   form, the economics settings and the `hireRole` preselection with the add-agent form opened.
+
+## Design Studio metrics (D5)
+
+The Design list also shows a small design-specific strip derived from persisted rows, not from
+`RunEvent` payloads:
+
+- **Approved / studies**: `DesignStudies.Status = Approved` out of all studies in the project.
+- **Average cycle**: `ApprovedAt − CreatedAt` for approved studies, in hours.
+- **Average rounds**: `Round` for approved studies.
+- **Design cost**: `Run.CostUsd + Run.ReviewCostUsd` for runs whose task is
+  `TaskKind.DesignStudy`. The reviewer column is separate from the builder column, so the sum does
+  not double count.
+- **Live previews**: `DesignPreviewSessions` that are `Ready` and inside their TTL.
+
+The design lifecycle events are `design.preview_started`, `design.preview_stopped` (with a
+`reason`, for example `preview_expired`) and `design.knowledge_proposed` (with the proposed
+document id and status). They use the same run event sink as `design.approved`; the session row
+and the knowledge document remain the durable evidence. See
+[`DESIGN_PREVIEW.md`](DESIGN_PREVIEW.md) for the full D5 contract.

@@ -72,10 +72,12 @@ public sealed class Project
     public Account? OwnerAccount { get; set; }
 
     public List<AgentInstance> Agents { get; set; } = [];
+    public List<Team> Teams { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
     public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
     public List<ProjectMembership> Memberships { get; set; } = [];
     public List<DesignStudy> DesignStudies { get; set; } = [];
+    public List<ProjectAudit> Audits { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
 
@@ -105,6 +107,13 @@ public static class ProjectLoopActors
     public const string Supervisor = "supervisor";
 
     /// <summary>
+    /// Written by the working-hours scheduler when it starts or resumes a loop inside a window and
+    /// when it pauses a loop at a window end. The schedule never uses this actor to override a
+    /// human or safety stop.
+    /// </summary>
+    public const string Scheduler = "scheduler";
+
+    /// <summary>
     /// Default actor recorded when a deployment drain does not name one. The drain still records
     /// the caller's actor (<c>ci-deploy</c>, <c>human</c>); the next app process resumes only loops
     /// carrying <see cref="LoopStopReason.PausedForDeploy"/>, so a human pause is never overridden.
@@ -132,6 +141,14 @@ public sealed class Role
     public string? Model { get; set; }
     public string SystemPrompt { get; set; } = string.Empty;
     public string PermissionsJson { get; set; } = "{}";
+
+    /// <summary>
+    /// <c>NULL</c> means the shared role library, usable by every project and team. A value scopes
+    /// the role to one team; its scope is immutable after creation.
+    /// </summary>
+    public Guid? TeamId { get; set; }
+    public Team? Team { get; set; }
+
     public List<AgentInstance> Agents { get; set; } = [];
 }
 
@@ -142,6 +159,13 @@ public sealed class AgentInstance
     public Project Project { get; set; } = null!;
     public Guid RoleId { get; set; }
     public Role Role { get; set; } = null!;
+
+    /// <summary>
+    /// The team the agent works in. Every agent may belong to exactly one team of its own project;
+    /// a team role may only be assigned to an agent of that role's team.
+    /// </summary>
+    public Guid? TeamId { get; set; }
+    public Team? Team { get; set; }
 
     /// <summary>Optional per-project model override. Null uses the role model.</summary>
     public string? Model { get; set; }
@@ -352,6 +376,9 @@ public sealed class TaskItem
 
     /// <summary>The study this task is the design task of; null for implementation tasks.</summary>
     public DesignStudy? DesignStudy { get; set; }
+
+    /// <summary>The report owned by an <see cref="TaskKind.Audit"/> task; null for every other kind.</summary>
+    public ProjectAudit? AuditReport { get; set; }
 
     public List<Run> Runs { get; set; } = [];
 }

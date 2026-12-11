@@ -591,6 +591,7 @@ public sealed class WorkerCommandService(
                            WHEN c."Kind" = 'command.run' THEN 'CommandRun'
                            WHEN c."Kind" IN ('files.write', 'files.prepareEvidence', 'files.captureEvidence')
                                 THEN 'FileWrite'
+                           WHEN c."Kind" = 'design.render' THEN 'DesignRender'
                            ELSE 'Git'
                        END AS "Lane"
                 FROM "WorkerCommands" c
@@ -1002,7 +1003,10 @@ public sealed class WorkerCommandService(
     /// A worker that sends an instance id is authoritative: only the listed ids are extended, and
     /// any other <c>Running</c> row for that worker is abandoned (the worker restarted, lost the
     /// claim response or shut down before the result), so its waiter observes a terminal failure
-    /// instead of waiting for the full timeout.
+    /// instead of waiting for the full timeout. A command claimed within
+    /// <see cref="WorkerCommandTimeouts.ClaimOwnershipGrace"/> is exempt: the heartbeat's list was
+    /// snapshotted before the request was sent, so a claim that committed in flight is absent from
+    /// it through no fault of the worker.
     /// </summary>
     public async Task<WorkerCommandLeaseResult> ExtendLeasesAsync(
         Guid workerId,
@@ -1068,7 +1072,9 @@ public sealed class WorkerCommandService(
 
         var running = db.WorkerCommands.Where(command =>
             command.WorkerId == workerId &&
-            command.Status == WorkerCommandStatus.Running);
+            command.Status == WorkerCommandStatus.Running &&
+            (command.StartedAt == null ||
+             command.StartedAt < now - WorkerCommandTimeouts.ClaimOwnershipGrace));
         if (activeIds.Length > 0)
         {
             running = running.Where(command => !activeIds.Contains(command.Id));

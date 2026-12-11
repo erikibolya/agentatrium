@@ -125,11 +125,79 @@ public sealed class DesignStudioOptions
     /// <summary>Docker CLI executable.</summary>
     public string DockerPath { get; set; } = "docker";
 
-    /// <summary>Reserved for the phase-2 hybrid live preview; not implemented in this slice.</summary>
+    /// <summary>
+    /// Enables the on-demand live preview host. The static snapshot stays the default and the
+    /// fallback; a live session is only offered when the host is fully configured.
+    /// </summary>
     public bool LivePreviewEnabled { get; set; }
 
-    /// <summary>Reserved for the phase-2 live preview TTL.</summary>
+    /// <summary>Live preview TTL in hours. Clamped to 1..24 by the preview service.</summary>
     public int PreviewRetentionHours { get; set; } = 24;
+
+    /// <summary>Image the preview host starts. It must be a preview-only image, not production.</summary>
+    public string PreviewImage { get; set; } = "agentatrium-design-preview:dev";
+
+    /// <summary>
+    /// Docker network used by the preview container. The host creates it with <c>--internal</c>,
+    /// so the container has no outbound (egress) network. Ingress is loopback-only.
+    /// </summary>
+    public string PreviewNetwork { get; set; } = "atrium-design-preview";
+
+    /// <summary>
+    /// Preview-only PostgreSQL connection template with a <c>{database}</c> placeholder. It is
+    /// handed to the isolated instance and must never be the production connection string; the
+    /// host refuses a template equal to <c>ConnectionStrings:Atrium</c>.
+    /// </summary>
+    public string? PreviewDatabaseConnection { get; set; }
+
+    /// <summary>
+    /// HMAC key used to sign the short-lived preview URL. It is a platform secret; when it is empty
+    /// the live preview is unavailable and the studio keeps the static snapshot.
+    /// </summary>
+    public string? PreviewSigningKey { get; set; }
+
+    /// <summary>
+    /// Public base address the browser reaches, for example <c>https://atrium.example</c>. When
+    /// empty the signed URL is relative, which still works behind the same origin.
+    /// </summary>
+    public string? PreviewPublicBaseUrl { get; set; }
+
+    /// <summary>Loopback bind address for the published preview port.</summary>
+    public string PreviewBindAddress { get; set; } = "127.0.0.1";
+
+    /// <summary>Container memory limit for one preview instance.</summary>
+    public string PreviewMemoryLimit { get; set; } = "512m";
+
+    /// <summary>Container CPU limit for one preview instance.</summary>
+    public string PreviewCpuLimit { get; set; } = "1";
+
+    /// <summary>Container pid limit for one preview instance.</summary>
+    public int PreviewPidsLimit { get; set; } = 128;
+
+    /// <summary>Docker CLI executable used by the preview host.</summary>
+    public string PreviewDockerPath { get; set; } = "docker";
+
+    /// <summary>
+    /// Wall-clock budget for one container start. The launch uses a server-owned token with this
+    /// timeout, so a browser abort cannot cancel the launch after the container was created.
+    /// </summary>
+    public int PreviewLaunchTimeoutSeconds { get; set; } = 120;
+
+    /// <summary>Effective TTL, bounded so a typo cannot keep a preview alive indefinitely.</summary>
+    public TimeSpan ResolvePreviewRetention() =>
+        TimeSpan.FromHours(Math.Clamp(PreviewRetentionHours, 1, 24));
+
+    /// <summary>Effective start budget, bounded so a bad value cannot hang a request thread.</summary>
+    public TimeSpan ResolvePreviewLaunchTimeout() =>
+        TimeSpan.FromSeconds(Math.Clamp(PreviewLaunchTimeoutSeconds, 10, 600));
+
+    /// <summary>True only when every preview prerequisite is configured.</summary>
+    public bool IsLivePreviewConfigured =>
+        LivePreviewEnabled
+        && !string.IsNullOrWhiteSpace(PreviewSigningKey)
+        && PreviewSigningKey.Trim().Length >= 32
+        && !string.IsNullOrWhiteSpace(PreviewDatabaseConnection)
+        && !string.IsNullOrWhiteSpace(PreviewImage);
 
     public string ResolveArtifactRoot()
     {

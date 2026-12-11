@@ -95,5 +95,12 @@ public enum RunFailureReason
     /// the task with <see cref="TaskStopReason.BudgetExhausted"/>; it never retries, because a retry
     /// would keep spending.
     /// </summary>
-    BudgetExhausted
+    BudgetExhausted,
+
+    /// <summary>
+    /// A read-only audit returned a report the parser refused: missing, ambiguous, malformed,
+    /// oversized or over the finding cap. The run fails, the report is persisted as Failed with the
+    /// typed reason and the task is blocked for a human. It is never retried automatically.
+    /// </summary>
+    AuditReportInvalid
 }

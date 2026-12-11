@@ -669,6 +669,39 @@ public sealed class HollyDeployGateTests
     }
 
     [Fact]
+    public async Task ReadinessFailure_FailsTheDeployEvenWhenTheDigestMatches()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            app.Ready = false;
+            var environment = GateEnvironment(app, state, NewDigest);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, state, marker: null, flip: true),
+                environment);
+
+            Assert.Equal(5, result.ExitCode);
+            Assert.Contains("did not report a migrated schema", result.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("failed", ReadState(state, "status"));
+            Assert.Equal(OldDigest, ReadState(state, "deployed_digest"));
+            Assert.Contains(app.Calls, call => call == "GET /api/health/ready");
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
     public async Task LockHeld_RefusesASecondDeployer()
     {
         var temp = CreateTempDirectory();

@@ -65,7 +65,8 @@ public sealed class SupervisorWorker(
     AttemptBudgetWatchdog? attemptWatchdog = null,
     IAutoBoostScheduler? autoBoost = null,
     IGoalStatusReconciler? goalStatus = null,
-    SupervisorLeaseService? lease = null) : BackgroundService
+    SupervisorLeaseService? lease = null,
+    ITaskQueue? queue = null) : BackgroundService
 {
     private readonly IGoalStatusReconciler _goalStatus =
         goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
@@ -83,6 +84,15 @@ public sealed class SupervisorWorker(
     /// the entire backlog, so the wait polls the roster on this short interval.
     /// </summary>
     public static readonly TimeSpan CapacityRefreshInterval = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// How often a busy pool probes the exact claim predicate for work that became claimable after
+    /// the pass filled its slots. A roster refresh alone cannot see a new Ready task (a brief
+    /// approval, a dependency completing or a new submission), so without this probe a freed slot
+    /// is only reusable when an in-flight pipeline happens to finish. The probe is bounded by this
+    /// interval and only runs while a builder slot is free; it never adds a second polling loop.
+    /// </summary>
+    public static readonly TimeSpan NewWorkProbeInterval = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// How often the worker runs the unstaffed diagnostic for a Running project that the roster
@@ -458,15 +468,24 @@ public sealed class SupervisorWorker(
             }
 
             var completion = Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
-            if (await WaitForCompletionOrCapacityChangeAsync(
+            var wake = await WaitForCompletionOrCapacityChangeAsync(
                 completion,
                 inFlight,
                 excluded,
-                cancellationToken))
+                cancellationToken);
+            if (wake != PoolWakeReason.None)
             {
-                // The roster grew while the pool was busy. Re-run the allocation so the waiting
-                // project receives the new slot in this pass instead of waiting for the next wake.
+                // The roster grew or new claimable work appeared while the pool was busy. Re-run
+                // the allocation so the new slot is used in this pass instead of waiting for the
+                // next wake. A proven claimable task also restarts the started-pipeline budget:
+                // the burst bound exists to stop an empty queue spinning, and this pass is no
+                // longer empty. The probe that produced it is rate-limited, so this cannot spin.
                 mayStart = true;
+                if (wake == PoolWakeReason.NewWork)
+                {
+                    starts = 0;
+                }
+
                 continue;
             }
 
@@ -629,18 +648,30 @@ public sealed class SupervisorWorker(
 
     /// <summary>
     /// Waits for one pipeline to finish, refreshing the roster while the pool is busy. Returns
-    /// <see langword="true"/> when the capacity changed before the pipeline finished, so the
-    /// caller refills the new slot in the same pass. The refresh runs on the injected clock, so a
-    /// test advances time instead of sleeping. It does not consume <see cref="SupervisorSignal"/>:
-    /// control actions stay for the host loop, which owns the wake.
+    /// <see cref="PoolWakeReason.CapacityChanged"/> when the roster grew before the pipeline
+    /// finished and <see cref="PoolWakeReason.NewWork"/> when a bounded probe found claimable work
+    /// in an eligible project while a builder slot is free. Either lets the caller refill in the
+    /// same pass. The refresh runs on the injected clock, so a test advances time instead of
+    /// sleeping. It does not consume <see cref="SupervisorSignal"/>: control actions stay for the
+    /// host loop, which owns the wake.
     /// </summary>
-    private async Task<bool> WaitForCompletionOrCapacityChangeAsync(
+    /// <remarks>
+    /// A pass fills every free builder slot by starting a pipeline, but a pipeline that found no
+    /// work returns and releases its slot while another pipeline still runs. Work that appears
+    /// afterwards (a design brief approval, a dependency finishing or a direct submission) is not
+    /// visible to the roster refresh, because capacity does not change. Without the probe the
+    /// pass waits for an unrelated long run to finish before it can claim the new task. The probe
+    /// calls the exact queue claim predicate, so a task held by a dependency, a work scope, a
+    /// retry backoff, a missing agent or a full worker lane does not trigger a refill.
+    /// </remarks>
+    private async Task<PoolWakeReason> WaitForCompletionOrCapacityChangeAsync(
         Task completion,
         IReadOnlyList<Pipeline> inFlight,
         IReadOnlySet<Guid> excluded,
         CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var nextNewWorkProbeAt = DateTimeOffset.MinValue;
 
         while (!completion.IsCompleted)
         {
@@ -651,7 +682,7 @@ public sealed class SupervisorWorker(
                 linked.Cancel();
                 await SupervisorSignal.ObserveCancellationAsync(delay);
                 cancellationToken.ThrowIfCancellationRequested();
-                return false;
+                return PoolWakeReason.None;
             }
 
             await delay;
@@ -665,11 +696,90 @@ public sealed class SupervisorWorker(
                 .Where(projectId => !excluded.Contains(projectId))
                 .ToArray();
             await RefreshRosterAsync(eligible, cancellationToken);
-            var usable = ResolveSchedulingCapacity(eligible, BuildBuilderCounts(inFlight));
+            var inFlightByProject = BuildBuilderCounts(inFlight);
+            var usable = ResolveSchedulingCapacity(eligible, inFlightByProject);
             if (usable != previous)
             {
-                return true;
+                return PoolWakeReason.CapacityChanged;
             }
+
+            var now = time.GetUtcNow();
+            if (now < nextNewWorkProbeAt)
+            {
+                continue;
+            }
+
+            // Rate-limit the probe whether or not it finds work: the roster refresh above still
+            // runs on its shorter interval.
+            nextNewWorkProbeAt = now + NewWorkProbeInterval;
+            if (!await TryProbeNewClaimableWorkAsync(eligible, inFlight, inFlightByProject, usable, cancellationToken))
+            {
+                continue;
+            }
+
+            logger.LogInformation(
+                "Supervisor {WorkerId} found newly claimable work while the pool was busy; re-allocating without waiting for the in-flight pipelines.",
+                options.Value.WorkerId);
+            return PoolWakeReason.NewWork;
+        }
+
+        return PoolWakeReason.None;
+    }
+
+    /// <summary>
+    /// Probes the exact claim predicate of every eligible project while at least one builder slot is
+    /// free. Returns <see langword="true"/> as soon as one project can be claimed now. A project
+    /// excluded earlier in this pass is skipped exactly like the allocation skips it. A probe
+    /// failure is logged and treated as "no new work": a transient read must not end the pass or
+    /// hide the in-flight pipelines.
+    /// </summary>
+    private async Task<bool> TryProbeNewClaimableWorkAsync(
+        IReadOnlyList<Guid> eligibleProjects,
+        IReadOnlyList<Pipeline> inFlight,
+        IReadOnlyDictionary<Guid, int> inFlightByProject,
+        int usable,
+        CancellationToken cancellationToken)
+    {
+        if (queue is null || eligibleProjects.Count == 0)
+        {
+            return false;
+        }
+
+        var buildersInFlight = inFlight.Count(pipeline => pipeline.IsBuilder);
+        if (buildersInFlight >= usable)
+        {
+            return false;
+        }
+
+        // A global free slot that belongs to no eligible project cannot start anything: the
+        // fair-share allocator honours each project's own usable agents, and an in-flight run of a
+        // project outside the eligible set keeps only its own lane. Do not probe that case.
+        if (_hasProjectBreakdown &&
+            !eligibleProjects.Any(projectId =>
+                ProjectCapacity(projectId) > inFlightByProject.GetValueOrDefault(projectId)))
+        {
+            return false;
+        }
+
+        try
+        {
+            foreach (var projectId in eligibleProjects)
+            {
+                if (await queue.HasClaimableWorkAsync(projectId, cancellationToken))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "The supervisor pool could not probe the queue for newly claimable work; the in-flight pipelines continue and the probe retries on the next interval.");
         }
 
         return false;
@@ -1349,6 +1459,19 @@ public sealed class SupervisorWorker(
     private sealed record PendingReview(TaskClaim Claim, RunOutcome RunOutcome)
     {
         public Guid ProjectId => Claim.ProjectId;
+    }
+
+    /// <summary>Why a busy pool aborts its wait and re-runs the allocation.</summary>
+    private enum PoolWakeReason
+    {
+        /// <summary>The pipeline finished normally; the caller handles the exact completion.</summary>
+        None,
+
+        /// <summary>The roster grew, so a slot that did not exist is now usable.</summary>
+        CapacityChanged,
+
+        /// <summary>An eligible project now has claimable work and a builder slot is free.</summary>
+        NewWork
     }
 
     /// <summary>

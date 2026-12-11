@@ -85,7 +85,12 @@ public sealed record ReviewDecisionEvidence(
     string? ReviewerError = null,
     string? ErrorCode = null,
     string? Error = null,
-    Guid? AccountId = null)
+    Guid? AccountId = null,
+    string? FeedbackSignature = null,
+    int? FeedbackRepeat = null,
+    int? FeedbackDistinct = null,
+    Guid? SplitGoalTaskId = null,
+    string? SplitReason = null)
 {
     public bool IsAutomatic => string.Equals(Actor, ReviewActors.Supervisor, StringComparison.Ordinal);
 
@@ -130,7 +135,12 @@ public sealed record ReviewDecisionEvidence(
             payload.ReviewerError,
             payload.ErrorCode,
             payload.Error,
-            payload.AccountId);
+            payload.AccountId,
+            payload.ReviewFeedbackSignature,
+            payload.ReviewFeedbackRepeat,
+            payload.ReviewFeedbackDistinct,
+            payload.SplitGoalTaskId,
+            payload.SplitReason);
     }
 }
 

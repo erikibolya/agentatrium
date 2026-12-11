@@ -85,9 +85,20 @@ AgentAtrium's own loop mirrors this process:
 - A verified run stays in `Review`; the supervisor starts a read-only reviewer session in the run
   worktree. The reviewer verdict is evidence; the project's **review mode** decides what happens
   next.
-- **Reviewer reject or reviewer output error is never a human decision.** The supervisor returns the task
-  to `Ready` automatically with the reviewer feedback or typed error and a backoff, or blocks it at
-  the attempt budget. The worktree and branch are kept, and the next prompt carries the evidence.
+- **Reviewer reject or reviewer output error is never a human decision.** The supervisor computes a
+  deterministic SHA-256 feedback signature over the verdict, typed error, reviewer
+  summary/feedback and the blocker/major findings (sorted; timestamps and ids ignored). A **new**
+  signature is progress: the task returns to `Ready` automatically with the reviewer evidence and a
+  backoff. The **same** signature beyond `Supervisor:ReviewFeedbackSameSignatureLimit` (default 1)
+  is a stall: the task is never requeued blindly. It is split by the project Orchestrator into a
+  smaller remediation goal whose existing delegation lifecycle creates `Ready` child tasks, and the
+  original task becomes `Blocked` with `TaskStopReason.ReviewFeedbackSplit`; a split that cannot be
+  created safely (depth exhausted, no Orchestrator, autonomy session, splitting disabled) blocks
+  with `ReviewFeedbackStalled`. Two or more blocker findings on distinct files are split
+  immediately. The hard `AgentAttempts` budget is unchanged, the distinct-feedback cap is
+  `Supervisor:ReviewFeedbackMaxDistinctAttempts` (default 4), the multiple-blocker trigger is
+  `Supervisor:ReviewFeedbackMultipleBlockerLimit` (default 2), and the split depth is bounded by
+  `Supervisor:ReviewFeedbackMaxSplitDepth` (default 1) so a stalled goal can never split forever.
   A reviewer **configuration or run-evidence** failure is different: the reviewer never ran, a
   builder retry cannot repair it, and the task is blocked immediately with
   `TaskStopReason.ReviewerConfigFailed` and the reviewer error code for a human. An unreadable
@@ -219,14 +230,20 @@ The reviewer JSON stored on the `Approvals` row (`Kind="review"`, `schema="revie
 ```
 
 A malformed verdict is a typed reviewer output error, not an approval. The supervisor returns the
-task to `Ready` automatically (or blocks it at the attempt budget); no human approval is offered for
-a failed review. A reviewer configuration or run-evidence failure (`ReviewerRoleMissing`,
+task to `Ready` automatically while the feedback signature is new (or blocks it at the attempt
+budget); when the same signature repeats beyond
+`Supervisor:ReviewFeedbackSameSignatureLimit` it splits the task instead of retrying the same
+requirement. A reviewer configuration or run-evidence failure (`ReviewerRoleMissing`,
 `ReviewerModelInvalid`, `WorktreeMissing`, `BranchMissing`, `CommitMissing`) is not a builder
 failure: the task is blocked with `TaskStopReason.ReviewerConfigFailed` and the reviewer error code
 for a human, and no builder attempt is spent. An unreadable stored `review` payload blocks the same
 way with `MalformedApprovalPayload`; a malformed verdict remains a retryable reviewer output error.
 A decision is stored as `Kind="review.decision"` with the actor, time, feedback, reviewer evidence
-snapshot and merge/prune outcome.
+snapshot, the feedback signature/repeat count and the merge/prune or split outcome. A split decision
+also stores the new Orchestrator goal id; the goal description carries the original task, the
+reviewed branch/worktree/commit, the reviewer findings/feedback and the stall signature, and its
+`task.split` event links the source task and goal (the delegation lifecycle later links the child
+tasks with the same event type and their ids).
 
 The CI Watcher reports only:
 

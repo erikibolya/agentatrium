@@ -96,6 +96,39 @@ public sealed class SupervisorOptions
     public int AutoRepairMaxAttempts { get; set; } = AutoRepairPolicy.DefaultMaxAttempts;
 
     /// <summary>
+    /// How many consecutive reviewer attempts may carry the exact same feedback signature before
+    /// the task is split instead of requeued. The signature covers the verdict, typed error, the
+    /// reviewer summary/feedback and the blocker/major findings. One repeated signature is still
+    /// retried; the next identical one is a stall. Zero splits on the first occurrence, and a
+    /// negative value disables the same-signature guard. Default 1.
+    /// </summary>
+    public int ReviewFeedbackSameSignatureLimit { get; set; } = 1;
+
+    /// <summary>
+    /// How many distinct reviewer feedback signatures may be returned to the builder before the
+    /// task is split. A new signature is progress, but an unbounded stream of new findings means
+    /// the task is too large for one attempt loop. Zero or negative disables the cap. Default 4.
+    /// The task's hard <c>AgentAttempts</c>/<c>MaxAttempts</c> budget still applies first when the
+    /// configured limit is larger than the task budget.
+    /// </summary>
+    public int ReviewFeedbackMaxDistinctAttempts { get; set; } = 4;
+
+    /// <summary>
+    /// How many blocker findings on distinct files make the feedback clearly multi-blocker. At or
+    /// above this count the task is split immediately instead of spending a retry. Zero disables
+    /// the multi-blocker trigger. Default 2.
+    /// </summary>
+    public int ReviewFeedbackMultipleBlockerLimit { get; set; } = 2;
+
+    /// <summary>
+    /// The maximum automatic split depth. A normal task has depth 0; its remediation goal has
+    /// depth 1. When a split goal reaches this depth and its reviewer feedback stalls, it is
+    /// blocked instead of split again, so one stalled goal can never create an infinite chain.
+    /// Zero disables automatic splitting (a stalled task blocks), and the default is 1.
+    /// </summary>
+    public int ReviewFeedbackMaxSplitDepth { get; set; } = 1;
+
+    /// <summary>
     /// When work is waiting but no task has reached Done for this many minutes, the supervisor
     /// stops the loop with <c>NoProgress</c> instead of retrying the same work forever. The stop
     /// detail names the waiting work. Zero or negative disables the guard. Default 240 minutes.

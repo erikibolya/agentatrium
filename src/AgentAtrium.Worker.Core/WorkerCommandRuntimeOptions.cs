@@ -100,6 +100,12 @@ public sealed class WorkerCommandRuntimeOptions
     public int WorkerUpdateConcurrency { get; init; } = 1;
 
     /// <summary>
+    /// One design render at a time. A render builds the Web project and is CPU/RAM heavy; the
+    /// server's worker lane waits instead of queueing a second build beside it.
+    /// </summary>
+    public int DesignRenderConcurrency { get; init; } = 1;
+
+    /// <summary>
     /// Maximum commands queued ahead of a lane's execution slots. A claim is made only while the
     /// lane's queue has a free slot; a full lane is not offered to the server, so its backlog stays
     /// Pending and cannot block claims for the other lanes.

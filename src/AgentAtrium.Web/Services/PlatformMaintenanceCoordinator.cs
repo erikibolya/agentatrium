@@ -35,7 +35,8 @@ public sealed class PlatformMaintenanceCoordinator(
     ILogger<PlatformMaintenanceCoordinator> logger,
     IPlatformBuildIdentity? buildIdentity = null,
     ITaskQueue? queue = null,
-    MaintenanceGate? maintenanceGate = null)
+    MaintenanceGate? maintenanceGate = null,
+    SupervisorScheduleStore? schedules = null)
 {
     private static readonly RunStatus[] TerminalRunStatuses =
     [
@@ -94,6 +95,18 @@ public sealed class PlatformMaintenanceCoordinator(
                             {
                                 logger.LogDebug(
                                     "Platform maintenance kept project {ProjectId} stopped because a deployment drain blocks claims.",
+                                    projectId);
+                                break;
+                            }
+
+                            // Keep-alive and platform maintenance are the two paths that could
+                            // restart a QueueEmpty loop outside the working-hours fence. The
+                            // schedule must be authoritative here too.
+                            if (schedules is not null &&
+                                !await schedules.IsWithinEffectiveWindowAsync(projectId, now, cancellationToken))
+                            {
+                                logger.LogDebug(
+                                    "Platform maintenance kept project {ProjectId} stopped because the current instant is outside its working hours.",
                                     projectId);
                                 break;
                             }

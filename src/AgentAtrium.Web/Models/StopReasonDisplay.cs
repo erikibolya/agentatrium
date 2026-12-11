@@ -25,6 +25,8 @@ public static class StopReasonDisplay
         TaskStopReason.ReviewCheckoutNotReady => UiText.Status.StopReviewCheckoutNotReady,
         TaskStopReason.ReviewerConfigFailed => UiText.Status.StopReviewerConfigFailed,
         TaskStopReason.AutonomySessionEnded => UiText.Status.StopAutonomySessionEnded,
+        TaskStopReason.ReviewFeedbackSplit => UiText.Status.StopReviewFeedbackSplit,
+        TaskStopReason.ReviewFeedbackStalled => UiText.Status.StopReviewFeedbackStalled,
         TaskStopReason.None => UiText.Status.StopNone,
         _ => UiText.Status.StopOther
     };

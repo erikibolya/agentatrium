@@ -98,6 +98,11 @@ public sealed class DapperTaskQueue(
                   WHERE earlier."ProjectId" = t."ProjectId"
                     AND earlier."WorkScope" = t."WorkScope"
                     AND earlier."Id" <> t."Id"
+                    -- An explicit dependency outranks the scope's oldest-first order. Without
+                    -- this, two same-scope tasks created in the same instant can deadlock when
+                    -- the dependent's UUID sorts first: it waits for its dependency while the
+                    -- dependency is deferred to it as the scope head.
+                    AND NOT (earlier."DependsOnTaskIds" ? t."Id"::text)
                     AND (
                         earlier."CreatedAt" < t."CreatedAt"
                         OR (
@@ -236,8 +241,10 @@ public sealed class DapperTaskQueue(
                        )
                  )
              )
+            LEFT JOIN "Roles" AS task_role ON task_role."Id" = t."RoleId"
             WHERE t."ProjectId" = @projectId
               AND t."AvailableAt" <= @now
+              AND (task_role."TeamId" IS NULL OR a."TeamId" = task_role."TeamId")
               AND {ClaimablePredicateSql}
               AND NOT EXISTS (
                   SELECT 1
@@ -257,6 +264,28 @@ public sealed class DapperTaskQueue(
                   FROM "Projects"
                   WHERE "Id" = @projectId
                     AND "ArchivedAt" IS NULL
+              )
+              AND (
+                  COALESCE(
+                      a."WorkerId",
+                      (SELECT live_project."DefaultWorkerId"
+                       FROM "Projects" AS live_project
+                       WHERE live_project."Id" = t."ProjectId")) IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM "Workers" AS live_worker
+                      WHERE live_worker."Id" = COALESCE(
+                                a."WorkerId",
+                                (SELECT live_project."DefaultWorkerId"
+                                 FROM "Projects" AS live_project
+                                 WHERE live_project."Id" = t."ProjectId"))
+                        AND live_worker."RevokedAt" IS NULL
+                        AND live_worker."LastSeenAt" IS NOT NULL
+                        AND live_worker."LastSeenAt" >= @now - make_interval(
+                            secs => GREATEST(
+                                180,
+                                COALESCE(live_worker."HeartbeatSeconds", 60) * 3))
+                  )
               )
               AND {WorkerCapacityPredicateSql}
             ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC, a."DeskIndex" ASC, a."Id" ASC
@@ -397,8 +426,10 @@ public sealed class DapperTaskQueue(
         EXISTS (
             SELECT 1
             FROM "Agents" AS roster_agent
+            JOIN "Roles" AS staffed_role ON staffed_role."Id" = t."RoleId"
             WHERE roster_agent."ProjectId" = t."ProjectId"
               AND roster_agent."RoleId" = t."RoleId"
+              AND (staffed_role."TeamId" IS NULL OR roster_agent."TeamId" = staffed_role."TeamId")
               AND (roster_agent."TemporaryUntil" IS NULL OR roster_agent."TemporaryUntil" > @now)
               AND (
                   roster_agent."TemporaryBoostId" IS NULL
@@ -494,8 +525,10 @@ public sealed class DapperTaskQueue(
                        )
                  )
              )
+            LEFT JOIN "Roles" AS task_role ON task_role."Id" = t."RoleId"
             WHERE t."ProjectId" = @projectId
               AND t."AvailableAt" <= @now
+              AND (task_role."TeamId" IS NULL OR a."TeamId" = task_role."TeamId")
               AND {ClaimablePredicateSql}
               AND NOT EXISTS (
                   SELECT 1
@@ -583,6 +616,7 @@ public sealed class DapperTaskQueue(
           ON a."ProjectId" = t."ProjectId"
          AND a."RoleId" = t."RoleId"
          AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+        LEFT JOIN "Roles" AS task_role ON task_role."Id" = t."RoleId"
         JOIN "Workers" AS cap_worker
           ON cap_worker."Id" = COALESCE(
                  a."WorkerId",
@@ -591,6 +625,7 @@ public sealed class DapperTaskQueue(
                   WHERE cap_project."Id" = t."ProjectId"))
         WHERE t."ProjectId" = @projectId
           AND t."AvailableAt" <= @now
+          AND (task_role."TeamId" IS NULL OR a."TeamId" = task_role."TeamId")
           AND {ClaimablePredicateSql}
           AND NOT {WorkerCapacityPredicateSql}
           AND {ActiveProjectPredicateSql}

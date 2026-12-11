@@ -276,6 +276,111 @@ public sealed class TaskFailureExplanationServiceTests(PostgresFixture fixture) 
             .RootElement.GetProperty("detail").GetString());
     }
 
+    [Fact]
+    public async Task ReviewFeedbackSplit_ReturnsTheSignatureGoalAndChildProgress()
+    {
+        var graph = await SeedGraphAsync();
+        await BlockTaskAsync(
+            graph.Task.Id,
+            TaskStopReason.ReviewFeedbackSplit,
+            "The reviewer feedback stopped changing; the task was split into smaller work.");
+        var run = await AddRunAsync(graph, RunStatus.Succeeded, failureReason: null);
+        var findings = new[]
+        {
+            new ReviewFinding("src/Parser.cs", 42, ReviewFindingSeverity.Blocker, "Null dereference")
+        };
+        await AddReviewAsync(
+            run.Id,
+            graph.Task.Id,
+            ReviewVerdict.Reject,
+            summary: "The parser is still unsafe.",
+            feedback: "Add the missing null guard in the parser.",
+            findings);
+
+        var signature = ReviewFeedbackSignature.Compute(
+            ReviewVerdict.Reject,
+            null,
+            "The parser is still unsafe.",
+            findings,
+            null,
+            "Add the missing null guard in the parser.")!;
+        var goalId = Guid.CreateVersion7();
+        var goal = new TaskItem
+        {
+            Id = goalId,
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "Split: Keep the parser guard",
+            Description = "Split goal",
+            AcceptanceCriteria = "The child work resolves the parser finding.",
+            Status = WorkItemStatus.Ready,
+            CreatedAt = Now.AddMinutes(-2),
+            AvailableAt = Now.AddMinutes(-2)
+        };
+        var child = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            ParentTaskId = goalId,
+            RoleId = graph.Role.Id,
+            Title = "Add the parser null guard",
+            Description = "Child work",
+            AcceptanceCriteria = "The guard is tested.",
+            Status = WorkItemStatus.Ready,
+            CreatedAt = Now.AddMinutes(-1),
+            AvailableAt = Now.AddMinutes(-1)
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TaskItems.AddRange(goal, child);
+            db.Approvals.Add(new Approval
+            {
+                RunId = run.Id,
+                Kind = ReviewSchema.DecisionKind,
+                Status = ApprovalStatus.Rejected,
+                CreatedAt = Now.AddMinutes(-1),
+                DecidedAt = Now.AddMinutes(-1),
+                PayloadJson = ReviewJson.Serialize(new ReviewDecisionPayload
+                {
+                    TaskId = graph.Task.Id,
+                    RunId = run.Id,
+                    Decision = ReviewDecisionKind.Reject,
+                    Actor = ReviewActors.Supervisor,
+                    ReviewerVerdict = ReviewVerdict.Reject,
+                    ReviewerSummary = "The parser is still unsafe.",
+                    ReviewerFeedback = "Add the missing null guard in the parser.",
+                    ReviewerFindings = findings,
+                    ReviewFeedbackSignature = signature,
+                    ReviewFeedbackRepeat = 2,
+                    ReviewFeedbackDistinct = 1,
+                    SplitReason = ReviewFeedbackPolicy.ReasonSameSignature,
+                    SplitGoalTaskId = goalId,
+                    DecidedAt = Now.AddMinutes(-1)
+                })
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var explanation = await GetExplanationAsync(graph);
+
+        Assert.Equal(FailureClassification.Review, explanation.Classification);
+        Assert.Equal("review_feedback_split", explanation.Cause);
+        Assert.Contains("same feedback", explanation.Summary, StringComparison.OrdinalIgnoreCase);
+        var split = Assert.IsType<FailureSplitEvidence>(explanation.Split);
+        Assert.Equal(signature, split.Signature);
+        Assert.Equal(2, split.RepeatCount);
+        Assert.Equal(goalId, split.GoalTaskId);
+        Assert.Equal("Split: Keep the parser guard", split.GoalTitle);
+        Assert.Equal(WorkItemStatus.Ready, split.GoalStatus);
+        Assert.Equal(ReviewFeedbackPolicy.ReasonSameSignature, split.Reason);
+        var splitChild = Assert.Single(split.Children);
+        Assert.Equal(child.Id, splitChild.TaskId);
+        Assert.Equal("Add the parser null guard", splitChild.Title);
+        Assert.Equal(WorkItemStatus.Ready, splitChild.Status);
+        Assert.Contains(explanation.NextSteps, step => step.Kind == FailureNextStepKind.ReviewChildren);
+        Assert.Contains(explanation.EvidenceBullets, line => line.Contains(signature[..12], StringComparison.Ordinal));
+    }
+
     private TaskFailureExplanationService CreateService() =>
         new(Database.CreateFactory(), new ManualTimeProvider(Now));
 

@@ -21,7 +21,9 @@ public sealed class ProjectSettingsService(
     SupervisorEvents events,
     IOptions<SupervisorOptions> supervisorOptions,
     TimeProvider time,
-    IProjectAccess? access = null)
+    IProjectAccess? access = null,
+    SupervisorScheduleStore? schedules = null,
+    IRolePromptAssistantService? roleAssistant = null)
 {
     private const int MaxNameLength = 160;
     private const int MaxRepoPathLength = 1024;
@@ -34,6 +36,9 @@ public sealed class ProjectSettingsService(
     private const int MaxColorLength = 16;
     private const int MaxAvatarLength = 32;
     private const int MaxModelLength = 200;
+
+    private readonly SupervisorScheduleStore _schedules =
+        schedules ?? new SupervisorScheduleStore(factory, time);
 
     public async Task<ProjectSettingsView?> GetAsync(
         Guid? projectId = null,
@@ -52,6 +57,35 @@ public sealed class ProjectSettingsService(
             ? null
             : await BuildViewAsync(db, project, supervisorOptions.Value.ReviewerRoleName, cancellationToken);
 
+    }
+
+    /// <summary>
+    /// Reads only the persisted roles and roster placement. Team writes refresh the cards from this
+    /// slice instead of re-reading and re-applying the whole settings form.
+    /// </summary>
+    public async Task<TeamRefreshView?> GetTeamRefreshAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var project = await db.Projects.AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
+        if (project is null)
+        {
+            return null;
+        }
+
+        var view = await BuildViewAsync(
+            db,
+            project,
+            supervisorOptions.Value.ReviewerRoleName,
+            cancellationToken);
+        return new TeamRefreshView(view.Roles, view.Agents);
     }
 
     public async Task<ProjectSettingsResult> UpdateProjectAsync(
@@ -168,6 +202,56 @@ public sealed class ProjectSettingsService(
         return await ReloadAsync(projectId, cancellationToken);
     }
 
+    /// <summary>
+    /// Saves the project's working hours. The same admin/system gate as the rest of the project
+    /// configuration applies. Validation is pure and typed; a hard-stop request is refused with
+    /// <see cref="SupervisorScheduleError.HardStopNotSupported"/> because run cancellation is not
+    /// implemented. The returned view is re-read from the database.
+    /// </summary>
+    public async Task<ProjectSettingsResult> UpdateScheduleAsync(
+        Guid projectId,
+        SupervisorScheduleInput input,
+        string actor = SupervisorScheduleActors.Human,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
+        if (input.Windows is null || input.Windows.Any(window => window is null))
+        {
+            return Failure(UiText.WorkingHours.ValidationMsg(SupervisorScheduleError.InvalidDayMask));
+        }
+
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            if (!await db.Projects.AnyAsync(row => row.Id == projectId, cancellationToken))
+            {
+                return Failure(UiText.Messages.ProjectGone);
+            }
+        }
+
+        var update = input.ToUpdate();
+        var validation = SupervisorScheduleRules.Validate(update);
+        if (!validation.IsValid)
+        {
+            return Failure(UiText.WorkingHours.ValidationMsg(validation.Error));
+        }
+
+        var now = time.GetUtcNow();
+        await _schedules.SaveAsync(
+            projectId,
+            update,
+            string.IsNullOrWhiteSpace(actor) ? SupervisorScheduleActors.Human : actor.Trim(),
+            now,
+            cancellationToken);
+
+        return await ReloadAsync(projectId, cancellationToken);
+    }
+
     public async Task<ProjectSettingsResult> AddAgentAsync(
         Guid projectId,
         AgentSettingsInput input,
@@ -193,9 +277,24 @@ public sealed class ProjectSettingsService(
             return Failure(validation);
         }
 
+        var role = await db.Roles.AsNoTracking()
+            .SingleAsync(row => row.Id == input.RoleId, cancellationToken);
+        var team = await ResolveAgentTeamAsync(
+            db,
+            projectId,
+            input.TeamId,
+            role,
+            currentTeamId: null,
+            cancellationToken);
+        if (team.Error is not null)
+        {
+            return Failure(team.Code!, team.Error);
+        }
+
         db.Agents.Add(new AgentInstance
         {
             ProjectId = projectId,
+            TeamId = team.TeamId,
             RoleId = input.RoleId,
             DisplayName = Clean(input.DisplayName),
             Initials = Clean(input.Initials).ToUpperInvariant(),
@@ -282,9 +381,22 @@ public sealed class ProjectSettingsService(
         var avatar = AgentAvatars.Resolve(input.Avatar);
         var deskIndex = await NextFreeDeskAsync(db, projectId, cancellationToken);
 
+        var team = await ResolveAgentTeamAsync(
+            db,
+            projectId,
+            input.TeamId,
+            role,
+            currentTeamId: null,
+            cancellationToken);
+        if (team.Error is not null)
+        {
+            return Failure(team.Code!, team.Error);
+        }
+
         db.Agents.Add(new AgentInstance
         {
             ProjectId = projectId,
+            TeamId = team.TeamId,
             RoleId = role.Id,
             DisplayName = name,
             Initials = DeriveInitials(name),
@@ -327,6 +439,39 @@ public sealed class ProjectSettingsService(
         if (validation is not null)
         {
             return Failure(validation);
+        }
+
+        var role = await db.Roles.AsNoTracking()
+            .SingleAsync(row => row.Id == input.RoleId, cancellationToken);
+        var team = await ResolveAgentTeamAsync(
+            db,
+            projectId,
+            input.TeamId,
+            role,
+            currentTeamId: agent.TeamId,
+            cancellationToken);
+        if (team.Error is not null)
+        {
+            return Failure(team.Code!, team.Error);
+        }
+
+        if (team.TeamId is { } targetTeamId && targetTeamId != agent.TeamId)
+        {
+            if (agent.TemporaryBoostId is not null || agent.TemporaryUntil is not null)
+            {
+                return Failure(
+                    TeamErrorCodes.AgentBusy,
+                    "A temporary agent belongs to its boost and cannot move between teams.");
+            }
+
+            if (await IsAgentBusyAsync(db, agent.Id, cancellationToken))
+            {
+                return Failure(
+                    TeamErrorCodes.AgentBusy,
+                    "The agent is running or reserved for a task and cannot move between teams.");
+            }
+
+            agent.TeamId = targetTeamId;
         }
 
         agent.RoleId = input.RoleId;
@@ -400,20 +545,21 @@ public sealed class ProjectSettingsService(
         var prompt = Clean(input.SystemPrompt);
         var permissions = Clean(input.PermissionsJson);
 
-        if (agentName.Length == 0 || agentName.Length > MaxAgentNameLength)
+        if (!RoleValidation.IsValidAgentName(agentName))
         {
-            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.AgentNameInvalid, MaxAgentNameLength));
+            return Failure(RoleValidation.AgentNameInvalid());
         }
 
-        if (model.Length > MaxModelLength ||
-            (model.Length > 0 && !OpenCodeModelRefParser.TryParse(model, out _, out _)))
+        if (!RoleValidation.IsValidModel(model))
         {
             return Failure(UiText.Messages.RoleModelInvalid);
         }
 
-        if (prompt.Length == 0)
+        if (!RoleValidation.IsValidPrompt(prompt))
         {
-            return Failure(UiText.Messages.RolePromptRequired);
+            return Failure(string.IsNullOrWhiteSpace(prompt)
+                ? RoleValidation.RolePromptRequired()
+                : RoleValidation.RolePromptTooLong());
         }
 
         if (!IsJsonObject(permissions))
@@ -435,6 +581,114 @@ public sealed class ProjectSettingsService(
         await db.SaveChangesAsync(cancellationToken);
 
         return await ReloadAsync(projectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Creates one role in the shared library. The AI assistant only prefills
+    /// <see cref="RoleSettingsInput"/>; this ordinary create path is the only write, after the human
+    /// reviews and confirms every field.
+    /// </summary>
+    public async Task<ProjectSettingsResult> CreateRoleAsync(
+        Guid projectId,
+        RoleSettingsInput input,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return Failure(UiText.Messages.AdminOnly);
+        }
+
+        var name = Clean(input.Name);
+        var agentName = Clean(input.AgentName);
+        var model = Clean(input.Model);
+        var prompt = Clean(input.SystemPrompt);
+        var permissions = Clean(input.PermissionsJson);
+
+        if (!RoleValidation.IsValidName(name))
+        {
+            return Failure(name.Length > RoleValidation.MaxNameChars
+                ? RoleValidation.RoleNameTooLong()
+                : RoleValidation.RoleNameRequired());
+        }
+
+        if (!RoleValidation.IsValidAgentName(agentName))
+        {
+            return Failure(RoleValidation.AgentNameInvalid());
+        }
+
+        if (!RoleValidation.IsValidModel(model))
+        {
+            return Failure(UiText.Messages.RoleModelInvalid);
+        }
+
+        if (!RoleValidation.IsValidPrompt(prompt))
+        {
+            return Failure(string.IsNullOrWhiteSpace(prompt)
+                ? RoleValidation.RolePromptRequired()
+                : RoleValidation.RolePromptTooLong());
+        }
+
+        if (!IsJsonObject(permissions))
+        {
+            return Failure(UiText.Messages.RolePermissionsInvalid);
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var normalized = name.ToLower();
+        if (await db.Roles.AnyAsync(
+                row => row.Name.ToLower() == normalized,
+                cancellationToken))
+        {
+            return Failure(RoleValidation.RoleNameTaken(name));
+        }
+
+        db.Roles.Add(new Role
+        {
+            Name = name,
+            AgentName = agentName,
+            Model = NullIfEmpty(model),
+            SystemPrompt = prompt,
+            PermissionsJson = permissions
+        });
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent create won the unique role-name index. Nothing else was written.
+            return Failure(RoleValidation.RoleNameTaken(name));
+        }
+
+        return await ReloadAsync(projectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs the read-only role assistant for this project and returns a typed draft. The settings
+    /// boundary owns the administrator check; the assistant itself writes nothing.
+    /// </summary>
+    public async Task<RolePromptAssistantResult> DraftRoleAsync(
+        Guid projectId,
+        string brief,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return RolePromptAssistantResult.Failed(
+                RolePromptAssistantFailureCode.AdminOnly,
+                UiText.RoleAssistant.AdminOnly);
+        }
+
+        if (roleAssistant is null)
+        {
+            return RolePromptAssistantResult.Failed(
+                RolePromptAssistantFailureCode.Disabled,
+                UiText.RoleAssistant.Disabled);
+        }
+
+        return await roleAssistant.DraftAsync(projectId, brief, cancellationToken);
     }
 
     private async Task<string?> ValidateAgentAsync(
@@ -529,6 +783,82 @@ public sealed class ProjectSettingsService(
         return null;
     }
 
+    /// <summary>
+    /// Resolves the team an agent may be placed in. A team role forces its own team and rejects a
+    /// different explicit team; a shared role uses the requested team, then the current team, then
+    /// the project's default team. A project seeded before teams existed keeps a null team.
+    /// </summary>
+    private async Task<(Guid? TeamId, string? Error, string? Code)> ResolveAgentTeamAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        Guid? requestedTeamId,
+        Role role,
+        Guid? currentTeamId,
+        CancellationToken cancellationToken)
+    {
+        Guid? target = requestedTeamId;
+        if (role.TeamId is { } roleTeamId)
+        {
+            if (target is { } explicitTeam && explicitTeam != roleTeamId)
+            {
+                return (
+                    null,
+                    $"The role '{role.Name}' belongs to another team; a team role can only be assigned in its own team.",
+                    TeamErrorCodes.AgentTeamMismatch);
+            }
+
+            target = roleTeamId;
+        }
+        else if (target is null)
+        {
+            target = currentTeamId ?? await db.Teams
+                .AsNoTracking()
+                .Where(team => team.ProjectId == projectId && team.IsDefault)
+                .Select(team => (Guid?)team.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        if (target is not { } teamId)
+        {
+            return (null, null, null);
+        }
+
+        var team = await db.Teams
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == teamId && row.ProjectId == projectId, cancellationToken);
+        if (team is null)
+        {
+            return (null, "The team does not exist in this project.", TeamErrorCodes.TeamGone);
+        }
+
+        if (team.ArchivedAt is not null)
+        {
+            return (null, "The team is archived; agents cannot be assigned to it.", TeamErrorCodes.TeamArchived);
+        }
+
+        return (team.Id, null, null);
+    }
+
+    private static async Task<bool> IsAgentBusyAsync(
+        AtriumDbContext db,
+        Guid agentId,
+        CancellationToken cancellationToken)
+    {
+        if (await db.TaskItems.AnyAsync(
+                row => row.ClaimedAgentId == agentId && row.Status == WorkItemStatus.Running,
+                cancellationToken))
+        {
+            return true;
+        }
+
+        return await db.Runs.AnyAsync(
+            row => row.AgentInstanceId == agentId &&
+                   (row.Status == RunStatus.Starting ||
+                    row.Status == RunStatus.Running ||
+                    row.Status == RunStatus.WaitingForApproval),
+            cancellationToken);
+    }
+
     private async Task<int> NextFreeDeskAsync(
         AtriumDbContext db,
         Guid projectId,
@@ -608,6 +938,7 @@ public sealed class ProjectSettingsService(
         var agents = await db.Agents
             .AsNoTracking()
             .Include(agent => agent.Role)
+            .Include(agent => agent.Team)
             .Include(agent => agent.Worker)
             .Where(agent => agent.ProjectId == project.Id
                 && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt)
@@ -626,7 +957,13 @@ public sealed class ProjectSettingsService(
 
         var roles = await db.Roles
             .AsNoTracking()
+            .Include(role => role.Team)
             .OrderBy(role => role.Name)
+            .ToListAsync(cancellationToken);
+
+        var teams = await db.Teams
+            .AsNoTracking()
+            .Where(team => team.ProjectId == project.Id)
             .ToListAsync(cancellationToken);
 
         var now = time.GetUtcNow();
@@ -670,7 +1007,39 @@ public sealed class ProjectSettingsService(
             agent.WorkerId,
             agent.Worker?.Name,
             agent.TemporaryBoostId != null,
-            agent.TemporaryBoostId);
+            agent.TemporaryBoostId,
+            agent.TeamId,
+            agent.Team?.Name);
+
+        var agentCountsByTeam = agents
+            .Where(agent => agent.TeamId is not null)
+            .GroupBy(agent => agent.TeamId!.Value)
+            .ToDictionary(group => group.Key, group => group.Count());
+        var roleCountsByTeam = roles
+            .Where(role => role.TeamId is not null)
+            .GroupBy(role => role.TeamId!.Value)
+            .ToDictionary(group => group.Key, group => group.Count());
+        var teamViews = teams
+            .OrderByDescending(team => team.IsDefault)
+            .ThenBy(team => team.ArchivedAt is not null)
+            .ThenBy(team => team.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(team => team.Id)
+            .Select(team => new TeamSettingsView(
+                team.Id,
+                team.ProjectId,
+                team.Name,
+                team.Slug,
+                team.Color,
+                team.Description,
+                team.IsDefault,
+                team.ArchivedAt is not null,
+                agentCountsByTeam.GetValueOrDefault(team.Id),
+                roleCountsByTeam.GetValueOrDefault(team.Id),
+                TaskCount: 0,
+                team.CreatedAt))
+            .ToArray();
+
+        var schedule = await LoadScheduleViewAsync(db, project.Id, now, cancellationToken);
 
         return new ProjectSettingsView(
             project.Id,
@@ -694,14 +1063,78 @@ public sealed class ProjectSettingsService(
                 role.Model,
                 role.SystemPrompt,
                 role.PermissionsJson,
-                agentCounts.GetValueOrDefault(role.Id))).ToArray(),
+                agentCounts.GetValueOrDefault(role.Id),
+                role.TeamId,
+                role.Team?.Name)).ToArray(),
             project.DefaultWorkerId,
             workerOptions,
             project.ArchivedAt,
-            temporaryAgents.Select(ToSettingsAgent).ToArray());
+            temporaryAgents.Select(ToSettingsAgent).ToArray(),
+            teamViews,
+            schedule);
+    }
+
+    /// <summary>
+    /// Reads the schedule row and computes the display-only next start/stop. A row with an invalid
+    /// timezone or window is still returned so the settings panel can show and repair it; the
+    /// next boundaries are simply unknown.
+    /// </summary>
+    private static async Task<SupervisorScheduleView> LoadScheduleViewAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var row = await db.ProjectSupervisorSchedules
+            .AsNoTracking()
+            .SingleOrDefaultAsync(schedule => schedule.ProjectId == projectId, cancellationToken);
+        var loopReason = await db.ProjectLoops
+            .AsNoTracking()
+            .Where(loop => loop.ProjectId == projectId)
+            .Select(loop => loop.StopReason)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (row is null)
+        {
+            return SupervisorScheduleView.Empty with
+            {
+                PausedBySchedule = loopReason == LoopStopReason.PausedBySchedule
+            };
+        }
+
+        DateTimeOffset? nextStart = null;
+        DateTimeOffset? nextStop = null;
+        if (row.Enabled)
+        {
+            try
+            {
+                nextStart = SupervisorScheduleCalculator.NextStart(now, row.Windows, row.TimeZoneId);
+                nextStop = SupervisorScheduleCalculator.NextStop(now, row.Windows, row.TimeZoneId);
+            }
+            catch (ArgumentException)
+            {
+                // Keep the row visible; the typed validation message is produced when it is saved.
+            }
+        }
+
+        return new SupervisorScheduleView(
+            HasRow: true,
+            row.Enabled,
+            row.TimeZoneId,
+            row.Windows,
+            row.FinishInProgress,
+            row.ManualOverrideUntil,
+            row.IsManualOverrideActive(now),
+            nextStart,
+            nextStop,
+            loopReason == LoopStopReason.PausedBySchedule,
+            row.UpdatedBy,
+            row.UpdatedAt);
     }
 
     private static ProjectSettingsResult Failure(string message) => new(null, message);
+
+    private static ProjectSettingsResult Failure(string code, string message) => new(null, message, code);
 
     private static string Clean(string? value) => value?.Trim() ?? string.Empty;
 

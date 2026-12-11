@@ -53,6 +53,18 @@ public static class WorkerCommandTimeouts
     /// <summary>Writing an intake attachment to the worker's checkout.</summary>
     public static readonly TimeSpan FileWrite = TimeSpan.FromMinutes(2);
 
+    /// <summary>
+    /// A worker-owned design render builds the project and renders every variant. It is much
+    /// slower than a git read or a single verify command, so it gets the long lane budget.
+    /// </summary>
+    public static readonly TimeSpan DesignRender = TimeSpan.FromMinutes(15);
+
+    /// <summary>Extra time the server waits beyond the worker's design render deadline.</summary>
+    public static readonly TimeSpan DesignRenderCompletionGrace = TimeSpan.FromMinutes(1);
+
+    /// <summary>The server's waiter for a design render: the worker deadline plus the post grace.</summary>
+    public static readonly TimeSpan DesignRenderWaiter = DesignRender + DesignRenderCompletionGrace;
+
     /// <summary>Preparing or uploading a run's visual evidence folder on the worker.</summary>
     public static readonly TimeSpan Evidence = TimeSpan.FromMinutes(5);
 
@@ -84,6 +96,15 @@ public static class WorkerCommandTimeouts
     /// running command whose lease passes this deadline is failed by platform maintenance.
     /// </summary>
     public static readonly TimeSpan CommandLease = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// A heartbeat's active list is a snapshot taken before the request is sent, so a command
+    /// claimed while that request is in flight is <c>Running</c> in the database but absent from
+    /// the list. A command that started inside this window is not abandoned by that beat; a later
+    /// beat settles it if the worker really lost it. The window covers the heartbeat interval and
+    /// the request in flight.
+    /// </summary>
+    public static readonly TimeSpan ClaimOwnershipGrace = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// How long a worker stays unavailable for new bridge work after a <c>worker.update</c> was
@@ -137,6 +158,7 @@ public static class WorkerCommandTimeouts
             WorkerCommandKinds.CommandRun => CommandRun(ReadTimeoutMilliseconds(payloadJson)),
             WorkerCommandKinds.FileWrite => FileWrite,
             WorkerCommandKinds.FilePrepareEvidence or WorkerCommandKinds.FileCaptureEvidence => Evidence,
+            WorkerCommandKinds.DesignRender => DesignRender,
             WorkerCommandKinds.ForgePublishAutoSync or WorkerCommandKinds.ForgeSupersedeAutoSync => Forge,
             WorkerCommandKinds.WorkerUpdate => WorkerUpdate,
             _ when kind.StartsWith("git.", StringComparison.Ordinal) => Git,

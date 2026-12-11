@@ -45,7 +45,9 @@ public sealed class ReviewGate(
     ILogger<ReviewGate> logger,
     ILanguageSettingSource? language = null,
     IKnowledgeService? knowledge = null,
-    IDesignHandoffService? designHandoff = null) : IReviewGate
+    IDesignHandoffService? designHandoff = null,
+    IKnowledgeProposalExtractor? knowledgeExtractor = null,
+    IKnowledgeAutoCurator? knowledgeAutoCurator = null) : IReviewGate
 {
     /// <summary>Event written after every reviewer pass, including a typed failure.</summary>
     public const string CompletedEventType = "review.completed";
@@ -95,12 +97,15 @@ public sealed class ReviewGate(
 
         // A design task never runs the code reviewer. Its review is the human design decision in
         // the studio; the executor leaves the task in Review and the design branch is retained.
-        if (context.Task.Kind == TaskKind.DesignStudy)
+        // An audit task is read-only and never enters Review; if a legacy row did, the reviewer must
+        // still not run over a report that has no code change.
+        if (context.Task.Kind is TaskKind.DesignStudy or TaskKind.Audit)
         {
             logger.LogInformation(
-                "Run {RunId} task {TaskId} is a design study; the code reviewer was not started. The human design review owns the task.",
+                "Run {RunId} task {TaskId} is {Kind}; the code reviewer was not started.",
                 runId,
-                taskId);
+                taskId,
+                context.Task.Kind);
             return ReviewGateResult.Skipped;
         }
 
@@ -757,6 +762,11 @@ public sealed class ReviewGate(
 
         await CompleteAttemptQuietlyAsync(claim, ReviewAttemptStatus.Completed);
         await EmitCompletedAsync(context, approval.Id, payload, cancellationToken);
+        await ExtractKnowledgeQuietlyAsync(context, verdict);
+        if (verdict.Verdict == ReviewVerdict.Reject)
+        {
+            await CurateReviewKnowledgeQuietlyAsync(context, verdict);
+        }
 
         logger.LogInformation(
             "Reviewer {Reviewer} returned {Verdict} for run {RunId} (task {TaskId}) with {FindingCount} finding(s); the task stays in Review.",
@@ -909,6 +919,7 @@ public sealed class ReviewGate(
 
         var task = await db.TaskItems
             .AsNoTracking()
+            .Include(row => row.Role)
             .SingleOrDefaultAsync(row => row.Id == run.TaskId, cancellationToken);
         if (task is null)
         {
@@ -942,21 +953,24 @@ public sealed class ReviewGate(
         var reviewerName = string.IsNullOrWhiteSpace(project.ReviewerRoleName)
             ? options.Value.ReviewerRoleName
             : project.ReviewerRoleName.Trim();
-        var reviewerRole = roles.FirstOrDefault(role =>
-            string.Equals(role.Name, reviewerName, StringComparison.OrdinalIgnoreCase));
 
-        // A project row from before the settings migration has the default name "Reviewer".
-        // Deployments and tests may have renamed the role through Supervisor:ReviewerRoleName;
-        // fall back to that configured name when the project-specific one does not exist.
-        if (reviewerRole is null &&
-            !string.Equals(reviewerName, options.Value.ReviewerRoleName, StringComparison.OrdinalIgnoreCase))
+        // The reviewed task's team is the role's team when the role is team-scoped; otherwise the
+        // agent that produced the run supplies it. This keeps team A's Reviewer from reviewing
+        // team B through a same-named shared role's absence, while a shared role stays usable.
+        var runAgentTeamId = await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.Id == run.AgentInstanceId)
+            .Select(agent => agent.TeamId)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        var reviewerRole = ReviewerRoleResolver.Resolve(
+            roles,
+            task.Role?.TeamId ?? runAgentTeamId,
+            reviewerName,
+            options.Value.ReviewerRoleName);
+        if (reviewerRole is not null)
         {
-            reviewerRole = roles.FirstOrDefault(role =>
-                string.Equals(role.Name, options.Value.ReviewerRoleName, StringComparison.OrdinalIgnoreCase));
-            if (reviewerRole is not null)
-            {
-                reviewerName = reviewerRole.Name;
-            }
+            reviewerName = reviewerRole.Name;
         }
 
         return new GateContext(
@@ -1637,6 +1651,98 @@ public sealed class ReviewGate(
         }
 
         return Encoding.UTF8.GetString(bytes, 0, length) + marker;
+    }
+
+    /// <summary>
+    /// Runs the trusted Orchestrator auto-curator after a reviewer rejection is persisted. The
+    /// reviewer itself never activates knowledge; the supervisor-owned step derives bounded active
+    /// guidelines from the persisted verdict. A failure is logged and the verdict is unchanged.
+    /// </summary>
+    private async Task CurateReviewKnowledgeQuietlyAsync(GateContext context, ReviewVerdictResult verdict)
+    {
+        if (knowledgeAutoCurator is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledgeAutoCurator.CurateAsync(
+                new KnowledgeAutoCurationRequest
+                {
+                    ProjectId = context.Task.ProjectId,
+                    TaskId = context.Task.Id,
+                    RunId = context.Run.Id,
+                    RoleId = context.Task.RoleId,
+                    TaskTitle = context.Task.Title,
+                    AcceptanceCriteria = context.Task.AcceptanceCriteria,
+                    RunSummary = context.Run.Summary,
+                    ReviewerFeedback = verdict.Feedback,
+                    Findings = verdict.Findings
+                        .Select(finding => new KnowledgeAutoCurationFinding(
+                            finding.File,
+                            finding.Line,
+                            finding.Severity.ToString(),
+                            finding.Message))
+                        .ToArray(),
+                    Trigger = KnowledgeAutoCurationTrigger.ReviewRejected
+                },
+                CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                exception,
+                "Orchestrator auto-curation for rejected run {RunId} task {TaskId} failed; the reviewer verdict is unchanged.",
+                context.Run.Id,
+                context.Task.Id);
+        }
+    }
+
+    /// <summary>
+    /// Derives proposed knowledge from the reviewer's findings after the verdict is persisted. The
+    /// reviewer is evidence, not a decision: this writes only Proposed entries and never changes
+    /// the task status or a review decision.
+    /// </summary>
+    private async Task ExtractKnowledgeQuietlyAsync(GateContext context, ReviewVerdictResult verdict)
+    {
+        if (knowledgeExtractor is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await knowledgeExtractor.ExtractAsync(
+                new KnowledgeExtractionRequest
+                {
+                    ProjectId = context.Task.ProjectId,
+                    TaskId = context.Task.Id,
+                    RunId = context.Run.Id,
+                    RoleId = context.Task.RoleId,
+                    TaskTitle = context.Task.Title,
+                    RunSummary = context.Run.Summary,
+                    DiffStat = context.Run.DiffStat,
+                    ReviewerFeedback = verdict.Feedback,
+                    Findings = verdict.Findings
+                        .Select(finding => new KnowledgeExtractionFinding(
+                            finding.File,
+                            finding.Line,
+                            finding.Severity.ToString(),
+                            finding.Message))
+                        .ToArray(),
+                    Phase = KnowledgeExtractionPhase.ReviewVerdict
+                },
+                CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                exception,
+                "Reviewer-verdict knowledge extraction for run {RunId} task {TaskId} failed; the verdict is unchanged.",
+                context.Run.Id,
+                context.Task.Id);
+        }
     }
 
     private sealed record GateContext(

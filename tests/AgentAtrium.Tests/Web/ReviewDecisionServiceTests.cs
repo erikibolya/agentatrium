@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
@@ -9,6 +10,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Knowledge;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
@@ -37,6 +39,76 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
 {
     private static readonly DateTimeOffset ClockNow =
         new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task Approve_MovesTaskToDone_AndPublishesOrchestratorAutoGuidelines()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var programmer = await db.Roles.SingleAsync(role => role.Id == scenario.Programmer.Id);
+            programmer.Name = "Programmer";
+            var reviewer = await db.Roles.SingleAsync(role => role.Id == scenario.Reviewer.Id);
+            reviewer.Name = "Reviewer";
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var autoCurator = new KnowledgeAutoCurator(
+            Database.CreateFactory(),
+            TimeProvider.System,
+            Options.Create(new KnowledgeAutoCurationOptions
+            {
+                Enabled = true,
+                MaxBodyBytes = 4 * 1024,
+                MaxBullets = 12,
+                MaxBulletLength = 320,
+                MaxFindings = 6,
+                MaxDocumentsPerPass = 4
+            }),
+            Options.Create(new KnowledgeOptions
+            {
+                ReviewIntervalDays = 30,
+                MaxBodyBytes = 64 * 1024,
+                CitationExcerptChars = 280
+            }),
+            NullLogger<KnowledgeAutoCurator>.Instance);
+        var service = ReviewScenarioFactory.CreateService(
+            Database,
+            clock,
+            knowledgeAutoCurator: autoCurator);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Done, result.Review!.TaskStatus);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var active = await db.KnowledgeDocuments
+                .Where(document => document.ProjectId == scenario.Project.Id &&
+                                   document.Status == KnowledgeStatus.Active)
+                .ToListAsync();
+            Assert.Contains(active, document =>
+                document.Key == KnowledgeAutoCuratorKeys.ProjectGuidelines &&
+                document.Body.Contains("A reviewed task completed", StringComparison.Ordinal));
+            Assert.Contains(active, document =>
+                document.Key == KnowledgeAutoCuratorKeys.ProgrammerGuidelines &&
+                document.Body.Contains("Meet the acceptance criteria", StringComparison.Ordinal));
+            Assert.Contains(active, document =>
+                document.Key == KnowledgeAutoCuratorKeys.ReviewerGuidelines &&
+                document.Body.Contains("Keep review evidence", StringComparison.Ordinal));
+            Assert.All(active, document => Assert.Equal(KnowledgeActors.Orchestrator, document.CreatedBy));
+        }
+    }
 
     [Fact]
     public async Task Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes()

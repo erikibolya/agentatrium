@@ -51,6 +51,43 @@ public sealed class PlatformMaintenanceServiceTests(PostgresFixture fixture) : D
     }
 
     [Fact]
+    public async Task RunTickAsync_OutsideWorkingHours_DoesNotRestartAQueueEmptyLoop()
+    {
+        var projectId = await SeedQueueEmptyProjectWithWorkAsync();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectSupervisorSchedules.Add(new ProjectSupervisorSchedule
+            {
+                ProjectId = projectId,
+                Enabled = true,
+                TimeZoneId = "UTC",
+                Windows = [new SupervisorWorkingWindow(SupervisorWeekday.EveryDay, "09:00", "17:00")],
+                FinishInProgress = true,
+                CreatedAt = Now.AddDays(-1),
+                UpdatedAt = Now.AddDays(-1),
+                UpdatedBy = SupervisorScheduleActors.Human
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(Now);
+        var factory = Database.CreateFactory();
+        var coordinator = CreateCoordinator(
+            clock,
+            factory,
+            schedules: new SupervisorScheduleStore(factory, clock));
+
+        var result = await coordinator.RunTickAsync();
+
+        Assert.Equal(0, result.LoopsRecovered);
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == projectId);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(LoopStopReason.QueueEmpty, loop.StopReason);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WhenATickThrows_KeepsTheHostAliveAndStopsCleanly()
     {
         var clock = new ManualTimeProvider(Now);
@@ -84,7 +121,8 @@ public sealed class PlatformMaintenanceServiceTests(PostgresFixture fixture) : D
 
     private PlatformMaintenanceCoordinator CreateCoordinator(
         TimeProvider clock,
-        IDbContextFactory<AtriumDbContext> factory)
+        IDbContextFactory<AtriumDbContext> factory,
+        SupervisorScheduleStore? schedules = null)
     {
         var audits = new PlatformMaintenanceAuditStore(factory);
         return new PlatformMaintenanceCoordinator(
@@ -97,7 +135,8 @@ public sealed class PlatformMaintenanceServiceTests(PostgresFixture fixture) : D
             Options.Create(new SupervisorOptions { MaxConsecutiveFailures = 3 }),
             NullLogger<PlatformMaintenanceCoordinator>.Instance,
             buildIdentity: null,
-            queue: new DapperTaskQueue(factory, clock));
+            queue: new DapperTaskQueue(factory, clock),
+            schedules: schedules);
     }
 
     private async Task<Guid> SeedQueueEmptyProjectWithWorkAsync()

@@ -407,6 +407,33 @@ public sealed class KnowledgeCurationService(
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<KnowledgeEntry>> ListProposedAsync(
+        Guid projectId,
+        KnowledgeScope? scope = null,
+        Guid? roleId = null,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var query = db.KnowledgeEntries
+            .AsNoTracking()
+            .Where(x => x.ProjectId == projectId && x.Status == KnowledgeStatus.Proposed);
+
+        if (scope is { } selectedScope)
+        {
+            query = query.Where(x => x.Scope == selectedScope);
+        }
+
+        if (roleId is { } selectedRole)
+        {
+            query = query.Where(x => x.RoleId == selectedRole);
+        }
+
+        return await query
+            .OrderByDescending(x => x.UpdatedAt)
+            .ThenByDescending(x => x.Id)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<KnowledgeEntry>> SearchAsync(
         KnowledgeSearchRequest request,
         CancellationToken cancellationToken = default)

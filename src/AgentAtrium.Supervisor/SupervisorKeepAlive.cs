@@ -18,7 +18,8 @@ public sealed class SupervisorKeepAlive(
     ProjectLoopStore loops,
     TimeProvider time,
     ILogger<SupervisorKeepAlive> logger,
-    ITaskQueue? queue = null)
+    ITaskQueue? queue = null,
+    SupervisorScheduleStore? schedules = null)
 {
     private readonly ITaskQueue _queue = queue ?? new DapperTaskQueue(factory, time);
 
@@ -54,6 +55,18 @@ public sealed class SupervisorKeepAlive(
             // budget/deadline gate and repeated failure remain stopped until a human acts.
             if (loop.StopReason is not (null or LoopStopReason.QueueEmpty))
             {
+                continue;
+            }
+
+            // Working hours are a start gate, not only a periodic pause. Without this check a
+            // stopped/QueueEmpty loop is restarted when a task arrives outside the window, starts
+            // work, and is paused again by the schedule's next 45-second tick.
+            if (schedules is not null &&
+                !await schedules.IsWithinEffectiveWindowAsync(projectId, now, cancellationToken))
+            {
+                logger.LogDebug(
+                    "Kept project {ProjectId} stopped because the current instant is outside its working hours.",
+                    projectId);
                 continue;
             }
 

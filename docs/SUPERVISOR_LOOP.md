@@ -76,6 +76,7 @@ run concurrently with other pipelines.
 | `ReviewGate` | read-only reviewer session, verdict parsing, `review/v1` approval row | task/run/agent state |
 | `ReviewPolicyGate` + `ReviewDecisionCoordinator` | reject/error retry, autonomous approval, human decision, merge, prune, `review.decision/v1` | builder execution |
 | Human | Start/Pause/Resume/Stop, human approve/reject, project configuration | reviewer verdict |
+| `SupervisorScheduleService` | start/resume inside working hours, pause with `PausedBySchedule` at window end | run cancellation, safety stops, human/deploy pauses |
 
 ### 1.3 Bounded pipeline pool
 
@@ -280,9 +281,11 @@ The task row plus the run/approval row remain primary.
 **Task stop reasons.** When a task leaves the queue for a reason other than success,
 `TaskItems.StopReason` (`TaskStopReason`) and `StopDetail` are written. The current reasons are
 `MaxAttempts`, `VerifyFailed`, `WorktreeFailed`, `OpenCodeFailed`, `Timeout`, `Cancelled`,
-`HumanBlocked`, `EmptyDiff`, `SessionDirectory`, `InfrastructureFailed` and
-`ReviewMergeFailed`; `None` means no stop reason. The detail is capped at 4 KB by the lifecycle
-and review policy.
+`HumanBlocked`, `EmptyDiff`, `SessionDirectory`, `InfrastructureFailed`,
+`ReviewMergeFailed`, `ReviewCheckoutNotReady`, `ReviewerConfigFailed`,
+`AutonomyMultiTaskRejected`, `AutonomySessionEnded`, `BudgetExhausted`,
+`ReviewFeedbackSplit` and `ReviewFeedbackStalled`; `None` means no stop reason. The detail is
+capped at 4 KB by the lifecycle and review policy.
 
 #### Goal delegation and the `Delegated` projection
 
@@ -344,6 +347,8 @@ durable outer-loop state; a restart reads it before doing anything. `LoopStatus`
 | `Running` | Pause | `Paused` | `PausedByHuman` | deadline kept, actor/time |
 | `Paused` | Resume | `Running` | cleared | deadline shifted forward by the paused duration (`now - UpdatedAt`), actor/time |
 | `Running` or `Paused` | Stop | `Stopped` | `StoppedByHuman` | deadline kept as history, actor/time |
+| `Running` | schedule window end | `Paused` | `PausedBySchedule` | deadline kept, actor `scheduler`, in-flight pipelines finish |
+| `Paused` | schedule window start | `Running` | cleared | deadline shifted by the paused duration, actor `scheduler` |
 | `Running` | supervisor gate | `Stopped` | `QueueEmpty`, `BudgetExhausted`, `Deadline` or `RepeatedFailure` | `TryStopAsync` conditional UPDATE, supervisor actor/time |
 | `Running` | automatic QueueEmpty restart | `Running` | cleared by Start | `StartedAt`/deadline are replaced by the new Start |
 
@@ -353,8 +358,9 @@ Every human transition also reads the row, checks the expected status and uses a
 UPDATE keyed by that status; a lost race is `Conflict`, not an overwrite.
 
 `LoopStopReason` values written by the current supervisor are `QueueEmpty`, `BudgetExhausted`,
-`Deadline` and `RepeatedFailure`; humans write `PausedByHuman` and `StoppedByHuman`; `None` is the
-fresh/cleared state. `OpenCodeUnavailable`, `MaxAttempts` and `UnexpectedError` exist in the enum
+`Deadline` and `RepeatedFailure`; the working-hours scheduler writes `PausedBySchedule`; humans
+write `PausedByHuman` and `StoppedByHuman`; `None` is the fresh/cleared state.
+`OpenCodeUnavailable`, `MaxAttempts` and `UnexpectedError` exist in the enum
 but are not written by the current loop. `StopDetail` is human-readable and persisted with every
 stop.
 
@@ -365,7 +371,8 @@ dependency/scope predicate) or any `Review` row, and whose loop is `Stopped`/`Pa
 actor. A human stop, a budget stop, a deadline stop and a repeated-failure
 stop are never restarted. A newly created project row is `Stopped` with `StopReason = null`, so if
 it already contains Ready/Review work it can be started by this path without a human; an empty
-project stays idle.
+project stays idle. A `PausedBySchedule` row is not eligible: the working-hours scheduler owns that
+pause and resumes it at the next window.
 
 Source: `ProjectLoopStore.cs`, `SupervisorKeepAlive.cs`, `SupervisorLoop.cs` (`StopAsync`),
 `src/AgentAtrium.Web/Services/LoopControlService.cs`.
@@ -412,10 +419,12 @@ idempotent, a different decision is a conflict, and only one decision row is exp
 |---|---|---|---|---|
 | no decision | reviewer `Approve` + `Human` mode | no decision, waits | remains `Review` | `review.pending`/existing review approval |
 | no decision | reviewer `Approve` + `Autonomous` mode | `Approved` | `Review -> Done` after merge | `review.decision`, merge, prune evidence |
-| no decision | reviewer `Reject` | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, `review.auto_retry` |
+| no decision | reviewer `Reject` with a new/changed feedback signature | `Rejected` | `Review -> Ready` or `Review -> Blocked` at the agent budget | `review.decision` with the signature/repeat counters, `review.auto_retry` |
+| no decision | reviewer `Reject`/output `Error` with the same signature beyond the limit, or two independent blockers | `Rejected` | `Review -> Blocked` (`ReviewFeedbackSplit`) | `review.decision` with the signature/repeat and goal id, `task.split` (`goal_created`), one Ready Orchestrator remediation goal |
+| no decision | the same stall but a safe split cannot be created | `Rejected` | `Review -> Blocked` (`ReviewFeedbackStalled`) | `review.decision` with the typed stalled error, `review.feedback_stalled`; no goal, no loop |
 | no decision | reviewer `Error` (configuration: role/model/worktree/branch/commit) | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `review.configuration_failed`; attempts unchanged |
 | no decision | stored `review` approval payload unreadable | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `MalformedApprovalPayload` in `StopDetail`, `review.payload_unreadable`; attempts unchanged |
-| no decision | reviewer `Error` (output) | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, reviewer error snapshot |
+| no decision | reviewer `Error` (output, new/changed signature) | `Rejected` | `Review -> Ready` or `Review -> Blocked` at the agent budget | `review.decision`, reviewer error snapshot |
 | no decision | reviewer `Error` (infrastructure) | no decision | remains `Review` | infrastructure counter/backoff, `review.infrastructure_failure` |
 | no decision | autonomous merge/verify failure, repairable and under the auto-repair limits | no decision | `Review -> Ready` with merge guidance | `review.auto_repair` (repair key, attempt/limits, error summary, conflicts, verify exit code); next builder run reuses the branch/worktree |
 | no decision | autonomous merge exhausted or not repairable | `Rejected` with `ErrorCode = AutoMergeFailed`/typed code | `Review -> Blocked` | `review.decision`, `review.auto_merge_failed` (or `review.preflight_failed`); `StopDetail` names the repeated signature or the backstop |
@@ -435,6 +444,58 @@ reviewer outcome through the coordinator. A crash before the policy step leaves 
 
 Source: `ReviewDecisionCoordinator.cs`, `ReviewPolicyGate.cs`, `ReviewModels.cs`,
 `src/AgentAtrium.Web/Services/ReviewService.cs`.
+
+### 2.6 Reviewer feedback signature and automatic split
+
+A reviewer reject or output error is retried only while the feedback is actually changing.
+`ReviewFeedbackSignature` computes a lower-case SHA-256 over the verdict, typed error code/message,
+the reviewer summary and feedback, and the blocker/major findings sorted by severity, file, line
+and message. Timestamps, approval/run ids and the model's finding order are excluded; whitespace is
+normalized. The signature is written to the `review.decision/v1` payload and every
+`review.auto_retry`, `review.feedback_stalled`, `task.split` and `task.transitioned` payload. Prior
+automatic reject decisions for the task are read newest first; a human decision is a boundary, and
+an older payload without the field is re-hashed from its reviewer snapshot.
+
+`ReviewFeedbackPolicy.Decide` is pure and deterministic. Its inputs are the signature, the
+consecutive repeat count, the number of distinct signatures, the number of blocker findings on
+distinct files, the hard `AgentAttempts >= MaxAttempts` state and the configured limits. The action
+order is: multiple independent blockers -> split; repeat beyond the same-signature limit -> split;
+distinct signatures beyond the cap -> split; hard budget -> block; otherwise retry.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `Supervisor:ReviewFeedbackSameSignatureLimit` | `1` | One repeated signature is tolerated; the next identical one stalls and splits. `0` splits on the first occurrence, negative disables the guard. |
+| `Supervisor:ReviewFeedbackMaxDistinctAttempts` | `4` | Maximum distinct signatures before the task is split. Non-positive disables the cap. The hard `AgentAttempts` budget still applies when it is smaller. |
+| `Supervisor:ReviewFeedbackMultipleBlockerLimit` | `2` | Blocker findings on distinct files that split immediately. `0` disables this trigger. |
+| `Supervisor:ReviewFeedbackMaxSplitDepth` | `1` | Maximum split depth. A normal task is depth 0; its remediation goal is depth 1. At the limit the stalled task blocks instead of splitting again. `0` disables splitting. |
+
+A split is one transaction that CAS-stops the original task (`Review -> Blocked`,
+`TaskStopReason.ReviewFeedbackSplit`, lease/claim cleared), inserts the `review.decision` row with
+the signature/repeat/distinct counters, goal id and reason, inserts one `Ready` Orchestrator
+remediation goal, and writes `task.split` with `stage = "goal_created"`. The goal description
+carries the original task id/title/description/acceptance criteria, the latest run/commit/branch/
+worktree, every reviewer finding/feedback, the signature/repeat count and a
+`[atrium:review-split source=... depth=... signature=...]` marker. The goal is a top-level Ready
+task (`ParentTaskId` is null) so the parent-goal projection cannot later mark the blocked original
+`Done`. The existing delegation lifecycle creates the `Ready` children with
+`ParentTaskId = goal`; it emits `task.split` with `stage = "children_created"` and the child ids,
+and the normal `task.delegated` event remains the goal's plan evidence.
+
+A stalled task that cannot be split safely (depth at the limit, splitting disabled, no eligible
+Orchestrator agent, an autonomy-session feature, or an invalid plan returned by the split goal)
+becomes `Blocked` with `TaskStopReason.ReviewFeedbackStalled`, a typed `review.feedback_stalled`
+event and no goal. The branch, worktree, reviewed run and reviewer evidence are kept in every case.
+The hard agent budget, S10 review attempts, R4 configuration classification, S9 review cost, budget
+reservation, protected-branch, merge/verify auto-repair and human review rules are unchanged.
+
+The Resolve read model (`TaskFailureExplanation`) exposes the signature/repeat/distinct counters,
+the split reason, the goal and its current child tasks. The dialog shows the reviewer requirement
+that kept repeating, the child work and the retained original branch; it does not offer a
+"let the orchestrator repair" action.
+
+Source: `ReviewFeedbackSignature.cs`, `ReviewFeedbackPolicy.cs`, `ReviewSplitMarker.cs`,
+`ReviewDecisionCoordinator.cs` (`SplitOrBlockStalledAsync`, `SplitAfterReviewAsync`),
+`RunLifecycle.cs` (`CompleteDelegationAsync`), `TaskFailureExplanationService.cs`.
 
 ## 3. Claim -> run -> verify -> review pipeline
 
@@ -841,6 +902,7 @@ Stopped loop.
 | Repeated failure streak | supervisor | `Stopped`, `RepeatedFailure` | no |
 | No task reached Done inside the no-progress window while work waits | supervisor | `Stopped`, `NoProgress` with counts and last-Done timestamp | no; a human repairs the cause and Starts |
 | Empty queue | supervisor | `Stopped`, `QueueEmpty` | yes, when a Ready row with attempts left or a Review row appears (the keep-alive query does not check deps/scope; see §4.4) |
+| Working-hours window end | scheduler | `Paused`, `PausedBySchedule` | yes, at the next window by the same scheduler; in-flight runs finish |
 | Reviewer-approved work in `Human` mode | no stop | loop stays `Running`, `NoWork` + detail | n/a (waits for human) |
 
 `SupervisorKeepAlive` restarts only a loop whose `StopReason` is `null` or `QueueEmpty`. Every
@@ -859,11 +921,63 @@ query.
 - A human Pause/Stop is never overwritten by a supervisor gate: `TryStopAsync` only updates a
   still-`Running` row; `KeepAlive` refuses `PausedByHuman`/`StoppedByHuman`; the loop checks the
   row before and after the claim gate.
+- A `PausedBySchedule` pause is likewise never overwritten by `TryStopAsync` (it only matches
+  `Running`), keep-alive or platform maintenance. Only the schedule service's conditional
+  `ResumeByScheduleAsync` (or a human Resume/Run now) can clear it.
 - **Known gap:** because in-flight pipelines are not cancelled, a pipeline already running when a
   human presses Pause/Stop can still complete its review policy; in `Autonomous` mode that means
   it can still merge an approved run after the human stop. Stop is a loop gate, not a run-kill
   switch. The README/`SPEC.md` "Kill switch" wording is not the current bounded-pool behaviour.
   A separate run cancellation/kill switch is future work.
+
+### 4.3.1 Working hours and `PausedBySchedule`
+
+A project can store one optional `ProjectSupervisorSchedules` row: an enable flag, an IANA time
+zone (default `Europe/Prague`), up to 14 local windows, and `FinishInProgress = true`.
+`WindowsJson` is a jsonb array; each window has a Mon-Sun day mask and `HH:mm` start/end. Windows
+do not cross midnight in this phase, start must be earlier than end, and overlapping or touching
+windows are merged by the pure `SupervisorScheduleCalculator`. A disabled schedule may have no
+windows; an enabled one needs at least one. `FinishInProgress = false` is rejected with the typed
+`HardStopNotSupported` error because there is no run cancellation/kill switch in this phase.
+
+The hosted `SupervisorScheduleService` (`SupervisorSchedule:PollSeconds`, default 45 s) is a
+deterministic database poll, not a model call. It skips entirely while the deployment drain blocks
+claims or while this app instance is a passive supervisor. For each configured non-archived project:
+
+- **Inside a window** (or an active manual override): a `Stopped` loop with `StopReason` `null` or
+  `QueueEmpty` starts with actor `scheduler` only when `ProjectWorkAvailability` proves the next
+  tick can progress; a `PausedBySchedule` loop resumes with actor `scheduler`; a `Running` loop is
+  a no-op.
+- **Outside every window**: a `Running` loop pauses with `PausedBySchedule` and actor `scheduler`;
+  a `PausedBySchedule` loop is a no-op. In-flight runs, leases and reviewer sessions are not
+  cancelled or interrupted. The pause blocks new claims only, so "finish in progress" is the
+  same bounded-pool pause semantics as a human Pause (§4.3). The window is also a **start gate**:
+  keep-alive and platform maintenance ask `SupervisorScheduleStore.IsWithinEffectiveWindowAsync`
+  before restarting a `Stopped`/`QueueEmpty` loop, so work that arrives outside the hours waits for
+  the next window instead of starting and being paused 45 seconds later.
+- **Disabled**: only a `PausedBySchedule` loop resumes. Turning the schedule off cannot strand a
+  project, and a human/deploy pause or any safety stop stays untouched.
+
+The schedule never starts or resumes a `StoppedByHuman`, `PausedByHuman`, `PausedForDeploy`,
+`BudgetExhausted`, `Deadline`, `RepeatedFailure`, `NoProgress`, `OpenCodeUnavailable`,
+`UnexpectedError` or `MaxAttempts` loop. Only the safe `null`/`QueueEmpty` stop is startable. The
+keep-alive path refuses `PausedBySchedule`, and maintenance classifies every `Paused` loop as owned
+by its pause, so neither restarts it. Both paths also refuse the `QueueEmpty` restart outside the
+effective window (or an active override); the schedule poll is not their only fence.
+
+**Manual override.** A human Start/Resume outside the windows, or a task-level Run now by an actor
+with `ManageLoop`, writes `ManualOverrideUntil = now +
+SupervisorSchedule:ManualOverrideMinutes` (default 60) on the schedule row. While it is in the
+future the schedule treats the project as inside a window and does not pause the loop. A Run now on
+a `PausedBySchedule` loop resumes it as the human actor, so the existing Run now/task flow is not
+weakened. A member with only `SubmitTask` can still promote the task to Ready, but Run now does not
+create the override or resume a schedule pause; that would let the member extend the administrator's
+working-hours policy. An explicit human Pause/Stop clears the override. Disabling the schedule also
+clears it. The settings panel shows the active override, the schedule-pause state and the next
+start/stop.
+
+Source: `ProjectSupervisorSchedule`, `SupervisorScheduleCalculator`, `SupervisorScheduleStore`,
+`SupervisorScheduleService`, `ProjectLoopStore.PauseByScheduleAsync`/`ResumeByScheduleAsync`.
 
 ### 4.4 QueueEmpty: what is and is not an empty queue
 

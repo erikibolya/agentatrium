@@ -29,6 +29,12 @@ public enum WorkerCommandLane
     FileWrite,
 
     /// <summary>
+    /// The design render lane. A render builds the project and is slow, so it never occupies the
+    /// git, verify or file lane and cannot serialize ordinary project work behind it.
+    /// </summary>
+    DesignRender,
+
+    /// <summary>
     /// The self-update lane. A publish can take minutes, so it never occupies the git or verify lane
     /// and cannot serialize project work behind a rebuild.
     /// </summary>
@@ -75,6 +81,7 @@ public static class WorkerCommandLanes
             WorkerCommandKinds.FileWrite => WorkerCommandLane.FileWrite,
             WorkerCommandKinds.FilePrepareEvidence => WorkerCommandLane.FileWrite,
             WorkerCommandKinds.FileCaptureEvidence => WorkerCommandLane.FileWrite,
+            WorkerCommandKinds.DesignRender => WorkerCommandLane.DesignRender,
             WorkerCommandKinds.WorkerUpdate => WorkerCommandLane.WorkerUpdate,
             _ => WorkerCommandLane.Git
         };

@@ -290,10 +290,12 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
     {
         // The page fence above mirrors the HTTP API fence: a future MapGet/MapPost must not become
         // anonymously reachable because someone forgot an attribute. The only anonymous HTTP
-        // endpoints are the auth forms (reachable before a session exists), health, and the two
-        // machine surfaces that verify their own credential (maintenance key, worker bearer token).
+        // endpoints are the auth forms (reachable before a session exists), the health probes, and
+        // the two machine surfaces that verify their own credential (maintenance key, worker
+        // bearer token).
         static bool IsOwnCredentialSurface(string route) =>
             route == "/api/health"
+            || route.StartsWith("/api/health/", StringComparison.Ordinal)
             || route == "/api/maintenance"
             || route.StartsWith("/api/maintenance/", StringComparison.Ordinal)
             || route == "/api/worker"

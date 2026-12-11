@@ -57,7 +57,10 @@ The gate is fail-closed and performs these steps in order:
    - `resumedBy=startup` (only the new process's startup recovery writes this marker; the drain
      row's `instanceId` is its creator and is deliberately not used as the restart proof);
    - `claimsBlocked=false` (the gate is reopened for new work);
-   - when a container name is configured, the running image digest equals the GHCR digest.
+   - when a container name is configured, the running image digest equals the GHCR digest;
+   - `GET /api/health/ready` returns `200` (the new process applied every migration and owns the
+     schema it was built for). A failed migration therefore fails the deploy instead of leaving a
+     healthy container on an old schema.
 
    A normal `docker compose up -d app` returns before ASP.NET is listening, and the old container
    stops answering while it is recreated. The verification therefore **polls**
@@ -66,8 +69,10 @@ The gate is fail-closed and performs these steps in order:
    polls the running digest the same way. A short unreachable window is a restart in progress, not
    a failed deploy. A `Resumed` status without `resumedBy=startup` (for example a previous explicit
    resume) is not accepted as a restart proof.
-7. **Record the digest durably** as `deployed` only after that verification. A deploy that reports
-   success without restarting the process is rejected. If the digest cannot be written to the state
+7. **Record the digest durably** as `deployed` only after that verification, then rewrite the
+   optional stack `.env` pin (`ATRIUM_GATE_ENV_FILE`) to the same digest so a manual
+   `docker compose up -d` cannot start an older image. A deploy that reports success without
+   restarting the process is rejected. If the digest cannot be written to the state
    file, the pass fails loudly with exit `73` instead of reporting a deploy: a lost digest would make
    the next tick drain and restart the same image again. The gate checks that the state directory is
    writable *before* it drains, so a bad install never restarts the app.

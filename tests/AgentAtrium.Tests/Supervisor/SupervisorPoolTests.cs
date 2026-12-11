@@ -1414,7 +1414,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         ISupervisorCapacity? capacitySource = null,
         SupervisorSignal? signal = null,
         ITaskQueue? queue = null,
-        SupervisorRunCoordinator? coordinator = null)
+        SupervisorRunCoordinator? coordinator = null,
+        ITaskQueue? supervisorQueue = null)
     {
         var factory = Database.CreateFactory();
         var supervisorOptions = Options.Create(options);
@@ -1459,7 +1460,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             supervisorOptions,
             time,
             NullLogger<SupervisorWorker>.Instance,
-            capacitySource ?? new FixedSupervisorCapacity(capacity));
+            capacitySource ?? new FixedSupervisorCapacity(capacity),
+            queue: supervisorQueue);
     }
 
     private static RunLifecycleResult ReviewPending() => new()
@@ -1538,6 +1540,212 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             graph.Project.Id,
             task.Title,
             new TaskClaim(task, 1, WorkerId, Now.AddMinutes(10)));
+    }
+
+    [Fact]
+    public async Task NewClaimableWorkDuringALongPipeline_RefillsTheSamePassWithoutWaitingForTheRun()
+    {
+        // The pass starts one long programmer pipeline and two short no-work pipelines. The
+        // designer is idle, but the design task is a Backlog draft, so nothing is claimable for
+        // that slot. Approving the brief later must be usable before the programmer finishes.
+        var graph = await SeedGraphAsync(LoopStatus.Running, spareAgents: 1);
+        await AddReadyTasksAsync(graph, count: 1);
+        var design = await AddBacklogDesignTaskAsync(graph);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new CountingTaskQueue(
+            new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time));
+        var executor = new GatedRunExecutor();
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            new ReviewPendingLifecycle(factory),
+            new RecordingReviewGate(),
+            options,
+            capacitySource: new RosterSupervisorCapacity(factory, time),
+            queue: queue,
+            supervisorQueue: queue);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+        Assert.Equal(1, executor.StartedCount);
+
+        // Wait until every short no-work lane has drained and the pool is genuinely waiting on the
+        // long programmer pipeline. Otherwise a no-op completion would allocate the design slot
+        // before the probe is exercised.
+        await WaitForPoolToSettleAsync(time);
+
+        // The brief was approved (the design task became Ready) while the programmer pipeline is
+        // still blocked. The worker's next refresh must probe the claim predicate instead of
+        // waiting only for capacity to change.
+        await ApproveDesignBriefAsync(design);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+
+        Assert.Contains(executor.Claims, claim => claim.TaskId == design.Id);
+        Assert.True(queue.ClaimableProbeCalls > 0);
+        Assert.Equal(2, state.Snapshot().ActiveCount);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task NewClaimableWork_IsNotProbedWhileEveryBuilderSlotIsBusy()
+    {
+        // Two same-role agents and two Ready tasks, but the pool width is one. The second task is
+        // claimable under the queue predicate (its agent is idle) yet no builder slot is free, so
+        // the probe must not run or start a second pipeline.
+        var graph = await SeedGraphAsync(LoopStatus.Running, spareAgents: 1);
+        await AddReadyTasksAsync(graph, count: 2);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new CountingTaskQueue(
+            new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time));
+        var executor = new GatedRunExecutor();
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            new ReviewPendingLifecycle(factory),
+            new RecordingReviewGate(),
+            options,
+            capacity: 1,
+            queue: queue,
+            supervisorQueue: queue);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+        await Task.Delay(150);
+
+        Assert.Equal(0, queue.ClaimableProbeCalls);
+        Assert.Equal(1, executor.StartedCount);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    /// <summary>
+    /// Waits until the pool's no-work lanes stop cycling. A short no-work pipeline can complete
+    /// after the gated pipeline starts and immediately reopen the allocation, which would race the
+    /// new-work probe. The wait-delay timer count only changes when the pool enters another wait,
+    /// so a quiet window proves the pass is parked on the long pipeline.
+    /// </summary>
+    private static async Task WaitForPoolToSettleAsync(ManualTimeProvider time)
+    {
+        var lastCount = time.TimerCount;
+        var stableSince = DateTimeOffset.UtcNow;
+        var deadline = DateTimeOffset.UtcNow + WaitTimeout;
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(25);
+            var current = time.TimerCount;
+            if (current != lastCount)
+            {
+                lastCount = current;
+                stableSince = DateTimeOffset.UtcNow;
+                continue;
+            }
+
+            if (DateTimeOffset.UtcNow - stableSince >= TimeSpan.FromMilliseconds(500) && current > 0)
+            {
+                return;
+            }
+        }
+
+        Assert.Fail("The pool did not settle on the long in-flight pipeline in time.");
+    }
+
+    /// <summary>
+    /// Adds a Backlog design task with a Draft study and a dedicated idle Designer agent. The task
+    /// only becomes claimable after <see cref="ApproveDesignBriefAsync"/>.
+    /// </summary>
+    private async Task<TaskItem> AddBacklogDesignTaskAsync(TaskGraph graph)
+    {
+        await using var db = Database.CreateDbContext();
+        var role = new Role
+        {
+            Name = "Designer-" + Guid.NewGuid().ToString("N"),
+            AgentName = "nova",
+            SystemPrompt = "design",
+            PermissionsJson = "{}"
+        };
+        var agent = new AgentInstance
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = role.Id,
+            DisplayName = "Nova",
+            Initials = "NV",
+            Color = "#c084fc",
+            DeskIndex = 2
+        };
+        var task = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = role.Id,
+            Kind = TaskKind.DesignStudy,
+            Title = "compact board study",
+            Description = "a denser board",
+            AcceptanceCriteria = "three variants",
+            Status = WorkItemStatus.Backlog,
+            Priority = 2,
+            Attempts = 0,
+            MaxAttempts = 5,
+            CreatedAt = Now.AddMinutes(-5),
+            AvailableAt = Now.AddMinutes(-5)
+        };
+        var study = new DesignStudy
+        {
+            ProjectId = graph.Project.Id,
+            TaskId = task.Id,
+            Title = task.Title,
+            Brief = task.Description,
+            Status = DesignStudyStatus.Draft,
+            Round = 1,
+            MaxRounds = 3,
+            VariantCount = 3,
+            AdapterKey = "blazor-static",
+            CreatedAt = Now.AddMinutes(-5),
+            UpdatedAt = Now.AddMinutes(-5)
+        };
+
+        db.Roles.Add(role);
+        db.Agents.Add(agent);
+        db.TaskItems.Add(task);
+        db.DesignStudies.Add(study);
+        await db.SaveChangesAsync();
+        return task;
+    }
+
+    /// <summary>Moves the seeded draft to the claimable state a human brief approval produces.</summary>
+    private async Task ApproveDesignBriefAsync(TaskItem task)
+    {
+        await using var db = Database.CreateDbContext();
+        var now = Now.AddMinutes(-1);
+        await db.TaskItems
+            .Where(row => row.Id == task.Id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(row => row.Status, WorkItemStatus.Ready)
+                .SetProperty(row => row.AvailableAt, now));
+        await db.DesignStudies
+            .Where(row => row.TaskId == task.Id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(row => row.Status, DesignStudyStatus.BriefApproved)
+                .SetProperty(row => row.BriefApprovedAt, now)
+                .SetProperty(row => row.UpdatedAt, now));
     }
 
     private async Task<TaskGraph> SeedGraphAsync(

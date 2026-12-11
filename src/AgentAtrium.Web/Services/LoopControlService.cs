@@ -5,6 +5,7 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Web.Services;
 
@@ -23,7 +24,9 @@ public sealed class LoopControlService(
     TimeProvider time,
     ILogger<LoopControlService> logger,
     IProjectAccess? access = null,
-    IEnumerable<PlatformMaintenanceCoordinator>? maintenance = null)
+    IEnumerable<PlatformMaintenanceCoordinator>? maintenance = null,
+    SupervisorScheduleStore? schedules = null,
+    IOptions<SupervisorScheduleOptions>? scheduleOptions = null)
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -39,6 +42,10 @@ public sealed class LoopControlService(
         RunStatus.TimedOut,
         RunStatus.Cancelled
     ];
+
+    private readonly SupervisorScheduleStore? _schedules = schedules;
+    private readonly SupervisorScheduleOptions _scheduleOptions =
+        scheduleOptions?.Value ?? new SupervisorScheduleOptions();
 
     /// <summary>
     /// Reads the loop row, the number of claimable tasks, the active run/task and the in-memory
@@ -362,11 +369,60 @@ public sealed class LoopControlService(
         }
 
         // The action is durable before the worker is woken, so the tick always sees the new row.
+        await ApplyScheduleOverrideAsync(projectId, action, actor, now, cancellationToken);
         signal.Signal();
         events.NotifyChanged();
 
         // No optimistic state: return a fresh read, including the queue and active run.
         return await GetStatusAsync(projectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// A human Start/Resume outside the configured hours opens the bounded manual override so the
+    /// working-hours pass does not immediately pause the loop. An explicit Pause/Stop clears it.
+    /// The loop transition is already durable; a schedule write failure is logged, never allowed to
+    /// turn the successful human action into an error.
+    /// </summary>
+    private async Task ApplyScheduleOverrideAsync(
+        Guid projectId,
+        string action,
+        string actor,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (_schedules is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (action is "start" or "resume")
+            {
+                await _schedules.TrySetManualOverrideOutsideWindowsAsync(
+                    projectId,
+                    now,
+                    _scheduleOptions.ManualOverrideMinutes,
+                    actor.Trim(),
+                    cancellationToken);
+            }
+            else if (action is "pause" or "stop")
+            {
+                await _schedules.ClearManualOverrideAsync(
+                    projectId,
+                    now,
+                    actor.Trim(),
+                    cancellationToken);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "The working-hours manual override could not be updated after the {Action} action for project {ProjectId}.",
+                action,
+                projectId);
+        }
     }
 
     private async Task<(Guid Id, string Name, ReviewMode ReviewMode, decimal BudgetUsd, decimal? DailyBudgetUsd)?> FindProjectAsync(

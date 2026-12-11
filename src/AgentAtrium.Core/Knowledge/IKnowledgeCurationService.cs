@@ -136,6 +136,16 @@ public interface IKnowledgeCurationService
         Guid? roleId = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// The curation inbox: proposed entries only, newest first. A proposed row is never returned by
+    /// active or injection reads; this is the only list that shows it.
+    /// </summary>
+    Task<IReadOnlyList<KnowledgeEntry>> ListProposedAsync(
+        Guid projectId,
+        KnowledgeScope? scope = null,
+        Guid? roleId = null,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Full-text and trigram search over active entries only.</summary>
     Task<IReadOnlyList<KnowledgeEntry>> SearchAsync(
         KnowledgeSearchRequest request,

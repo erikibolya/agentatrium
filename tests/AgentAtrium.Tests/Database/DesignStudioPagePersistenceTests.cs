@@ -137,6 +137,7 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(service);
+        services.AddSingleton<IDesignPreviewService>(new DisabledPreviewService());
         services.AddSingleton<IProjectAccess>(new AllowAccess(accountId));
         services.AddSingleton<IProjectDirectory>(new StubDirectory(projectId));
         services.AddSingleton<NavigationManager>(new StubNavigationManager());
@@ -260,6 +261,52 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
         public Task<IReadOnlySet<Guid>?> GetVisibleProjectIdsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlySet<Guid>?>(null);
+    }
+
+    private sealed class DisabledPreviewService : IDesignPreviewService
+    {
+        public bool Enabled => false;
+
+        public Task<DesignPreviewSessionView?> GetLatestAsync(
+            Guid projectId,
+            Guid studyId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<DesignPreviewSessionView?>(null);
+
+        public Task<DesignPreviewOperationResult> StartAsync(
+            Guid projectId,
+            Guid studyId,
+            Guid variantId,
+            Guid? actorAccountId = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignPreviewOperationResult.Failed(
+                DesignError.PreviewUnavailable,
+                "disabled"));
+
+        public Task<DesignPreviewOperationResult> StopAsync(
+            Guid projectId,
+            Guid studyId,
+            Guid? actorAccountId = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignPreviewOperationResult.Failed(
+                DesignError.PreviewUnavailable,
+                "disabled"));
+
+        public Task<int> ExpireAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(0);
+
+        public Task<DesignPreviewAccessResult> AuthorizeOpenAsync(
+            Guid studyId,
+            Guid sessionId,
+            string? token,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignPreviewAccessResult.NotFound());
+
+        public Task<DesignPreviewAccessResult> AuthorizeSessionAsync(
+            Guid studyId,
+            Guid sessionId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignPreviewAccessResult.NotFound());
     }
 
     private sealed class StubDirectory(Guid projectId) : IProjectDirectory

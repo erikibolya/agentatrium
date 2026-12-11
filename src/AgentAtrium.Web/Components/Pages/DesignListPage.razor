@@ -3,6 +3,7 @@
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Services
 @inject IDesignService Designs
+@inject IDesignMetricsService Metrics
 @inject IProjectDirectory Directory
 @inject NavigationManager Navigation
 
@@ -36,6 +37,37 @@
                 <p data-testid="design-list-project" class="mt-3 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@_projectName</p>
             }
         </section>
+
+        @if (_metrics is { } metrics && _studies is { Count: > 0 })
+        {
+            <section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827]/80 p-4" data-testid="design-metrics">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Design.MetricsHint</p>
+                </div>
+                <dl class="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                    <div data-testid="design-metric-approved">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Design.MetricsApproved</dt>
+                        <dd class="mt-1 text-[18px] font-semibold text-white">@metrics.Approved<span class="text-[11px] font-normal text-[#64748b]"> / @metrics.Studies</span></dd>
+                    </div>
+                    <div data-testid="design-metric-cycle">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Design.MetricsCycle</dt>
+                        <dd class="mt-1 text-[18px] font-semibold text-white">@(metrics.AverageCycleHours is { } hours ? string.Format(CultureInfo.CurrentCulture, "{0:0.0} h", hours) : "—")</dd>
+                    </div>
+                    <div data-testid="design-metric-rounds">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Design.MetricsRounds</dt>
+                        <dd class="mt-1 text-[18px] font-semibold text-white">@(metrics.AverageRounds is { } rounds ? rounds.ToString("0.0", CultureInfo.CurrentCulture) : "—")</dd>
+                    </div>
+                    <div data-testid="design-metric-cost">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Design.MetricsCost</dt>
+                        <dd class="mt-1 text-[18px] font-semibold text-white">@metrics.DesignCostUsd.ToString("0.00", CultureInfo.InvariantCulture)</dd>
+                    </div>
+                    <div data-testid="design-metric-previews">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Design.MetricsActivePreviews</dt>
+                        <dd class="mt-1 text-[18px] font-semibold text-white">@metrics.ActivePreviews</dd>
+                    </div>
+                </dl>
+            </section>
+        }
 
         @if (_studies is null)
         {
@@ -103,6 +135,7 @@
     private Guid? _projectId;
     private string? _projectName;
     private IReadOnlyList<DesignListItem>? _studies;
+    private DesignMetrics? _metrics;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -117,6 +150,9 @@
         _studies = selected is { } projectId
             ? await SafeListDesignsAsync(projectId)
             : [];
+        _metrics = selected is { } metricProjectId
+            ? await SafeMetricsAsync(metricProjectId)
+            : null;
     }
 
     private async Task<IReadOnlyList<ProjectOption>> SafeListProjectsAsync()
@@ -128,6 +164,18 @@
         catch (Exception)
         {
             return [];
+        }
+    }
+
+    private async Task<DesignMetrics?> SafeMetricsAsync(Guid projectId)
+    {
+        try
+        {
+            return await Metrics.GetAsync(projectId);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 

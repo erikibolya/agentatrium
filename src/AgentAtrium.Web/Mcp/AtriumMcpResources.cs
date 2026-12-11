@@ -9,8 +9,9 @@ using ModelContextProtocol.Server;
 namespace AgentAtrium.Web.Mcp;
 
 /// <summary>
-/// Read-only MCP resources. They mirror the same query services as the tools, so a client cannot
-/// use a resource to reach a state the board does not have.
+/// MCP resources. They mirror the same query services as the tools, so a client cannot use a
+/// resource to reach a state the board does not have. The guarantee resource names the single
+/// deliberate knowledge-proposal write exception.
 /// </summary>
 [McpServerResourceType]
 public sealed class AtriumMcpResources(IProjectDirectory projects)
@@ -21,15 +22,16 @@ public sealed class AtriumMcpResources(IProjectDirectory projects)
         UriTemplate = "atrium://read-only",
         Name = "Read-only guarantee",
         MimeType = "application/json")]
-    [Description("The Atrium MCP read-only guarantee and the closed tool catalog.")]
+    [Description("The Atrium MCP read-only guarantee, the one knowledge proposal write exception and the closed tool catalog.")]
     public static string ReadOnlyGuarantee() =>
         JsonSerializer.Serialize(
             new
             {
                 readOnly = true,
                 writer = "supervisor",
-                mutations = Array.Empty<string>(),
-                note = "This server exposes persisted Atrium state only. It has no create, update, delete, approve, start, pause, resume, stop, retry, merge or loop-control tool.",
+                mutations = new[] { "knowledge.propose" },
+                mutationsNote = "The only write tool stores a Proposed knowledge entry. It can never activate, approve, reject or edit anything.",
+                note = "This server exposes persisted Atrium state only. Apart from knowledge.propose it has no create, update, delete, approve, start, pause, resume, stop, retry, merge or loop-control tool.",
                 tools = new[]
                 {
                     "atrium_list_projects",
@@ -45,7 +47,11 @@ public sealed class AtriumMcpResources(IProjectDirectory projects)
                     "atrium_get_agent",
                     "atrium_get_loop",
                     "atrium_list_task_transitions",
-                    "atrium_get_metrics"
+                    "atrium_get_metrics",
+                    "knowledge.list",
+                    "knowledge.search",
+                    "knowledge.get",
+                    "knowledge.propose"
                 }
             },
             JsonOptions);

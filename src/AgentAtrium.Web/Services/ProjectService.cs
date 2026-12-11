@@ -117,6 +117,7 @@ public sealed class ProjectService(
             return ProjectCreateResult.Failed(UiText.Projects.ReviewerRoleMissingNoName);
         }
 
+        var createdAt = time.GetUtcNow();
         var project = new Project
         {
             Name = name,
@@ -128,7 +129,20 @@ public sealed class ProjectService(
             ReviewMode = input.ReviewMode,
             ReviewerRoleName = reviewer.Name,
             BudgetUsd = input.BudgetUsd,
-            CreatedAt = time.GetUtcNow()
+            CreatedAt = createdAt
+        };
+
+        // The default team exists before any agent: every agent belongs to one team of its project,
+        // and the teams settings write path requires a project to own at least one team.
+        var team = new Team
+        {
+            Project = project,
+            Name = Team.DefaultName,
+            Slug = Team.DefaultSlug,
+            Color = Team.DefaultColor,
+            IsDefault = true,
+            CreatedAt = createdAt,
+            UpdatedAt = createdAt
         };
 
         var rosterRoles = ResolveRoster(roles);
@@ -138,6 +152,7 @@ public sealed class ProjectService(
             project.Agents.Add(new AgentInstance
             {
                 Project = project,
+                Team = team,
                 RoleId = role.Id,
                 DisplayName = displayName,
                 Initials = initials,
@@ -148,6 +163,7 @@ public sealed class ProjectService(
         }
 
         db.Projects.Add(project);
+        db.Teams.Add(team);
 
         var creatorId = access is null ? null : await access.GetAccountIdAsync(cancellationToken);
         if (creatorId is { } accountId)
