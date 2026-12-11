@@ -48,6 +48,20 @@ public static class KnowledgeCaps
     /// <summary>Maximum UTF-8 bytes of both scope sections together.</summary>
     public const int TotalBytes = 8 * 1024;
 
+    /// <summary>
+    /// UTF-8 bytes the framing adds around the two scope sections: the heading, the guard and the
+    /// newlines that join the rendered lines. The 8 KB total budget covers this framing, so the
+    /// complete injected block never exceeds <see cref="TotalBytes"/>.
+    /// </summary>
+    public static int FramingBytes =>
+        KnowledgeText.Utf8Length(Heading) + KnowledgeText.Utf8Length(Guard) + 7;
+
+    /// <summary>
+    /// UTF-8 bytes available to the two scope sections inside <see cref="TotalBytes"/> once the
+    /// framing is paid for. Still split per scope by <see cref="PerScopeBytes"/>.
+    /// </summary>
+    public static int BodyBudgetBytes => Math.Max(0, TotalBytes - FramingBytes);
+
     /// <summary>The explicit marker appended when the per-scope or total cap truncates evidence.</summary>
     public const string TruncationMarker = "[knowledge truncated]";
 
@@ -96,7 +110,9 @@ public sealed record KnowledgePromptCitation(
 /// The bounded knowledge block for one prompt plus the exact documents that produced it. An empty
 /// <see cref="Text"/> means the prompt renderer adds no knowledge section at all. The per-scope
 /// sections exclude the shared heading and guard; the renderers place them so they can never
-/// override the task text.
+/// override the task text. <see cref="TotalBytes"/> is the UTF-8 size of the complete injected
+/// block (framing, role section and project section together) and never exceeds
+/// <see cref="KnowledgeCaps.TotalBytes"/>.
 /// </summary>
 public sealed record KnowledgePromptContext(
     string Text,

@@ -903,15 +903,18 @@ public sealed class HollyDeployGateTests
                 statusBefore: "Ready",
                 statusAfter: "Resumed");
             var environment = GateEnvironment(app, state, NewDigest);
-            environment["ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS"] = "10";
+            // Generous headroom so a loaded full-suite run cannot exhaust the verify window; the
+            // blackout itself is counted in status polls, so it is not wall-clock dependent.
+            environment["ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS"] = "30";
 
             // A compose restart flips the container and then stops answering for a moment: the old
             // process is gone and the new one is not listening yet. The gate must poll through
-            // that window instead of recording the healthy restart as a failed deploy.
+            // that window instead of recording the healthy restart as a failed deploy. The window
+            // is two status polls, so the first two snapshots are unreachable on any machine speed.
             var running = ToPosix(RunningDigestPath(state));
             var deploy = $"printf '%s\\n' '{NewDigest}' > '{running}'; "
                          + $"curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null; "
-                         + $"curl -fsS -X POST '{app.BaseUrl}/blackout?seconds=2' >/dev/null";
+                         + $"curl -fsS -X POST '{app.BaseUrl}/blackout?polls=2' >/dev/null";
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
                 ["--once", "--", "bash", "-c", deploy],

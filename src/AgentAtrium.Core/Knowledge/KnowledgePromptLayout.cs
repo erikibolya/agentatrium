@@ -14,18 +14,23 @@ public static class KnowledgePromptLayout
     /// </summary>
     public static IReadOnlyList<string> Render(string? roleSection, string? projectSection)
     {
-        var role = CapScope(roleSection?.Trim() ?? string.Empty, KnowledgeCaps.PerScopeBytes);
-        var project = CapScope(projectSection?.Trim() ?? string.Empty, KnowledgeCaps.PerScopeBytes);
+        // The same complete-block budget the service applies: the heading, the guard and the
+        // joining newlines are paid for before either section, so a caller that hands this
+        // renderer raw text can never blow the 8 KB prompt budget.
+        var bodyBudget = KnowledgeCaps.BodyBudgetBytes;
+        var role = CapScope(
+            roleSection?.Trim() ?? string.Empty,
+            Math.Min(KnowledgeCaps.PerScopeBytes, bodyBudget));
+        var project = CapScope(
+            projectSection?.Trim() ?? string.Empty,
+            Math.Min(
+                KnowledgeCaps.PerScopeBytes,
+                Math.Max(0, bodyBudget - KnowledgeText.Utf8Length(role))));
 
         if (role.Length == 0 && project.Length == 0)
         {
             return [];
         }
-
-        // The service already applies the shared cap. This is the renderer's own fence so a caller
-        // that hands it raw text can never blow the prompt budget or silently drop a section.
-        var projectAllowance = Math.Max(0, KnowledgeCaps.TotalBytes - KnowledgeText.Utf8Length(role));
-        project = CapScope(project, projectAllowance);
 
         var lines = new List<string>
         {

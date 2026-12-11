@@ -115,31 +115,26 @@ public sealed partial class KnowledgeService(
             .Select(item => item.Document)
             .ToList();
 
+        // The 8 KB total budget covers the complete injected block, including the framing heading,
+        // the untrusted-data guard and the joining newlines. The project scope gets whatever the
+        // role scope and the framing leave, which is always under the 4 KB per-scope cap because
+        // the framing is only a few hundred bytes.
+        var bodyBudget = KnowledgeCaps.BodyBudgetBytes;
+
         var roleSection = BuildSection(
             KnowledgeCaps.RoleHeading,
             roleDocuments,
-            KnowledgeCaps.PerScopeBytes,
+            Math.Min(KnowledgeCaps.PerScopeBytes, bodyBudget),
             citations,
             ref truncated);
+        var roleBytes = KnowledgeText.Utf8Length(roleSection);
         var projectSection = BuildSection(
             KnowledgeCaps.ProjectHeading,
             projectDocuments,
-            KnowledgeCaps.PerScopeBytes,
+            Math.Min(KnowledgeCaps.PerScopeBytes, Math.Max(0, bodyBudget - roleBytes)),
             citations,
             ref truncated);
-
-        var roleBytes = KnowledgeText.Utf8Length(roleSection);
         var projectBytes = KnowledgeText.Utf8Length(projectSection);
-        if (roleBytes + projectBytes > KnowledgeCaps.TotalBytes)
-        {
-            // Each section is already under its own cap, so this only trims the small amount by
-            // which the two headings and bodies can exceed the combined cap. Trim the project
-            // section (the broader scope) and keep an explicit marker.
-            var allowance = Math.Max(0, KnowledgeCaps.TotalBytes - roleBytes);
-            projectSection = TrimTo(projectSection, allowance);
-            projectBytes = KnowledgeText.Utf8Length(projectSection);
-            truncated = true;
-        }
 
         if (roleSection.Length == 0 && projectSection.Length == 0)
         {
@@ -152,12 +147,13 @@ public sealed partial class KnowledgeService(
         text.Append(roleSection);
         text.Append(projectSection);
 
+        var rendered = text.ToString();
         return new KnowledgePromptContext(
-            text.ToString(),
+            rendered,
             citations,
             roleBytes,
             projectBytes,
-            roleBytes + projectBytes,
+            KnowledgeText.Utf8Length(rendered),
             truncated,
             roleSection,
             projectSection);

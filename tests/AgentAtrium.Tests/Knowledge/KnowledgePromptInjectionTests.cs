@@ -420,6 +420,10 @@ public sealed class KnowledgePromptInjectionTests(PostgresFixture fixture) : Dat
         Assert.True(Encoding.UTF8.GetByteCount(role) + Encoding.UTF8.GetByteCount(project) <= KnowledgeCaps.TotalBytes);
         Assert.Contains(KnowledgeCaps.TruncationMarker, role);
         Assert.Contains(KnowledgeCaps.TruncationMarker, project);
+        // The complete block, framing included, is what the prompt budget promises.
+        Assert.True(
+            Encoding.UTF8.GetByteCount(string.Join("\n", lines)) <= KnowledgeCaps.TotalBytes,
+            "The rendered knowledge block, including its heading and guard, exceeded the total cap.");
     }
 
     [Fact]
