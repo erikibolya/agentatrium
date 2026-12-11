@@ -1613,6 +1613,13 @@ public class ProjectsText
     public virtual string ReviewerRoleMissingNoName => "The role library has no Reviewer role.";
     public virtual string DefaultBranchNotSingle => "Default branch is required and must be a single branch name.";
     public virtual string WorkerRevoked => "The selected worker does not exist or is revoked.";
+    public virtual string SwitcherAria => "Switch project";
+    public virtual string SwitcherCurrent => "Current project";
+    public virtual string SwitcherSearch => "Search projects";
+    public virtual string SwitcherEmpty => "No matching project.";
+    public virtual string SwitcherSwitchTo => "Switch to {0}";
+    public virtual string SwitcherNoProject => "No project";
+    public virtual string SwitcherSettings => "Project settings";
 }
 
 public class LifecycleText

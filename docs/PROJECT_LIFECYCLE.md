@@ -1,11 +1,12 @@
 # AgentAtrium — project archive and delete lifecycle
 
-Status: the backend lifecycle is implemented; the read-only delete preview helpers and the UI are
-specified here and not yet implemented. This document is the contract for the `/projects` cards,
-the `/settings/{projectId}` Danger zone and the project-filtered `/runs` history. It describes the
-shipped `ProjectLifecycleService`, `ProjectLifecycleModels`, the `Projects.ArchivedAt` column and
-the `AddProjectArchivedAt` migration, and it specifies the Blazor surface that must call them. It
-adds no runtime behaviour by itself and adds no schema of its own.
+Status: the backend lifecycle is implemented. The standalone `/projects` list route has been
+removed; the header project switcher lists permitted projects and the
+`/settings/{projectId}` Danger zone owns archive, restore and delete. This document remains the
+contract for those surfaces and the project-filtered `/runs` history. It describes the shipped
+`ProjectLifecycleService`, `ProjectLifecycleModels`, the `Projects.ArchivedAt` column and the
+`AddProjectArchivedAt` migration, and it specifies the Blazor surface that must call them. It adds
+no runtime behaviour by itself and adds no schema of its own.
 
 Related reading: `docs/SPEC.md` §4 (core concepts), §10 (data model), §11 (UI) and §12 (safety);
 `docs/ARCHITECTURE.md` for the worktree, branch, queue and supervisor implementation;
@@ -58,7 +59,7 @@ dialog, not a database flag, is the only place a delete is "in progress".
 | Read-only delete preview: `GetArtifactCountsAsync` (public counts) and `PreviewDeleteAsync` (all blockers) | Specified, not implemented; the service keeps `CountArtifactsAsync` private and `DeleteAsync` returns one refusal at a time | this document §6.1, §12.2 |
 | `RunHistory` `?project=` filter, `GetProjectAsync` lookup, chip and archived badge | Specified, not implemented; `RunQuery.ListAsync(projectId:)` already supports the filter, the page still passes `null` and `ProjectDirectory.ListAsync` is active-only | `RunHistory.razor`, `RunQueryService`, §3.1, §9 |
 | Human-only actor guard (`ProjectLifecycleActors.Human`) | Implemented | `ProjectLifecycleService` |
-| `/projects` card menu, `/settings/{projectId}` Danger zone, dialogs, copy and `data-testid` contract | Specified, not implemented | this document, §3–§10 |
+| Header project switcher and `/settings/{projectId}` Danger zone, dialogs, copy and `data-testid` contract | Implemented | `ProjectSwitcher.razor`, `NewProjectDialog.razor`, `ProjectSettings.razor`, this document §3–§10 |
 | Automated tests of the UI contract | Planned | the UI note after the lifecycle rows in `docs/TESTING.md` |
 
 The backend is the authority for state and refusals; the UI is a thin client that maps typed
@@ -70,13 +71,13 @@ Every goal in the task card maps to a decision, exact copy and automation handle
 
 | # | Goal | Concrete decision | Copy IDs | Test IDs |
 |---|---|---|---|---|
-| 1 | Entry points on `/projects` cards and `/settings/{projectId}` Danger zone | Card overflow menu and Danger zone buttons; archived cards expose Restore instead of Archive | `COPY_MENU_*`, `COPY_DANGER_*` | `project-card-menu`, `project-danger-zone`, `danger-archive-project`, `danger-delete-project` |
+| 1 | Entry points in the header project switcher and the `/settings/{projectId}` Danger zone | The switcher changes the current project and links to its settings; the Danger zone owns archive, restore and delete | `COPY_MENU_*`, `COPY_DANGER_*` | `project-switcher`, `project-danger-zone`, `danger-archive-project`, `danger-delete-project` |
 | 2 | Archive versus permanent delete in user language | §4 table: archive is reversible and keeps all history; delete removes the project row and named artifacts, but never the repository checkout | `COPY_ARCHIVE_*`, `COPY_DELETE_*` | `project-archive-dialog`, `project-delete-dialog` |
 | 3 | Confirmation flow, exact name, replacement picker | One confirm for archive and restore; case-sensitive name for delete; a required replacement choice only when deleting the last active project (archived project only, no empty option) | `COPY_DELETE_NAME_*`, `COPY_DELETE_REPLACEMENT_*` | `project-delete-name`, `project-delete-confirm`, `project-delete-replacement` |
 | 4 | Refusal states for active runs, live leases and OpenCode sessions | §6 + §12.2: the read-only preview lists every current blocker; the delete re-checks under its lock and returns the first refusal; no partial action. Archive does not use these blockers; it is reversible and stops new claims | `COPY_BLOCKER_*` | `project-lifecycle-blocker` |
 | 5 | File and branch policy | §8 table; delete removes only recorded project paths; repository checkout is never deleted | `COPY_DELETE_REMOVED_*`, `COPY_DELETE_KEPT_*` | `project-delete-removed`, `project-delete-kept` |
 | 6 | Owner/human-only rule and explicit human actor | §7: UI-only actions; the service accepts only the constant `human`; no agent, supervisor or API path | `COPY_HUMAN_ONLY_*` | `danger-human-only` |
-| 7 | Archived visibility and restore path | §9: archived filter, badge, read-only banner and a project-filtered `/runs?project=` history; Restore from card or Danger zone; loop stays stopped | `COPY_ARCHIVED_*`, `COPY_RESTORE_*` | `project-card-archived-badge`, `project-card-restore`, `project-archived-banner`, `runs-project-filter`, `runs-project-archived-badge` |
+| 7 | Archived visibility and restore path | §9: archived projects are absent from the switcher; the settings page renders the read-only banner and a project-filtered `/runs?project=` history; Restore is in the Danger zone; loop stays stopped | `COPY_ARCHIVED_*`, `COPY_RESTORE_*` | `project-archived-banner`, `runs-project-filter`, `runs-project-archived-badge` |
 | 8 | Keyboard, ARIA and `data-testid` contract | §10: native controls, roving menu focus, modal focus trap, live regions and stable test IDs | `COPY_ARCHIVE_CONFIRM`, `COPY_DELETE_CONFIRM`, `COPY_RESTORE_CONFIRM` | `project-archive-confirm`, `project-delete-confirm`, `project-restore-confirm`, §10.3 list |
 
 Every test ID named in this document appears verbatim in the §10.3 table; the table is the single
@@ -85,52 +86,35 @@ copy bank, and every bank row is referenced at least once.
 
 ## 3. Entry points
 
-### 3.1 `/projects` cards
+### 3.1 Header project switcher
 
-The projects page has a page heading, an `Active` / `Archived` filter and a card grid. Each card
-shows the project name, default branch, repository path, budget, active/archived status, task and
-run counts.
+The standalone `/projects` list route no longer exists. The header project switcher is the only
+project list: it reads the same permitted project directory as the board (active projects only) and
+changes the current project without leaving the page.
 
-- Every **active or archived** card has an overflow button labelled `COPY_MENU_BUTTON`
-  (`aria-label="Project actions for {project}"`, `data-testid="project-card-menu"`). The menu never
-  triggers the card link.
-- An **active** card menu contains `COPY_MENU_ARCHIVE` (`project-card-archive`) and
-  `COPY_MENU_DELETE` (`project-card-delete`).
-- An **archived** card menu contains `COPY_MENU_RESTORE` (`project-card-restore`) and
-  `COPY_MENU_DELETE` (`project-card-delete`); it does not offer `COPY_MENU_ARCHIVE`.
-- Menu actions open the dialogs from §5. They never act immediately, even when the project is
-  already stopped.
-- The card itself opens the active project board. An archived card never opens the live board: it
-  renders no `Open` or `Office` action, its runs link is relabelled `COPY_ARCHIVED_RUNS_LINK`
-  (`project-card-runs`) and opens the read-only run history filtered to this project
-  (`/runs?project={projectId}`), and its Settings link opens `/settings/{projectId}`. Active cards
-  keep their existing Runs link under the same `project-card-runs` test id, so every card already
-  emits the query. `RunHistory` must read the `project` query string into
-  `RunQuery.ListAsync(projectId:)` (the service already filters by it), render
-  `runs-project-filter` with the project name and `COPY_ARCHIVED_RUNS_ALL` pointing at `/runs`, and
-  show `runs-project-archived-badge` with `COPY_ARCHIVED_BADGE` / `COPY_ARCHIVED_SINCE` when the
-  project is archived. The name and archive date come from a new read-only
-  `RunQueryService.GetProjectAsync(Guid projectId, CancellationToken)` returning
-  `RunHistoryProject(Guid Id, string Name, DateTimeOffset? ArchivedAt)` or `null`; it queries
-  `Projects` by id and therefore includes archived rows. `IProjectDirectory.ListAsync` is
-  active-only and must not be used for this header. An unknown project id keeps the filter applied,
-  shows the ordinary empty history and renders no filter chip; it never falls back to another
-  project's runs. This new filter is UI work listed in §1.2, not an existing behaviour.
-- An **archived** card shows the archived badge (`project-card-archived-badge`,
-  `data-archived-at`) with `COPY_ARCHIVED_BADGE` and `COPY_ARCHIVED_SINCE`; an active card shows
-  `COPY_STATUS_ACTIVE` and an archived card also carries `COPY_STATUS_ARCHIVED`. Status is always
-  text, never colour alone.
-- The **Active** filter lists active cards; its empty state is `project-empty-active`. The
-  **Archived** filter lists archived cards; its empty state is `project-empty-archived`.
-- The page root is `projects-page`; the filters are `projects-filter-active` and
-  `projects-filter-archived`.
+- The current project is the trigger (`data-testid="project-switcher"`, `aria-haspopup="dialog"`,
+  `aria-expanded`, `aria-controls`). Its accessible label names the current project and the action.
+- The popover (`project-switcher-popover`, `role="dialog"`) lists every permitted project as
+  `role="option"` (`project-switcher-option`), highlights the current one with
+  `aria-selected="true"` and `data-current="true"`, and never invents a project.
+- Search appears when the list is long (`project-switcher-search`), Arrow Up/Down, Home/End, Enter
+  and Escape move focus and select, and Escape or a backdrop click closes and returns focus to the
+  trigger.
+- Selecting a project calls the host page's in-place switch when one exists; otherwise it keeps the
+  current path, route parameters and query string and replaces only the project value. Settings and
+  Knowledge keep the project in the route (`/settings/{id}`, `/knowledge/{id}`).
+- The footer links to the current project's settings (`project-switcher-settings`) and, for an
+  Administrator only, opens the New project dialog (`project-switcher-new`). The server refuses a
+  non-admin create in `ProjectService`; the dialog is never shown to a User.
 
-Cards use `data-testid="project-card"` plus `data-project-id` and `data-state` (`active`,
-`archived`). There is no `deleting` card: a delete removes the row before the page can render it.
+Archived projects are read-only history and are absent from the switcher. Restore and delete live
+in the settings Danger zone; no standalone project lifecycle cards remain. The project-filtered
+`/runs?project={projectId}` history and `runs-project-filter` chip keep working from the runs page
+and the settings page's read-only links.
 
-**Styling** follows the existing dark UI and adds no new palette. Cards keep the `/projects` card
-surface from `docs/SPEC.md` §11 that `Projects.razor` already renders:
-`rounded-2xl border border-[#334155] bg-[#172033] p-4`. The Danger zone is a settings section
+**Styling** follows the existing dark UI and adds no new palette. The switcher uses the header's
+existing `rounded-xl border border-[#334155] bg-[#172033]` surface and a viewport-bounded popover,
+so it never reflows the fixed 64 px header. The Danger zone is a settings section
 (`rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6`, the same as the neighbouring
 settings sections) with inner rows `rounded-xl border border-[#334155] bg-[#0b1120]`. Dialogs use
 the existing modal surface (`rounded-2xl border border-[#334155] bg-[#111827] shadow-2xl`) over a
@@ -285,9 +269,9 @@ free-text refusal.
   (`project-delete-confirm`). Pressing Enter in the name input submits only when the name matches
   and the replacement rule is satisfied; otherwise it shows the same inline error and sends
   nothing. While the request runs the dialog shows `COPY_DELETE_BUSY`.
-- Success copy (`COPY_DELETE_SUCCESS`) is announced and the page redirects to `/projects`; a
-  pre-commit refusal announces `COPY_DELETE_FAILURE` with the service reason; a post-commit
-  cleanup failure announces `COPY_DELETE_CLEANUP_FAILURE` (§5.5).
+- Success copy (`COPY_DELETE_SUCCESS`) is announced and the page redirects to the board (or the
+  restored replacement project); a pre-commit refusal announces `COPY_DELETE_FAILURE` with the
+  service reason; a post-commit cleanup failure announces `COPY_DELETE_CLEANUP_FAILURE` (§5.5).
 
 The delete is not one vague "delete everything" call. The dialog lists the exact categories, and the
 service executes them in the fixed order in §5.5.
@@ -499,11 +483,11 @@ removed. There is no wildcard, no directory sweep and no `git clean`.
 
 While archived:
 
-- The project is absent from the project switcher and from board/office default resolution.
-- It is present under `/projects?filter=archived` with
-  `data-testid="project-card-archived-badge"` (`data-archived-at`), `COPY_ARCHIVED_BADGE` and
-  `COPY_ARCHIVED_SINCE`.
-- The archived card, the `/settings/{projectId}` page and the `/runs?project={projectId}` history
+- It is absent from the header project switcher and from board/office default resolution.
+- The `/settings/{projectId}` page shows the archived state with
+  `project-archived-banner` (`COPY_ARCHIVED_BADGE` and `COPY_ARCHIVED_SINCE`) and
+  `project-readonly-history`.
+- The `/settings/{projectId}` page and the `/runs?project={projectId}` history
   convey the archived state with `COPY_ARCHIVED_BADGE` and `COPY_ARCHIVED_SINCE`; the settings page
   shows the banner (`project-archived-banner`, `COPY_ARCHIVED_BANNER`) and
   `project-readonly-history` (`COPY_READONLY_HISTORY`). The filtered history renders
@@ -522,23 +506,20 @@ While archived:
 
 Restore paths:
 
-1. `/projects?filter=archived` → card menu → `Restore project`.
-2. `/settings/{projectId}` → Danger zone → `Restore project`.
+1. `/settings/{projectId}` → Danger zone → `Restore project`.
 
-Both open `COPY_RESTORE_*`. Restore is one confirm, is allowed only from archived, and leaves the
-loop `Stopped`. It does not change any task or artifact. After restore the project appears in the
-switcher and is eligible for the board default; if the atrium was empty, it becomes the default.
+The archived project is absent from the header switcher while archived. Restore is one confirm,
+is allowed only from archived, and leaves the loop `Stopped`. It does not change any task or
+artifact. After restore the project appears in the switcher and is eligible for the board default;
+if the atrium was empty, it becomes the default.
 
 ## 10. Keyboard, ARIA and `data-testid` contract
 
 ### 10.1 Keyboard
 
-- Card overflow button: `Tab` reaches it; `Enter`/`Space` opens the menu; `ArrowDown` opens and
-  focuses the first item; `ArrowUp`/`ArrowDown` move; `Home`/`End` jump; `Escape` closes and
-  returns focus to the button; `Tab` closes the menu and moves naturally.
-- Menu items are real `<button role="menuitem">` elements. No action triggers on hover.
-- A disabled `Archive project` item stays focusable so its `aria-describedby` reason is announced;
-  it does not open the dialog.
+- Project switcher trigger: `Tab` reaches it; `Enter`/`Space`/`ArrowDown` opens the popover; the
+  search box receives focus when present, otherwise the current option. `ArrowUp`/`ArrowDown`
+  move, `Home`/`End` jump, `Enter` selects, `Escape` closes and returns focus to the trigger.
 - Dialog: focus is trapped; `Tab`/`Shift+Tab` cycle inside; `Escape` closes only when not busy;
   focus returns to the invoking control. Delete focuses the name input; archive and restore focus
   `Cancel`.
@@ -580,7 +561,8 @@ These names are part of the automation contract and must not be renamed or local
 
 | Area | Test IDs |
 |---|---|
-| Projects page | `projects-page`, `projects-filter-active`, `projects-filter-archived`, `project-card`, `project-card-menu`, `project-card-archive`, `project-card-delete`, `project-card-restore`, `project-card-runs`, `project-card-archived-badge`, `project-empty-active`, `project-empty-archived` |
+| Header project switcher | `project-switcher`, `project-switcher-current`, `project-switcher-popover`, `project-switcher-backdrop`, `project-switcher-option`, `project-switcher-search`, `project-switcher-empty`, `project-switcher-settings`, `project-switcher-new` |
+| New project dialog | `new-project-dialog`, `new-project-backdrop`, `new-project-name`, `new-project-repo`, `new-project-branch`, `new-project-worker`, `new-project-verify`, `new-project-review-mode`, `new-project-error`, `new-project-submit`, `new-project-cancel`, `new-project-close` |
 | Settings | `project-settings-page`, `project-danger-zone`, `danger-archive-project`, `danger-delete-project`, `danger-restore-project`, `danger-human-only` |
 | Shared blockers and states | `project-lifecycle-blockers`, `project-lifecycle-blocker`, `project-lifecycle-error`, `project-lifecycle-status-message`, `project-lifecycle-busy` |
 | Run history (project filter) | `runs-project-filter`, `runs-project-archived-badge` |
@@ -591,8 +573,8 @@ These names are part of the automation contract and must not be renamed or local
 
 Required data attributes:
 
-- `project-card`: `data-project-id`, `data-state` (`active` or `archived`).
-- `project-card-archived-badge`: `data-archived-at`.
+- `project-switcher`: `data-current-project-id`.
+- `project-switcher-option`: `data-project-id`, `data-current` (`"true"` for the current project).
 - `runs-project-filter`: `data-project-id`.
 - `runs-project-archived-badge`: `data-archived-at`.
 - `project-delete-removed` list items: `data-count` for `tasks`, `runs`, `run-events`,
@@ -840,15 +822,15 @@ the override is specified here only so the service contract is not silent about 
 
 ## 13. Test plan
 
-The backend behaviour is already covered by `docs/TESTING.md` and
-`tests/AgentAtrium.Tests/Database/ProjectLifecycleTests.cs`. The UI contract below is the planned
-coverage for the Blazor surface; it is **not** implemented in this change and is recorded as such
-in the note after the lifecycle rows in `docs/TESTING.md`.
+The backend behaviour is covered by `docs/TESTING.md` and
+`tests/AgentAtrium.Tests/Database/ProjectLifecycleTests.cs`. The UI contract below is covered by
+the rendered-page, rendering and database tests listed in `docs/TESTING.md`.
 
 UI / component:
 
-- `/projects` active and archived cards render the menu, badge, counts and exact labels; the menu
-  keyboard and focus contract (Enter/Space, arrows, Home/End, Escape) is asserted.
+- The header switcher lists only permitted active projects, highlights the current one, preserves
+  the current path/route/query on selection and hides New project from a User; long lists expose
+  search and the keyboard/focus contract (Enter/Space, arrows, Home/End, Escape) is asserted.
 - Archive dialog: exact copy, one confirm, cancel focus, no typing field, last-active action is
   disabled with `project-archive-last-active`, success moves to archived.
 - Delete dialog: exact copy, disabled confirm until the exact name and replacement pass, case

@@ -1693,6 +1693,13 @@ public sealed class CzechProjectsText : ProjectsText
     public override string ReviewerRoleMissingNoName => "Knihovna rolí nemá roli Recenzent.";
     public override string DefaultBranchNotSingle => "Výchozí větev je povinná a musí to být jediný název větve.";
     public override string WorkerRevoked => "Vybraný worker neexistuje nebo je odvolaný.";
+    public override string SwitcherAria => "Přepnout projekt";
+    public override string SwitcherCurrent => "Aktuální projekt";
+    public override string SwitcherSearch => "Hledat projekty";
+    public override string SwitcherEmpty => "Žádný odpovídající projekt.";
+    public override string SwitcherSwitchTo => "Přepnout na {0}";
+    public override string SwitcherNoProject => "Žádný projekt";
+    public override string SwitcherSettings => "Nastavení projektu";
 }
 
 public sealed class CzechLifecycleText : LifecycleText

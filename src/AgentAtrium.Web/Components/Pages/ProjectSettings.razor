@@ -1840,7 +1840,7 @@
         {
             var target = outcome.ReplacementProjectId is { } replacement && replacement != Guid.Empty
                 ? $"/?project={replacement}"
-                : "/projects";
+                : "/";
             Navigation.NavigateTo(target);
         }
     }
