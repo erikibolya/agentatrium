@@ -64,7 +64,7 @@
 
         <section data-testid="project-panel-team" aria-labelledby="project-panel-team-heading" class="border-b border-[#334155]/70 p-3">
             <div class="flex items-center justify-between gap-2">
-                <p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Team</p>
+                <p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Teams</p>
                 <div class="flex items-center gap-1.5">
                     @if (CanManage && OnBoost.HasDelegate)
                     {
@@ -85,36 +85,103 @@
                 </div>
             </div>
             @{
-                // A role with one agent keeps the original row, role label included. A role with
-                // two or more agents collapses into one group: the role name is the group heading
-                // and the rows drop their repeated role label.
-                var agentGroups = AgentGroups;
+                // The snapshot's team list is the only source of team grouping. A null list is the
+                // old fake/test state and keeps the shipped flat role list; a present list renders
+                // one group per persisted team in the server order, including a zero-agent team.
+                var teamCards = Snapshot.Teams;
             }
-            <div class="mt-3 space-y-1.5">
-                @for (var index = 0; index < agentGroups.Count; index++)
-                {
-                    var group = agentGroups[index];
-                    if (group.Agents.Count == 1)
+            @if (teamCards is { Count: > 0 })
+            {
+                <div class="mt-3 space-y-2">
+                    @foreach (var teamCard in teamCards)
                     {
-                        @AgentRow(group.Agents[0], showRole: true)
-                    }
-                    else
-                    {
-                        <div data-testid="project-panel-agent-group"
-                             data-role="@UiText.Roles.Display(group.Role)"
-                             class="space-y-1 rounded-2xl border border-[#334155] bg-[#172033] p-2"
-                             aria-labelledby="@RoleHeadingId(index)">
-                            <p id="@RoleHeadingId(index)"
-                               data-testid="project-panel-role-heading"
-                               class="px-1 pt-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Roles.Display(group.Role)</p>
-                            @foreach (var teamAgent in group.Agents)
+                        <div data-testid="project-panel-team-group"
+                             data-team-id="@teamCard.Id"
+                             data-archived="@(teamCard.Archived ? "true" : "false")"
+                             aria-labelledby="@TeamTitleId(teamCard.Id)"
+                             class="rounded-2xl border border-[#334155] bg-[#172033]/70 p-2">
+                            <div class="flex items-start gap-1.5">
+                                <button type="button"
+                                        data-testid="project-panel-team-toggle"
+                                        aria-expanded="@(IsTeamCollapsed(teamCard.Id) ? "false" : "true")"
+                                        aria-controls="@TeamMembersId(teamCard.Id)"
+                                        aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.TeamToggle, teamCard.Name)"
+                                        class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border border-[#334155] font-mono text-[10px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
+                                        @onclick="() => ToggleTeamAsync(teamCard.Id)">@(IsTeamCollapsed(teamCard.Id) ? "+" : "−")</button>
+                                <span data-testid="project-panel-team-color"
+                                      class="mt-1 h-2.5 w-2.5 shrink-0 rounded-full"
+                                      style="background-color: @teamCard.Color"></span>
+                                <span class="min-w-0 flex-1">
+                                    <span id="@TeamTitleId(teamCard.Id)"
+                                          data-testid="project-panel-team-title"
+                                          class="block truncate text-[13px] font-semibold text-white">@teamCard.Name</span>
+                                    <span class="mt-0.5 flex flex-wrap items-center gap-1">
+                                        @if (teamCard.IsDefault)
+                                        {
+                                            <span data-testid="project-panel-team-default-badge"
+                                                  class="rounded border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-1 py-0.5 font-mono text-[8px] uppercase tracking-[0.08em] text-[#7dd3fc]">@UiText.Team.DefaultBadge</span>
+                                        }
+                                        @if (teamCard.Archived)
+                                        {
+                                            <span data-testid="project-panel-team-archived-badge"
+                                                  class="rounded border border-amber-300/30 bg-amber-300/10 px-1 py-0.5 font-mono text-[8px] uppercase tracking-[0.08em] text-amber-200">@UiText.Team.ArchivedBadge</span>
+                                        }
+                                        <span data-testid="project-panel-team-agent-count"
+                                              class="font-mono text-[9px] text-[#94a3b8]">@UiText.Team.Capacity(teamCard.BusyAgentCount, teamCard.AgentCount)</span>
+                                        <span data-testid="project-panel-team-role-count"
+                                              class="font-mono text-[9px] text-[#64748b]">@UiText.Team.RoleCount(teamCard.RoleCount)</span>
+                                        <span data-testid="project-panel-team-task-count"
+                                              class="font-mono text-[9px] text-[#64748b]">@UiText.Team.TaskCount(teamCard.TaskCount)</span>
+                                    </span>
+                                </span>
+                            </div>
+                            @if (!IsTeamCollapsed(teamCard.Id))
                             {
-                                @AgentRow(teamAgent, showRole: false)
+                                <div id="@TeamMembersId(teamCard.Id)"
+                                     data-testid="project-panel-team-members"
+                                     class="mt-2 space-y-1.5">
+                                    @if (TeamAgents(teamCard.Id).Count == 0)
+                                    {
+                                        <p data-testid="project-panel-team-agents-empty"
+                                           class="rounded-xl border border-dashed border-[#334155] px-2.5 py-2 text-[11px] text-[#94a3b8]">@UiText.ProjectPanel.TeamNoAgents</p>
+                                    }
+                                    else
+                                    {
+                                        @RoleGroupRows(teamCard.Id, TeamAgents(teamCard.Id))
+                                    }
+                                </div>
+                            }
+                            else
+                            {
+                                @* The controlled element stays in the DOM so aria-controls always resolves. *@
+                                <div id="@TeamMembersId(teamCard.Id)" data-testid="project-panel-team-members" data-collapsed="true" class="hidden"></div>
+                            }
+                            @if (teamCard.Archived)
+                            {
+                                <p data-testid="project-panel-team-archived"
+                                   class="mt-2 px-1 text-[10px] leading-4 text-amber-200/80">@UiText.ProjectPanel.TeamArchived</p>
                             }
                         </div>
                     }
+                    @if (UnassignedAgents.Count > 0)
+                    {
+                        <div data-testid="project-panel-team-members" class="space-y-1.5 pt-1">
+                            @RoleGroupRows(null, UnassignedAgents)
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="mt-3 space-y-1.5">
+                    @RoleGroupRows(null, Snapshot.Agents)
+                </div>
+                @if (teamCards is { Count: 0 })
+                {
+                    <p data-testid="project-panel-team-empty"
+                       class="mt-3 rounded-xl border border-dashed border-[#334155] px-2.5 py-2 text-[11px] text-[#94a3b8]">@UiText.ProjectPanel.TeamEmpty</p>
                 }
-            </div>
+            }
         </section>
 
         <section data-testid="project-panel-supervisor" class="border-b border-[#334155]/70 p-3" aria-labelledby="project-panel-supervisor-heading">
@@ -232,17 +299,177 @@
 
     private Task BoostAsync() => OnBoost.InvokeAsync();
 
+    /// <summary>Best-effort browser storage: the collapse preference is local to the browser.</summary>
+    [Inject] private IServiceProvider Services { get; set; } = default!;
+
+    private const string CollapsedTeamsStorageKey = "atrium.board.collapsedTeams";
+
+    private readonly HashSet<Guid> _collapsedTeams = [];
+    private bool _collapseLoaded;
+    private IJSObjectReference? _boardTeamsModule;
+
     /// <summary>
     /// The roster in display order, grouped by role. GroupBy keeps the first-appearance order, so
-    /// the panel reads like the unchanged flat list: a single-agent role stays one row, a repeated
-    /// role becomes one group headed by its display name.
+    /// a single-agent role stays one row and a repeated role becomes one group headed by its
+    /// display name. The grouping runs inside a team group as well, so a team never rewrites the
+    /// shipped single-agent/single-role rendering.
     /// </summary>
-    private IReadOnlyList<AgentRoleGroup> AgentGroups => Snapshot.Agents
+    private static IReadOnlyList<AgentRoleGroup> AgentGroupsOf(IReadOnlyList<AgentCard> agents) => agents
         .GroupBy(agent => agent.Role)
         .Select(group => new AgentRoleGroup(group.Key, group.ToList()))
         .ToList();
 
-    private static string RoleHeadingId(int index) => $"project-panel-role-heading-{index}";
+    private IReadOnlyList<AgentCard> TeamAgents(Guid teamId) =>
+        Snapshot.Agents.Where(agent => agent.TeamId == teamId).ToList();
+
+    /// <summary>
+    /// An agent whose persisted team is missing (or that predates teams) stays visible and is never
+    /// attributed to an invented team.
+    /// </summary>
+    private IReadOnlyList<AgentCard> UnassignedAgents
+    {
+        get
+        {
+            if (Snapshot.Teams is not { Count: > 0 } teams)
+            {
+                return [];
+            }
+
+            var known = teams.Select(team => team.Id).ToHashSet();
+            return Snapshot.Agents
+                .Where(agent => agent.TeamId is not { } agentTeamId || !known.Contains(agentTeamId))
+                .ToList();
+        }
+    }
+
+    private RenderFragment RoleGroupRows(Guid? teamId, IReadOnlyList<AgentCard> agents) => @<text>
+        @{
+            var agentGroups = AgentGroupsOf(agents);
+        }
+        @for (var index = 0; index < agentGroups.Count; index++)
+        {
+            var group = agentGroups[index];
+            if (group.Agents.Count == 1)
+            {
+                @AgentRow(group.Agents[0], showRole: true)
+            }
+            else
+            {
+                <div data-testid="project-panel-agent-group"
+                     data-role="@UiText.Roles.Display(group.Role)"
+                     class="space-y-1 rounded-2xl border border-[#334155] bg-[#172033] p-2"
+                     aria-labelledby="@RoleHeadingId(teamId, index)">
+                    <p id="@RoleHeadingId(teamId, index)"
+                       data-testid="project-panel-role-heading"
+                       class="px-1 pt-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Roles.Display(group.Role)</p>
+                    @foreach (var teamAgent in group.Agents)
+                    {
+                        @AgentRow(teamAgent, showRole: false)
+                    }
+                </div>
+            }
+        }
+    </text>;
+
+    private static string RoleHeadingId(Guid? teamId, int index) =>
+        teamId is { } id
+            ? $"project-panel-role-heading-{id:D}-{index}"
+            : $"project-panel-role-heading-{index}";
+
+    private static string TeamTitleId(Guid teamId) => $"project-panel-team-title-{teamId:D}";
+
+    private static string TeamMembersId(Guid teamId) => $"project-panel-team-members-{teamId:D}";
+
+    private bool IsTeamCollapsed(Guid teamId) => _collapsedTeams.Contains(teamId);
+
+    /// <summary>
+    /// Toggles one team's agent list. It changes only component state (persisted best-effort in
+    /// localStorage); the snapshot is never changed and no service is called.
+    /// </summary>
+    public async Task ToggleTeamAsync(Guid teamId)
+    {
+        if (!_collapsedTeams.Add(teamId))
+        {
+            _collapsedTeams.Remove(teamId);
+        }
+
+        await SaveCollapsedTeamsAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _collapseLoaded || Snapshot.Teams is not { Count: > 0 } teams)
+        {
+            return;
+        }
+
+        _collapseLoaded = true;
+        if (Services.GetService(typeof(IJSRuntime)) is not IJSRuntime js)
+        {
+            return;
+        }
+
+        try
+        {
+            _boardTeamsModule ??= await js.InvokeAsync<IJSObjectReference>("import", "./js/board-teams.js");
+            var stored = await _boardTeamsModule.InvokeAsync<string[]?>("getCollapsed");
+            if (stored is not { Length: > 0 })
+            {
+                return;
+            }
+
+            var known = teams.Select(team => team.Id).ToHashSet();
+            var restored = stored
+                .Select(value => Guid.TryParse(value, out var id) ? id : Guid.Empty)
+                .Where(id => id != Guid.Empty && known.Contains(id))
+                .ToArray();
+            if (restored.Length == 0)
+            {
+                return;
+            }
+
+            foreach (var id in restored)
+            {
+                _collapsedTeams.Add(id);
+            }
+
+            StateHasChanged();
+        }
+        catch (Exception exception) when (exception is JSException
+            or JSDisconnectedException
+            or InvalidOperationException
+            or ObjectDisposedException
+            or NotSupportedException)
+        {
+            // The collapsed preference is an enhancement; the panel stays expanded without it.
+        }
+    }
+
+    private async Task SaveCollapsedTeamsAsync()
+    {
+        if (Services.GetService(typeof(IJSRuntime)) is not IJSRuntime js)
+        {
+            return;
+        }
+
+        try
+        {
+            _boardTeamsModule ??= await js.InvokeAsync<IJSObjectReference>("import", "./js/board-teams.js");
+            await _boardTeamsModule.InvokeVoidAsync(
+                "setCollapsed",
+                _collapsedTeams.Select(id => id.ToString()).ToArray());
+        }
+        catch (Exception exception) when (exception is JSException
+            or JSDisconnectedException
+            or InvalidOperationException
+            or ObjectDisposedException
+            or NotSupportedException)
+        {
+            // Nothing to persist without a browser storage bridge.
+        }
+    }
+
+    private sealed record AgentRoleGroup(string Role, IReadOnlyList<AgentCard> Agents);
 
     private RenderFragment AgentRow(AgentCard teamAgent, bool showRole) => @<button type="button"
             data-testid="project-panel-agent"
@@ -268,11 +495,8 @@
         <span class="h-2 w-2 shrink-0 rounded-full @StateDot(teamAgent.State)"></span>
     </button>;
 
-    private sealed record AgentRoleGroup(string Role, IReadOnlyList<AgentCard> Agents);
-
     /// <summary>The honest board read state: <c>live</c>, <c>paused</c> or <c>unknown</c>.</summary>
     [Parameter] public string LiveState { get; set; } = "unknown";
-
     [Parameter] public string LiveText { get; set; } = string.Empty;
 
     [Parameter] public string LiveTitle { get; set; } = string.Empty;

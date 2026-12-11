@@ -254,6 +254,32 @@ public sealed class DashboardService(
             .OrderBy(a => a.DeskIndex)
             .ToListAsync(cancellationToken);
 
+        // The team projection is one read group with the roster and the tasks: the board panel and
+        // the office roster render this list and never query teams themselves.
+        var teams = await db.Teams
+            .AsNoTracking()
+            .Where(team => team.ProjectId == project.Id)
+            .ToListAsync(cancellationToken);
+        var teamsById = teams.ToDictionary(team => team.Id);
+        var teamRoleRows = await db.Roles
+            .AsNoTracking()
+            .Where(role => role.TeamId != null && role.Team!.ProjectId == project.Id)
+            .Select(role => new { role.Id, role.TeamId })
+            .ToListAsync(cancellationToken);
+        var roleTeamIds = teamRoleRows
+            .Where(role => role.TeamId is not null)
+            .ToDictionary(role => role.Id, role => role.TeamId!.Value);
+        var retainedAgentCounts = await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.ProjectId == project.Id
+                && agent.TeamId != null
+                && agent.TemporaryBoostId != null
+                && ((agent.TemporaryUntil != null && agent.TemporaryUntil <= activeAt)
+                    || agent.TemporaryBoost!.Status != TemporaryBoostStatus.Active))
+            .GroupBy(agent => agent.TeamId!.Value)
+            .Select(group => new { TeamId = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(row => row.TeamId, row => row.Count, cancellationToken);
+
         // One query, one row per task. The newest run is selected in SQL with ORDER BY
         // (StartedAt DESC, Id DESC) LIMIT 1 per task, so the database never ships the run history
         // of the project to discard all but the last row in memory.
@@ -264,6 +290,7 @@ public sealed class DashboardService(
             {
                 t.Id,
                 t.Title,
+                t.RoleId,
                 RoleName = t.Role != null ? t.Role.Name : null,
                 t.Status,
                 t.Priority,
@@ -375,6 +402,64 @@ public sealed class DashboardService(
                 row => (row.Total, row.Done, row.Running),
                 cancellationToken);
 
+        var taskStatusesNonTerminal = tasks
+            .Where(task => task.Status is WorkItemStatus.Backlog
+                or WorkItemStatus.Ready
+                or WorkItemStatus.Running
+                or WorkItemStatus.Review
+                or WorkItemStatus.Blocked)
+            .ToArray();
+        var taskCountsByTeam = new Dictionary<Guid, int>();
+        foreach (var task in taskStatusesNonTerminal)
+        {
+            if (task.RoleId is { } taskRoleId && roleTeamIds.TryGetValue(taskRoleId, out var taskTeamId))
+            {
+                taskCountsByTeam[taskTeamId] = taskCountsByTeam.GetValueOrDefault(taskTeamId) + 1;
+            }
+        }
+
+        var agentCountsByTeam = agents
+            .Where(agent => agent.TeamId is not null)
+            .GroupBy(agent => agent.TeamId!.Value)
+            .ToDictionary(group => group.Key, group => group.Count());
+        var busyAgentCountsByTeam = agents
+            .Where(agent => agent.TeamId is not null && IsBusyState(agent.State))
+            .GroupBy(agent => agent.TeamId!.Value)
+            .ToDictionary(group => group.Key, group => group.Count());
+        var roleCountsByTeam = teamRoleRows
+            .Where(role => role.TeamId is not null)
+            .GroupBy(role => role.TeamId!.Value)
+            .ToDictionary(group => group.Key, group => group.Count());
+
+        var teamCards = teams
+            .OrderByDescending(team => team.IsDefault)
+            .ThenBy(team => team.ArchivedAt is not null)
+            .ThenBy(team => team.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(team => team.Id)
+            .Select(team => new TeamCard(
+                team.Id,
+                team.Name,
+                team.Slug,
+                team.Color,
+                team.Description,
+                team.IsDefault,
+                team.ArchivedAt is not null,
+                agentCountsByTeam.GetValueOrDefault(team.Id),
+                retainedAgentCounts.GetValueOrDefault(team.Id),
+                busyAgentCountsByTeam.GetValueOrDefault(team.Id),
+                roleCountsByTeam.GetValueOrDefault(team.Id),
+                taskCountsByTeam.GetValueOrDefault(team.Id)))
+            .ToArray();
+
+        // A task belongs to the team of its team role. A shared-role task has no single team and
+        // stays outside every team count, exactly like the settings card.
+        Guid? TeamIdOfTask(Guid? roleId) =>
+            roleId is { } id && roleTeamIds.TryGetValue(id, out var teamId) ? teamId : null;
+        string? TeamNameOf(Guid? teamId) =>
+            teamId is { } id && teamsById.TryGetValue(id, out var team) ? team.Name : null;
+        string? TeamColorOf(Guid? teamId) =>
+            teamId is { } id && teamsById.TryGetValue(id, out var team) ? team.Color : null;
+
         var agentCards = agents
             .Select(a => new AgentCard(
                 a.Id,
@@ -390,7 +475,13 @@ public sealed class DashboardService(
                 a.Avatar,
                 AgentAvatars.RowFor(a.Avatar),
                 a.TemporaryBoostId != null,
-                a.TemporaryBoostId))
+                a.TemporaryBoostId,
+                a.TeamId,
+                TeamNameOf(a.TeamId),
+                TeamColorOf(a.TeamId),
+                a.TeamId is { } archivedTeamId
+                    && teamsById.TryGetValue(archivedTeamId, out var archivedTeam)
+                    && archivedTeam.ArchivedAt is not null))
             .ToList();
 
         var taskCards = BoardOrdering.Sort(
@@ -451,6 +542,9 @@ public sealed class DashboardService(
                 t.DesignStudyId,
                 t.DesignStudyTitle,
                 t.DesignStudyStatus,
+                TeamIdOfTask(t.RoleId),
+                TeamNameOf(TeamIdOfTask(t.RoleId)),
+                TeamColorOf(TeamIdOfTask(t.RoleId)),
                 t.AuditId,
                 t.AuditStatus)));
 
@@ -489,9 +583,14 @@ public sealed class DashboardService(
             CanManage: canManage,
             CanReview: canReview,
             ProjectSync: syncState?.Get(project.Id),
-            CanSubmitTask: canSubmitTask),
+            CanSubmitTask: canSubmitTask,
+            Teams: teamCards),
             activeWorkers);
     }
+
+    /// <summary>An agent is busy when its persisted state says it is working, thinking or waiting.</summary>
+    private static bool IsBusyState(AgentState state) =>
+        state is AgentState.Working or AgentState.Thinking or AgentState.WaitingForApproval;
 
     /// <summary>
     /// The newest run columns for a task. The projection is resolved inside the per-task

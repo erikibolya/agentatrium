@@ -59,6 +59,35 @@ public sealed class ProjectSettingsService(
 
     }
 
+    /// <summary>
+    /// Reads only the persisted roles and roster placement. Team writes refresh the cards from this
+    /// slice instead of re-reading and re-applying the whole settings form.
+    /// </summary>
+    public async Task<TeamRefreshView?> GetTeamRefreshAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var project = await db.Projects.AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
+        if (project is null)
+        {
+            return null;
+        }
+
+        var view = await BuildViewAsync(
+            db,
+            project,
+            supervisorOptions.Value.ReviewerRoleName,
+            cancellationToken);
+        return new TeamRefreshView(view.Roles, view.Agents);
+    }
+
     public async Task<ProjectSettingsResult> UpdateProjectAsync(
         Guid projectId,
         ProjectSettingsUpdate update,
@@ -248,9 +277,24 @@ public sealed class ProjectSettingsService(
             return Failure(validation);
         }
 
+        var role = await db.Roles.AsNoTracking()
+            .SingleAsync(row => row.Id == input.RoleId, cancellationToken);
+        var team = await ResolveAgentTeamAsync(
+            db,
+            projectId,
+            input.TeamId,
+            role,
+            currentTeamId: null,
+            cancellationToken);
+        if (team.Error is not null)
+        {
+            return Failure(team.Code!, team.Error);
+        }
+
         db.Agents.Add(new AgentInstance
         {
             ProjectId = projectId,
+            TeamId = team.TeamId,
             RoleId = input.RoleId,
             DisplayName = Clean(input.DisplayName),
             Initials = Clean(input.Initials).ToUpperInvariant(),
@@ -337,9 +381,22 @@ public sealed class ProjectSettingsService(
         var avatar = AgentAvatars.Resolve(input.Avatar);
         var deskIndex = await NextFreeDeskAsync(db, projectId, cancellationToken);
 
+        var team = await ResolveAgentTeamAsync(
+            db,
+            projectId,
+            input.TeamId,
+            role,
+            currentTeamId: null,
+            cancellationToken);
+        if (team.Error is not null)
+        {
+            return Failure(team.Code!, team.Error);
+        }
+
         db.Agents.Add(new AgentInstance
         {
             ProjectId = projectId,
+            TeamId = team.TeamId,
             RoleId = role.Id,
             DisplayName = name,
             Initials = DeriveInitials(name),
@@ -382,6 +439,39 @@ public sealed class ProjectSettingsService(
         if (validation is not null)
         {
             return Failure(validation);
+        }
+
+        var role = await db.Roles.AsNoTracking()
+            .SingleAsync(row => row.Id == input.RoleId, cancellationToken);
+        var team = await ResolveAgentTeamAsync(
+            db,
+            projectId,
+            input.TeamId,
+            role,
+            currentTeamId: agent.TeamId,
+            cancellationToken);
+        if (team.Error is not null)
+        {
+            return Failure(team.Code!, team.Error);
+        }
+
+        if (team.TeamId is { } targetTeamId && targetTeamId != agent.TeamId)
+        {
+            if (agent.TemporaryBoostId is not null || agent.TemporaryUntil is not null)
+            {
+                return Failure(
+                    TeamErrorCodes.AgentBusy,
+                    "A temporary agent belongs to its boost and cannot move between teams.");
+            }
+
+            if (await IsAgentBusyAsync(db, agent.Id, cancellationToken))
+            {
+                return Failure(
+                    TeamErrorCodes.AgentBusy,
+                    "The agent is running or reserved for a task and cannot move between teams.");
+            }
+
+            agent.TeamId = targetTeamId;
         }
 
         agent.RoleId = input.RoleId;
@@ -693,6 +783,82 @@ public sealed class ProjectSettingsService(
         return null;
     }
 
+    /// <summary>
+    /// Resolves the team an agent may be placed in. A team role forces its own team and rejects a
+    /// different explicit team; a shared role uses the requested team, then the current team, then
+    /// the project's default team. A project seeded before teams existed keeps a null team.
+    /// </summary>
+    private async Task<(Guid? TeamId, string? Error, string? Code)> ResolveAgentTeamAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        Guid? requestedTeamId,
+        Role role,
+        Guid? currentTeamId,
+        CancellationToken cancellationToken)
+    {
+        Guid? target = requestedTeamId;
+        if (role.TeamId is { } roleTeamId)
+        {
+            if (target is { } explicitTeam && explicitTeam != roleTeamId)
+            {
+                return (
+                    null,
+                    $"The role '{role.Name}' belongs to another team; a team role can only be assigned in its own team.",
+                    TeamErrorCodes.AgentTeamMismatch);
+            }
+
+            target = roleTeamId;
+        }
+        else if (target is null)
+        {
+            target = currentTeamId ?? await db.Teams
+                .AsNoTracking()
+                .Where(team => team.ProjectId == projectId && team.IsDefault)
+                .Select(team => (Guid?)team.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        if (target is not { } teamId)
+        {
+            return (null, null, null);
+        }
+
+        var team = await db.Teams
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == teamId && row.ProjectId == projectId, cancellationToken);
+        if (team is null)
+        {
+            return (null, "The team does not exist in this project.", TeamErrorCodes.TeamGone);
+        }
+
+        if (team.ArchivedAt is not null)
+        {
+            return (null, "The team is archived; agents cannot be assigned to it.", TeamErrorCodes.TeamArchived);
+        }
+
+        return (team.Id, null, null);
+    }
+
+    private static async Task<bool> IsAgentBusyAsync(
+        AtriumDbContext db,
+        Guid agentId,
+        CancellationToken cancellationToken)
+    {
+        if (await db.TaskItems.AnyAsync(
+                row => row.ClaimedAgentId == agentId && row.Status == WorkItemStatus.Running,
+                cancellationToken))
+        {
+            return true;
+        }
+
+        return await db.Runs.AnyAsync(
+            row => row.AgentInstanceId == agentId &&
+                   (row.Status == RunStatus.Starting ||
+                    row.Status == RunStatus.Running ||
+                    row.Status == RunStatus.WaitingForApproval),
+            cancellationToken);
+    }
+
     private async Task<int> NextFreeDeskAsync(
         AtriumDbContext db,
         Guid projectId,
@@ -772,6 +938,7 @@ public sealed class ProjectSettingsService(
         var agents = await db.Agents
             .AsNoTracking()
             .Include(agent => agent.Role)
+            .Include(agent => agent.Team)
             .Include(agent => agent.Worker)
             .Where(agent => agent.ProjectId == project.Id
                 && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt)
@@ -790,7 +957,13 @@ public sealed class ProjectSettingsService(
 
         var roles = await db.Roles
             .AsNoTracking()
+            .Include(role => role.Team)
             .OrderBy(role => role.Name)
+            .ToListAsync(cancellationToken);
+
+        var teams = await db.Teams
+            .AsNoTracking()
+            .Where(team => team.ProjectId == project.Id)
             .ToListAsync(cancellationToken);
 
         var now = time.GetUtcNow();
@@ -834,7 +1007,37 @@ public sealed class ProjectSettingsService(
             agent.WorkerId,
             agent.Worker?.Name,
             agent.TemporaryBoostId != null,
-            agent.TemporaryBoostId);
+            agent.TemporaryBoostId,
+            agent.TeamId,
+            agent.Team?.Name);
+
+        var agentCountsByTeam = agents
+            .Where(agent => agent.TeamId is not null)
+            .GroupBy(agent => agent.TeamId!.Value)
+            .ToDictionary(group => group.Key, group => group.Count());
+        var roleCountsByTeam = roles
+            .Where(role => role.TeamId is not null)
+            .GroupBy(role => role.TeamId!.Value)
+            .ToDictionary(group => group.Key, group => group.Count());
+        var teamViews = teams
+            .OrderByDescending(team => team.IsDefault)
+            .ThenBy(team => team.ArchivedAt is not null)
+            .ThenBy(team => team.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(team => team.Id)
+            .Select(team => new TeamSettingsView(
+                team.Id,
+                team.ProjectId,
+                team.Name,
+                team.Slug,
+                team.Color,
+                team.Description,
+                team.IsDefault,
+                team.ArchivedAt is not null,
+                agentCountsByTeam.GetValueOrDefault(team.Id),
+                roleCountsByTeam.GetValueOrDefault(team.Id),
+                TaskCount: 0,
+                team.CreatedAt))
+            .ToArray();
 
         var schedule = await LoadScheduleViewAsync(db, project.Id, now, cancellationToken);
 
@@ -860,11 +1063,14 @@ public sealed class ProjectSettingsService(
                 role.Model,
                 role.SystemPrompt,
                 role.PermissionsJson,
-                agentCounts.GetValueOrDefault(role.Id))).ToArray(),
+                agentCounts.GetValueOrDefault(role.Id),
+                role.TeamId,
+                role.Team?.Name)).ToArray(),
             project.DefaultWorkerId,
             workerOptions,
             project.ArchivedAt,
             temporaryAgents.Select(ToSettingsAgent).ToArray(),
+            teamViews,
             schedule);
     }
 
@@ -927,6 +1133,8 @@ public sealed class ProjectSettingsService(
     }
 
     private static ProjectSettingsResult Failure(string message) => new(null, message);
+
+    private static ProjectSettingsResult Failure(string code, string message) => new(null, message, code);
 
     private static string Clean(string? value) => value?.Trim() ?? string.Empty;
 

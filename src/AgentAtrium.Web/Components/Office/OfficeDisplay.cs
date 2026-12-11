@@ -211,6 +211,9 @@ public static class OfficeDisplay
         ? Missing
         : value.Value.ToLocalTime().ToString("HH:mm:ss");
 
+    /// <summary>The team heading count from the snapshot; the catalog owns the plural forms.</summary>
+    public static string TeamCount(int busy, int total) => UiText.Office.TeamCount(busy, total);
+
     public static string ShortPath(string path, int maxLength = 34)
     {
         if (string.IsNullOrWhiteSpace(path))

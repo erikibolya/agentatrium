@@ -52,6 +52,16 @@ public sealed class TemporaryBoost
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid ProjectId { get; set; }
     public Project Project { get; set; } = null!;
+
+    /// <summary>
+    /// The team the boost staffs. Every externalist it creates inherits this value, so a temporary
+    /// agent is grouped and counted exactly like a permanent member of that team. The
+    /// AddTemporaryBoostTeam backfill and a fresh boost both persist it; it is nullable only for a
+    /// hand-built project that predates teams.
+    /// </summary>
+    public Guid? TeamId { get; set; }
+    public Team? Team { get; set; }
+
     public TemporaryBoostMode Mode { get; set; } = TemporaryBoostMode.Duration;
     public TemporaryBoostStatus Status { get; set; } = TemporaryBoostStatus.Active;
 

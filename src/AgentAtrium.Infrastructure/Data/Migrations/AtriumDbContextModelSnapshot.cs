@@ -159,6 +159,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset?>("StateChangedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("TeamId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("TemporaryBoostId")
                         .HasColumnType("uuid");
 
@@ -172,12 +175,17 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("RoleId");
 
+                    b.HasIndex("TeamId")
+                        .HasDatabaseName("ix_agents_team_id");
+
                     b.HasIndex("TemporaryBoostId");
 
                     b.HasIndex("WorkerId");
 
                     b.HasIndex("ProjectId", "DeskIndex")
                         .IsUnique();
+
+                    b.HasIndex("TeamId", "ProjectId");
 
                     b.ToTable("Agents");
                 });
@@ -2137,10 +2145,13 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("TeamId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("Name")
-                        .IsUnique();
+                    b.HasIndex("TeamId")
+                        .HasDatabaseName("ix_roles_team_id");
 
                     b.ToTable("Roles");
                 });
@@ -2634,6 +2645,69 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("TaskRecoveries");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.Team", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Color")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Slug")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasAlternateKey("Id", "ProjectId")
+                        .HasName("ux_teams_id_project");
+
+                    b.HasIndex("ProjectId")
+                        .HasDatabaseName("ix_teams_project_active")
+                        .HasFilter("\"ArchivedAt\" IS NULL");
+
+                    b.HasIndex("ProjectId", "Slug")
+                        .IsUnique()
+                        .HasDatabaseName("ux_teams_project_slug");
+
+                    b.ToTable("Teams", t =>
+                        {
+                            t.HasCheckConstraint("ck_teams_color", "\"Color\" ~ '^#[0-9a-f]{6}$'");
+
+                            t.HasCheckConstraint("ck_teams_name", "\"Name\" <> ''");
+
+                            t.HasCheckConstraint("ck_teams_slug", "\"Slug\" ~ '^[a-z0-9]+(-[a-z0-9]+)*$'");
+                        });
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2697,15 +2771,23 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("jsonb")
                         .HasDefaultValueSql("'[]'::jsonb");
 
+                    b.Property<Guid?>("TeamId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Warning")
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
                     b.HasKey("Id");
 
+                    b.HasIndex("TeamId")
+                        .HasDatabaseName("ix_boosts_team_id");
+
                     b.HasIndex("ProjectId", "Status");
 
                     b.HasIndex("Status", "ExpiresAt");
+
+                    b.HasIndex("TeamId", "ProjectId");
 
                     b.ToTable("TemporaryBoosts");
                 });
@@ -2956,9 +3038,17 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasForeignKey("WorkerId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("AgentAtrium.Core.Domain.Team", "Team")
+                        .WithMany("Agents")
+                        .HasForeignKey("TeamId", "ProjectId")
+                        .HasPrincipalKey("Id", "ProjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Project");
 
                     b.Navigation("Role");
+
+                    b.Navigation("Team");
 
                     b.Navigation("TemporaryBoost");
 
@@ -3458,6 +3548,16 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Worker");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.Role", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Team", "Team")
+                        .WithMany("Roles")
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Team");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.Run", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.AgentInstance", "Agent")
@@ -3585,6 +3685,17 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Task");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.Team", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
+                        .WithMany("Teams")
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Project");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
@@ -3593,7 +3704,15 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("AgentAtrium.Core.Domain.Team", "Team")
+                        .WithMany("TemporaryBoosts")
+                        .HasForeignKey("TeamId", "ProjectId")
+                        .HasPrincipalKey("Id", "ProjectId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Project");
+
+                    b.Navigation("Team");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoostEvent", b =>
@@ -3688,6 +3807,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.Navigation("Tasks");
 
+                    b.Navigation("Teams");
+
                     b.Navigation("TemporaryBoosts");
                 });
 
@@ -3724,6 +3845,15 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("DesignStudy");
 
                     b.Navigation("Runs");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.Team", b =>
+                {
+                    b.Navigation("Agents");
+
+                    b.Navigation("Roles");
+
+                    b.Navigation("TemporaryBoosts");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
