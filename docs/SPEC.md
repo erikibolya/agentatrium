@@ -515,7 +515,7 @@ The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with ti
 
 ### Settings (M3+)
 
-- `/settings` (or `/settings/{projectId}`) edits the selected project, its teams, its agents, and the role library (shared plus team-scoped). A global project switcher in the header preserves the page and selects the project; `/projects` lists every project and creates a new one with its default team and Aria/Milo/Nova/Iris/Lina roster. Team management and the AI role assistant are specified in [`TEAMS.md`](TEAMS.md).
+- `/settings` (or `/settings/{projectId}`) edits the selected project, its teams, its agents, and the role library (shared plus team-scoped). The header project switcher lists every permitted project, highlights the current one and selects it without leaving the page; its Admin-only **New project** action opens the project dialog and creates the project with its default team and Aria/Milo/Nova/Iris/Lina roster. There is no standalone project list page. Team management and the AI role assistant are specified in [`TEAMS.md`](TEAMS.md).
 - Agents and roles are compact collapsible cards; opening a card reveals the fields, and `+ Add agent` is a visible expander. A shared role applies to every team; a team role applies only to its team. The per-project agent model override remains the escape hatch.
 - Themes: the dark operations floor is the default; the header toggle switches the chrome to the documented light palette. The office canvas keeps its own light floor in both themes.
 - Start/Pause/Stop the loop per project is available on the board from M2.12a.
@@ -526,9 +526,9 @@ A project is **active** while `Projects.ArchivedAt IS NULL` and **archived** whe
 permanent delete removes the row; there is no persisted `Deleting` state. Archive, restore and
 delete are human-only owner actions on the LAN/VPN control surface; agents, the supervisor and API
 clients cannot invoke them. The backend lives in `ProjectLifecycleService`; its read-only preview
-helpers (`GetArtifactCountsAsync`, `PreviewDeleteAsync`), the `/projects` card menu, the
-`/settings/{projectId}` Danger zone, their dialogs and the project-filtered `/runs` view are
-specified in `docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
+helpers (`GetArtifactCountsAsync`, `PreviewDeleteAsync`), the `/settings/{projectId}` Danger zone,
+their dialogs and the project-filtered `/runs` view are specified in
+`docs/PROJECT_LIFECYCLE.md`.
 
 - **Archive** refuses the last active project (`LastActiveProject`: at least one project must stay
   active). Otherwise it stops a Running or Paused loop as a human (`StoppedByHuman`, actor
@@ -568,10 +568,9 @@ specified in `docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
   leases and sessions under that lock, so a claim that commits after the preflight is caught
   before any row is removed. The full ordering and its failure cases are in
   `docs/PROJECT_LIFECYCLE.md` §5.5.
-- Archived projects appear only under the `/projects` Archived filter and read-only routes; they
-  are excluded from the switcher, the board/office default and supervisor selection. Their run
-  history stays readable at `/runs?project={projectId}`, and `/runs` remains the all-project
-  history.
+- Archived projects are absent from the switcher and from the board/office default and supervisor
+  selection; their read-only route is `/settings/{projectId}`. Their run history stays readable at
+  `/runs?project={projectId}`, and `/runs` remains the all-project history.
 - The explicit human actor is enforced by the service (the constant `human`) and is observable on
   the loop row (`UpdatedBy = human`, `StopReason = StoppedByHuman`) and in the structured log. The
   shipped schema has no separate audit table; a permanent delete leaves no project row.
