@@ -957,6 +957,11 @@ public sealed class HollyDeployGateTests
                 result.ExitCode == 10,
                 $"A restart with a short unreachable window must be verified. stdout: {result.Stdout} stderr: {result.Stderr}");
             Assert.Contains("restart in progress", result.Stdout, StringComparison.OrdinalIgnoreCase);
+            // The two blacked-out snapshots must be consumed by the gate itself: the first two
+            // status polls abort and the third answers. Asserting the count proves the deploy was
+            // verified by polling through the window, not by a side effect of the deploy command.
+            Assert.Equal(2, app.Calls.Count(call => call == "GET /api/maintenance/status (blackout)"));
+            Assert.Contains(app.Calls, call => call == "GET /api/maintenance/status");
             Assert.Equal("deployed", ReadState(state, "status"));
             Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
             // instanceId is the drain row's creator and does not change on restart; the restart

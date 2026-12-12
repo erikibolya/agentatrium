@@ -159,6 +159,7 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
         {
             if (context.Request.Path == "/api/maintenance/status" && fake.StatusBlackedOut)
             {
+                fake.Record("GET /api/maintenance/status (blackout)");
                 Interlocked.Decrement(ref fake._statusBlackoutsRemaining);
                 context.Abort();
                 return;
