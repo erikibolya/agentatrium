@@ -221,6 +221,48 @@ public sealed class ProjectSwitcherTests
     }
 
     [Fact]
+    public async Task ProjectSwitcher_BackdropClosesAndExposesAccessibleState()
+    {
+        var js = new FakeJSRuntime();
+        var services = CreateServices(
+            new FixedDirectory(
+                new ProjectOption(First, "First"),
+                new ProjectOption(Second, "Second")),
+            new StubNavigationManager(),
+            js: js);
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await RenderAsync(renderer, First);
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            component.ComponentId,
+            "data-testid",
+            "project-switcher",
+            "onclick",
+            new MouseEventArgs()));
+
+        var html = renderer.GetHtml(component.ComponentId);
+        Assert.True(component.Component.IsOpen);
+        Assert.Contains("aria-haspopup=\"dialog\"", html);
+        Assert.Contains("aria-expanded=\"true\"", html);
+        Assert.Contains("aria-controls=\"project-switcher-popover\"", html);
+        Assert.Contains("aria-label=\"Current project: First. Switch project\"", html);
+        Assert.Contains("aria-label=\"Switch to Second\"", html);
+        Assert.Contains("data-testid=\"project-switcher-backdrop\"", html);
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            component.ComponentId,
+            "data-testid",
+            "project-switcher-backdrop",
+            "onclick",
+            new MouseEventArgs()));
+
+        Assert.False(component.Component.IsOpen);
+        Assert.Contains(js.Module.CallsFor("focusById"), call =>
+            (string?)call.Args![0] == "project-switcher-trigger");
+    }
+
+    [Fact]
     public async Task ProjectSwitcher_ListKeysLeaveEnterAndTabToTheFocusedControl()
     {
         var navigation = new StubNavigationManager("http://localhost/runs?project=" + First);
