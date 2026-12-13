@@ -492,38 +492,67 @@ public sealed class ProcessCommandRunner : ICommandRunner
         }
     }
 
+    /// <summary>
+    /// Keeps the most recent <c>cap</c> bytes of a stream. A build can emit tens of thousands of
+    /// NuGet audit warnings before the failing test, so keeping the first bytes would hide the real
+    /// error. The ring buffer drops the oldest bytes, sets <see cref="CapturedOutput.Truncated"/>
+    /// and leaves the caller free to filter warnings from the retained tail.
+    /// </summary>
     private sealed class OutputCapture
     {
-        private readonly MemoryStream _buffer;
+        private readonly byte[] _buffer;
         private readonly Encoding _encoding;
         private readonly int _cap;
         private readonly object _gate = new();
+        private int _start;
+        private int _count;
         private bool _truncated;
 
         public OutputCapture(int cap, Encoding encoding)
         {
             _cap = cap;
             _encoding = encoding;
-            _buffer = new MemoryStream(Math.Min(cap, 64 * 1024));
+            _buffer = new byte[cap];
         }
 
         public void Append(ReadOnlySpan<byte> bytes)
         {
             lock (_gate)
             {
-                var remaining = _cap - (int)_buffer.Length;
-                if (remaining <= 0)
+                if (bytes.Length == 0)
                 {
-                    _truncated |= bytes.Length > 0;
                     return;
                 }
 
-                if (bytes.Length > remaining)
+                if (bytes.Length >= _cap)
                 {
+                    // The latest chunk alone fills the window; everything before it is gone.
+                    bytes[^_cap..].CopyTo(_buffer);
+                    _start = 0;
+                    _count = _cap;
+                    _truncated = true;
+                    return;
+                }
+
+                var free = _cap - _count;
+                if (bytes.Length > free)
+                {
+                    // Drop just enough of the oldest bytes so the newest chunk fits.
+                    var drop = bytes.Length - free;
+                    _start = (_start + drop) % _cap;
+                    _count -= drop;
                     _truncated = true;
                 }
 
-                _buffer.Write(bytes[..Math.Min(remaining, bytes.Length)]);
+                var write = (_start + _count) % _cap;
+                var first = Math.Min(bytes.Length, _cap - write);
+                bytes[..first].CopyTo(_buffer.AsSpan(write));
+                if (first < bytes.Length)
+                {
+                    bytes[first..].CopyTo(_buffer);
+                }
+
+                _count += bytes.Length;
             }
         }
 
@@ -531,10 +560,30 @@ public sealed class ProcessCommandRunner : ICommandRunner
         {
             lock (_gate)
             {
-                return new CapturedOutput(
-                    _encoding.GetString(_buffer.GetBuffer(), 0, (int)_buffer.Length),
-                    _truncated);
+                if (_count == 0)
+                {
+                    return new CapturedOutput(string.Empty, _truncated);
+                }
+
+                var text = _count == _cap && _start == 0
+                    ? _encoding.GetString(_buffer, 0, _count)
+                    : ReadInOrder();
+                return new CapturedOutput(text, _truncated);
             }
+        }
+
+        private string ReadInOrder()
+        {
+            if (_start + _count <= _cap)
+            {
+                return _encoding.GetString(_buffer, _start, _count);
+            }
+
+            var tail = _cap - _start;
+            var bytes = new byte[_count];
+            _buffer.AsSpan(_start, tail).CopyTo(bytes);
+            _buffer.AsSpan(0, _count - tail).CopyTo(bytes.AsSpan(tail));
+            return _encoding.GetString(bytes);
         }
     }
 

@@ -3584,8 +3584,17 @@ public sealed class RunExecutor(
 
         if (!result.Succeeded)
         {
-            if (result.InfrastructureFailure)
+            // A disappeared worker/OpenCode lane and a stale testhost holding a worktree DLL are
+            // infrastructure, not task failures. The task goes back to Ready on its infrastructure
+            // budget and retries when the worker is healthy; a genuine compile or test failure keeps
+            // VerifyFailed and returns the verify evidence to the builder.
+            var classification = VerifyFailureClassifier.Classify(result);
+            if (classification == VerifyFailureClass.Infrastructure)
             {
+                var infrastructureDetail = result.InfrastructureFailure
+                    ? "The verify command could not run through the worker lane."
+                    : "The verify build could not copy a worktree DLL because a stale test host still holds it (MSB3026/MSB3027).";
+
                 await EmitSafeAsync(
                     runId,
                     "verify.failed",
@@ -3603,7 +3612,11 @@ public sealed class RunExecutor(
                 return await FailAsync(
                     execution,
                     RunFailureReason.Infrastructure,
-                    $"The verify command could not run through the worker lane: {result.Stderr}");
+                    VerifyDiagnostics.Build(
+                        infrastructureDetail,
+                        result.Stdout,
+                        result.Stderr,
+                        FeedbackCapBytes));
             }
 
             var detail = result.TimedOut
@@ -3623,7 +3636,9 @@ public sealed class RunExecutor(
                 },
                 CancellationToken.None);
 
-            var feedback = detail + "\n" + result.Stderr;
+            // Build errors commonly land on stdout. Keep the tail of both streams, drop the NuGet
+            // audit warning flood and keep the failing error/test summary actionable.
+            var feedback = VerifyDiagnostics.Build(detail, result.Stdout, result.Stderr, FeedbackCapBytes);
             return await FailAsync(execution, RunFailureReason.VerifyFailed, feedback);
         }
 

@@ -70,6 +70,10 @@ public sealed class WorkerCommandRunnerTests(PostgresFixture fixture) : Database
             Assert.NotNull(payload);
             Assert.Equal(repo.Path, payload.WorkingDirectory);
             Assert.False(payload.SweepStaleTestHosts);
+            Assert.False(payload.FullTestSuite);
+            Assert.Equal(
+                WorkerCommandLane.CommandRun,
+                WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson));
             Assert.Equal(WorkerCommandStatus.Completed, command.Status);
         }
         finally
@@ -170,6 +174,12 @@ public sealed class WorkerCommandRunnerTests(PostgresFixture fixture) : Database
             Assert.NotNull(payload);
             Assert.Equal(worktreePath, payload.WorkingDirectory);
             Assert.True(payload.SweepStaleTestHosts);
+            // A run worktree command is the project's full verify suite and belongs to the
+            // separate suite lane, not the ordinary command lane.
+            Assert.True(payload.FullTestSuite);
+            Assert.Equal(
+                WorkerCommandLane.TestSuite,
+                WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson));
         }
         finally
         {

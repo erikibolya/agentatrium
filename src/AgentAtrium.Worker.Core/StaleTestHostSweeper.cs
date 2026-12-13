@@ -19,8 +19,17 @@ public static class StaleTestHostSweeper
 {
     private static readonly string[] TestHostNames = ["testhost", "testhost.x86"];
 
-    /// <summary>One process row used by the pure selection.</summary>
-    public readonly record struct ProcessSnapshot(int ProcessId, string ProcessName, string? ExecutablePath);
+    /// <summary>
+    /// One process row used by the pure selection. <paramref name="CommandLine"/> is optional and
+    /// lets a test (or a platform that can read it) match a host whose command line points into the
+    /// worktree even when its executable lives elsewhere. The runtime sweep falls back to the
+    /// executable path, which is the reliable signal on Windows.
+    /// </summary>
+    public readonly record struct ProcessSnapshot(
+        int ProcessId,
+        string ProcessName,
+        string? ExecutablePath,
+        string? CommandLine = null);
 
     /// <summary>True for the test-host process names that hold a worktree's test assemblies.</summary>
     public static bool IsTestHostProcessName(string? processName)
@@ -65,6 +74,37 @@ public static class StaleTestHostSweeper
         }
     }
 
+    /// <summary>
+    /// True when the command line contains a path inside <paramref name="worktreeRoot"/>. The root
+    /// must end at a directory boundary, so <c>C:\wt-other</c> never matches <c>C:\wt</c>.
+    /// </summary>
+    public static bool CommandLineMentionsRoot(string? commandLine, string worktreeRoot)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine) || string.IsNullOrWhiteSpace(worktreeRoot))
+        {
+            return false;
+        }
+
+        string root;
+        try
+        {
+            root = Path.GetFullPath(worktreeRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var slashRoot = root.Replace('\\', '/');
+        return commandLine.Contains(root + Path.DirectorySeparatorChar, comparison) ||
+               commandLine.Contains(root + Path.AltDirectorySeparatorChar, comparison) ||
+               commandLine.Contains(slashRoot + '/', comparison);
+    }
+
     /// <summary>Pure selection of stale test hosts; the runtime sweep and the tests share it.</summary>
     public static IReadOnlyList<int> SelectStaleTestHosts(
         IEnumerable<ProcessSnapshot> processes,
@@ -84,7 +124,8 @@ public static class StaleTestHostSweeper
                 continue;
             }
 
-            if (!IsUnderRoot(process.ExecutablePath, worktreeRoot))
+            if (!IsUnderRoot(process.ExecutablePath, worktreeRoot) &&
+                !CommandLineMentionsRoot(process.CommandLine, worktreeRoot))
             {
                 continue;
             }

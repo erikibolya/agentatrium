@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Workers;
@@ -66,6 +67,139 @@ public sealed class StaleTestHostSweeperTests
         Assert.True(StaleTestHostSweeper.IsUnderRoot(Path.Combine(Root, "a", "testhost.exe"), Root));
         Assert.False(StaleTestHostSweeper.IsUnderRoot(Path.Combine(Root + "-other", "testhost.exe"), Root));
         Assert.False(StaleTestHostSweeper.IsUnderRoot(Root, Root));
+    }
+
+    [Fact]
+    public void Selection_AlsoMatchesATestHostWhoseCommandLinePointsIntoTheWorktree()
+    {
+        var hostElsewhere = Path.Combine(Path.GetTempPath(), "shared", "testhost.exe");
+        var selected = StaleTestHostSweeper.SelectStaleTestHosts(
+            [
+                new StaleTestHostSweeper.ProcessSnapshot(
+                    301,
+                    "testhost",
+                    hostElsewhere,
+                    $"testhost.dll \"{Path.Combine(Root, "tests", "bin", "AgentAtrium.Tests.dll")}\""),
+                new StaleTestHostSweeper.ProcessSnapshot(
+                    302,
+                    "testhost",
+                    hostElsewhere,
+                    $"testhost.dll \"{Root}-other\\tests\\bin\\AgentAtrium.Tests.dll\"")
+            ],
+            Root,
+            currentProcessId: 999);
+
+        Assert.Equal(new[] { 301 }, selected);
+        Assert.True(StaleTestHostSweeper.CommandLineMentionsRoot(
+            $"dotnet \"{Path.Combine(Root, "tests", "bin", "testhost.dll")}\"",
+            Root));
+        Assert.False(StaleTestHostSweeper.CommandLineMentionsRoot(
+            $"dotnet \"{Root}-other\\tests\\bin\\testhost.dll\"",
+            Root));
+    }
+
+    [Fact]
+    public async Task Sweep_ReleasesADllHeldByATestHostSoTheNextVerifyBuildCanCopyIt()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var root = Path.Combine(
+            Path.GetTempPath(),
+            "atrium-sweep-lock",
+            Guid.NewGuid().ToString("N"));
+        var bin = Directory.CreateDirectory(Path.Combine(root, "tests", "AgentAtrium.Tests", "bin")).FullName;
+        var targetDll = Path.Combine(bin, "AgentAtrium.Tests.dll");
+        await File.WriteAllTextAsync(targetDll, "old build output");
+
+        // A real process named testhost holds the worktree DLL open, exactly like an orphaned
+        // test host after an agent session. Copying the system cmd.exe keeps the image and process
+        // name "testhost" while the grouped redirection holds the file for the block's lifetime.
+        var hostPath = Path.Combine(root, "testhost.exe");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), hostPath);
+
+        var start = new ProcessStartInfo(hostPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden
+        };
+        start.ArgumentList.Add("/c");
+        // The grouped redirection keeps the DLL handle open for the whole block. The temp path has
+        // no spaces (C:\Windows\TEMP or %LOCALAPPDATA%\Temp), so the inner quoting stays simple.
+        start.ArgumentList.Add($"(echo held & ping -n 120 127.0.0.1 >nul) >> {targetDll}");
+
+        using var host = Process.Start(start)
+            ?? throw new InvalidOperationException("The test host process did not start.");
+        try
+        {
+            await WaitUntilAsync(
+                () => !CanCopyOver(hostPath, targetDll),
+                TimeSpan.FromSeconds(15));
+            Assert.False(
+                CanCopyOver(hostPath, targetDll),
+                "The fake test host should hold the worktree DLL before the sweep.");
+
+            var killed = StaleTestHostSweeper.Sweep(root);
+            Assert.True(killed >= 1, "The sweep should kill the test host under the worktree.");
+
+            await WaitUntilAsync(
+                () => CanCopyOver(hostPath, targetDll),
+                TimeSpan.FromSeconds(15));
+            Assert.True(
+                CanCopyOver(hostPath, targetDll),
+                "The sweep must release the DLL lock so the next verify build can copy it.");
+        }
+        finally
+        {
+            try
+            {
+                if (!host.HasExited)
+                {
+                    host.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+            {
+            }
+
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    private static bool CanCopyOver(string source, string target)
+    {
+        try
+        {
+            File.Copy(source, target, overwrite: true);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
     }
 
     [Fact]

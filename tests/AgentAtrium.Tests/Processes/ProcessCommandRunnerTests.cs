@@ -419,6 +419,26 @@ public sealed class ProcessCommandRunnerTests
     }
 
     [Fact]
+    public async Task RunAsync_OutputPastTheCap_KeepsTheTailSoAWarningFloodCannotHideTheFailingTest()
+    {
+        using var directory = new TemporaryDirectory();
+        // More than the 64 KB capture in warnings, then the real failing-test summary. The old
+        // head-only capture would return only warnings and hide the failure from the builder.
+        var command = OperatingSystem.IsWindows()
+            ? "powershell -NoProfile -NonInteractive -Command \"for($i=0;$i -lt 4000;$i++){[Console]::Out.WriteLine('warning NU1902: known vulnerability ' + $i)}; [Console]::Out.WriteLine('Failed! - Failed: 1, Passed: 9'); exit 1\""
+            : "yes 'warning NU1902: known vulnerability' | head -c 200000; echo 'Failed! - Failed: 1, Passed: 9'; exit 1";
+
+        var result = await _runner.RunAsync(
+            command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.True(result.Truncated);
+        Assert.EndsWith(CoreCommandResult.TruncationMarker, result.Stdout);
+        Assert.Contains("Failed! - Failed: 1, Passed: 9", result.Stdout);
+        Assert.DoesNotContain("warning NU1902: known vulnerability 0", result.Stdout);
+    }
+
+    [Fact]
     public async Task RunAsync_UsesWorkingDirectory()
     {
         using var directory = new TemporaryDirectory();

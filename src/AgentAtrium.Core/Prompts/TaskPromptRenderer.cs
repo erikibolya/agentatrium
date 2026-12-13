@@ -282,15 +282,17 @@ public static class TaskPromptRenderer
 
         if (command.Length == 0)
         {
-            Add(lines, "No verify command is configured for this project. Build and test the change before reporting done.");
+            Add(lines, "No verify command is configured for this project. The supervisor does not invent one. Run only targeted checks for the files you changed; do not start a full project suite in this session.");
             return;
         }
 
-        Add(lines, "Run this command in the worktree before you report done:");
+        Add(lines, "The supervisor runs the official verify after this run, in this worktree:");
         Add(lines);
         Add(lines, "```");
         Add(lines, command);
         Add(lines, "```");
+        Add(lines);
+        Add(lines, "Do not run that full project verify yourself in this session. If you need feedback before finishing, run only targeted tests for the files you changed. The supervisor owns the official run, its output and the lock failure classification.");
     }
 
     private static void AddConstraints(List<string> lines, string worktree, bool designTask)
@@ -303,7 +305,8 @@ public static class TaskPromptRenderer
         Add(lines, "- Do not run destructive commands.");
         Add(lines, designTask
             ? "- Do not run the project verify command; the platform builds and renders the design variants instead."
-            : "- If a verify command is configured, run it and make it pass.");
+            : "- Do not run the full project verify command yourself; the supervisor runs the official verify after the run. Run only targeted tests for the files you changed.");
+        Add(lines, "- Never kill testhosts or any process outside your own worktree. Never run a global process kill; the supervisor sweeps only this worktree before verify.");
         Add(lines, "- Commit your work with a conventional commit message.");
         Add(lines, "- End with a short summary: what changed, files touched, tests run, and anything left open.");
     }

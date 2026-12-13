@@ -2916,6 +2916,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<int?>("EffectiveSessionCapacity")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("EffectiveTestSuiteCapacity")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset?>("HardwareProbedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -2951,6 +2954,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<int?>("RecommendedSessionCapacity")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("ReportedTestSuiteCapacity")
+                        .HasColumnType("integer");
+
                     b.Property<string>("RepositoriesJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
@@ -2959,6 +2965,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int?>("SessionCapacityOverride")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("TestSuiteCapacityOverride")
                         .HasColumnType("integer");
 
                     b.Property<string>("TokenHash")

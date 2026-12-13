@@ -55,6 +55,39 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 
 The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost-dialog.js`. `TemporaryBoostDialogAccessibilityTests.Dialog_TrapsTabAndRestoresFocusToTheOpenerWhenItCloses` asserts the dialog arms the trap with its own element and releases it on Escape; `web/test/boost-dialog.test.mjs` drives the module with a minimal DOM stub for the Tab-at-the-edges wrap and the opener restore.
 
+### Parallel isolated suites and the two concurrency limits
+
+One worker can serve several coding runs and several full test suites at the same time. The two
+limits are separate and visible on `/workers`:
+
+- **Agent runs / OpenCode sessions** — `WorkerHardwareCapacity.EffectiveSessions`, the operator
+  cap. It may use the full hardware recommendation (up to 12) and answers "how many runs may start".
+- **Full test/verify suites** — `WorkerTestSuiteCapacity.EffectiveOrDefault`, the separate suite
+  lane width. The conservative default is 2 and the recommended range is 2-4; the hardware maximum
+  is never the default. Lowering it never reduces coding parallelism. `WorkerCommandLanes` routes a
+  `command.run` carrying `fullTestSuite` to the `TestSuite` lane. The worker may still claim the
+  command (the server marks it Running), but the lane queues it until one of its consumers is free,
+  so only the configured number of suites executes at once.
+
+`ParallelTestSuiteIsolationTests.TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass` proves
+isolation end to end. It copies the built test output into two worktrees, starts two real
+`dotnet vstest` suites before awaiting either, and each suite runs
+`ParallelSuiteIsolationProbeTests` to report the process id, PostgreSQL container id, database name,
+temp directory and assembly path it used. The test asserts both suites pass and that the container,
+database, temp directory and assembly path are distinct and rooted in their own worktree. Each test
+process starts its own container and database; two suites therefore never share `bin`, `obj`, a
+testhost, a database or a temp directory. No global test lock is used.
+
+`WorkerRuntimeLivenessTests.FullSuiteLane_QueuesUnderItsOwnCap_WhileFourCodingRunsStayActive` proves
+the scheduler side: four OpenCode runs stay active while only `TestSuiteConcurrency` suites execute;
+the extra suites wait in the lane. `WorkersPageRenderingTests` proves both numbers render, that the
+suite cap defaults to 2, and that raising it to 4 leaves the two-session coding cap unchanged.
+`HeartbeatAsync_StoresTheReportedFullSuiteCapSeparatelyFromSessions` and
+`SetTestSuiteCapacityOverride_ChangesOnlyTheSuiteCapAndNeverTheSessionCap` cover the persistence and
+override race. `Heartbeat_AppliesTheServerSuiteCapButReportsTheWorkerDefault` proves the worker
+reports its configured suite default even while an operator override widens the live lane, so
+clearing the override falls back to the worker default instead of feeding the widened value back.
+
 ## 3. Current inventory
 
 | Feature | Test | Status |
@@ -616,6 +649,10 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | A review-gate change made on the narrow surface is visible to a fresh desktop panel | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_TogglesTheReviewGateAndClosesBackToTheTrigger` | ✅ |
 | A key that is not Escape leaves the narrow dialog open | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndRosterCapacity` | ✅ |
 | The worker OpenCode lane runs two commands at once when its concurrency is above one | `WorkerRuntimeLivenessTests.OpenCodeLane_RunsTwoCommandsConcurrently_WhenCapacityAllows` | ✅ |
+| Four coding runs stay active while only the configured 2 full suites execute; the rest queue in the separate suite lane | `WorkerRuntimeLivenessTests.FullSuiteLane_QueuesUnderItsOwnCap_WhileFourCodingRunsStayActive` | ✅ |
+| Two full suites run concurrently in separate worktree copies and use distinct assemblies, testhosts, containers, databases and temp directories | `ParallelTestSuiteIsolationTests.TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass` / `ParallelSuiteIsolationProbeTests.Probe_ReportsTheContainerDatabaseTempAndAssemblyUsedByThisProcess` | ✅ |
+| The worker page shows the run cap and the separate 2-4 default suite cap; raising the suite cap leaves the session cap unchanged | `WorkersPageRenderingTests.Page_RendersRegisteredWorkersAndCreatesAndRevokesAWorker` / `WorkerRegistryServiceTests.SetTestSuiteCapacityOverride_ChangesOnlyTheSuiteCapAndNeverTheSessionCap` | ✅ |
+| The suite lane releases an MSB3026/MSB3027 lock and the next verify build can copy the DLL | `StaleTestHostSweeperTests.Sweep_ReleasesADllHeldByATestHostSoTheNextVerifyBuildCanCopyIt` | ✅ |
 | The saved worker config carries the OpenCode lane width, and a per-start option overrides the constructor default | `WorkerCoreTests.WorkerConfigStore_RoundTripsTheConfigAndFallsBackOnMalformedJson` / `WorkerRuntimeOptions_FromConfig_CarriesAndClampsTheOpenCodeLaneWidth` / `WorkerRuntimeLivenessTests.StartOptions_ReplaceTheConstructorLaneWidthForTheSavedConfig` | ✅ |
 | The narrow drawer starts, pauses and resumes a loop from the rendered buttons | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_StartsAStoppedLoopAndExposesPauseAndStopOnceRunning` | ✅ |
 | The narrow surface uses prefixed selectors and is `lg:hidden` from 360-1023 px | `UiPolishContractTests.NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar` / `NarrowScreens_AreHiddenFromLgUpByTheGeneratedUtility` | ✅ |
@@ -625,6 +662,9 @@ The temporary-boost dialog's Tab trap and focus return live in `wwwroot/js/boost
 | Two administrators start and stop one loop and `ProjectLoop.UpdatedBy` carries each account id; a non-admin is still 403 | `LoopApiTests.TwoAdmins_StartAndStop_RecordTheirAccountIdsAsTheLoopActor` / `LoopApiTests.NonAdmin_Start_ReturnsForbiddenAndKeepsTheLoopRow` | ✅ |
 | Run executor happy path | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree` | ✅ |
 | Run executor verify failure keeps evidence | `RunExecutorTests.Execute_VerifyFailure_KeepsTheWorktreeAndRecordsStderr` | ✅ |
+| A stale testhost DLL lock (MSB3026/MSB3027) is infrastructure and requeues without an agent attempt | `RunExecutorTests.Execute_StaleTestHostDllLock_IsInfrastructureAndTheLifecycleRequeuesWithoutAnAgentAttempt` / `VerifyFailureClassifierTests` | ✅ |
+| A real failing test stays VerifyFailed and returns the warning-filtered tail to the builder | `RunExecutorTests.Execute_RealVerifyFailure_StaysVerifyFailedAndReturnsTheFeedbackToTheBuilder` / `VerifyDiagnosticsTests` | ✅ |
+| The builder prompt forbids the full in-session verify and any global process kill | `TaskPromptRendererTests.Render_BuilderPromptForbidsFullVerifyAndGlobalProcessKills` / `Render_WithVerifyCommand_IncludesTheCommandWithoutTellingTheBuilderToRunIt` | ✅ |
 | Run executor timeout interrupts once | `RunExecutorTests.Execute_Timeout_InterruptsOnceAndKeepsPartialEvidence` | ✅ |
 | Run executor rejects a wrong session directory | `RunExecutorTests.Execute_WrongSessionDirectory_FailsBeforePromptingAndKeepsTheWorktree` | ✅ |
 | Run executor rejects an empty diff before verify | `RunExecutorTests.Execute_EmptyDiff_FailsBeforeVerify` | ✅ |
@@ -1434,7 +1474,19 @@ test covers the history column.
 - A command that exceeds its runtime timeout is a result, not an exception: `TimedOut = true`. The timeout kills the contained session/process group or job, so a background child that outlived the shell dies with it. `ExitCode` may be `-1` when the shell had not exited after the kill. See **Process containment** below for the platform guarantee and the fallback.
 - Pipes are drained within one total `OutputDrainTimeout` budget (default five seconds), not a fresh timeout per await. When the budget expires the runner cancels and closes the readers and returns the already captured partial output. Caller cancellation during the drain kills the contained group/job (the Windows job is kept open for exactly this reason even in opt-out mode) and throws `OperationCanceledException`.
 - The child environment starts empty. Only `CommandRunnerOptions.InheritedEnvironmentVariables` is copied from the host, then caller-provided variables are merged. Windows: `SystemRoot`, `windir`, `PATH`, `PATHEXT`, `COMSPEC`, `TEMP`, `TMP`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, `ProgramFiles`, `CommonProgramFiles`, `SystemDrive`, `PSModulePath`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Everything else in the environment is dropped. This filters environment variables only, not filesystem or network access: the child still runs as the app user with the same filesystem and network reach.
-- Captured output is capped at 64 KB per stream by default. A capped stream ends with `CommandResult.TruncationMarker` and sets `Truncated`. `OutputEncoding` defaults to UTF-8; legacy Windows tools that emit OEM output need an explicit code page (register `CodePagesEncodingProvider` first on .NET Core/.NET 5+).
+- Captured output is capped at 64 KB per stream by default. The capture is a **tail** window: when a stream exceeds the cap the oldest bytes are dropped, the newest are retained and the stream ends with `CommandResult.TruncationMarker`; `Truncated` is set. This is deliberate. A warning flood (`NU1902`/`NU1903` from a restore or build) can fill the first 64 KB and hide the failing test, so the tail is the actionable evidence. `VerifyDiagnostics.Build` then drops the `NU1902`/`NU1903` audit lines and keeps the final error/test summary inside the 4 KB builder feedback cap. `ProcessCommandRunnerTests.RunAsync_OutputPastTheCap_KeepsTheTailSoAWarningFloodCannotHideTheFailingTest` and `VerifyDiagnosticsTests.Build_DropsTheNuGetAuditWarningsAndKeepsTheFailingTestSummary` pin that behaviour. `OutputEncoding` defaults to UTF-8; legacy Windows tools that emit OEM output need an explicit code page (register `CodePagesEncodingProvider` first on .NET Core/.NET 5+).
+
+### Verify failure classification
+
+A failed verify command is classified before the supervisor persists it:
+
+- **Infrastructure** — the worker/OpenCode lane disappeared (`CommandResult.InfrastructureFailure`), or the output carries MSB3026/MSB3027 because an orphaned `testhost` still holds a run worktree DLL. `RunFailureClassifier` treats the persisted `Infrastructure` reason as its own budget: `RunLifecycle` returns the task to **Ready**, gives the agent attempt back, advances `InfrastructureAttempts` and retries when the worker is healthy.
+- **VerifyFailed** — a real compile, build or test failure. The task spends an agent attempt and the bounded verify feedback (warning-filtered tail of stdout+stderr) goes to the builder's next prompt.
+- `VerifyFailureClassifier` is the single definition shared by the executor and the tests. `Execute_StaleTestHostDllLock_IsInfrastructureAndTheLifecycleRequeuesWithoutAnAgentAttempt` proves the lock path requeues without an agent attempt; `Execute_RealVerifyFailure_StaysVerifyFailedAndReturnsTheFeedbackToTheBuilder` proves a real failing test keeps `VerifyFailed` and its feedback; `VerifyFailureClassifierTests` covers success, both MSBuild lock codes, a disappeared lane and ordinary compiler errors.
+
+### Worktree-scoped testhost sweep
+
+`StaleTestHostSweeper` runs before each verify in a run worktree (`WorkerCommandRunner` sets `SweepStaleTestHosts` and `FullTestSuite` for a run worktree; `WorkerGitExecutor` calls the sweep before `command.run`). It selects only processes named `testhost`/`testhost.x86` whose executable **or command line** points inside that one worktree and kills only those trees. It never enumerates and kills test hosts globally, and `StaleTestHostSweeperTests.Selection_KillsOnlyTestHostsInsideTheGivenWorktree` / `Selection_AlsoMatchesATestHostWhoseCommandLinePointsIntoTheWorktree` pin the path boundary. `Sweep_ReleasesADllHeldByATestHostSoTheNextVerifyBuildCanCopyIt` starts a real process named `testhost` that holds a worktree DLL, proves the copy fails, runs the sweep and proves the copy succeeds. The builder prompt states the same rule: never kill test hosts or processes outside your own worktree, never run a global process kill.
 
 ### Process containment (M2.7b)
 

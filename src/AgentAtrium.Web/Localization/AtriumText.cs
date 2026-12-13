@@ -1728,6 +1728,11 @@ public class WorkersText
     public virtual string CapacityOverrideInvalid => "The operator cap must be between {0} and {1} sessions, or empty.";
     public virtual string CapacityNotReported => "no hardware profile yet";
     public virtual string CapacityFormula => "Recommendation formula";
+    public virtual string TestSuiteCapacity => "Full test suites";
+    public virtual string TestSuiteCapacityHint => "Recommended 2-4 full suites. This limit is separate from coding sessions: lowering it never reduces how many runs may start.";
+    public virtual string TestSuiteCapacityLabel => "Suite cap";
+    public virtual string TestSuiteCapacitySaved => "Full-suite cap for '{0}' updated.";
+    public virtual string TestSuiteCapacityInvalid => "The full-suite cap must be between {0} and {1}, or empty.";
     public virtual string ExpectedBuild => "expected";
     public virtual string UpdateWorker => "Update worker";
     public virtual string UpdateRequested => "Update queued for '{0}' (expected build {1}). The worker reports its new commit on the next heartbeat.";

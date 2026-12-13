@@ -131,6 +131,14 @@ public sealed record WorkerProcessRequest(
     /// workers ignore the field; they simply keep the old behaviour.
     /// </summary>
     public bool SweepStaleTestHosts { get; init; }
+
+    /// <summary>
+    /// True when the command is a full project test/verify suite. The worker routes it through its
+    /// separate <see cref="WorkerCommandLane.TestSuite"/> lane, whose width is the worker's
+    /// full-suite cap (recommended 2-4), instead of sharing the ordinary command lane. A coding run
+    /// is never slowed down by this limit; only the suite lane queues under it.
+    /// </summary>
+    public bool FullTestSuite { get; init; }
 }
 
 /// <summary>Write one attachment into a worker-local path.</summary>
