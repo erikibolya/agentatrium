@@ -175,6 +175,93 @@ public sealed class StaleTestHostSweeperTests
         }
     }
 
+    [Fact]
+    public async Task Sweep_KillsOnlyTheTargetWorktreeAndLeavesASiblingTestHostAlive()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Two live test hosts, each inside its own worktree. Sweeping one worktree must leave the
+        // other alone: a global testhost kill would take out another run's suite (or the builder's
+        // targeted test run), which is exactly what the builder prompt forbids.
+        var baseRoot = Path.Combine(
+            Path.GetTempPath(),
+            "atrium-sweep-scope",
+            Guid.NewGuid().ToString("N"));
+        var targetRoot = Directory.CreateDirectory(Path.Combine(baseRoot, "worktree-target")).FullName;
+        var siblingRoot = Directory.CreateDirectory(Path.Combine(baseRoot, "worktree-sibling")).FullName;
+
+        using var targetHost = StartLongRunningFakeTestHost(targetRoot);
+        using var siblingHost = StartLongRunningFakeTestHost(siblingRoot);
+        try
+        {
+            await WaitUntilAsync(
+                () => !targetHost.HasExited && !siblingHost.HasExited,
+                TimeSpan.FromSeconds(10));
+            Assert.False(targetHost.HasExited, "The target test host should be running before the sweep.");
+            Assert.False(siblingHost.HasExited, "The sibling test host should be running before the sweep.");
+
+            var killed = StaleTestHostSweeper.Sweep(targetRoot);
+            Assert.True(killed >= 1, "The sweep should kill the test host under the target worktree.");
+
+            await targetHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.True(targetHost.HasExited);
+            Assert.False(
+                siblingHost.HasExited,
+                "The sweep must never kill a test host that belongs to another worktree.");
+        }
+        finally
+        {
+            KillBestEffort(targetHost);
+            KillBestEffort(siblingHost);
+
+            try
+            {
+                Directory.Delete(baseRoot, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    private static Process StartLongRunningFakeTestHost(string root)
+    {
+        // Copying the system cmd.exe keeps the image and process name "testhost" so the sweeper
+        // sees the same process name a real `dotnet test` leaves behind, while the long ping keeps
+        // it alive until the sweep or the test cleanup kills it.
+        var hostPath = Path.Combine(root, "testhost.exe");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), hostPath);
+
+        var start = new ProcessStartInfo(hostPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden
+        };
+        start.ArgumentList.Add("/c");
+        start.ArgumentList.Add("ping -n 120 127.0.0.1 >nul");
+
+        return Process.Start(start)
+            ?? throw new InvalidOperationException("The fake test host process did not start.");
+    }
+
+    private static void KillBestEffort(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+        {
+        }
+    }
+
     private static bool CanCopyOver(string source, string target)
     {
         try
