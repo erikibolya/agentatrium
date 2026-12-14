@@ -99,6 +99,9 @@ AgentAtrium's own loop mirrors this process:
   `Supervisor:ReviewFeedbackMaxDistinctAttempts` (default 4), the multiple-blocker trigger is
   `Supervisor:ReviewFeedbackMultipleBlockerLimit` (default 2), and the split depth is bounded by
   `Supervisor:ReviewFeedbackMaxSplitDepth` (default 1) so a stalled goal can never split forever.
+  The next builder prompt always carries the most recent rejected review's reviewer findings,
+  reviewer feedback and typed error, so a new signature becomes concrete retry guidance. Rejections
+  are never sent to a human while the task has agent budget left and the signature is progressing.
   A reviewer **configuration or run-evidence** failure is different: the reviewer never ran, a
   builder retry cannot repair it, and the task is blocked immediately with
   `TaskStopReason.ReviewerConfigFailed` and the reviewer error code for a human. An unreadable
@@ -140,6 +143,23 @@ AgentAtrium's own loop mirrors this process:
   role, the agent roster, per-agent model overrides and the role library (shared plus team-scoped,
   see `docs/TEAMS.md`). No agent name,
   model or reviewer choice should be hardcoded in the UI or deployment; edit it there.
+
+### Loop stop gate: infrastructure failures
+
+- The project loop's `RepeatedFailure` gate stops only on a consecutive streak of real
+  task-attributable failures that spent an agent attempt. Budget exhaustion and the loop deadline
+  remain independent stop gates and are never bypassed.
+- Infrastructure-shaped runs are excluded from the consecutive-failure streak and retry on the
+  task's separate `Supervisor:MaxInfrastructureFailures` budget: worker/OpenCode offline or
+  unavailable, lease expiry/loss, worktree repair failures, verify timeouts and a verify build
+  stopped by a locked worktree DLL (`MSB3026`/`MSB3027`, stored as `Infrastructure` by the executor
+  and recognized in legacy `VerifyFailed` feedback by the gate). `RunFailureClassifier` is the one
+  shared definition for the lifecycle, queue recovery, supervisor stop gate, platform maintenance
+  and autonomy session streak.
+- An infrastructure-only streak therefore keeps the project loop Running (and an autonomy session
+  Running); only the task's own infrastructure budget can block that task. A real agent failure
+  streak such as `VerifyFailed` compile/test errors or `OpenCodeFailed` still stops the loop with
+  `RepeatedFailure`.
 
 ## 5. Task card
 

@@ -1,9 +1,12 @@
+using AgentAtrium.Core.Processes;
+
 namespace AgentAtrium.Core.Domain;
 
 /// <summary>
 /// The one definition of a run failure that belongs to the infrastructure rather than to the task.
 /// The agent never got a fair attempt: a worker or OpenCode lane timeout/unavailability, the run
-/// deadline expiring while the lane was unreachable, or the queue losing/expiring the task lease.
+/// deadline expiring while the lane was unreachable, a worktree repair failure, a verify build
+/// stopped by a locked worktree DLL (MSB3026/MSB3027), or the queue losing/expiring the task lease.
 /// Infrastructure failures are retried on their own budget and do not spend a normal agent
 /// attempt; only repeated infrastructure failures block the task.
 /// </summary>
@@ -12,8 +15,10 @@ namespace AgentAtrium.Core.Domain;
 /// deliberately infrastructure. <c>LeaseExpired</c> is written by queue recovery when a worker
 /// stopped renewing its lease, and <c>LeaseLost</c> is written by the executor when a renewal
 /// reports that the lease is gone. Neither can be produced by a genuine code, prompt or verify
-/// failure. They must never make the supervisor stop the project loop as a repeated agent failure;
-/// the queue recovery and the task infrastructure budget own that disposition.
+/// failure. Worktree failures happen before the agent can edit anything, and a locked worktree
+/// DLL is a stale test-host condition, not a code failure. None of them may make the supervisor
+/// stop the project loop as a repeated agent failure; the queue recovery and the task
+/// infrastructure budget own that disposition.
 /// </remarks>
 public static class RunFailureClassifier
 {
@@ -36,7 +41,8 @@ public static class RunFailureClassifier
         reason is RunFailureReason.Timeout
             or RunFailureReason.Infrastructure
             or RunFailureReason.LeaseExpired
-            or RunFailureReason.LeaseLost;
+            or RunFailureReason.LeaseLost
+            or RunFailureReason.WorktreeFailed;
 
     /// <summary>
     /// True when the persisted <see cref="Run.FailureReason"/> string is an infrastructure reason.
@@ -46,4 +52,18 @@ public static class RunFailureClassifier
     public static bool IsInfrastructure(string? persistedReason) =>
         persistedReason is not null &&
         InfrastructureReasonNames.Contains(persistedReason, StringComparer.Ordinal);
+
+    /// <summary>
+    /// True when a persisted run failure is infrastructure-shaped. In addition to the reason names,
+    /// a legacy <see cref="RunFailureReason.VerifyFailed"/> row whose feedback names an MSBuild
+    /// worktree-DLL lock (MSB3026/MSB3027) is infrastructure because a real verify failure is
+    /// task-attributable and must still break the streak and stop the loop.
+    /// </summary>
+    public static bool IsInfrastructure(string? persistedReason, string? feedback) =>
+        IsInfrastructure(persistedReason) ||
+        (string.Equals(
+             persistedReason,
+             nameof(RunFailureReason.VerifyFailed),
+             StringComparison.Ordinal) &&
+         VerifyFailureClassifier.IsLockedWorktreeOutput(feedback));
 }

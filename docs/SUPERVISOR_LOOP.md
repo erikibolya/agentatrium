@@ -863,11 +863,15 @@ For a loop that is `Running`, the checks run in this fixed order:
    itself is at or above the limit; when live reservations consume the remaining headroom the loop
    waits with `NoWork` / `Budget` instead of persisting a stop. The project gate is checked before
    the daily gate, so a loop that exhausts both reports the project reason.
-4. **Repeated failure.** Consider the newest `MaxConsecutiveFailures` terminal runs that started at
-   or after `ProjectLoop.StartedAt`, ordered by `EndedAt ?? StartedAt` descending then id. If the
-   full set is failures (`Failed`, `TimedOut`, `Cancelled`), stop with `RepeatedFailure`.
-   Infrastructure and `Timeout` failure reasons are excluded from this streak; a `Succeeded`
-   run breaks it; fewer than the maximum is not yet a stop (unless the maximum is 1).
+4. **Repeated failure.** Consider the newest `MaxConsecutiveFailures` task-attributable terminal
+   runs that started at or after `ProjectLoop.StartedAt`, ordered by `EndedAt ?? StartedAt`
+   descending then id. If the full set is failures (`Failed`, `TimedOut`, `Cancelled`), stop with
+   `RepeatedFailure`. Infrastructure-shaped failures are excluded from this streak: `Infrastructure`
+   (worker/OpenCode offline or unavailable), `Timeout`, `LeaseExpired`, `LeaseLost`,
+   `WorktreeFailed` (worktree repair) and legacy `VerifyFailed` rows whose feedback names a locked
+   worktree DLL (`MSB3026`/`MSB3027`). A real `VerifyFailed` compile/test failure or other
+   task-attributable failure still counts; a `Succeeded` run breaks the streak; fewer than the
+   maximum is not yet a stop (unless the maximum is 1).
 5. **No progress.** If the loop has been running for `Supervisor:NoProgressWindowMinutes`
    (default 240, zero/negative disables) and no task reached `Done` inside that window, yet
    work is waiting (a `Ready`/`Running` task, an active run, or a review the policy could
@@ -1233,9 +1237,12 @@ Source: `LoopBudgetCalculator.cs`, `BudgetReservationStore.cs`, `LoopBudgetCalcu
 - A null `StartedAt` (legacy/hand-seeded row) falls back to the whole terminal history.
 - Order is `EndedAt ?? StartedAt` descending, then id descending; at most
   `MaxConsecutiveFailures` rows are inspected.
-- A `Succeeded` run breaks the streak. Infrastructure and `Timeout` failure reasons are excluded
-  so a dead worker/OpenCode lane is handled by `InfrastructureAttempts`, not by stopping the whole
-  project. Fewer terminal runs than the maximum is not yet a stop, unless the maximum is 1.
+- A `Succeeded` run breaks the streak. Infrastructure-shaped failure reasons (`Infrastructure`,
+  `Timeout`, `LeaseExpired`, `LeaseLost`, `WorktreeFailed`) and legacy `VerifyFailed` rows with a
+  locked worktree DLL marker (`MSB3026`/`MSB3027`) are excluded so a dead worker/OpenCode lane,
+  worktree repair or file lock is handled by `InfrastructureAttempts`, not by stopping the whole
+  project. A real `VerifyFailed` compile/test failure still counts. Fewer terminal runs than the
+  maximum is not yet a stop, unless the maximum is 1.
 - A non-positive maximum from a direct `Options.Create` disables the gate with a warning rather
   than treating an empty streak as "all failed"; host options validation rejects it.
 - A QueueEmpty automatic restart calls Start and resets `StartedAt`, so it also resets the streak.

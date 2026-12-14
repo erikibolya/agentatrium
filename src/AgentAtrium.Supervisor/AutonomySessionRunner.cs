@@ -1,6 +1,7 @@
 using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Localization;
+using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Prompts;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -1270,11 +1271,22 @@ public sealed class AutonomySessionRunner(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var from = session.StartedAt ?? session.ScheduledFor;
+        var infrastructureReasons = RunFailureClassifier.InfrastructureReasonNames.ToArray();
+        var verifyFailedName = nameof(RunFailureReason.VerifyFailed);
         var recent = await db.Runs
             .AsNoTracking()
             .Where(run => run.Task.AutonomySessionId == session.Id
                 && TerminalRunStatuses.Contains(run.Status)
                 && run.StartedAt >= from)
+            // Infrastructure-shaped failures (worker offline, worktree repair, locked DLL, timeout,
+            // lease loss) retry on the task infrastructure budget and must not end the session's
+            // loop as a repeated agent failure. Keep the same definition as the project loop.
+            .Where(run => run.FailureReason == null ||
+                !(infrastructureReasons.Contains(run.FailureReason) ||
+                  (run.FailureReason == verifyFailedName &&
+                   run.Feedback != null &&
+                   (run.Feedback.Contains(VerifyFailureClassifier.Msb3026Marker) ||
+                    run.Feedback.Contains(VerifyFailureClassifier.Msb3027Marker)))))
             .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
             .ThenByDescending(run => run.Id)
             .Take(maxFailures)

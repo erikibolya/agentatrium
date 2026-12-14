@@ -1699,6 +1699,99 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ExecuteOnce_WithInfrastructureOnlyFailureStreak_KeepsTheLoopRunning()
+    {
+        // Infrastructure-shaped failures (worker offline, worktree repair, locked worktree DLL,
+        // timeout, lease expiry/loss) are retried on the task infrastructure budget. A streak made
+        // only of them must not stop the project loop as a repeated agent failure.
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            addActiveRun: true);
+        await using (var db = Database.CreateDbContext())
+        {
+            var failures = new (RunFailureReason Reason, string? Feedback)[]
+            {
+                (RunFailureReason.Infrastructure, "worker offline"),
+                (RunFailureReason.WorktreeFailed, "worktree repair failed"),
+                (RunFailureReason.VerifyFailed, "error MSB3026: Could not copy a worktree DLL; the file is being used by another process."),
+                (RunFailureReason.Timeout, "run deadline"),
+                (RunFailureReason.LeaseExpired, null),
+                (RunFailureReason.LeaseLost, null)
+            };
+
+            for (var index = 0; index < failures.Length; index++)
+            {
+                var startedAt = Now.AddMinutes(-(failures.Length - index + 1));
+                db.Runs.Add(new Run
+                {
+                    TaskId = graph.Task.Id,
+                    AgentInstanceId = graph.Agent.Id,
+                    Status = RunStatus.Failed,
+                    FailureReason = failures[index].Reason.ToString(),
+                    Feedback = failures[index].Feedback,
+                    Attempt = index + 1,
+                    StartedAt = startedAt,
+                    EndedAt = startedAt.AddSeconds(30)
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.NotEqual(LoopStopReason.RepeatedFailure, outcome.StopReason);
+
+        await using var verify = Database.CreateDbContext();
+        var row = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithLegacyLockedDllVerifyFailureStreak_KeepsTheLoopRunning()
+    {
+        // Older workers persisted a locked worktree DLL as VerifyFailed with the MSBuild code in
+        // the feedback. The loop gate must still recognize that shape as infrastructure, while a
+        // real VerifyFailed streak below still stops it.
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            addActiveRun: true);
+        await using (var db = Database.CreateDbContext())
+        {
+            for (var index = 0; index < 3; index++)
+            {
+                var startedAt = Now.AddMinutes(-(3 - index + 1));
+                db.Runs.Add(new Run
+                {
+                    TaskId = graph.Task.Id,
+                    AgentInstanceId = graph.Agent.Id,
+                    Status = RunStatus.Failed,
+                    FailureReason = RunFailureReason.VerifyFailed.ToString(),
+                    Feedback = "error MSB3027: Could not copy the file because another process is using it.",
+                    Attempt = index + 1,
+                    StartedAt = startedAt,
+                    EndedAt = startedAt.AddSeconds(30)
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.NotEqual(LoopStopReason.RepeatedFailure, outcome.StopReason);
+    }
+
+    [Fact]
     public async Task ExecuteOnce_WithThreeGenuineAgentFailures_StopsWithRepeatedFailure()
     {
         // The infrastructure exclusion must not widen: a task-attributable failure such as a

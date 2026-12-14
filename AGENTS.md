@@ -40,6 +40,17 @@ npm run build --prefix web
 - `AgentAtrium.Web` composes the app and owns Razor components.
 - The board and the office read the same snapshot. Never let the office invent state.
 - The outer loop must be deterministic. Do not implement "keep going" as a prompt.
+- Review rejections are safe to automate: a new reviewer feedback signature returns the task to
+  `Ready` automatically (within the task agent budget) with the reviewer findings, feedback and
+  typed error carried into the next prompt. Only a repeated same signature with no progress (or an
+  exhausted budget, independent blockers, or a reviewer configuration failure) splits or blocks
+  the task for attention. Never route a progressing rejection to a human.
+- The repeated-failure loop stop gate counts only real task-attributable failures that spent an
+  agent attempt. Infrastructure-shaped runs (worker/OpenCode offline, worktree repair, locked
+  worktree DLL verify copies `MSB3026`/`MSB3027`, timeouts, lease expiry/loss) are excluded from
+  the streak and retried on the task infrastructure budget; an infrastructure-only streak keeps
+  both the project loop and an autonomy session running. Use the shared `RunFailureClassifier`
+  instead of re-implementing the rule. Budget caps and the loop deadline still stop the loop.
 - One git worktree per task run. Never let two coding agents share a checkout.
 - Knowledge is shared, project- and role-scoped state, not agent-private memory. Agents and MCP
   clients may only propose; a human activates, with one deliberate exception: the trusted

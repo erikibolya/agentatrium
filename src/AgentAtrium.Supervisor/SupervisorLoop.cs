@@ -1,5 +1,6 @@
 using System.Globalization;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
@@ -942,13 +943,20 @@ public sealed class SupervisorLoop(
             // Infrastructure failures are retried on their own task budget and must not stop the
             // project loop as a repeated agent failure. The classification lives in
             // RunFailureClassifier so the lifecycle, queue recovery, platform maintenance and this
-            // streak cannot drift; lease expiry/loss is infrastructure even though the persisted
-            // reason is not Infrastructure. A genuine agent/verify/worktree failure still counts;
-            // the task itself blocks after Supervisor:MaxInfrastructureFailures.
+            // streak cannot drift; lease expiry/loss, worktree repair failures, verify timeouts,
+            // and legacy VerifyFailed rows naming a locked worktree DLL (MSB3026/MSB3027) are
+            // infrastructure even though the persisted reason is not always Infrastructure.
+            // A genuine agent/verify failure still counts; the task itself blocks after
+            // Supervisor:MaxInfrastructureFailures.
             var infrastructureReasons = RunFailureClassifier.InfrastructureReasonNames.ToArray();
+            var verifyFailedName = nameof(RunFailureReason.VerifyFailed);
             recentRuns = recentRuns.Where(run =>
                 run.FailureReason == null ||
-                !infrastructureReasons.Contains(run.FailureReason));
+                !(infrastructureReasons.Contains(run.FailureReason) ||
+                  (run.FailureReason == verifyFailedName &&
+                   run.Feedback != null &&
+                   (run.Feedback.Contains(VerifyFailureClassifier.Msb3026Marker) ||
+                    run.Feedback.Contains(VerifyFailureClassifier.Msb3027Marker)))));
 
             if (loop.StartedAt is { } startedAt)
             {

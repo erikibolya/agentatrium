@@ -498,6 +498,62 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
         Assert.Equal(0, await CountProposalsAsync(session.Id));
     }
 
+    [Fact]
+    public async Task Tick_WithInfrastructureOnlyFailureStreak_KeepsTheSessionRunning()
+    {
+        // Worker offline, a locked worktree DLL and worktree repair are infrastructure-shaped:
+        // they retry on the task infrastructure budget and must not end the session's loop as
+        // repeated agent failures.
+        var graph = await SeedProjectAsync();
+        var session = await AddSessionAsync(
+            graph.Project.Id,
+            maxProposals: 2,
+            status: AutonomySessionStatus.Running,
+            startedAt: Now.AddMinutes(-10));
+        var task = await AddAutonomyTaskAsync(
+            graph.Project.Id,
+            graph.Role.Id,
+            session.Id,
+            proposalId: null,
+            WorkItemStatus.Done,
+            "infrastructure-failed autonomy work");
+        await AddRunAsync(
+            task.Id,
+            graph.Agent.Id,
+            RunStatus.Failed,
+            0.1m,
+            Now.AddMinutes(-6),
+            attempt: 1,
+            failureReason: RunFailureReason.Infrastructure,
+            feedback: "worker offline");
+        await AddRunAsync(
+            task.Id,
+            graph.Agent.Id,
+            RunStatus.Failed,
+            0.1m,
+            Now.AddMinutes(-5),
+            attempt: 2,
+            failureReason: RunFailureReason.VerifyFailed,
+            feedback: "error MSB3026: Could not copy a worktree DLL; the file is being used by another process.");
+        await AddRunAsync(
+            task.Id,
+            graph.Agent.Id,
+            RunStatus.Failed,
+            0.1m,
+            Now.AddMinutes(-4),
+            attempt: 3,
+            failureReason: RunFailureReason.WorktreeFailed,
+            feedback: "worktree repair failed");
+
+        await CreateRunner(new ManualTimeProvider(Now), maxConsecutiveFailures: 2).TickAsync();
+
+        await using var db = Database.CreateDbContext();
+        var saved = await db.AutonomySessions.AsNoTracking().SingleAsync();
+        Assert.NotEqual(AutonomySessionStatus.Failed, saved.Status);
+        Assert.Null(saved.StopReason);
+        Assert.Equal(1, await CountProposalsAsync(session.Id));
+    }
+
     [Theory]
     [InlineData(LoopStatus.Paused, AutonomyStopReason.SupervisorPaused)]
     [InlineData(LoopStatus.Stopped, AutonomyStopReason.SupervisorStopped)]
@@ -801,7 +857,9 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
         RunStatus status,
         decimal cost,
         DateTimeOffset startedAt,
-        int attempt)
+        int attempt,
+        RunFailureReason? failureReason = null,
+        string? feedback = null)
     {
         await using var db = Database.CreateDbContext();
         db.Runs.Add(new Run
@@ -810,6 +868,8 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
             TaskId = taskId,
             AgentInstanceId = agentId,
             Status = status,
+            FailureReason = failureReason?.ToString(),
+            Feedback = feedback,
             Attempt = attempt,
             StartedAt = startedAt,
             EndedAt = status is RunStatus.Succeeded or RunStatus.Failed or RunStatus.TimedOut
