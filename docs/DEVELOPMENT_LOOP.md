@@ -111,17 +111,22 @@ AgentAtrium's own loop mirrors this process:
     A merge conflict is first integrated automatically: the default branch is merged into the run
     branch, content conflicts are resolved, the project verify command runs and the merge is
     retried up to `Supervisor:IntegrationAttempts` times. These integration attempts are not agent
-    attempts. A remaining merge/verify failure is returned to the builder with bounded
-    `Supervisor auto-repair guidance:` while `Supervisor:AutoRepairSameFailureLimit` (same failure
-    signature) and `Supervisor:AutoRepairMaxAttempts` (per task) allow it; the same branch/worktree
-    is reused. Only an exhausted signature/backstop or a non-repairable failure blocks the task
+    attempts. An unresolved conflict first returns the task to `Ready` with the reviewer findings
+    and the integration output for one bounded remediation; a repeated failure blocks the task with
+    `ReviewMergeFailed`. A verify failure after a successful integration, or a repeated stale-base
+    merge failure, is returned to the builder with bounded `Supervisor auto-repair guidance:` while
+    `Supervisor:AutoRepairSameFailureLimit` (same failure signature) and
+    `Supervisor:AutoRepairMaxAttempts` (per task) allow it; the same branch/worktree is reused. Only
+    an exhausted signature/backstop, a spent remediation or a non-repairable failure blocks the task
     with `ReviewMergeFailed`; it never silently waits.
 - A human rejects only reviewer-approved work and must give feedback. Approve merges the run branch
   into the project default branch and prunes only after a successful merge. AgentAtrium never
   auto-merges `main`/`master`, and it refuses a dirty or wrong-branch checkout.
 - A merge conflict is automatically integrated and retried before it is reported. If every
   integration attempt fails, Human mode returns a typed, aborted, visible failure and the task
-  stays in `Review`; the worktree and branch are kept. A prune failure after a merge is visible and
+  stays in `Review`; Autonomous mode returns the task to `Ready` once with the reviewer findings and
+  integration output, then blocks a repeated failure. The worktree and branch are kept. A prune
+  failure after a merge is visible and
   retried by a repeated approve; it does not undo the merge.
 - A second approve/reject is idempotent; a pending reviewer, stale run or conflicting decision is
   a 409/no-op. A successful prune retry emits `review.pruned` and never re-merges.

@@ -1947,6 +1947,7 @@ public sealed class CzechStatusText : StatusText
     public override string StopReviewerConfigFailed => "Konfigurace recenze zablokována";
     public override string StopReviewFeedbackSplit => "Zpětná vazba recenzenta uvízla - rozděleno";
     public override string StopReviewFeedbackStalled => "Zpětná vazba recenzenta uvízla";
+    public override string StopSuperseded => "Nahrazeno";
     public override string StopNone => "Zastaveno";
     public override string StopOther => "Blokováno";
     public override string Stopped => "Zastaveno";
