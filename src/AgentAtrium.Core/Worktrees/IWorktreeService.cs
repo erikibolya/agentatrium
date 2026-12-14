@@ -20,6 +20,8 @@ namespace AgentAtrium.Core.Worktrees;
 /// adopts the main checkout, even when the main checkout is on the task branch, and it never adopts
 /// a worktree whose <c>--git-common-dir</c> is a different repository. It adopts a matching linked
 /// worktree, recreates a kept branch, or creates a new branch/worktree and reports which happened.
+/// An existing directory at the deterministic path that is not a usable git worktree is moved
+/// aside and the kept task branch is checked out fresh without losing its commits.
 /// A locked stale registration is a typed <see cref="WorktreeFailureReason.LockedWorktree"/>
 /// failure with an actionable message.
 /// </para>

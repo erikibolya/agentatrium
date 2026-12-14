@@ -362,16 +362,29 @@ public sealed class GitWorktreeService : IWorktreeService
                     repaired ? WorktreeEnsureKind.Recreated : WorktreeEnsureKind.Adopted);
             }
 
-            if (!IsExistingEmptyDirectory(context.Path))
+            if (IsExistingEmptyDirectory(context.Path))
             {
-                throw Failure(
-                    WorktreeFailureReason.InvalidRepository,
-                    $"Worktree path '{context.Path}' exists but is not a usable git worktree",
-                    topLevel);
+                // An empty directory is safe to reuse only for the deterministic task path.
+                TryDeleteEmptyDirectory(context.Path);
+            }
+            else
+            {
+                // The path exists but is not a usable git worktree: an orphaned directory left
+                // behind after its .git/worktrees metadata vanished or broke, or unrelated files
+                // occupying the deterministic path. The task branch and its commits live in the
+                // repository refs, so move the orphan aside for inspection and check the kept
+                // branch out again instead of failing every retry.
+                var orphanPath = QuarantineOrphanDirectory(context.Path);
+                _logger.LogInformation(
+                    "Moved orphan directory {WorktreePath} to {OrphanPath} before recreating the worktree on {Branch}",
+                    context.Path,
+                    orphanPath,
+                    context.Branch);
             }
 
-            // An empty directory is safe to reuse only for the deterministic task path.
-            TryDeleteEmptyDirectory(context.Path);
+            // Broken or stale worktree registrations can keep the task branch marked as checked
+            // out at this path after the orphan directory was removed or the metadata was lost.
+            await PruneStaleWorktreesAsync(context.RepositoryPath, cancellationToken);
 
             if (await BranchExistsAsync(context.RepositoryPath, context.Branch, cancellationToken))
             {
@@ -671,6 +684,10 @@ public sealed class GitWorktreeService : IWorktreeService
             {
                 if (!await IsLinkedWorktreeAsync(candidatePath, cancellationToken))
                 {
+                    // The registration points at a directory that is no longer a linked worktree,
+                    // for example an orphan whose .git file or administrative metadata vanished.
+                    // Mark it stale so prune can clear it even though the directory still exists.
+                    stale = true;
                     continue;
                 }
 
@@ -690,22 +707,30 @@ public sealed class GitWorktreeService : IWorktreeService
 
         if (stale)
         {
-            // Remove worktree metadata whose directory vanished. The branch itself is kept.
-            var prune = await RunGitAsync(
-                repositoryPath,
-                ["worktree", "prune"],
-                cancellationToken);
-
-            if (!prune.Succeeded)
-            {
-                throw Failure(
-                    WorktreeFailureReason.CommandFailed,
-                    $"git worktree prune failed in '{repositoryPath}'",
-                    prune);
-            }
+            // Remove worktree metadata whose directory vanished or is no longer a linked
+            // worktree. The branch itself is kept.
+            await PruneStaleWorktreesAsync(repositoryPath, cancellationToken);
         }
 
         return match;
+    }
+
+    private async Task PruneStaleWorktreesAsync(
+        string repositoryPath,
+        CancellationToken cancellationToken)
+    {
+        var prune = await RunGitAsync(
+            repositoryPath,
+            ["worktree", "prune"],
+            cancellationToken);
+
+        if (!prune.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git worktree prune failed in '{repositoryPath}'",
+                prune);
+        }
     }
 
     private async Task<bool> IsLinkedWorktreeAsync(
@@ -2993,6 +3018,42 @@ public sealed class GitWorktreeService : IWorktreeService
                 $"Could not remove the empty worktree directory '{path}'.",
                 innerException: ex);
         }
+    }
+
+    /// <summary>
+    /// Moves an orphaned directory out of the deterministic worktree path next to where it was,
+    /// preserving whatever files it held for inspection. The task branch is untouched.
+    /// </summary>
+    private static string QuarantineOrphanDirectory(string path)
+    {
+        var trimmed = Path.TrimEndingDirectorySeparator(path);
+        var parent = Path.GetDirectoryName(trimmed);
+        if (string.IsNullOrEmpty(parent))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidWorktreeRoot,
+                $"Could not resolve the parent directory of orphan worktree path '{path}'.");
+        }
+
+        var name = Path.GetFileName(trimmed);
+        var orphanPath = Path.Combine(
+            parent,
+            $"{name}.orphan-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8]}");
+
+        try
+        {
+            Directory.Move(trimmed, orphanPath);
+        }
+        catch (Exception ex) when (
+            ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidWorktreeRoot,
+                $"Could not move orphan worktree directory '{path}' aside before recreating the worktree.",
+                innerException: ex);
+        }
+
+        return orphanPath;
     }
 
     private static string GetFullPath(
