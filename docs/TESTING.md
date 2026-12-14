@@ -1504,6 +1504,11 @@ shell, on timeout, caller cancellation and (by default) normal completion.
   returns. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` is set, so a runner crash also takes the tree down.
   Timeout, cancellation and normal completion call `TerminateJobObject`; `start /b` grandchildren
   inherit the job and die with it. The late-marker tests run on Windows too.
+  `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` synchronizes with the child
+  through files instead of a fixed sleep: it signals only after `RunAsync` has attached containment
+  and requested cancellation, then asks a surviving child to write the late marker. The test does
+  not depend on a 500 ms timer or the sub-millisecond job-assignment race, and it still fails if
+  cancellation leaves the child alive.
 - **Normal completion and the opt-out:** `KillBackgroundChildrenOnExit` defaults to `true`, which
   kills leftovers before the output drain, so their inherited pipes close instead of burning the
   five-second drain budget. Setting it to `false` leaves the group/job alive after a normal shell

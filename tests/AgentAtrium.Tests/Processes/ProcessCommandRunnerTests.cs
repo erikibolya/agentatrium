@@ -330,17 +330,87 @@ public sealed class ProcessCommandRunnerTests
     public async Task RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell()
     {
         using var directory = new TemporaryDirectory();
-        var command = OperatingSystem.IsWindows()
-            ? "start \"\" /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo late>" + ChildLateMarker + "\" & ping -n 30 127.0.0.1 >nul"
-            : "(sleep 2; echo late > " + ChildLateMarker + ") & sleep 30";
+        var isWindows = OperatingSystem.IsWindows();
+        var spawnPath = Path.Combine(directory.Path, "spawn-child.txt");
+        var startedPath = Path.Combine(directory.Path, ChildStartedMarker);
+        var goPath = Path.Combine(directory.Path, "go-child.txt");
         var latePath = Path.Combine(directory.Path, ChildLateMarker);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        string command;
+        if (isWindows)
+        {
+            // The script waits for the test to signal after RunAsync has attached the Windows job
+            // object, so the background child cannot win the CreateProcess/job-assignment race.
+            // The child then signals that it is alive and waits for go-child.txt before writing the
+            // late marker: after cancellation has completed, a surviving child would write it
+            // promptly and a killed one never will, so the assertion does not depend on timing.
+            File.WriteAllText(
+                Path.Combine(directory.Path, "outlive.cmd"),
+                string.Join(
+                    "\r\n",
+                    [
+                        "@echo off",
+                        ":wait_spawn",
+                        "if exist \"" + spawnPath + "\" goto spawn",
+                        "ping -n 1 127.0.0.1 >nul",
+                        "goto wait_spawn",
+                        ":spawn",
+                        "start \"\" /b cmd /d /c outlive-child.cmd",
+                        "ping -n 30 127.0.0.1 >nul",
+                        "exit /b 0",
+                        string.Empty
+                    ]));
+            File.WriteAllText(
+                Path.Combine(directory.Path, "outlive-child.cmd"),
+                string.Join(
+                    "\r\n",
+                    [
+                        "@echo off",
+                        "echo started> \"" + startedPath + "\"",
+                        ":hold",
+                        "if exist \"" + goPath + "\" goto late",
+                        "ping -n 1 127.0.0.1 >nul",
+                        "goto hold",
+                        ":late",
+                        "echo late> \"" + latePath + "\"",
+                        "exit /b 0",
+                        string.Empty
+                    ]));
+            command = "outlive.cmd";
+        }
+        else
+        {
+            var scriptPath = Path.Combine(directory.Path, "outlive.sh");
+            File.WriteAllText(
+                scriptPath,
+                string.Join(
+                    "\n",
+                    [
+                        "while [ ! -f \"" + spawnPath + "\" ]; do sleep 0.05; done",
+                        "(echo started > \"" + startedPath + "\"; while [ ! -f \"" + goPath + "\" ]; do sleep 0.05; done; echo late > \"" + latePath + "\") &",
+                        "sleep 30",
+                        string.Empty
+                    ]));
+            command = "sh outlive.sh";
+        }
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => _runner.RunAsync(command, directory.Path, DefaultTimeout, environment: null, cancellation.Token));
+        using var cancellation = new CancellationTokenSource();
+        var runTask = _runner.RunAsync(
+            command, directory.Path, DefaultTimeout, environment: null, cancellation.Token);
 
-        await Task.Delay(TimeSpan.FromSeconds(4));
-        Assert.False(File.Exists(latePath), "Cancellation left the background child running.");
+        // RunAsync has started the shell and attached containment before it yields at the exit
+        // wait. Signal only now so the background child is created inside that containment.
+        await File.WriteAllTextAsync(spawnPath, "spawn");
+        var started = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(10));
+        Assert.True(started, "The background child did not start, so the cancellation assertion would be vacuous.");
+
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+
+        // Ask the child to write its late marker now that cancellation has completed. A contained
+        // child is already dead; an escaping child writes the marker within a poll interval.
+        await File.WriteAllTextAsync(goPath, "go");
+        var wroteLate = await WaitForFileAsync(latePath, TimeSpan.FromSeconds(3));
+        Assert.False(wroteLate, "Cancellation left the background child running.");
     }
 
     [Fact]
