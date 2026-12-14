@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace AgentAtrium.Worker.Core;
 
@@ -12,11 +13,13 @@ namespace AgentAtrium.Worker.Core;
 /// </summary>
 /// <remarks>
 /// Selection is restricted to processes named <c>testhost</c>/<c>testhost.x86</c> whose executable
-/// lives inside the given worktree. The shared project checkout and other worktrees are never
-/// touched, and killing the test host releases the DLL locks the verify build needs.
+/// or command line points inside the given worktree. The shared project checkout and other
+/// worktrees are never touched, and killing the test host releases the DLL locks the verify build
+/// needs.
 /// </remarks>
 public static class StaleTestHostSweeper
 {
+    private const int ProcessCommandLineInformation = 60;
     private static readonly string[] TestHostNames = ["testhost", "testhost.x86"];
 
     /// <summary>
@@ -168,7 +171,11 @@ public static class StaleTestHostSweeper
                     // A protected or already exiting process has no readable main module.
                 }
 
-                snapshots.Add(new ProcessSnapshot(process.Id, process.ProcessName, executable));
+                // The command line points at the assembly a host loaded even when the executable
+                // itself lives in a shared install location (for example a dotnet-hosted test host).
+                // Reading it is best effort; the executable path remains the primary signal.
+                var commandLine = TryReadCommandLine(process);
+                snapshots.Add(new ProcessSnapshot(process.Id, process.ProcessName, executable, commandLine));
             }
         }
 
@@ -188,5 +195,82 @@ public static class StaleTestHostSweeper
         }
 
         return killed;
+    }
+
+    /// <summary>
+    /// Reads a process command line through <c>NtQueryInformationProcess</c>. Returns null when the
+    /// process exited, is protected, or the API is unavailable; selection then falls back to the
+    /// executable path.
+    /// </summary>
+    private static string? TryReadCommandLine(Process process)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        try
+        {
+            var handle = process.Handle;
+            _ = NtQueryInformationProcess(
+                handle,
+                ProcessCommandLineInformation,
+                IntPtr.Zero,
+                0,
+                out var requiredBytes);
+            if (requiredBytes <= 0)
+            {
+                return null;
+            }
+
+            var buffer = Marshal.AllocHGlobal(requiredBytes);
+            try
+            {
+                var status = NtQueryInformationProcess(
+                    handle,
+                    ProcessCommandLineInformation,
+                    buffer,
+                    requiredBytes,
+                    out _);
+                if (status != 0)
+                {
+                    return null;
+                }
+
+                var unicode = Marshal.PtrToStructure<UnicodeString>(buffer);
+                if (unicode.Buffer == IntPtr.Zero || unicode.Length == 0)
+                {
+                    return null;
+                }
+
+                return Marshal.PtrToStringUni(unicode.Buffer, unicode.Length / 2);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        catch (Exception ex) when (
+            ex is InvalidOperationException or Win32Exception or NotSupportedException or
+            DllNotFoundException or EntryPointNotFoundException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        IntPtr processInformation,
+        int processInformationLength,
+        out int returnLength);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeString
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
     }
 }

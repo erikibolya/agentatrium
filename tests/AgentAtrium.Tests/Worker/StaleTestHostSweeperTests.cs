@@ -227,6 +227,96 @@ public sealed class StaleTestHostSweeperTests
         }
     }
 
+    [Fact]
+    public async Task Sweep_MatchesACommandLineInTheWorktreeEvenWhenTheExecutableIsElsewhere()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // A test host can be launched from a shared install location while its command line points
+        // at the assembly in one worktree. The runtime sweep must read the real command line and
+        // kill only the host whose command line belongs to the target worktree.
+        var baseRoot = Path.Combine(
+            Path.GetTempPath(),
+            "atrium-sweep-commandline",
+            Guid.NewGuid().ToString("N"));
+        var sharedRoot = Directory.CreateDirectory(Path.Combine(baseRoot, "shared")).FullName;
+        var targetRoot = Directory.CreateDirectory(Path.Combine(baseRoot, "worktree-target")).FullName;
+        var siblingRoot = Directory.CreateDirectory(Path.Combine(baseRoot, "worktree-sibling")).FullName;
+        var hostPath = Path.Combine(sharedRoot, "testhost.exe");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), hostPath);
+
+        using var targetHost = StartCommandLineFakeTestHost(hostPath, targetRoot);
+        using var siblingHost = StartCommandLineFakeTestHost(hostPath, siblingRoot);
+        try
+        {
+            await WaitUntilAsync(
+                () => !targetHost.HasExited && !siblingHost.HasExited,
+                TimeSpan.FromSeconds(10));
+            Assert.False(targetHost.HasExited, "The target test host should be running before the sweep.");
+            Assert.False(siblingHost.HasExited, "The sibling test host should be running before the sweep.");
+
+            var killed = StaleTestHostSweeper.Sweep(targetRoot);
+            Assert.True(
+                killed >= 1,
+                "The sweep should match the test host whose command line points into the target worktree.");
+
+            await targetHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.True(targetHost.HasExited);
+            Assert.False(
+                siblingHost.HasExited,
+                "The sweep must never kill a test host whose command line belongs to another worktree.");
+        }
+        finally
+        {
+            KillBestEffort(targetHost);
+            KillBestEffort(siblingHost);
+            try
+            {
+                await targetHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+            {
+            }
+
+            try
+            {
+                await siblingHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+            {
+            }
+
+            try
+            {
+                Directory.Delete(baseRoot, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    private static Process StartCommandLineFakeTestHost(string hostPath, string markerRoot)
+    {
+        var start = new ProcessStartInfo(hostPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden
+        };
+        start.ArgumentList.Add("/c");
+        // The marker path is part of the real process command line while the executable stays in a
+        // location outside the worktree.
+        start.ArgumentList.Add(
+            "ping -n 120 127.0.0.1 >nul & rem " + Path.Combine(markerRoot, "command-line-marker"));
+
+        return Process.Start(start)
+            ?? throw new InvalidOperationException("The fake test host process did not start.");
+    }
+
     private static Process StartLongRunningFakeTestHost(string root)
     {
         // Copying the system cmd.exe keeps the image and process name "testhost" so the sweeper
