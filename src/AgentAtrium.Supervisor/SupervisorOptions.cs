@@ -129,6 +129,14 @@ public sealed class SupervisorOptions
     public int ReviewFeedbackMaxSplitDepth { get; set; } = 1;
 
     /// <summary>
+    /// How many times an approved run that cannot be integrated may be returned to the programmer
+    /// with the reviewer findings and the integration output before the task is blocked for a
+    /// human. One bounded remediation attempt is the default; zero blocks at the first failure.
+    /// The remediation consumes the normal agent attempt budget and always keeps the branch.
+    /// </summary>
+    public int MaxIntegrationRemediations { get; set; } = 1;
+
+    /// <summary>
     /// When work is waiting but no task has reached Done for this many minutes, the supervisor
     /// stops the loop with <c>NoProgress</c> instead of retrying the same work forever. The stop
     /// detail names the waiting work. Zero or negative disables the guard. Default 240 minutes.

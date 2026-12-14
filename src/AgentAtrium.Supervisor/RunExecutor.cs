@@ -2746,19 +2746,37 @@ public sealed class RunExecutor(
         }
 
         var reviewerErrored = payload.ReviewerVerdict == ReviewVerdict.Error;
+        var integrationRemediation = string.Equals(
+            payload.ErrorCode,
+            "IntegrationRemediation",
+            StringComparison.Ordinal);
         var lines = new List<string>
         {
-            reviewerErrored
-                ? "The previous attempt passed the build, but the reviewer failed; the task was returned to the queue for another attempt."
-                : "The previous attempt was rejected at review and must be revised."
+            integrationRemediation
+                ? "The reviewer approved the previous attempt, but it could not be integrated into the default branch. The branch and worktree were kept; rebase or merge the current default branch into the task branch, resolve the conflicts, and make the verify command pass on the merged tree."
+                : reviewerErrored
+                    ? "The previous attempt passed the build, but the reviewer failed; the task was returned to the queue for another attempt."
+                    : "The previous attempt was rejected at review and must be revised."
         };
+
+        if (integrationRemediation)
+        {
+            if (!string.IsNullOrWhiteSpace(payload.RemediationDetail))
+            {
+                lines.Add(payload.RemediationDetail.Trim());
+            }
+            else if (!string.IsNullOrWhiteSpace(payload.Error))
+            {
+                lines.Add("Integration evidence: " + payload.Error.Trim());
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(payload.Feedback))
         {
             lines.Add("Human feedback: " + payload.Feedback.Trim());
         }
 
-        if (payload.ReviewerVerdict is { } verdict)
+        if (!integrationRemediation && payload.ReviewerVerdict is { } verdict)
         {
             lines.Add("Reviewer verdict: " + verdict);
         }

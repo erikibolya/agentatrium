@@ -262,6 +262,13 @@ public sealed record ReviewDecisionPayload
     /// <summary>A bounded summary of the automatic integration attempts.</summary>
     public string? IntegrationDetail { get; init; }
 
+    /// <summary>
+    /// The instruction written when an approved run was returned to the queue because automatic
+    /// integration failed. It carries the rebase expectation and the bounded integration evidence
+    /// into the next attempt's prompt.
+    /// </summary>
+    public string? RemediationDetail { get; init; }
+
     public string? ErrorCode { get; init; }
     public string? Error { get; init; }
     public DateTimeOffset DecidedAt { get; init; }
