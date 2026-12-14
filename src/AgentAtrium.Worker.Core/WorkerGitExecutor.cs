@@ -62,7 +62,8 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                 var result = await _worktrees.EnsureWithResultAsync(
                     ToProject(request.Project),
                     ToTask(request.Task),
-                    cancellationToken);
+                    cancellationToken,
+                    expectedCommitSha: request.ExpectedCommitSha);
                 return Serialize(new WorkerWorktreeEnsure(result.Handle, result.Kind));
             }
             case WorkerCommandKinds.GitIsDirty:
@@ -111,6 +112,14 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                         ToProject(payload.Project),
                         payload.Branch,
                         cancellationToken)));
+            }
+            case WorkerCommandKinds.GitIsAncestor:
+            {
+                var payload = Deserialize<WorkerAncestryRequest>(payloadJson);
+                return Serialize(await _worktrees.IsCommitAncestorOfDefaultBranchAsync(
+                    ToProject(payload.Project),
+                    payload.CommitSha,
+                    cancellationToken));
             }
             case WorkerCommandKinds.GitRemove:
             {

@@ -111,6 +111,35 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task Approve_RunsTheSupersededTaskReconciliationAfterTheSuccessfulMerge()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var clock = new ManualTimeProvider(ClockNow);
+        var recorder = new RecordingTaskSupersessionReconciler();
+        var service = ReviewScenarioFactory.CreateService(
+            Database,
+            clock,
+            supersededTasks: recorder);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Done, result.Review!.TaskStatus);
+        var call = Assert.Single(recorder.Calls);
+        Assert.Equal(scenario.Project.Id, call.ProjectId);
+        Assert.Equal(scenario.Run.Id, call.MergedRunId);
+        Assert.Equal(ToyRepoFixture.BaseBranch, call.DefaultBranch);
+        Assert.False(string.IsNullOrWhiteSpace(call.MergeCommitSha));
+    }
+
+    [Fact]
     public async Task Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes()
     {
         using var repo = new ToyRepoFixture();
@@ -2476,11 +2505,11 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         public Task<WorktreeHandle> CreateAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
             inner.CreateAsync(project, task, cancellationToken);
 
-        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
-            inner.EnsureAsync(project, task, cancellationToken, workerId);
+        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null, string? expectedCommitSha = null) =>
+            inner.EnsureAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
-        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
-            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null, string? expectedCommitSha = null) =>
+            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public Task<bool> IsDirtyAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.IsDirtyAsync(handle, cancellationToken);
@@ -2523,6 +2552,13 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
+        public Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+            Project project,
+            string commitSha,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            inner.IsCommitAncestorOfDefaultBranchAsync(project, commitSha, cancellationToken, workerId);
 
         public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
@@ -2579,11 +2615,11 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         public Task<WorktreeHandle> CreateAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
             inner.CreateAsync(project, task, cancellationToken);
 
-        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
-            inner.EnsureAsync(project, task, cancellationToken, workerId);
+        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null, string? expectedCommitSha = null) =>
+            inner.EnsureAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
-        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
-            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null, string? expectedCommitSha = null) =>
+            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public Task<bool> IsDirtyAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.IsDirtyAsync(handle, cancellationToken);
@@ -2615,6 +2651,13 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
+        public Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+            Project project,
+            string commitSha,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            inner.IsCommitAncestorOfDefaultBranchAsync(project, commitSha, cancellationToken, workerId);
 
         public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
@@ -2658,4 +2701,26 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         public Task<bool> DeleteBranchAsync(Project project, string branch, bool force = false, CancellationToken cancellationToken = default, Guid? workerId = null) =>
             inner.DeleteBranchAsync(project, branch, force, cancellationToken, workerId);
     }
+
+    private sealed class RecordingTaskSupersessionReconciler : ITaskSupersessionReconciler
+    {
+        public List<SupersessionCall> Calls { get; } = [];
+
+        public Task<IReadOnlyList<SupersededTaskChange>> ReconcileAfterMergeAsync(
+            Guid projectId,
+            Guid mergedRunId,
+            string mergeCommitSha,
+            string defaultBranch,
+            CancellationToken cancellationToken = default)
+        {
+            Calls.Add(new SupersessionCall(projectId, mergedRunId, mergeCommitSha, defaultBranch));
+            return Task.FromResult<IReadOnlyList<SupersededTaskChange>>([]);
+        }
+    }
+
+    private sealed record SupersessionCall(
+        Guid ProjectId,
+        Guid MergedRunId,
+        string MergeCommitSha,
+        string DefaultBranch);
 }

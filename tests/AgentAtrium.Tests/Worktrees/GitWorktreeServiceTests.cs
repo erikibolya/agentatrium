@@ -615,7 +615,7 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
-    public async Task Ensure_KeepsADirtyWorktreeOnAnotherBranchForAHuman()
+    public async Task Ensure_RecoversADirtyWorktreeOnAnotherBranchAndKeepsTheOldBranchForAudit()
     {
         using var repo = new ToyRepoFixture();
         var project = CreateProject(repo);
@@ -623,17 +623,106 @@ public sealed class GitWorktreeServiceTests
         var service = CreateService();
         var created = await service.CreateAsync(project, task);
 
-        await File.WriteAllTextAsync(Path.Combine(created.Path, "uncommitted.txt"), "keep me\n");
         var other = Git(repo, created.Path, "checkout", "-b", "chore/wrong-dirty", ToyRepoFixture.BaseBranch);
         Assert.True(other.Succeeded, other.ToString());
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "committed-on-other.txt"), "committed\n");
+        var otherTip = await service.CommitAllAsync(
+            new WorktreeHandle(created.Path, "chore/wrong-dirty", ToyRepoFixture.BaseBranch),
+            "chore: work on the other branch");
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "uncommitted.txt"), "keep me\n");
 
-        var exception = await Assert.ThrowsAsync<WorktreeException>(
-            () => service.EnsureWithResultAsync(project, task));
+        var ensured = await service.EnsureWithResultAsync(project, task);
 
-        Assert.Equal(WorktreeFailureReason.DuplicatePath, exception.Reason);
-        Assert.True(File.Exists(Path.Combine(created.Path, "uncommitted.txt")));
+        Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
+        Assert.Equal(created.Path, ensured.Handle.Path);
+        Assert.Equal(created.Branch, ensured.Handle.Branch);
         var current = Git(repo, created.Path, "rev-parse", "--abbrev-ref", "HEAD");
-        Assert.Equal("chore/wrong-dirty", current.StandardOutput.Trim());
+        Assert.True(current.Succeeded, current.ToString());
+        Assert.Equal(created.Branch, current.StandardOutput.Trim());
+
+        // The other branch is never deleted: its committed and uncommitted work are both kept on
+        // the branch for a human to inspect after the task path has moved back to the task branch.
+        var otherHead = repo.RunGit("rev-parse", "refs/heads/chore/wrong-dirty");
+        Assert.True(otherHead.Succeeded, otherHead.ToString());
+        Assert.NotEqual(otherTip, otherHead.StandardOutput.Trim());
+        var committed = repo.RunGit("show", "chore/wrong-dirty:committed-on-other.txt");
+        Assert.True(committed.Succeeded, committed.ToString());
+        Assert.Equal("committed\n", committed.StandardOutput);
+        var uncommitted = repo.RunGit("show", "chore/wrong-dirty:uncommitted.txt");
+        Assert.True(uncommitted.Succeeded, uncommitted.ToString());
+        Assert.Equal("keep me\n", uncommitted.StandardOutput);
+    }
+
+    [Fact]
+    public async Task Ensure_RecreatesTheTaskBranchWhenHeadNoLongerContainsTheReviewedCommit()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+        var baseSha = repo.RunGit("rev-parse", ToyRepoFixture.BaseBranch).StandardOutput.Trim();
+
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "reviewed.txt"), "reviewed\n");
+        var reviewed = await service.CommitAllAsync(created, "feat: reviewed work");
+
+        // Simulate a checkout that was moved away from the reviewed history instead of on top of
+        // it. The reviewed commit is no longer an ancestor of HEAD.
+        var reset = Git(repo, created.Path, "reset", "--hard", baseSha);
+        Assert.True(reset.Succeeded, reset.ToString());
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "unrelated.txt"), "unrelated\n");
+        var unrelated = await service.CommitAllAsync(created, "chore: unrelated branch move");
+
+        var ensured = await service.EnsureWithResultAsync(
+            project,
+            task,
+            expectedCommitSha: reviewed);
+
+        Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
+        Assert.Equal(created.Branch, ensured.Handle.Branch);
+        var head = Git(repo, created.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(baseSha, head.StandardOutput.Trim());
+
+        var auditBranches = repo.RunGit(
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/atrium-audit/");
+        Assert.True(auditBranches.Succeeded, auditBranches.ToString());
+        var audit = auditBranches.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Single();
+        var auditHead = repo.RunGit("rev-parse", audit);
+        Assert.True(auditHead.Succeeded, auditHead.ToString());
+        Assert.Equal(unrelated, auditHead.StandardOutput.Trim());
+        var kept = repo.RunGit("show", $"{audit}:unrelated.txt");
+        Assert.True(kept.Succeeded, kept.ToString());
+        Assert.Equal("unrelated\n", kept.StandardOutput);
+    }
+
+    [Fact]
+    public async Task Ensure_AdoptsAWorktreeWhoseHeadContainsTheReviewedCommit()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "reviewed.txt"), "reviewed\n");
+        var reviewed = await service.CommitAllAsync(created, "feat: reviewed work");
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "integration.txt"), "integration\n");
+        var integration = await service.CommitAllAsync(created, "chore: integrate dev for review");
+
+        var ensured = await service.EnsureWithResultAsync(
+            project,
+            task,
+            expectedCommitSha: reviewed);
+
+        Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
+        var head = Git(repo, created.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(integration, head.StandardOutput.Trim());
     }
 
     [Fact]

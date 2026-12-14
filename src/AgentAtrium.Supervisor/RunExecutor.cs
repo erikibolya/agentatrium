@@ -2688,6 +2688,31 @@ public sealed class RunExecutor(
     }
 
     /// <summary>
+    /// The latest commit a reviewer saw for this task. A retry must keep that commit in the
+    /// retained branch; when it is gone the worktree is recreated from the current base and the
+    /// stale branch is kept for audit instead of blocking the run.
+    /// </summary>
+    private async Task<string?> LoadLatestReviewedCommitAsync(
+        Guid taskId,
+        int attempt,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Runs
+            .AsNoTracking()
+            .Where(row => row.TaskId == taskId &&
+                          row.Attempt < attempt &&
+                          row.Status == RunStatus.Succeeded &&
+                          row.CommitSha != null)
+            .OrderByDescending(row => row.Attempt)
+            .ThenByDescending(row => row.StartedAt)
+            .ThenByDescending(row => row.Id)
+            .Select(row => row.CommitSha)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// Returns the most recent human rejection for this task, formatted for the retry prompt. The
     /// feedback lives on the durable <c>review.decision</c> approval, so the executor does not need
     /// a new task or run column and a rejected task always carries the reviewer's evidence into its
@@ -2866,11 +2891,20 @@ public sealed class RunExecutor(
         WorktreeEnsureResult ensured;
         try
         {
+            // A retained branch must still contain the commit that was previously reviewed. When
+            // it does not, the worktree service keeps the stale branch for audit and recreates the
+            // task branch from the current base instead of blocking every retry on a stale HEAD.
+            var reviewedCommitSha = await LoadLatestReviewedCommitAsync(
+                run.TaskId,
+                run.Attempt,
+                cancellationToken);
+
             ensured = await worktrees.EnsureWithResultAsync(
                 project,
                 task,
                 cancellationToken,
-                run.WorkerId);
+                run.WorkerId,
+                reviewedCommitSha);
         }
         catch (WorktreeException ex)
         {

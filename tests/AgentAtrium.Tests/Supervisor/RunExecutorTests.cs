@@ -3294,15 +3294,17 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null) =>
-            Inner.EnsureAsync(project, task, cancellationToken, workerId);
+            Guid? workerId = null,
+            string? expectedCommitSha = null) =>
+            Inner.EnsureAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public virtual Task<WorktreeEnsureResult> EnsureWithResultAsync(
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null) =>
-            Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+            Guid? workerId = null,
+            string? expectedCommitSha = null) =>
+            Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public virtual Task<bool> IsDirtyAsync(
             WorktreeHandle handle,
@@ -3348,6 +3350,13 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             Inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
+        public virtual Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+            Project project,
+            string commitSha,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.IsCommitAncestorOfDefaultBranchAsync(project, commitSha, cancellationToken, workerId);
 
         public virtual Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
@@ -3420,12 +3429,18 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null)
+            Guid? workerId = null,
+            string? expectedCommitSha = null)
         {
             await _gate.WaitAsync(cancellationToken);
             try
             {
-                return await Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+                return await Inner.EnsureWithResultAsync(
+                    project,
+                    task,
+                    cancellationToken,
+                    workerId,
+                    expectedCommitSha);
             }
             finally
             {
