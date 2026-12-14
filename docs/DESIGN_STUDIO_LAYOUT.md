@@ -668,7 +668,7 @@ wrapping only). No custom breakpoints.
 | Viewport | Shell and header | Tabs and toolbar | Preview stage | Inspector | Initial width |
 | --- | --- | --- | --- | --- | --- |
 | `< 768px` (`<md`) | Normal document scroll (`min-h-dvh`), root not `overflow-hidden`; header stacks vertically, full-width; main padding `px-2 py-2` | Tab strip horizontally scrollable (`overflow-x-auto`, no wrap, tabs `min-w-[180px]`); toolbar wraps to two rows: presets group in a horizontally scrollable row, second row readout + fullscreen + open-window + select | Fixed height `clamp(420px, 68dvh, 640px)`; horizontal scroll when frame wider; resizer 24 px touch target (or 12 px visual + larger hit area); no page horizontal overflow | Bottom sheet full width, `max-h-[85dvh]`, rounded top, scrim | Server initial 1280 px; after JS mount, if viewport `< 768` and `_widthTouched == false`, set Phone 390 px |
-| `768–1023px` (`md`–`<lg`) | Full-height workspace (`h-dvh overflow-hidden`), header compact, may wrap title/meta | Single toolbar row that wraps only if needed; tabs fit or scroll horizontally | Fills remaining height, `min-height: 320px`; horizontal scroll when frame wider | Bottom sheet (or right sheet) width `min(420px, 100%)`, `max-h-[80dvh]`, scrim, full height if right sheet? Use bottom sheet anchored bottom spanning full width up to 640 px; no layout resize | Default 1280 px (JS narrow rule is only `<768`) |
+| `768–1023px` (`md`–`<lg`) | Full-height workspace (`h-dvh overflow-hidden`), header compact, may wrap title/meta | Single toolbar row that wraps only if needed; tabs fit or scroll horizontally | Fills remaining height, `min-height: 320px`; horizontal scroll when frame wider | Bottom sheet anchored bottom, centred, width `min(640px, 100%)`, `max-h-[80dvh]`, rounded top, scrim; overlay only, never resizes the stage | Default 1280 px (JS narrow rule is only `<768`) |
 | `≥ 1024px` (`lg+`) | Full-height workspace, compact single header card | Single-line tab strip; single-line toolbar | Fills all remaining viewport height and full width with 12 px gutters; no max-width cap | Right overlay drawer 380 px, anchored below AppHeader, `border-l`, full workspace height; preview width unchanged | Default 1280 px |
 
 Additional narrow rules:
@@ -764,8 +764,9 @@ From the existing `DesignText` / `CzechDesignText` catalog:
 `ApproveSelected`, `Approving`, `ApproveHint`, `ApproveSucceeded`, `ApproveVariantFailed`,
 `RejectStudy`, `RejectNoteLabel`, `RejectNotePlaceholder`, `ConfirmReject`, `Rejecting`,
 `RejectSucceeded`, `RejectFailed`, `CancelReject`, `ApprovedNotice`, `RejectedNotice`,
-`CancelledNotice`, `DraftNotice`, `GeneratingNotice`, `RevisionRequestedNotice`, `DecisionNotice`
-strings, and all `LivePreview*` keys, plus the `DesignBriefPanel` keys it already uses.
+`CancelledNotice`, `DraftNotice`, `GeneratingNotice`, `RevisionRequestedNotice`, and all
+`LivePreview*` keys, plus the `DesignBriefPanel` keys it already uses. The existing
+`DecisionNotice(status)` helper in the page keeps mapping study statuses to those notice keys.
 
 The old key `ViewportMobile` is no longer rendered by the studio (the preset is `ViewportPhone`);
 keep it in the catalog unless another caller uses it, or remove it only with a catalog test update.
