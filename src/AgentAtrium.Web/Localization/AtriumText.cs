@@ -456,6 +456,11 @@ public class DesignText
     public virtual string FullScreenTitle => "Full-screen preview of {0}";
     public virtual string ClosePreview => "Close preview";
     public virtual string PreviewUnavailable => "This variant has not been rendered yet.";
+    public virtual string PreviewMissing => "The stored preview file is missing. Rebuild it from the retained design source.";
+    public virtual string RebuildPreview => "Rebuild preview";
+    public virtual string RebuildingPreview => "Rebuilding…";
+    public virtual string RebuildPreviewSucceeded => "Preview rebuilt from the retained design source.";
+    public virtual string RebuildPreviewFailed => "The preview could not be rebuilt from the retained design source.";
     public virtual string PreviewFrameTitle => "Preview of {0}, round {1}";
     public virtual string SelectForApproval => "Select for approval";
     public virtual string SelectedForApproval => "Selected for approval";

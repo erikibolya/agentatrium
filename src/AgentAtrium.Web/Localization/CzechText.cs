@@ -703,6 +703,11 @@ public sealed class CzechDesignText : DesignText
     public override string FullScreenTitle => "Náhled {0} na celou obrazovku";
     public override string ClosePreview => "Zavřít náhled";
     public override string PreviewUnavailable => "Tato varianta ještě nebyla vykreslena.";
+    public override string PreviewMissing => "Uložený soubor náhledu chybí. Obnovte ho ze zachovaného zdroje návrhu.";
+    public override string RebuildPreview => "Obnovit náhled";
+    public override string RebuildingPreview => "Obnovuji…";
+    public override string RebuildPreviewSucceeded => "Náhled byl obnoven ze zachovaného zdroje návrhu.";
+    public override string RebuildPreviewFailed => "Náhled se nepodařilo obnovit ze zachovaného zdroje návrhu.";
     public override string PreviewFrameTitle => "Náhled {0}, kolo {1}";
     public override string SelectForApproval => "Vybrat ke schválení";
     public override string SelectedForApproval => "Vybráno ke schválení";
