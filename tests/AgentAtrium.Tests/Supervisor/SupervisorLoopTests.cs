@@ -1714,11 +1714,14 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             var failures = new (RunFailureReason Reason, string? Feedback)[]
             {
                 (RunFailureReason.Infrastructure, "worker offline"),
-                (RunFailureReason.WorktreeFailed, "worktree repair failed"),
-                (RunFailureReason.VerifyFailed, "error MSB3026: Could not copy a worktree DLL; the file is being used by another process."),
                 (RunFailureReason.Timeout, "run deadline"),
                 (RunFailureReason.LeaseExpired, null),
-                (RunFailureReason.LeaseLost, null)
+                (RunFailureReason.LeaseLost, null),
+                // The newest three include worktree repair and a legacy locked-DLL VerifyFailed,
+                // which the old gate counted as task failures and stopped on.
+                (RunFailureReason.WorktreeFailed, "worktree repair failed"),
+                (RunFailureReason.WorktreeFailed, "worktree reuse failed"),
+                (RunFailureReason.VerifyFailed, "error MSB3026: Could not copy a worktree DLL; the file is being used by another process.")
             };
 
             for (var index = 0; index < failures.Length; index++)
