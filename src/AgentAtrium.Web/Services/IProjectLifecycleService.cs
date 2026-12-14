@@ -3,9 +3,9 @@ using AgentAtrium.Web.Models;
 namespace AgentAtrium.Web.Services;
 
 /// <summary>
-/// The human-only project lifecycle surface used by the Projects page and the settings Danger
-/// zone. Every action is confirmed in the UI and every result is typed, so a refused action can
-/// be rendered without guessing or optimistically changing the card.
+/// The human-only project lifecycle surface used by the settings Danger zone. Every action is
+/// confirmed in the UI and every result is typed, so a refused action can be rendered without
+/// guessing or optimistically changing the card.
 /// </summary>
 public interface IProjectLifecycleService
 {

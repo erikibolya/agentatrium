@@ -379,9 +379,9 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains($"href=\"/office?project={projectId}\"", runsNav);
 
         // The switcher selection is the same project on all three, so the control does not jump.
-        Assert.Contains($"<option value=\"{projectId}\" selected", ExtractElement(board, "data-testid=\"project-switcher\"", "select"));
-        Assert.Contains($"<option value=\"{projectId}\" selected", ExtractElement(office, "data-testid=\"project-switcher\"", "select"));
-        Assert.Contains($"<option value=\"{projectId}\" selected", ExtractElement(runs, "data-testid=\"project-switcher\"", "select"));
+        Assert.Contains($"data-current-project-id=\"{projectId}\"", ExtractElement(board, "data-testid=\"project-switcher\"", "button"));
+        Assert.Contains($"data-current-project-id=\"{projectId}\"", ExtractElement(office, "data-testid=\"project-switcher\"", "button"));
+        Assert.Contains($"data-current-project-id=\"{projectId}\"", ExtractElement(runs, "data-testid=\"project-switcher\"", "button"));
     }
 
     [Fact]
@@ -453,10 +453,10 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         // The project chosen in the shared switcher stays selected on both run pages, and the row
         // link carries it into the detail, so the project control never appears to jump between
         // Runs and a run.
-        var runsSwitcher = ExtractElement(runs, "data-testid=\"project-switcher\"", "select");
-        var detailSwitcher = ExtractElement(detail, "data-testid=\"project-switcher\"", "select");
-        Assert.Contains($"<option value=\"{graph.Project.Id}\" selected", runsSwitcher);
-        Assert.Contains($"<option value=\"{graph.Project.Id}\" selected", detailSwitcher);
+        var runsSwitcher = ExtractElement(runs, "data-testid=\"project-switcher\"", "button");
+        var detailSwitcher = ExtractElement(detail, "data-testid=\"project-switcher\"", "button");
+        Assert.Contains($"data-current-project-id=\"{graph.Project.Id}\"", runsSwitcher);
+        Assert.Contains($"data-current-project-id=\"{graph.Project.Id}\"", detailSwitcher);
         Assert.Contains($"href=\"/runs/{runId}?project={graph.Project.Id}\"", runs);
         Assert.Contains($"href=\"/runs?project={graph.Project.Id}\"", detail);
     }

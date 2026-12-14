@@ -1685,7 +1685,7 @@ public sealed class CzechProjectsText : ProjectsText
     public override string ArchivedHidden => "Archivované projekty jsou historie jen pro čtení.";
     public override string Subtitle => "Každý projekt vlastní repozitář, přiřazení workera, soupisku agentů a vlastní zásady revize. Otevřete projekt na nástěnce nebo vytvořte nový níže.";
     public override string EmptyArchived => "Žádné archivované projekty. Archivované projekty zachovávají úkoly, běhy a pracovní artefakty a lze je obnovit.";
-    public override string EmptyActive => "Žádné aktivní projekty. Vytvořte jeden níže nebo obnovte archivovaný projekt ve filtru Archivované.";
+    public override string EmptyActive => "Žádné aktivní projekty. Vytvořte jeden přes Nový projekt nebo obnovte archivovaný projekt v nastavení projektu.";
     public override string ActionsFor => "Akce projektu {0}";
     public override string ViewRunHistory => "Zobrazit historii běhů";
     public override string NewProjectHint => "Nový projekt dostane výchozí soupisku z globální knihovny rolí (Aria, Milo, Nova, Iris, Lina). Smyčka startuje zastavená; spusťte ji na nástěnce, až bude první úkol připraven.";
@@ -1693,6 +1693,13 @@ public sealed class CzechProjectsText : ProjectsText
     public override string ReviewerRoleMissingNoName => "Knihovna rolí nemá roli Recenzent.";
     public override string DefaultBranchNotSingle => "Výchozí větev je povinná a musí to být jediný název větve.";
     public override string WorkerRevoked => "Vybraný worker neexistuje nebo je odvolaný.";
+    public override string SwitcherAria => "Přepnout projekt";
+    public override string SwitcherCurrent => "Aktuální projekt";
+    public override string SwitcherSearch => "Hledat projekty";
+    public override string SwitcherEmpty => "Žádný odpovídající projekt.";
+    public override string SwitcherSwitchTo => "Přepnout na {0}";
+    public override string SwitcherNoProject => "Žádný projekt";
+    public override string SwitcherSettings => "Nastavení projektu";
 }
 
 public sealed class CzechLifecycleText : LifecycleText
@@ -1756,7 +1763,7 @@ public sealed class CzechLifecycleText : LifecycleText
     public override string ReplacementSelected => "Nástěnka po smazání otevře {0}.";
     public override string TypeConfirm => "Napište \"{0}\" pro potvrzení";
     public override string RestoreNote => "Smyčka zůstane zastavená, takže žádná práce nezačne, dokud nestisknete Start. Úkoly, běhy, agenti, důkazy, vstupní soubory, worktree a větve se nemění.";
-    public override string ArchivedNotice => "Projekt \"{0}\" byl archivován. Obnovte ho v Projekty › Archivované.";
+    public override string ArchivedNotice => "Projekt \"{0}\" byl archivován. Obnovte ho v nastavení projektu.";
     public override string DeletedNotice => "Projekt \"{0}\" byl smazán. Repozitář v {1} byl zachován.";
     public override string RestoredNotice => "Projekt \"{0}\" byl obnoven. Až budete chtít, aby smyčka běžela, stiskněte Start.";
     public override string RequestFailed => "Požadavek selhal dřív, než se dostal do databáze. Nic se nezměnilo.";
