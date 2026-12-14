@@ -16,7 +16,7 @@
             aria-expanded="@(_open ? "true" : "false")"
             aria-controls="@PopoverId"
             aria-label="@TriggerLabel"
-            class="flex h-10 min-w-0 max-w-[13rem] cursor-pointer items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-2.5 py-1.5 text-left transition hover:border-[#38bdf8]/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]/60"
+            class="relative z-50 flex h-10 w-[9.5rem] min-w-0 max-w-[13rem] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-2.5 py-1.5 text-left transition hover:border-[#38bdf8]/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]/60 sm:w-[12.5rem]"
             @onclick="ToggleAsync"
             @onkeydown="HandleTriggerKeyDownAsync">
         <span class="hidden shrink-0 font-mono text-[9px] uppercase tracking-[0.14em] text-[#94a3b8] sm:inline">@UiText.Common.Project</span>
@@ -34,7 +34,7 @@
              data-testid="project-switcher-popover"
              role="dialog"
              aria-label="@UiText.Projects.SwitcherAria"
-             class="absolute right-0 z-50 mt-2 w-[min(92vw,22rem)] rounded-2xl border border-[#334155] bg-[#0f172a] p-2 shadow-2xl shadow-black/60"
+             class="fixed left-2 right-2 top-[4.25rem] z-50 rounded-2xl border border-[#334155] bg-[#0f172a] p-2 shadow-2xl shadow-black/60 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-[min(92vw,22rem)]"
              @onkeydown="HandleDialogKeyDownAsync">
             @if (Projects.Count > SearchThreshold)
             {

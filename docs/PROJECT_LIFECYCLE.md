@@ -633,7 +633,7 @@ sentence case, punctuation and capitalisation exactly as written.
 | `COPY_ARCHIVE_CANCEL` | `Keep project active` |
 | `COPY_ARCHIVE_CONFIRM` | `Archive project` |
 | `COPY_ARCHIVE_BUSY` | `Archiving {project}…` |
-| `COPY_ARCHIVE_SUCCESS` | `Project "{project}" archived. Restore it from Projects › Archived.` |
+| `COPY_ARCHIVE_SUCCESS` | `Project "{project}" archived. Restore it from Project settings.` |
 | `COPY_ARCHIVE_FAILURE` | `Nothing was archived. {reason} The project is unchanged.` |
 | `COPY_ARCHIVE_LAST_ACTIVE` | `This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.` |
 

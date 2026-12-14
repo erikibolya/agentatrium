@@ -1,5 +1,6 @@
 using System.Globalization;
 using AgentAtrium.Web.Components.Layout;
+using AgentAtrium.Web.Components.Projects;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
@@ -57,8 +58,14 @@ public sealed class ProjectSwitcherTests
 
         // The popover is viewport-bounded and the trigger keeps a fixed header footprint, so a
         // long project name or the open panel never reflows the header or the main content.
-        Assert.Contains("w-[min(92vw,22rem)]", html);
-        Assert.Contains("max-w-[13rem]", renderer.GetHtml(component.ComponentId));
+        Assert.Contains("fixed left-2 right-2 top-[4.25rem]", html);
+        Assert.Contains("sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-[min(92vw,22rem)]", html);
+        Assert.Contains("max-h-[min(55vh,18rem)] overflow-y-auto", html);
+        html = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("w-[9.5rem]", html);
+        Assert.Contains("sm:w-[12.5rem]", html);
+        Assert.Contains("max-w-[13rem]", html);
+        Assert.Contains("truncate", html);
     }
 
     [Fact]
@@ -311,6 +318,63 @@ public sealed class ProjectSwitcherTests
         Assert.Contains("data-testid=\"new-project-dialog\"", html);
         Assert.Contains("data-testid=\"new-project-name\"", html);
         Assert.Contains("data-testid=\"new-project-submit\"", html);
+    }
+
+    [Fact]
+    public async Task NewProjectDialog_ExposesModalFocusTrapAndClosesFromEscapeAndBackdrop()
+    {
+        var js = new FakeJSRuntime();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IJSRuntime>(js);
+        var closed = 0;
+        var onClose = EventCallback.Factory.Create(
+            new CallbackReceiver(),
+            () =>
+            {
+                closed++;
+                return Task.CompletedTask;
+            });
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var dialog = await renderer.RenderAsync<NewProjectDialog>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Open"] = true,
+                ["OnClose"] = onClose
+            }));
+
+        await BoundedWait.UntilAsync(
+            () => js.Module.CallsFor("activateDialog").Count == 1,
+            "the New project dialog to activate its focus trap");
+        var activation = Assert.Single(js.Module.CallsFor("activateDialog"));
+        Assert.Null(activation.Args![1]);
+        Assert.Equal("#new-project-name", activation.Args[2]);
+
+        var html = renderer.GetHtml(dialog.ComponentId);
+        Assert.Contains("data-testid=\"new-project-dialog\"", html);
+        Assert.Contains("role=\"dialog\"", html);
+        Assert.Contains("aria-modal=\"true\"", html);
+        Assert.Contains("aria-labelledby=\"new-project-title\"", html);
+        Assert.Contains("data-testid=\"new-project-backdrop\"", html);
+        Assert.Contains("aria-label=\"Close\"", html);
+        Assert.Contains("id=\"new-project-name\"", html);
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            dialog.ComponentId,
+            "data-testid",
+            "new-project-backdrop",
+            "onclick",
+            new MouseEventArgs()));
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            dialog.ComponentId,
+            "data-testid",
+            "new-project-dialog",
+            "onkeydown",
+            new KeyboardEventArgs { Key = "Escape" }));
+
+        Assert.Equal(2, closed);
     }
 
     [Fact]
