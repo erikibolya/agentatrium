@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Worker.Core;
+using Xunit.Sdk;
 
 namespace AgentAtrium.Tests.Worker;
 
@@ -66,19 +67,38 @@ public sealed class ParallelTestSuiteIsolationTests
             var errorB = suiteB.StandardError.ReadToEndAsync();
             var runA = suiteA.Process.WaitForExitAsync();
             var runB = suiteB.Process.WaitForExitAsync();
-            await Task.WhenAll(runA, runB).WaitAsync(SuiteTimeout);
+            try
+            {
+                await Task.WhenAll(runA, runB).WaitAsync(SuiteTimeout);
+            }
+            catch (TimeoutException)
+            {
+                // Kill both trees first so the pipe reads below cannot block on a lingering
+                // descendant, then report what each suite managed to write so a timeout is
+                // actionable instead of only showing the timed-out wait.
+                KillBestEffort(suiteA.Process);
+                KillBestEffort(suiteB.Process);
+                var partialA = await ReadBoundedAsync(outputA) + "\n" + await ReadBoundedAsync(errorA);
+                var partialB = await ReadBoundedAsync(outputB) + "\n" + await ReadBoundedAsync(errorB);
+                throw new XunitException(
+                    $"The two parallel suites did not finish within {SuiteTimeout}.\n" +
+                    $"Suite A:\n{partialA}\n" +
+                    $"Suite B:\n{partialB}");
+            }
 
-            var stdoutA = await outputA;
-            var stdoutB = await outputB;
-            var stderrA = await errorA;
-            var stderrB = await errorB;
+            var stdoutA = await ReadBoundedAsync(outputA);
+            var stdoutB = await ReadBoundedAsync(outputB);
+            var stderrA = await ReadBoundedAsync(errorA);
+            var stderrB = await ReadBoundedAsync(errorB);
 
             Assert.True(
                 suiteA.Process.ExitCode == 0,
-                $"Suite A failed ({suiteA.Process.ExitCode}).\nSTDOUT:\n{stdoutA}\nSTDERR:\n{stderrA}");
+                $"Suite A failed ({suiteA.Process.ExitCode}).\nSTDOUT:\n{stdoutA}\nSTDERR:\n{stderrA}\n" +
+                $"Probe written: {File.Exists(firstProbe)}");
             Assert.True(
                 suiteB.Process.ExitCode == 0,
-                $"Suite B failed ({suiteB.Process.ExitCode}).\nSTDOUT:\n{stdoutB}\nSTDERR:\n{stderrB}");
+                $"Suite B failed ({suiteB.Process.ExitCode}).\nSTDOUT:\n{stdoutB}\nSTDERR:\n{stderrB}\n" +
+                $"Probe written: {File.Exists(secondProbe)}");
 
             var probeA = ReadProbe(firstProbe);
             var probeB = ReadProbe(secondProbe);
@@ -113,6 +133,32 @@ public sealed class ParallelTestSuiteIsolationTests
             StaleTestHostSweeper.Sweep(first);
             StaleTestHostSweeper.Sweep(second);
             DeleteDirectoryBestEffort(root);
+        }
+    }
+
+    private static async Task<string> ReadBoundedAsync(Task<string> read)
+    {
+        try
+        {
+            return await read.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        catch (TimeoutException)
+        {
+            return "<stream did not close within 30 seconds>";
+        }
+    }
+
+    private static void KillBestEffort(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception or AggregateException)
+        {
         }
     }
 

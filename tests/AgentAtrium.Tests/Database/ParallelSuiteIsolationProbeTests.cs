@@ -30,8 +30,8 @@ public sealed class ParallelSuiteIsolationProbeTests(PostgresFixture fixture) : 
 
         var payload = new ProbePayload(
             Environment.ProcessId,
-            fixture.ContainerId,
-            fixture.DatabaseName,
+            Fixture.ContainerId,
+            Fixture.DatabaseName,
             Path.GetTempPath(),
             typeof(ParallelSuiteIsolationProbeTests).Assembly.Location,
             projectCount);

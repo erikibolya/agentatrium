@@ -76,7 +76,9 @@ isolation end to end. It copies the built test output into two worktrees, starts
 temp directory and assembly path it used. The test asserts both suites pass and that the container,
 database, temp directory and assembly path are distinct and rooted in their own worktree. Each test
 process starts its own container and database; two suites therefore never share `bin`, `obj`, a
-testhost, a database or a temp directory. No global test lock is used.
+testhost, a database or a temp directory. Both child processes and their output streams are
+bounded by a timeout that kills the process trees and reports the captured output if either suite
+stalls. No global test lock is used.
 
 `WorkerRuntimeLivenessTests.FullSuiteLane_QueuesUnderItsOwnCap_WhileFourCodingRunsStayActive` proves
 the scheduler side: four OpenCode runs stay active while only `TestSuiteConcurrency` suites execute;
@@ -1508,7 +1510,10 @@ shell, on timeout, caller cancellation and (by default) normal completion.
   through files instead of a fixed sleep: it signals only after `RunAsync` has attached containment
   and requested cancellation, then asks a surviving child to write the late marker. The test does
   not depend on a 500 ms timer or the sub-millisecond job-assignment race, and it still fails if
-  cancellation leaves the child alive.
+  cancellation leaves the child alive. The Windows script uses the inherited absolute `%ComSpec%`
+  and `%SystemRoot%\System32\ping.exe` paths so it is deterministic regardless of how the host
+  spells `PATH`, and a `finally` cancels the run so a failed assertion never leaks the 30-second
+  shell or its child.
 - **Normal completion and the opt-out:** `KillBackgroundChildrenOnExit` defaults to `true`, which
   kills leftovers before the output drain, so their inherited pipes close instead of burning the
   five-second drain budget. Setting it to `false` leaves the group/job alive after a normal shell

@@ -351,11 +351,13 @@ public sealed class ProcessCommandRunnerTests
                         "@echo off",
                         ":wait_spawn",
                         "if exist \"" + spawnPath + "\" goto spawn",
-                        "ping -n 1 127.0.0.1 >nul",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 1 127.0.0.1 >nul",
                         "goto wait_spawn",
                         ":spawn",
-                        "start \"\" /b cmd /d /c outlive-child.cmd",
-                        "ping -n 30 127.0.0.1 >nul",
+                        // Use the absolute cmd path and ping path from the inherited environment so
+                        // the child does not depend on how PATH is spelled in the host shell.
+                        "start \"\" /b \"%ComSpec%\" /d /c outlive-child.cmd",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 30 127.0.0.1 >nul",
                         "exit /b 0",
                         string.Empty
                     ]));
@@ -368,7 +370,7 @@ public sealed class ProcessCommandRunnerTests
                         "echo started> \"" + startedPath + "\"",
                         ":hold",
                         "if exist \"" + goPath + "\" goto late",
-                        "ping -n 1 127.0.0.1 >nul",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 1 127.0.0.1 >nul",
                         "goto hold",
                         ":late",
                         "echo late> \"" + latePath + "\"",
@@ -396,21 +398,36 @@ public sealed class ProcessCommandRunnerTests
         using var cancellation = new CancellationTokenSource();
         var runTask = _runner.RunAsync(
             command, directory.Path, DefaultTimeout, environment: null, cancellation.Token);
+        try
+        {
+            // RunAsync starts the shell and attaches containment synchronously on Windows before
+            // it yields at the exit wait. Signal only now so the background child is created
+            // inside that containment.
+            await File.WriteAllTextAsync(spawnPath, "spawn");
+            var started = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(10));
+            Assert.True(started, "The background child did not start, so the cancellation assertion would be vacuous.");
 
-        // RunAsync has started the shell and attached containment before it yields at the exit
-        // wait. Signal only now so the background child is created inside that containment.
-        await File.WriteAllTextAsync(spawnPath, "spawn");
-        var started = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(10));
-        Assert.True(started, "The background child did not start, so the cancellation assertion would be vacuous.");
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
 
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
-
-        // Ask the child to write its late marker now that cancellation has completed. A contained
-        // child is already dead; an escaping child writes the marker within a poll interval.
-        await File.WriteAllTextAsync(goPath, "go");
-        var wroteLate = await WaitForFileAsync(latePath, TimeSpan.FromSeconds(3));
-        Assert.False(wroteLate, "Cancellation left the background child running.");
+            // Ask the child to write its late marker now that cancellation has completed. A contained
+            // child is already dead; an escaping child writes the marker within a poll interval.
+            await File.WriteAllTextAsync(goPath, "go");
+            var wroteLate = await WaitForFileAsync(latePath, TimeSpan.FromSeconds(3));
+            Assert.False(wroteLate, "Cancellation left the background child running.");
+        }
+        finally
+        {
+            // Never leave the 30-second shell or its child behind when an assertion fails early.
+            cancellation.Cancel();
+            try
+            {
+                await runTask.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or CommandExecutionException)
+            {
+            }
+        }
     }
 
     [Fact]
