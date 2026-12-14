@@ -1,0 +1,277 @@
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Core.Workers
+@inject IServiceProvider Services
+
+@* The admin-only project creation dialog. The visible action lives in the project switcher; the
+   server re-checks the actor in ProjectService, so a direct non-admin call is refused even when
+   this component is never rendered. *@
+@if (Open)
+{
+    <div data-testid="new-project-dialog"
+         @ref="_dialogRef"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="new-project-title"
+         class="fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto p-4 sm:items-center"
+         @onkeydown="HandleKeyDownAsync">
+        <div data-testid="new-project-backdrop"
+             aria-hidden="true"
+             class="fixed inset-0 bg-black/70 backdrop-blur-sm"
+             @onclick="CloseAsync"></div>
+
+        <div class="relative w-full max-w-2xl rounded-2xl border border-[#334155] bg-[#0f172a] p-5 shadow-2xl shadow-black/60 lg:p-6">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.Projects.Workspace</p>
+                    <h2 id="new-project-title" class="mt-1 text-xl font-semibold text-white">@UiText.Projects.NewProject</h2>
+                    <p class="mt-2 max-w-xl text-[12px] leading-5 text-[#94a3b8]">@UiText.Projects.NewProjectHint</p>
+                </div>
+                <button type="button"
+                        data-testid="new-project-close"
+                        aria-label="@UiText.Common.Close"
+                        class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
+                        @onclick="CloseAsync">×</button>
+            </div>
+
+            <form class="mt-4 grid gap-3 md:grid-cols-2" @onsubmit="CreateAsync" @onsubmit:preventDefault>
+                <label>
+                    <span class="@LabelClass">@UiText.Projects.ProjectName</span>
+                    <input id="new-project-name"
+                           data-testid="new-project-name"
+                           class="@InputClass"
+                           autocomplete="off"
+                           @bind="_input.Name" />
+                </label>
+                <label>
+                    <span class="@LabelClass">@UiText.Projects.RepositoryPath</span>
+                    <input data-testid="new-project-repo"
+                           class="@InputClass font-mono"
+                           autocomplete="off"
+                           placeholder="D:\dev\MyProject"
+                           @bind="_input.RepoPath" />
+                </label>
+                <label>
+                    <span class="@LabelClass">@UiText.Projects.DefaultBranch</span>
+                    <input data-testid="new-project-branch" class="@InputClass" @bind="_input.DefaultBranch" />
+                </label>
+                <label>
+                    <span class="@LabelClass">@UiText.Projects.DefaultWorker</span>
+                    <select data-testid="new-project-worker" class="@InputClass" @bind="_input.DefaultWorkerId">
+                        <option value="">@UiText.Projects.LocalOpenCode</option>
+                        @foreach (var worker in _workers)
+                        {
+                            <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
+                        }
+                    </select>
+                </label>
+                <label>
+                    <span class="@LabelClass">@UiText.Projects.SetupCommand</span>
+                    <input class="@InputClass font-mono" autocomplete="off" @bind="_input.SetupCommand" />
+                </label>
+                <label>
+                    <span class="@LabelClass">@UiText.Projects.VerifyCommand</span>
+                    <input data-testid="new-project-verify"
+                           class="@InputClass font-mono"
+                           autocomplete="off"
+                           placeholder="dotnet build MyProject.slnx"
+                           @bind="_input.VerifyCommand" />
+                </label>
+                <label>
+                    <span class="@LabelClass">@UiText.Projects.ReviewMode</span>
+                    <select data-testid="new-project-review-mode" class="@InputClass" @bind="_input.ReviewMode">
+                        @foreach (var mode in Enum.GetValues<ReviewMode>())
+                        {
+                            <option value="@mode">@(mode == ReviewMode.Human ? UiText.Settings.HumanReview : UiText.Loop.FullAutonomy)</option>
+                        }
+                    </select>
+                </label>
+                <label>
+                    <span class="@LabelClass">@UiText.Projects.ProjectBudget</span>
+                    <input type="number" min="0" step="0.01" class="@InputClass" @bind="_input.BudgetUsd" />
+                </label>
+
+                @if (_error is not null)
+                {
+                    <p data-testid="new-project-error"
+                       role="alert"
+                       class="md:col-span-2 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_error</p>
+                }
+
+                <div class="md:col-span-2 flex flex-wrap items-center justify-end gap-2">
+                    <button type="button"
+                            data-testid="new-project-cancel"
+                            class="@SecondaryButtonClass"
+                            @onclick="CloseAsync">@UiText.Common.Cancel</button>
+                    <button type="submit"
+                            data-testid="new-project-submit"
+                            disabled="@_busy"
+                            class="@PrimaryButtonClass">@UiText.Projects.CreateProject</button>
+                </div>
+            </form>
+        </div>
+    </div>
+}
+
+@code {
+    private const string LabelClass = "mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]";
+    private const string InputClass = "w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60";
+    private const string PrimaryButtonClass = "rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:cursor-not-allowed disabled:opacity-40";
+    private const string SecondaryButtonClass = "rounded-xl border border-[#334155] px-3.5 py-2 text-[11px] font-medium text-[#94a3b8] transition hover:border-[#475569] hover:text-white";
+
+    /// <summary>True while the dialog is visible.</summary>
+    [Parameter] public bool Open { get; set; }
+
+    /// <summary>Raised when the human cancels, presses Escape or clicks the backdrop.</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>Raised with the persisted project id after a successful create.</summary>
+    [Parameter] public EventCallback<Guid> OnCreated { get; set; }
+
+    private ProjectCreateInput _input = new();
+    private IReadOnlyList<WorkerView> _workers = [];
+    private bool _busy;
+    private bool _wasOpen;
+    private bool _focusPending;
+    private string? _error;
+    private IJSObjectReference? _jsModule;
+    private ElementReference _dialogRef;
+
+    /// <summary>The bound form, exposed for interaction and database tests.</summary>
+    public ProjectCreateInput Input => _input;
+
+    /// <summary>True while a create request is in flight.</summary>
+    public bool Busy => _busy;
+
+    /// <summary>The last create error, or null.</summary>
+    public string? Error => _error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Open && !_wasOpen)
+        {
+            _input = new ProjectCreateInput();
+            _error = null;
+            _busy = false;
+            _focusPending = true;
+            _workers = await LoadWorkersAsync();
+        }
+
+        _wasOpen = Open;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusPending || !Open)
+        {
+            return;
+        }
+
+        _focusPending = false;
+        if (Services.GetService(typeof(IJSRuntime)) is not IJSRuntime js)
+        {
+            return;
+        }
+
+        try
+        {
+            _jsModule ??= await js.InvokeAsync<IJSObjectReference>("import", "/js/project-lifecycle.js");
+            await _jsModule.InvokeVoidAsync("activateDialog", _dialogRef, null, "#new-project-name");
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or NotSupportedException or JSException)
+        {
+            // Focus is an enhancement; the dialog still works without a live circuit.
+        }
+    }
+
+    /// <summary>Creates the project through the server authority and reports the new id.</summary>
+    public async Task CreateAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            if (Services.GetService(typeof(IProjectService)) is not IProjectService writer)
+            {
+                _error = UiText.Projects.SaveFailed;
+                return;
+            }
+
+            var result = await writer.CreateAsync(_input);
+            if (!result.Succeeded || result.ProjectId is not { } projectId)
+            {
+                _error = result.Error ?? UiText.Projects.SaveFailed;
+                return;
+            }
+
+            _input = new ProjectCreateInput();
+            await DeactivateAsync();
+            await OnCreated.InvokeAsync(projectId);
+        }
+        catch (Exception)
+        {
+            _error = UiText.Projects.SaveFailed;
+        }
+        finally
+        {
+            _busy = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    /// <summary>Raises the close callback; the owning switcher restores focus.</summary>
+    public async Task CloseAsync()
+    {
+        await DeactivateAsync();
+        await OnClose.InvokeAsync();
+    }
+
+    /// <summary>Escape and backdrop close match the other modal dialogs.</summary>
+    public async Task HandleKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await CloseAsync();
+        }
+    }
+
+    private async Task<IReadOnlyList<WorkerView>> LoadWorkersAsync()
+    {
+        if (Services.GetService(typeof(WorkerRegistryService)) is not WorkerRegistryService workers)
+        {
+            return [];
+        }
+
+        try
+        {
+            return await workers.GetAllAsync();
+        }
+        catch (Exception)
+        {
+            return [];
+        }
+    }
+
+    private async Task DeactivateAsync()
+    {
+        if (_jsModule is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _jsModule.InvokeVoidAsync("deactivateDialog");
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or NotSupportedException or JSException)
+        {
+            // The circuit may already be gone; the dialog still closed for this render.
+        }
+    }
+}

@@ -1605,7 +1605,7 @@ public class ProjectsText
     public virtual string ArchivedHidden => "Archived projects are read-only history.";
     public virtual string Subtitle => "Every project owns a repository, a worker assignment, an agent roster and its own review policy. Open a project on the board, or create a new one below.";
     public virtual string EmptyArchived => "No archived projects. Archived projects keep their tasks, runs and workspace artifacts and can be restored.";
-    public virtual string EmptyActive => "No active projects. Create one below, or restore an archived project from the Archived filter.";
+    public virtual string EmptyActive => "No active projects. Create one with New project, or restore an archived project from Project settings.";
     public virtual string ActionsFor => "Project actions for {0}";
     public virtual string ViewRunHistory => "View run history";
     public virtual string NewProjectHint => "A new project gets the default roster from the global role library (Aria, Milo, Nova, Iris, Lina). The loop starts stopped; start it on the board when the first task is ready.";
@@ -1613,6 +1613,13 @@ public class ProjectsText
     public virtual string ReviewerRoleMissingNoName => "The role library has no Reviewer role.";
     public virtual string DefaultBranchNotSingle => "Default branch is required and must be a single branch name.";
     public virtual string WorkerRevoked => "The selected worker does not exist or is revoked.";
+    public virtual string SwitcherAria => "Switch project";
+    public virtual string SwitcherCurrent => "Current project";
+    public virtual string SwitcherSearch => "Search projects";
+    public virtual string SwitcherEmpty => "No matching project.";
+    public virtual string SwitcherSwitchTo => "Switch to {0}";
+    public virtual string SwitcherNoProject => "No project";
+    public virtual string SwitcherSettings => "Project settings";
 }
 
 public class LifecycleText
@@ -1679,7 +1686,7 @@ public class LifecycleText
     public virtual string ArchiveProject => "Archive project";
     public virtual string DeleteProject => "Delete project permanently";
     public virtual string RestoreProject => "Restore project";
-    public virtual string ArchivedNotice => "Project \"{0}\" archived. Restore it from Projects › Archived.";
+    public virtual string ArchivedNotice => "Project \"{0}\" archived. Restore it from Project settings.";
     public virtual string DeletedNotice => "Project \"{0}\" deleted. The repository checkout at {1} was kept.";
     public virtual string RestoredNotice => "Project \"{0}\" restored. Press Start when you want the loop to run.";
     public virtual string RequestFailed => "The request failed before it reached the database. Nothing was changed.";

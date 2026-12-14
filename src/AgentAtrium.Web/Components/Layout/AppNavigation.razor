@@ -3,8 +3,9 @@
 
 @* The primary navigation is always the same anchor markup on every page. When the host owns an
    in-place switch (Board/Office on Home) it passes a callback; the link keeps its real href and
-   only the default navigation is prevented. Runs, Projects, Settings and Workers keep the href
-   and navigate normally, so the rendered navigation DOM and geometry never change with the view.
+   only the default navigation is prevented. Runs, Settings and Workers keep the href and navigate
+   normally, so the rendered navigation DOM and geometry never change with the view. Projects is
+   not a tab: the header switcher lists the same permitted projects and keeps the current page.
    The selected project travels in every Board/Office/Runs href so switching category keeps the
    project control on the same selection instead of falling back to the default project.
    The language links keep a real href for no-JS and middle-click, but the click is handled in the
@@ -52,11 +53,6 @@
        data-testid="nav-metrics"
        aria-current="@(Current == "metrics" ? "page" : null)"
        class="@ItemClass(Current == "metrics")">Metrics</a>
-
-    <a href="/projects"
-       data-testid="nav-projects"
-       aria-current="@(Current == "projects" ? "page" : null)"
-       class="@ItemClass(Current == "projects")">@UiText.Nav.Projects</a>
 
     <a href="/settings"
        data-testid="nav-settings"
