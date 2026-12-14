@@ -534,7 +534,7 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
             Now.AddMinutes(-5),
             attempt: 2,
             failureReason: RunFailureReason.VerifyFailed,
-            feedback: "error MSB3026: Could not copy a worktree DLL; the file is being used by another process.");
+            feedback: "error msb3026: Could not copy a worktree DLL; the file is being used by another process.");
         await AddRunAsync(
             task.Id,
             graph.Agent.Id,

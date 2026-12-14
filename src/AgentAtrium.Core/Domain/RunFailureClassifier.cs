@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using AgentAtrium.Core.Processes;
 
 namespace AgentAtrium.Core.Domain;
@@ -22,16 +23,18 @@ namespace AgentAtrium.Core.Domain;
 /// </remarks>
 public static class RunFailureClassifier
 {
+    private static readonly string[] InfrastructureReasons =
+        Enum.GetValues<RunFailureReason>()
+            .Where(IsInfrastructure)
+            .Select(reason => reason.ToString())
+            .ToArray();
+
     /// <summary>
     /// The persisted <see cref="Run.FailureReason"/> names that <see cref="IsInfrastructure(RunFailureReason)"/>
     /// classifies as infrastructure. EF queries use this list so the supervisor failure streak and
     /// platform maintenance share the same definition without loading every run.
     /// </summary>
-    public static IReadOnlyList<string> InfrastructureReasonNames { get; } =
-        Enum.GetValues<RunFailureReason>()
-            .Where(IsInfrastructure)
-            .Select(reason => reason.ToString())
-            .ToArray();
+    public static IReadOnlyList<string> InfrastructureReasonNames => InfrastructureReasons;
 
     /// <summary>
     /// True when the run failure is infrastructure-shaped and must not spend the task's agent
@@ -51,7 +54,7 @@ public static class RunFailureClassifier
     /// </summary>
     public static bool IsInfrastructure(string? persistedReason) =>
         persistedReason is not null &&
-        InfrastructureReasonNames.Contains(persistedReason, StringComparer.Ordinal);
+        InfrastructureReasons.Contains(persistedReason, StringComparer.Ordinal);
 
     /// <summary>
     /// True when a persisted run failure is infrastructure-shaped. In addition to the reason names,
@@ -66,4 +69,30 @@ public static class RunFailureClassifier
              nameof(RunFailureReason.VerifyFailed),
              StringComparison.Ordinal) &&
          VerifyFailureClassifier.IsLockedWorktreeOutput(feedback));
+
+    /// <summary>
+    /// The EF-translatable predicate for a run whose persisted failure is task-attributable. Every
+    /// failure-streak query (project loop, autonomy session) filters with this single expression so
+    /// it cannot drift from the in-memory <see cref="IsInfrastructure(string, string?)"/> used by
+    /// lifecycle and platform maintenance, including the case-insensitive MSB3026/MSB3027 marker
+    /// match on legacy <see cref="RunFailureReason.VerifyFailed"/> rows.
+    /// </summary>
+    public static Expression<Func<Run, bool>> IsTaskAttributableRun { get; } = BuildIsTaskAttributableRun();
+
+    private static Expression<Func<Run, bool>> BuildIsTaskAttributableRun()
+    {
+        var reasons = InfrastructureReasons;
+        var verifyFailed = nameof(RunFailureReason.VerifyFailed);
+        // The markers are ASCII; lower-casing both sides in the database keeps the EF predicate
+        // equivalent to VerifyFailureClassifier.IsLockedWorktreeOutput's OrdinalIgnoreCase check.
+        var msb3026 = VerifyFailureClassifier.Msb3026Marker.ToLowerInvariant();
+        var msb3027 = VerifyFailureClassifier.Msb3027Marker.ToLowerInvariant();
+        return run =>
+            run.FailureReason == null ||
+            !(reasons.Contains(run.FailureReason) ||
+              (run.FailureReason == verifyFailed &&
+               run.Feedback != null &&
+               (run.Feedback.ToLower().Contains(msb3026) ||
+                run.Feedback.ToLower().Contains(msb3027))));
+    }
 }

@@ -211,6 +211,22 @@ public sealed class ReviewFeedbackSplitTests(PostgresFixture fixture) : Database
             reviewerSummary: "The regression test is still missing.",
             reviewerFindings: firstFindings,
             withOrchestrator: true);
+        // A rejecting reviewer may return structured findings with no separate free-text feedback
+        // or summary. The first retry must still carry those findings as the persisted retry
+        // guidance instead of collapsing to the generic "without feedback" detail.
+        await using (var seedDb = Database.CreateDbContext())
+        {
+            var reviewApproval = await seedDb.Approvals.SingleAsync(row => row.Id == scenario.ReviewApproval.Id);
+            var seededPayload = ReviewJson.Deserialize<ReviewApprovalPayload>(reviewApproval.PayloadJson)! with
+            {
+                Summary = null!,
+                Feedback = null!,
+                Findings = firstFindings
+            };
+            reviewApproval.PayloadJson = ReviewJson.Serialize(seededPayload);
+            await seedDb.SaveChangesAsync();
+        }
+
         var clock = new ManualTimeProvider(ClockNow);
         var coordinator = ReviewScenarioFactory.CreateCoordinator(
             Database,
@@ -225,6 +241,11 @@ public sealed class ReviewFeedbackSplitTests(PostgresFixture fixture) : Database
         Assert.True(first.Succeeded, first.Message);
         Assert.True(first.Applied);
         await AssertAutoRetriedAsync(scenario.Task.Id, scenario.Run.Id, expectedDistinct: 1, expectedRepeat: 1);
+        await using (var detailDb = Database.CreateDbContext())
+        {
+            var retried = await detailDb.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Contains(firstFindings[0].Message, retried.StopDetail, StringComparison.Ordinal);
+        }
 
         // Second distinct signature: also progress, another automatic retry instead of a split.
         var secondRunId = await PrepareNextRejectedReviewAsync(

@@ -100,8 +100,13 @@ AgentAtrium's own loop mirrors this process:
   `Supervisor:ReviewFeedbackMultipleBlockerLimit` (default 2), and the split depth is bounded by
   `Supervisor:ReviewFeedbackMaxSplitDepth` (default 1) so a stalled goal can never split forever.
   The next builder prompt always carries the most recent rejected review's reviewer findings,
-  reviewer feedback and typed error, so a new signature becomes concrete retry guidance. Rejections
-  are never sent to a human while the task has agent budget left and the signature is progressing.
+  reviewer feedback and typed error, so a new signature becomes concrete retry guidance. When a
+  rejecting reviewer returns structured findings without separate feedback or summary text, the
+  task's persisted retry detail also names those findings instead of falling back to a generic
+  "without feedback" message. Rejections are never sent to a human while the task has agent budget
+  left and the signature is progressing. (The core signature/retry/split coordinator predates this
+  task; the regression test for the two-distinct-then-repeated sequence runs on the base commit too,
+  while its findings-only guidance case fails on the base code.)
   A reviewer **configuration or run-evidence** failure is different: the reviewer never ran, a
   builder retry cannot repair it, and the task is blocked immediately with
   `TaskStopReason.ReviewerConfigFailed` and the reviewer error code for a human. An unreadable
@@ -155,7 +160,9 @@ AgentAtrium's own loop mirrors this process:
   stopped by a locked worktree DLL (`MSB3026`/`MSB3027`, stored as `Infrastructure` by the executor
   and recognized in legacy `VerifyFailed` feedback by the gate). `RunFailureClassifier` is the one
   shared definition for the lifecycle, queue recovery, supervisor stop gate, platform maintenance
-  and autonomy session streak.
+  and autonomy session streak; the streak queries all use its single EF-translatable
+  `IsTaskAttributableRun` predicate, which matches the markers case-insensitively like the
+  in-memory `IsInfrastructure` check.
 - An infrastructure-only streak therefore keeps the project loop Running (and an autonomy session
   Running); only the task's own infrastructure budget can block that task. A real agent failure
   streak such as `VerifyFailed` compile/test errors or `OpenCodeFailed` still stops the loop with

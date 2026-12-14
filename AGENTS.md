@@ -50,7 +50,9 @@ npm run build --prefix web
   worktree DLL verify copies `MSB3026`/`MSB3027`, timeouts, lease expiry/loss) are excluded from
   the streak and retried on the task infrastructure budget; an infrastructure-only streak keeps
   both the project loop and an autonomy session running. Use the shared `RunFailureClassifier`
-  instead of re-implementing the rule. Budget caps and the loop deadline still stop the loop.
+  (`IsInfrastructure` for in-memory checks and the EF-translatable `IsTaskAttributableRun`
+  predicate for streak queries, including case-insensitive `MSB3026`/`MSB3027` matching) instead of
+  re-implementing the rule. Budget caps and the loop deadline still stop the loop.
 - One git worktree per task run. Never let two coding agents share a checkout.
 - Knowledge is shared, project- and role-scoped state, not agent-private memory. Agents and MCP
   clients may only propose; a human activates, with one deliberate exception: the trusted

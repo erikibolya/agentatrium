@@ -1774,7 +1774,7 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
                     AgentInstanceId = graph.Agent.Id,
                     Status = RunStatus.Failed,
                     FailureReason = RunFailureReason.VerifyFailed.ToString(),
-                    Feedback = "error MSB3027: Could not copy the file because another process is using it.",
+                    Feedback = "error msb3027: Could not copy the file because another process is using it.",
                     Attempt = index + 1,
                     StartedAt = startedAt,
                     EndedAt = startedAt.AddSeconds(30)
