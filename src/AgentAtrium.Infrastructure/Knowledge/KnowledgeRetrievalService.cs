@@ -332,15 +332,25 @@ public sealed class KnowledgeRetrievalService(
                     cancellationToken);
                 if (ids.Count > 0)
                 {
-                    return (
-                        ids.Select((id, index) => new VectorCandidate(
-                            id,
-                            1.0 - ((double)index / (ids.Count + 1)))).ToList(),
-                        modelMismatch
-                            ? new EmbeddingFailure(
-                                EmbeddingFailureKind.ModelMismatch,
-                                $"At least one stored vector was not produced by the configured model '{model}'.")
-                            : null);
+                    // pgvector selects the bounded, thresholded candidate ids in distance order.
+                    // Compute the reported similarity from the stored vector itself so VectorScore
+                    // is the real cosine value rather than a value derived from row position.
+                    var matched = await ComputeSimilaritiesAsync(
+                        db,
+                        projectId,
+                        ids,
+                        queryVector,
+                        cancellationToken);
+                    if (matched.Count > 0)
+                    {
+                        return (
+                            matched,
+                            modelMismatch
+                                ? new EmbeddingFailure(
+                                    EmbeddingFailureKind.ModelMismatch,
+                                    $"At least one stored vector was not produced by the configured model '{model}'.")
+                                : null);
+                    }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException ||
@@ -518,6 +528,35 @@ public sealed class KnowledgeRetrievalService(
                      "Id"
             LIMIT {limit}
             """).ToListAsync(cancellationToken);
+
+    private static async Task<List<VectorCandidate>> ComputeSimilaritiesAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        IReadOnlyList<Guid> ids,
+        IReadOnlyList<float> queryVector,
+        CancellationToken cancellationToken)
+    {
+        var entries = await db.KnowledgeEntries
+            .AsNoTracking()
+            .Where(entry => entry.ProjectId == projectId && ids.Contains(entry.Id))
+            .ToListAsync(cancellationToken);
+        var byId = entries.ToDictionary(entry => entry.Id);
+
+        var candidates = new List<VectorCandidate>(ids.Count);
+        foreach (var id in ids)
+        {
+            if (!byId.TryGetValue(id, out var entry) ||
+                entry.EmbeddingVector is not { Length: > 0 } vector ||
+                vector.Length != queryVector.Count)
+            {
+                continue;
+            }
+
+            candidates.Add(new VectorCandidate(id, Cosine(queryVector, vector)));
+        }
+
+        return candidates;
+    }
 
     private async Task<List<Guid>> PgVectorIdsAsync(
         AtriumDbContext db,

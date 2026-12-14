@@ -159,6 +159,19 @@ public sealed class KnowledgeCurationService(
         entry.ContentHash = newContentHash;
         entry.Version += 1;
 
+        if (contentChanged)
+        {
+            // Drop the old vector in the same transaction as the new body. If the process stops
+            // before the post-commit embedding follow-up runs, retrieval sees no vector for this
+            // entry and uses full text instead of scoring the old vector against the new content.
+            entry.EmbeddingVector = null;
+            entry.EmbeddingModel = null;
+            entry.EmbeddingStatus = "NotRequested";
+            entry.EmbeddingFailure = null;
+            entry.EmbeddingError = null;
+            entry.EmbeddedAt = null;
+        }
+
         AppendVersion(db, entry, KnowledgeVersionKind.Edited, actor.Name, now);
         AppendAudit(db, entry, KnowledgeAuditAction.Edited, actor, now);
 
@@ -187,16 +200,20 @@ public sealed class KnowledgeCurationService(
         // The supersede and activate steps use two saves inside one transaction. The first save
         // frees the active role/title uniqueness slot before the replacement becomes active, and
         // a failure after the first save rolls the supersede back.
+        var activated = false;
         await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
         var strategy = strategyDb.Database.CreateExecutionStrategy();
         await strategy.ExecuteAsync(async ct =>
         {
+            activated = false;
             await using var db = await factory.CreateDbContextAsync(ct);
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
             var entry = await LoadEntryAsync(db, projectId, entryId, ct);
             if (entry.Status == KnowledgeStatus.Active)
             {
+                // Repeating an approval is idempotent. It must not call the provider again or
+                // replace an already-stored vector with a failure condition.
                 await transaction.RollbackAsync(ct);
                 return;
             }
@@ -227,12 +244,17 @@ public sealed class KnowledgeCurationService(
 
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            activated = true;
         }, cancellationToken);
 
         // Activation is durable before the provider is called. A slow or unavailable embedding
         // host must never hold the approval transaction open or roll the approval back; the
-        // follow-up records the typed condition on the active row instead.
-        await TryEmbedPersistedAsync(projectId, entryId, cancellationToken);
+        // follow-up records the typed condition on the active row instead. Only the transition
+        // from Proposed to Active embeds; an already-active row is left exactly as it was.
+        if (activated)
+        {
+            await TryEmbedPersistedAsync(projectId, entryId, cancellationToken);
+        }
 
         await using var resultDb = await factory.CreateDbContextAsync(cancellationToken);
         return await LoadHistoryTreeAsync(resultDb, entryId, cancellationToken, projectId);

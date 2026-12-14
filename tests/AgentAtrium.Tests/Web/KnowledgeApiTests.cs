@@ -121,6 +121,46 @@ public sealed class KnowledgeApiTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task EntryRetrievalEndpoint_UsesHybridServiceAndDegradesToFullTextWhenEmbeddingsAreDisabled()
+    {
+        var admin = await CreateAccountAsync(
+            "Retrieval Admin",
+            "knowledge-retrieval-admin@example.test",
+            AccountRole.Admin);
+        var project = await SeedProjectAsync("Knowledge retrieval project");
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var curation = scope.ServiceProvider.GetRequiredService<IKnowledgeCurationService>();
+            var proposal = await curation.ProposeAsync(new KnowledgeProposeRequest
+            {
+                ProjectId = project.ProjectId,
+                Scope = KnowledgeScope.Project,
+                Title = "Deployment runbook",
+                Body = "Use the deploy pipeline and verify the health endpoint.",
+                Tags = ["ops"],
+                Actor = KnowledgeActor.System("agent-writer")
+            });
+            await curation.ApproveAsync(
+                project.ProjectId,
+                proposal.Entry.Id,
+                new KnowledgeActor(admin.DisplayName, admin.Id));
+        }
+
+        using var client = await SignInAsync("knowledge-retrieval-admin@example.test");
+        var result = await client.GetFromJsonAsync<KnowledgeRetrievalResponse>(
+            $"/api/knowledge/{project.ProjectId}/entries/search?q=deployment&tags=ops");
+
+        Assert.NotNull(result);
+        Assert.Equal("full-text", result!.Mode);
+        Assert.Equal("Disabled", result.EmbeddingCondition);
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal("Deployment runbook", hit.Title);
+        Assert.True(hit.MatchedFullText);
+        Assert.False(hit.MatchedVector);
+    }
+
+    [Fact]
     public async Task CrossProjectDocumentIdsAndAnonymousCalls_AreRefused()
     {
         var admin = await CreateAccountAsync("Admin", "knowledge-admin2@example.test", AccountRole.Admin);

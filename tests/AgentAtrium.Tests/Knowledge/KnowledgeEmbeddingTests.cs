@@ -138,6 +138,91 @@ public sealed class KnowledgeEmbeddingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RepeatedApproval_DoesNotReembedOrStripTheStoredVector()
+    {
+        var admin = await NewAccountAsync("repeat-approval-admin");
+        var project = await NewProjectAsync(admin);
+        var embeddings = new FakeKnowledgeEmbeddingClient(_ => new[] { 0.2f, 0.8f });
+        var service = NewService(embeddings);
+
+        var proposed = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Release checklist",
+            Body = "Tag the release and publish the image.",
+            Tags = ["release"],
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        var first = await service.ApproveAsync(project.Id, proposed.Entry.Id, ActorFor(admin));
+        Assert.Equal(1, embeddings.Calls);
+        Assert.NotNull(first.EmbeddingVector);
+        Assert.Equal([0.2f, 0.8f], first.EmbeddingVector);
+        var firstEmbeddedAt = first.EmbeddedAt;
+        var firstHash = first.ContentHash;
+
+        // A second approval of the already-active entry is a no-op even when the provider is now
+        // disabled: it must neither call the provider nor replace the stored vector with a failure.
+        embeddings.Enabled = false;
+        var repeated = await service.ApproveAsync(project.Id, proposed.Entry.Id, ActorFor(admin));
+
+        Assert.Equal(KnowledgeStatus.Active, repeated.Status);
+        Assert.Equal(1, embeddings.Calls);
+        Assert.NotNull(repeated.EmbeddingVector);
+        Assert.Equal([0.2f, 0.8f], repeated.EmbeddingVector);
+        Assert.Equal("fake-embedding", repeated.EmbeddingModel);
+        Assert.Equal(firstEmbeddedAt, repeated.EmbeddedAt);
+        Assert.Equal(firstHash, repeated.ContentHash);
+        Assert.Null(repeated.EmbeddingFailure);
+        Assert.Equal("Ready", repeated.EmbeddingStatus);
+    }
+
+    [Fact]
+    public async Task ActiveEdit_WhenReembedFails_ClearsTheStaleVectorAndFallsBackToFullText()
+    {
+        var admin = await NewAccountAsync("stale-edit-admin");
+        var project = await NewProjectAsync(admin);
+        var embeddings = new FakeKnowledgeEmbeddingClient(_ => new[] { 1f, 0f });
+        var service = NewService(embeddings);
+
+        var proposed = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Release checklist",
+            Body = "Tag the release and publish the image.",
+            Tags = ["release"],
+            Actor = KnowledgeActor.System("agent-writer")
+        });
+        var approved = await service.ApproveAsync(project.Id, proposed.Entry.Id, ActorFor(admin));
+        Assert.NotNull(approved.EmbeddingVector);
+
+        embeddings.Failure = EmbeddingFailureKind.Unreachable;
+        var edited = await service.EditAsync(new KnowledgeEditRequest
+        {
+            ProjectId = project.Id,
+            EntryId = approved.Id,
+            Title = "Release checklist and rollback",
+            Body = "Tag the release, publish the image and record the rollback command.",
+            Tags = ["release", "rollback"],
+            Actor = ActorFor(admin)
+        });
+
+        Assert.Equal(KnowledgeStatus.Active, edited.Status);
+        Assert.Null(edited.EmbeddingVector);
+        Assert.Null(edited.EmbeddingModel);
+        Assert.Null(edited.EmbeddedAt);
+        Assert.Equal(EmbeddingFailureKind.Unreachable, edited.EmbeddingFailure);
+        var hits = await service.SearchAsync(new KnowledgeSearchRequest
+        {
+            ProjectId = project.Id,
+            Query = "rollback"
+        });
+        Assert.Single(hits);
+        Assert.Equal(approved.Id, hits[0].Id);
+    }
+
+    [Fact]
     public async Task EmbeddingClientAbsent_ApprovalStillWorksAndStoresTheDisabledCondition()
     {
         var admin = await NewAccountAsync("absent-embedding-admin");

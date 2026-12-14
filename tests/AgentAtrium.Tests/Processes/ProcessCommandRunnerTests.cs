@@ -217,8 +217,8 @@ public sealed class ProcessCommandRunnerTests
             OutputDrainTimeout = TimeSpan.FromMilliseconds(500)
         });
         var command = OperatingSystem.IsWindows()
-            ? "start \"\" /b cmd /c \"echo partial-output & ping -n 11 127.0.0.1 >nul\" & exit /b 0"
-            : "(echo partial-output; sleep 10) &";
+            ? "start \"\" /b cmd /c \"echo partial-output & ping -n 6 127.0.0.1 >nul\" & exit /b 0"
+            : "(echo partial-output; sleep 5) &";
 
         var stopwatch = Stopwatch.StartNew();
         var result = await runner.RunAsync(
@@ -232,11 +232,7 @@ public sealed class ProcessCommandRunnerTests
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
         Assert.Contains("partial-output", result.Stdout);
-
-        // The child holds the pipe for about ten seconds. A generous upper bound still proves the
-        // drain returned without waiting for the child, while tolerating a loaded test host that
-        // needs longer than a second to start the shell.
-        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 300, 6000);
+        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 300, 1200);
     }
 
     [Fact]
