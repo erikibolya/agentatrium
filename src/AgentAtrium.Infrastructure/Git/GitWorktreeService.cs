@@ -162,9 +162,15 @@ public sealed class GitWorktreeService : IWorktreeService
         Project project,
         TaskItem task,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null)
+        Guid? workerId = null,
+        string? expectedCommitSha = null)
     {
-        var result = await EnsureWithResultAsync(project, task, cancellationToken, workerId);
+        var result = await EnsureWithResultAsync(
+            project,
+            task,
+            cancellationToken,
+            workerId,
+            expectedCommitSha);
         return result.Handle;
     }
 
@@ -172,7 +178,8 @@ public sealed class GitWorktreeService : IWorktreeService
         Project project,
         TaskItem task,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null)
+        Guid? workerId = null,
+        string? expectedCommitSha = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(task);
@@ -199,6 +206,30 @@ public sealed class GitWorktreeService : IWorktreeService
                 registered,
                 WorktreeFailureReason.InvalidWorktreeRoot,
                 "registered worktree path");
+
+            if (!await ContainsReviewedCommitAsync(
+                    registeredPath,
+                    expectedCommitSha,
+                    cancellationToken))
+            {
+                // The retained branch moved away from the reviewed history. Keep that tip on an
+                // audit branch and recreate the task branch from the current base.
+                await RecreateTaskBranchFromBaseAsync(
+                    registeredPath,
+                    context.Branch,
+                    context.BaseRef.Ref,
+                    cancellationToken);
+
+                _logger.LogInformation(
+                    "Recreated registered worktree {WorktreePath} on {Branch} from {BaseRef}; the previous tip was kept for audit.",
+                    registeredPath,
+                    context.Branch,
+                    context.BaseRef.Display);
+
+                return new WorktreeEnsureResult(
+                    new WorktreeHandle(registeredPath, context.Branch, context.BaseRef.Display),
+                    WorktreeEnsureKind.Recreated);
+            }
 
             _logger.LogInformation(
                 "Adopting registered worktree {WorktreePath} on {Branch}",
@@ -249,24 +280,15 @@ public sealed class GitWorktreeService : IWorktreeService
                 }
 
                 var current = branch.StandardOutput.Trim();
-                if (string.Equals(current, context.Branch, StringComparison.Ordinal))
+                var repaired = false;
+                if (!string.Equals(current, context.Branch, StringComparison.Ordinal))
                 {
-                    _logger.LogInformation(
-                        "Adopting existing worktree {WorktreePath} on {Branch}",
-                        context.Path,
-                        context.Branch);
-                    return new WorktreeEnsureResult(
-                        new WorktreeHandle(context.Path, context.Branch, context.BaseRef.Display),
-                        WorktreeEnsureKind.Adopted);
-                }
+                    // The deterministic path belongs to this task. A checkout left on another
+                    // branch (an old integration checkout or a manual switch) must not fail every
+                    // retry with DuplicatePath. Preserve the other branch, including any
+                    // uncommitted work, then switch the path back to the task branch.
+                    await PreserveBranchForAuditAsync(context, current, cancellationToken);
 
-                // The deterministic path belongs to this task. A clean checkout left on another
-                // branch (an old integration checkout or a manual switch) must not fail every
-                // retry with DuplicatePath: switch it back to the task branch. Uncommitted work
-                // keeps the failure so a human can inspect it instead of silently discarding it.
-                var dirty = await IsDirtyCoreAsync(context.Path, cancellationToken);
-                if (!dirty)
-                {
                     var branchExists = await BranchExistsAsync(
                         context.RepositoryPath,
                         context.Branch,
@@ -281,27 +303,63 @@ public sealed class GitWorktreeService : IWorktreeService
                             ["checkout", "-b", context.Branch, context.BaseRef.Display],
                             cancellationToken);
 
-                    if (checkout.Succeeded)
+                    if (!checkout.Succeeded)
                     {
-                        _logger.LogInformation(
-                            "Repaired worktree {WorktreePath} from branch {PreviousBranch} to {Branch}",
-                            context.Path,
-                            current,
-                            context.Branch);
+                        throw Failure(
+                            WorktreeFailureReason.CommandFailed,
+                            $"Worktree path '{context.Path}' is on branch '{current}' and could not be switched to '{context.Branch}'",
+                            checkout);
+                    }
+
+                    repaired = true;
+                    _logger.LogInformation(
+                        "Repaired worktree {WorktreePath} from branch {PreviousBranch} to {Branch}; the previous branch was kept for audit.",
+                        context.Path,
+                        current,
+                        context.Branch);
+
+                    if (!branchExists)
+                    {
+                        // The task branch did not exist; it was just created from the current
+                        // base, so there is no reviewed history to lose.
                         return new WorktreeEnsureResult(
                             new WorktreeHandle(context.Path, context.Branch, context.BaseRef.Display),
                             WorktreeEnsureKind.Recreated);
                     }
-
-                    throw Failure(
-                        WorktreeFailureReason.CommandFailed,
-                        $"Worktree path '{context.Path}' is on branch '{current}' and could not be switched to '{context.Branch}'",
-                        checkout);
                 }
 
-                throw new WorktreeException(
-                    WorktreeFailureReason.DuplicatePath,
-                    $"Worktree path '{context.Path}' is on branch '{current}', not '{context.Branch}'.");
+                if (!await ContainsReviewedCommitAsync(
+                        context.Path,
+                        expectedCommitSha,
+                        cancellationToken))
+                {
+                    // The task branch no longer contains the reviewed commit (or it never did).
+                    // Keep the old branch as an audit ref and start the task branch again from the
+                    // current base, so the run can continue instead of blocking on a stale HEAD.
+                    await RecreateTaskBranchFromBaseAsync(
+                        context.Path,
+                        context.Branch,
+                        context.BaseRef.Ref,
+                        cancellationToken);
+
+                    _logger.LogInformation(
+                        "Recreated worktree {WorktreePath} on {Branch} from {BaseRef}; the previous tip was kept for audit.",
+                        context.Path,
+                        context.Branch,
+                        context.BaseRef.Display);
+
+                    return new WorktreeEnsureResult(
+                        new WorktreeHandle(context.Path, context.Branch, context.BaseRef.Display),
+                        WorktreeEnsureKind.Recreated);
+                }
+
+                _logger.LogInformation(
+                    "Adopting existing worktree {WorktreePath} on {Branch}",
+                    context.Path,
+                    context.Branch);
+                return new WorktreeEnsureResult(
+                    new WorktreeHandle(context.Path, context.Branch, context.BaseRef.Display),
+                    repaired ? WorktreeEnsureKind.Recreated : WorktreeEnsureKind.Adopted);
             }
 
             if (!IsExistingEmptyDirectory(context.Path))
@@ -337,6 +395,210 @@ public sealed class GitWorktreeService : IWorktreeService
         return new WorktreeEnsureResult(
             await CreateAsync(project, task, cancellationToken),
             WorktreeEnsureKind.Created);
+    }
+
+    /// <summary>
+    /// True when no reviewed commit was supplied, or when the supplied commit is still reachable
+    /// from the checkout's <c>HEAD</c>. An integration commit that contains the reviewed commit is
+    /// therefore still adopted; only a branch whose history no longer contains it is recreated.
+    /// </summary>
+    private async Task<bool> ContainsReviewedCommitAsync(
+        string worktreePath,
+        string? expectedCommitSha,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(expectedCommitSha))
+        {
+            return true;
+        }
+
+        var reviewed = expectedCommitSha.Trim();
+        var head = await RunGitAsync(worktreePath, ["rev-parse", "HEAD"], cancellationToken);
+        if (!head.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git rev-parse HEAD failed in '{worktreePath}'",
+                head);
+        }
+
+        if (string.Equals(head.StandardOutput.Trim(), reviewed, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var ancestor = await RunGitAsync(
+            worktreePath,
+            ["merge-base", "--is-ancestor", reviewed, head.StandardOutput.Trim()],
+            cancellationToken);
+
+        if (ancestor.Succeeded)
+        {
+            return true;
+        }
+
+        if (ancestor.ExitCode == 1)
+        {
+            return false;
+        }
+
+        throw Failure(
+            WorktreeFailureReason.CommandFailed,
+            $"git merge-base --is-ancestor failed in '{worktreePath}' while checking reviewed commit '{reviewed}'",
+            ancestor);
+    }
+
+    /// <summary>
+    /// Keeps work found on another branch before the deterministic path is switched back to its
+    /// task branch. A dirty checkout is committed on that branch first so no uncommitted file is
+    /// discarded; a clean branch is left exactly as it was. The branch itself is never deleted.
+    /// </summary>
+    private async Task PreserveBranchForAuditAsync(
+        WorktreeContext context,
+        string currentBranch,
+        CancellationToken cancellationToken)
+    {
+        if (!await IsDirtyCoreAsync(context.Path, cancellationToken))
+        {
+            return;
+        }
+
+        if (string.Equals(currentBranch, "HEAD", StringComparison.Ordinal))
+        {
+            var auditBranch = await ReserveAuditBranchNameAsync(
+                context.RepositoryPath,
+                context.Branch,
+                cancellationToken);
+            var detach = await RunGitAsync(
+                context.Path,
+                ["checkout", "-b", auditBranch],
+                cancellationToken);
+            if (!detach.Succeeded)
+            {
+                throw Failure(
+                    WorktreeFailureReason.CommandFailed,
+                    $"Detached worktree '{context.Path}' could not be preserved on audit branch '{auditBranch}'",
+                    detach);
+            }
+
+            currentBranch = auditBranch;
+        }
+
+        var add = await RunGitAsync(context.Path, ["add", "-A"], cancellationToken);
+        if (!add.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git add failed while preserving branch '{currentBranch}' in '{context.Path}'",
+                add);
+        }
+
+        var commit = await RunGitAsync(
+            context.Path,
+            [
+                "commit",
+                "-m",
+                $"chore: keep {currentBranch} work before task worktree recovery"
+            ],
+            cancellationToken);
+        if (!commit.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"Uncommitted work on branch '{currentBranch}' in '{context.Path}' could not be preserved",
+                commit);
+        }
+
+        _logger.LogInformation(
+            "Committed uncommitted work on branch {Branch} in {WorktreePath} before switching the path to {TaskBranch}.",
+            currentBranch,
+            context.Path,
+            context.Branch);
+    }
+
+    /// <summary>
+    /// Preserves the current task branch tip under an <c>atrium-audit/</c> ref and creates the task
+    /// branch again from the current base. The old branch is never deleted.
+    /// </summary>
+    private async Task RecreateTaskBranchFromBaseAsync(
+        string worktreePath,
+        string branch,
+        string baseRef,
+        CancellationToken cancellationToken)
+    {
+        var head = await RunGitAsync(worktreePath, ["rev-parse", "HEAD"], cancellationToken);
+        if (!head.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git rev-parse HEAD failed in '{worktreePath}'",
+                head);
+        }
+
+        var oldTip = head.StandardOutput.Trim();
+        var auditBranch = await ReserveAuditBranchNameAsync(
+            worktreePath,
+            branch,
+            cancellationToken,
+            oldTip);
+
+        var rename = await RunGitAsync(
+            worktreePath,
+            ["branch", "-m", auditBranch],
+            cancellationToken);
+        if (!rename.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"Branch '{branch}' in '{worktreePath}' could not be kept as audit branch '{auditBranch}'",
+                rename);
+        }
+
+        var recreate = await RunGitAsync(
+            worktreePath,
+            ["checkout", "-b", branch, baseRef],
+            cancellationToken);
+        if (!recreate.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"Worktree '{worktreePath}' could not recreate branch '{branch}' from '{baseRef}'",
+                recreate);
+        }
+
+        _logger.LogInformation(
+            "Kept branch {Branch} at {OldTip} as audit branch {AuditBranch}; recreated the task branch from {BaseRef}.",
+            branch,
+            oldTip,
+            auditBranch,
+            baseRef);
+    }
+
+    private async Task<string> ReserveAuditBranchNameAsync(
+        string repositoryPath,
+        string branch,
+        CancellationToken cancellationToken,
+        string? tip = null)
+    {
+        var slug = branch.Replace('/', '-').Trim('-');
+        if (slug.Length == 0)
+        {
+            slug = "task";
+        }
+
+        var suffix = tip is null || tip.Length == 0
+            ? string.Empty
+            : "-" + tip[..Math.Min(8, tip.Length)];
+        var candidate = $"atrium-audit/{slug}{suffix}";
+        var counter = 1;
+
+        while (await BranchExistsAsync(repositoryPath, candidate, cancellationToken))
+        {
+            counter++;
+            candidate = $"atrium-audit/{slug}{suffix}-{counter}";
+        }
+
+        return candidate;
     }
 
     private async Task<string?> FindWorktreeForBranchAsync(
@@ -1244,6 +1506,61 @@ public sealed class GitWorktreeService : IWorktreeService
             WorktreeFailureReason.CommandFailed,
             $"git rev-parse failed for branch '{normalizedBranch}' in '{repositoryPath}'",
             result);
+    }
+
+    /// <summary>
+    /// True when <paramref name="commitSha"/> is already an ancestor of the project's default
+    /// branch. The comparison uses the default branch ref, not <c>HEAD</c>, so a checkout that was
+    /// inspected on another branch cannot change the answer.
+    /// </summary>
+    public async Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+        Project project,
+        string commitSha,
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(commitSha);
+
+        // Worker routing is owned by WorkerGitWorktreeService; this local service only receives a
+        // project whose checkout is on this machine.
+        _ = workerId;
+
+        var defaultBranch = project.DefaultBranch?.Trim();
+        if (string.IsNullOrWhiteSpace(defaultBranch))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidRepository,
+                "Project.DefaultBranch is required to check whether a commit is already merged.");
+        }
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        await EnsureRepositoryAsync(repositoryPath, cancellationToken);
+
+        var ancestor = await RunGitAsync(
+            repositoryPath,
+            [
+                "merge-base",
+                "--is-ancestor",
+                commitSha.Trim(),
+                $"refs/heads/{defaultBranch}"
+            ],
+            cancellationToken);
+
+        if (ancestor.Succeeded)
+        {
+            return true;
+        }
+
+        if (ancestor.ExitCode == 1)
+        {
+            return false;
+        }
+
+        throw Failure(
+            WorktreeFailureReason.CommandFailed,
+            $"git merge-base --is-ancestor failed for '{commitSha}' and '{defaultBranch}' in '{repositoryPath}'",
+            ancestor);
     }
 
     /// <summary>

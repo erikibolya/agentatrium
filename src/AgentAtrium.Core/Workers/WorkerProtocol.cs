@@ -324,6 +324,12 @@ public static class WorkerCommandKinds
     /// </summary>
     public const string GitResolveBranchHead = "git.resolveBranchHead";
 
+    /// <summary>
+    /// Answers whether a commit is already an ancestor of the worker's default branch. The
+    /// superseded-task reconciliation only closes a blocked task after this proof.
+    /// </summary>
+    public const string GitIsAncestor = "git.isAncestor";
+
     public const string GitMerge = "git.merge";
     public const string GitIntegrateDefaultBranch = "git.integrateDefaultBranch";
     public const string GitResetToCommit = "git.resetToCommit";

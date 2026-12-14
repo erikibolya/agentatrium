@@ -102,10 +102,23 @@ public sealed class ReviewDecisionCoordinator(
     ILogger<ReviewDecisionCoordinator> logger,
     IGoalStatusReconciler? goalStatus = null,
     ProjectCheckoutMutationGate? checkoutGate = null,
-    IKnowledgeAutoCurator? knowledgeAutoCurator = null) : IReviewDecisionCoordinator
+    IKnowledgeAutoCurator? knowledgeAutoCurator = null,
+    ITaskSupersessionReconciler? supersededTasks = null) : IReviewDecisionCoordinator
 {
     private readonly IGoalStatusReconciler _goalStatus =
         goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
+
+    private readonly ITaskSupersessionReconciler _supersededTasks =
+        supersededTasks ?? new TaskSupersessionReconciler(
+            factory,
+            worktrees,
+            events,
+            time,
+            NullLogger<TaskSupersessionReconciler>.Instance,
+            goalStatus ?? new GoalStatusReconciler(
+                factory,
+                time,
+                NullLogger<GoalStatusReconciler>.Instance));
 
     private const int FeedbackCapBytes = 4 * 1024;
     private const int StopDetailCapBytes = 4 * 1024;
@@ -1263,6 +1276,11 @@ public sealed class ReviewDecisionCoordinator(
             },
             CancellationToken.None);
 
+        // The reviewed work is on the default branch now. A blocked duplicate or superseded task
+        // whose branch/commit is already an ancestor of that branch must not wait for a human, so
+        // reconcile it immediately after the successful merge. Unmerged work is never closed.
+        await ReconcileSupersededTasksQuietlyAsync(project, run, merge);
+
         // The decision row is already committed, but the shared checkout is not done mutating
         // until the worktree and branch are pruned. Keep the durable decision claim through the
         // prune so the deploy drain counts this whole window as live work; a restart between the
@@ -1328,6 +1346,44 @@ public sealed class ReviewDecisionCoordinator(
         await CurateCompletedTaskQuietlyAsync(task, project, run);
 
         return ReviewDecisionOutcome.Success(message, applied: true);
+    }
+
+    /// <summary>
+    /// Closes blocked tasks whose branch or commit became an ancestor of the default branch by
+    /// this merge. The merge, decision and prune are already durable; a reconciliation failure is
+    /// logged and never rolls back the reviewed decision.
+    /// </summary>
+    private async Task ReconcileSupersededTasksQuietlyAsync(
+        Project project,
+        Run run,
+        WorktreeMergeResult merge)
+    {
+        try
+        {
+            var changes = await _supersededTasks.ReconcileAfterMergeAsync(
+                project.Id,
+                run.Id,
+                merge.CommitSha,
+                merge.DefaultBranch,
+                CancellationToken.None);
+
+            if (changes.Count > 0)
+            {
+                logger.LogInformation(
+                    "Superseded-task reconciliation closed {TaskCount} blocked task(s) after merging run {RunId} into {DefaultBranch}.",
+                    changes.Count,
+                    run.Id,
+                    merge.DefaultBranch);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "Superseded-task reconciliation after merging run {RunId} into {DefaultBranch} failed; the merge and decision are unchanged.",
+                run.Id,
+                merge.DefaultBranch);
+        }
     }
 
     /// <summary>

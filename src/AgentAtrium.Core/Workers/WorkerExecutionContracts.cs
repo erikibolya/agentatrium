@@ -27,12 +27,16 @@ public sealed record WorkerTaskRef(
 /// <summary>Project/task pair for resolve/ensure.</summary>
 public sealed record WorkerWorktreeRequest(
     WorkerProjectRef Project,
-    WorkerTaskRef Task);
+    WorkerTaskRef Task,
+    string? ExpectedCommitSha = null);
 
 /// <summary>Result of ensure, including how the worktree was obtained.</summary>
 public sealed record WorkerWorktreeEnsure(
     WorktreeHandle Handle,
     WorktreeEnsureKind Kind);
+
+/// <summary>Asks the worker whether one commit is already an ancestor of its default branch.</summary>
+public sealed record WorkerAncestryRequest(WorkerProjectRef Project, string CommitSha);
 
 /// <summary>Commit request for a worker worktree.</summary>
 public sealed record WorkerCommitRequest(

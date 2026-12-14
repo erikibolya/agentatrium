@@ -1870,6 +1870,7 @@ public class StatusText
     public virtual string StopAutonomySessionEnded => "Autonomy session ended";
     public virtual string StopReviewFeedbackSplit => "Reviewer feedback stalled - split";
     public virtual string StopReviewFeedbackStalled => "Reviewer feedback stalled";
+    public virtual string StopSuperseded => "Superseded";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";
