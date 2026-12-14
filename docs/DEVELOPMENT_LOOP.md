@@ -161,8 +161,9 @@ AgentAtrium's own loop mirrors this process:
   and recognized in legacy `VerifyFailed` feedback by the gate). `RunFailureClassifier` is the one
   shared definition for the lifecycle, queue recovery, supervisor stop gate, platform maintenance
   and autonomy session streak; the streak queries all use its single EF-translatable
-  `IsTaskAttributableRun` predicate, which matches the markers case-insensitively like the
-  in-memory `IsInfrastructure` check.
+  `IsTaskAttributableRun` predicate, and the in-memory `IsInfrastructure(reason, feedback)` check
+  compiles and evaluates that same expression tree so the reason set and the case-insensitive
+  `MSB3026`/`MSB3027` marker match cannot drift.
 - An infrastructure-only streak therefore keeps the project loop Running (and an autonomy session
   Running); only the task's own infrastructure budget can block that task. A real agent failure
   streak such as `VerifyFailed` compile/test errors or `OpenCodeFailed` still stops the loop with

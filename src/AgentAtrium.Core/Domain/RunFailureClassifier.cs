@@ -62,13 +62,18 @@ public static class RunFailureClassifier
     /// worktree-DLL lock (MSB3026/MSB3027) is infrastructure because a real verify failure is
     /// task-attributable and must still break the streak and stop the loop.
     /// </summary>
+    /// <remarks>
+    /// This evaluates the same expression tree as <see cref="IsTaskAttributableRun"/>, so the
+    /// in-memory lifecycle/platform checks and the EF streak queries cannot diverge on reasons or
+    /// on MSB3026/MSB3027 marker casing.
+    /// </remarks>
     public static bool IsInfrastructure(string? persistedReason, string? feedback) =>
-        IsInfrastructure(persistedReason) ||
-        (string.Equals(
-             persistedReason,
-             nameof(RunFailureReason.VerifyFailed),
-             StringComparison.Ordinal) &&
-         VerifyFailureClassifier.IsLockedWorktreeOutput(feedback));
+        persistedReason is not null &&
+        !IsTaskAttributableRunCompiled(new Run
+        {
+            FailureReason = persistedReason,
+            Feedback = feedback
+        });
 
     /// <summary>
     /// The EF-translatable predicate for a run whose persisted failure is task-attributable. Every
@@ -77,7 +82,10 @@ public static class RunFailureClassifier
     /// lifecycle and platform maintenance, including the case-insensitive MSB3026/MSB3027 marker
     /// match on legacy <see cref="RunFailureReason.VerifyFailed"/> rows.
     /// </summary>
-    public static Expression<Func<Run, bool>> IsTaskAttributableRun { get; } = BuildIsTaskAttributableRun();
+    public static Expression<Func<Run, bool>> IsTaskAttributableRun => TaskAttributableRunExpression;
+
+    private static readonly Expression<Func<Run, bool>> TaskAttributableRunExpression = BuildIsTaskAttributableRun();
+    private static readonly Func<Run, bool> IsTaskAttributableRunCompiled = TaskAttributableRunExpression.Compile();
 
     private static Expression<Func<Run, bool>> BuildIsTaskAttributableRun()
     {
