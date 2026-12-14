@@ -92,6 +92,12 @@ optional; without it the signed URL is relative to the current origin.
 
 ## Studio UI
 
+The preview-first studio layout contract — variant tabs, maximal preview stage, viewport presets,
+free-range resizer, fullscreen, open-in-new-window, the collapsible inspector for Brief / Comments /
+Decision / Live preview, and missing-preview/rebuild states — is specified in
+[`DESIGN_STUDIO_LAYOUT.md`](DESIGN_STUDIO_LAYOUT.md). The live preview below is one panel in that
+inspector.
+
 The `Live preview` section is rendered **only when the feature and host are configured**. A project
 administrator sees:
 
