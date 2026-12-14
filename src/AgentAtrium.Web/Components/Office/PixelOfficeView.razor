@@ -53,39 +53,69 @@
             <ul data-testid="office-floor-roster"
                 class="sr-only"
                 aria-label="@UiText.Office.RosterAria">
-                @foreach (var desk in FloorDesks)
+                @if (TeamRoster.Count > 0)
                 {
-                    <li data-testid="office-desk"
-                        data-desk-index="@desk.DeskIndex"
-                        data-avatar="@desk.Avatar"
-                        data-seat="@desk.Seat"
-                        data-row="@desk.Row"
-                        data-column="@desk.Column"
-                        data-agent-id="@desk.AgentId"
-                        data-state="@desk.State"
-                        data-at-desk="@(desk.AtDesk ? "true" : "false")"
-                        data-pose="@desk.Pose"
-                        data-temporary="@(desk.Temporary ? "true" : "false")"
-                        data-idle-actions="@IdleActions(desk)">
-                        <span data-desk-name>@desk.Name</span>
-                        <span data-desk-role>@UiText.Roles.Display(desk.Role)</span>
-                        @if (desk.Temporary)
-                        {
-                            <span data-desk-temporary>Temporary externalist</span>
-                        }
-                        <span data-desk-tag>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.DeskTag, desk.DeskIndex + 1)</span>
-                        <span data-desk-state>@OfficeDisplay.StateLabel(desk.State)</span>
-                        <span data-desk-task>@(desk.Task ?? UiText.Office.NoCurrentTask)</span>
-                        @if (desk.Idle is { } idle)
-                        {
-                            <span data-desk-idle>@string.Join(", ", idle.Slots.Select(IdleLabel))</span>
-                        }
-                        <button type="button"
-                                data-desk-select
-                                @onclick="() => SelectDeskAsync(desk.AgentId)">
-                            @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.SelectDesk, desk.Name)
-                        </button>
-                    </li>
+                    @foreach (var rosterGroup in TeamRoster)
+                    {
+                        <li data-testid="office-team-group"
+                            data-team-id="@rosterGroup.Team.Id"
+                            data-archived="@(rosterGroup.Team.Archived ? "true" : "false")">
+                            <span id="@TeamTitleId(rosterGroup.Team.Id)"
+                                  data-testid="office-team-title"
+                                  class="font-mono uppercase tracking-[0.1em]">@rosterGroup.Team.Name</span>
+                            <span data-testid="office-team-count">@OfficeDisplay.TeamCount(rosterGroup.Team.BusyAgentCount, rosterGroup.Team.AgentCount)</span>
+                            @if (rosterGroup.Team.IsDefault)
+                            {
+                                <span data-testid="office-team-default-badge">@UiText.Team.DefaultBadge</span>
+                            }
+                            @if (rosterGroup.Team.Archived)
+                            {
+                                <span data-testid="office-team-archived-badge">@UiText.Team.ArchivedBadge</span>
+                            }
+                            <button type="button"
+                                    data-testid="office-team-toggle"
+                                    aria-expanded="@(IsTeamCollapsed(rosterGroup.Team.Id) ? "false" : "true")"
+                                    aria-controls="@TeamDesksId(rosterGroup.Team.Id)"
+                                    aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.TeamToggle, rosterGroup.Team.Name)"
+                                    @onclick="() => ToggleTeamAsync(rosterGroup.Team.Id)">@(IsTeamCollapsed(rosterGroup.Team.Id) ? "+" : "−")</button>
+                            @if (rosterGroup.Team.Archived)
+                            {
+                                <span data-testid="office-team-archived">@UiText.Office.TeamArchived</span>
+                            }
+                            @if (!IsTeamCollapsed(rosterGroup.Team.Id))
+                            {
+                                <ul id="@TeamDesksId(rosterGroup.Team.Id)">
+                                    @if (rosterGroup.Desks.Count == 0)
+                                    {
+                                        <li data-testid="office-team-agents-empty">@UiText.Office.TeamNoAgents</li>
+                                    }
+                                    else
+                                    {
+                                        @foreach (var desk in rosterGroup.Desks)
+                                        {
+                                            @OfficeDeskRow(desk)
+                                        }
+                                    }
+                                </ul>
+                            }
+                            else
+                            {
+                                @* The controlled list stays in the DOM so aria-controls always resolves. *@
+                                <ul id="@TeamDesksId(rosterGroup.Team.Id)" data-collapsed="true" class="hidden"></ul>
+                            }
+                        </li>
+                    }
+                    @foreach (var desk in UnassignedDesks)
+                    {
+                        @OfficeDeskRow(desk)
+                    }
+                }
+                else
+                {
+                    @foreach (var desk in FloorDesks)
+                    {
+                        @OfficeDeskRow(desk)
+                    }
                 }
                 <li data-testid="office-approval-desk"
                     data-kind="approval"
@@ -314,6 +344,175 @@
     private IReadOnlyList<OfficeDesk> FloorDesks => OfficeFloor.BuildDesks(Snapshot.Agents);
 
     /// <summary>
+    /// The roster grouped by the snapshot's team list, in the server order. The office never reads
+    /// teams itself; a null/empty list keeps the shipped flat roster for old fakes and fixtures.
+    /// </summary>
+    private IReadOnlyList<OfficeTeamGroup> TeamRoster
+    {
+        get
+        {
+            if (Snapshot.Teams is not { Count: > 0 } teams)
+            {
+                return [];
+            }
+
+            var desks = FloorDesks;
+            return teams
+                .Select(team => new OfficeTeamGroup(
+                    team,
+                    desks.Where(desk => desk.TeamId == team.Id).ToList()))
+                .ToList();
+        }
+    }
+
+    private IReadOnlyList<OfficeDesk> UnassignedDesks
+    {
+        get
+        {
+            if (Snapshot.Teams is not { Count: > 0 } teams)
+            {
+                return [];
+            }
+
+            var known = teams.Select(team => team.Id).ToHashSet();
+            return FloorDesks
+                .Where(desk => desk.TeamId is not { } teamId || !known.Contains(teamId))
+                .ToList();
+        }
+    }
+
+    private sealed record OfficeTeamGroup(TeamCard Team, IReadOnlyList<OfficeDesk> Desks);
+
+    private static string TeamTitleId(Guid teamId) => $"office-team-title-{teamId:D}";
+
+    private static string TeamDesksId(Guid teamId) => $"office-team-desks-{teamId:D}";
+
+    private readonly HashSet<Guid> _collapsedTeams = [];
+    private bool _collapseLoaded;
+    private IJSObjectReference? _boardTeamsModule;
+
+    private bool IsTeamCollapsed(Guid teamId) => _collapsedTeams.Contains(teamId);
+
+    /// <summary>
+    /// Hides one team's list rows only; the canvas still draws every desk. The preference lives in
+    /// component state and is persisted best-effort under the board's localStorage key.
+    /// </summary>
+    public async Task ToggleTeamAsync(Guid teamId)
+    {
+        if (!_collapsedTeams.Add(teamId))
+        {
+            _collapsedTeams.Remove(teamId);
+        }
+
+        await InvokeAsync(StateHasChanged);
+        await SaveCollapsedTeamsAsync();
+    }
+
+    private async Task RestoreCollapsedTeamsAsync()
+    {
+        if (_collapseLoaded || Snapshot.Teams is not { Count: > 0 } teams)
+        {
+            return;
+        }
+
+        _collapseLoaded = true;
+        try
+        {
+            _boardTeamsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/board-teams.js");
+            var stored = await _boardTeamsModule.InvokeAsync<string[]?>("getCollapsed");
+            if (stored is not { Length: > 0 })
+            {
+                return;
+            }
+
+            var known = teams.Select(team => team.Id).ToHashSet();
+            var restored = stored
+                .Select(value => Guid.TryParse(value, out var id) ? id : Guid.Empty)
+                .Where(id => id != Guid.Empty && known.Contains(id))
+                .ToArray();
+            if (restored.Length == 0)
+            {
+                return;
+            }
+
+            foreach (var id in restored)
+            {
+                _collapsedTeams.Add(id);
+            }
+
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception exception) when (exception is JSException
+            or JSDisconnectedException
+            or InvalidOperationException
+            or ObjectDisposedException
+            or NotSupportedException)
+        {
+            // The preference is an enhancement; without a browser it stays expanded.
+        }
+    }
+
+    private async Task SaveCollapsedTeamsAsync()
+    {
+        try
+        {
+            _boardTeamsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/board-teams.js");
+            await _boardTeamsModule.InvokeVoidAsync(
+                "setCollapsed",
+                _collapsedTeams.Select(id => id.ToString()).ToArray());
+        }
+        catch (Exception exception) when (exception is JSException
+            or JSDisconnectedException
+            or InvalidOperationException
+            or ObjectDisposedException
+            or NotSupportedException)
+        {
+            // Nothing to persist without a browser storage bridge.
+        }
+    }
+
+    private RenderFragment OfficeDeskRow(OfficeDesk desk) => @<li data-testid="office-desk"
+            data-desk-index="@desk.DeskIndex"
+            data-avatar="@desk.Avatar"
+            data-seat="@desk.Seat"
+            data-row="@desk.Row"
+            data-column="@desk.Column"
+            data-agent-id="@desk.AgentId"
+            data-state="@desk.State"
+            data-at-desk="@(desk.AtDesk ? "true" : "false")"
+            data-pose="@desk.Pose"
+            data-temporary="@(desk.Temporary ? "true" : "false")"
+            data-team-id="@desk.TeamId"
+            data-idle-actions="@IdleActions(desk)">
+        <span data-desk-name>@desk.Name</span>
+        <span data-desk-role>@UiText.Roles.Display(desk.Role)</span>
+        @if (desk.TeamName is { } teamName)
+        {
+            <span data-testid="office-desk-team"
+                  data-team-id="@desk.TeamId"
+                  data-team-color="@desk.TeamColor"
+                  data-team-icon="">@teamName</span>
+        }
+        @if (desk.Temporary)
+        {
+            <span data-desk-temporary>Temporary externalist</span>
+        }
+        <span data-desk-tag>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.DeskTag, desk.DeskIndex + 1)</span>
+        <span data-desk-state>@OfficeDisplay.StateLabel(desk.State)</span>
+        <span data-desk-task>@(desk.Task ?? UiText.Office.NoCurrentTask)</span>
+        @if (desk.Idle is { } idle)
+        {
+            <span data-desk-idle>@string.Join(", ", idle.Slots.Select(IdleLabel))</span>
+        }
+        <button type="button"
+                data-desk-select
+                @onclick="() => SelectDeskAsync(desk.AgentId)">
+            @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.SelectDesk, desk.Name)
+        </button>
+    </li>;
+
+
+    /// <summary>
     /// The shared human review gate, built from the same snapshot and read state as the board. Its
     /// count is exactly <c>Snapshot.Tasks.Count(Status == Review)</c>; it is not an agent desk.
     /// </summary>
@@ -364,6 +563,11 @@
         if (_disposed || _disconnected)
         {
             return;
+        }
+
+        if (firstRender)
+        {
+            await RestoreCollapsedTeamsAsync();
         }
 
         try
@@ -608,7 +812,11 @@
                 characterRow = agent.CharacterRow,
                 initials = agent.Initials,
                 temporary = agent.IsTemporary,
-                stateChangedAt = agent.StateChangedAt?.ToUniversalTime().ToString("O")
+                stateChangedAt = agent.StateChangedAt?.ToUniversalTime().ToString("O"),
+                teamId = agent.TeamId?.ToString(),
+                teamName = agent.TeamName,
+                teamColor = agent.TeamColor,
+                teamIcon = string.Empty
             }).ToArray(),
             desks = OfficeFloor.BuildDesks(snapshot.Agents).Select(desk => new
             {
@@ -626,7 +834,11 @@
                 pose = desk.Pose,
                 task = desk.Task,
                 temporary = desk.Temporary,
-                idle = BuildIdle(desk.Idle)
+                idle = BuildIdle(desk.Idle),
+                teamId = desk.TeamId?.ToString(),
+                teamName = desk.TeamName,
+                teamColor = desk.TeamColor,
+                teamIcon = string.Empty
             }).ToArray(),
             approval = new
             {

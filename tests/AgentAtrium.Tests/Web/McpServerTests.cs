@@ -6,6 +6,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Metrics;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Mcp;
@@ -42,7 +43,11 @@ public sealed class McpCatalogTests
         "atrium_list_run_events",
         "atrium_list_runs",
         "atrium_list_task_transitions",
-        "atrium_list_tasks"
+        "atrium_list_tasks",
+        "knowledge.get",
+        "knowledge.list",
+        "knowledge.propose",
+        "knowledge.search"
     ];
 
     [Fact]
@@ -56,14 +61,20 @@ public sealed class McpCatalogTests
             .ToArray();
 
         Assert.Equal(ExpectedTools, tools.Select(tool => tool.Name).OrderBy(name => name).ToArray());
-        Assert.All(tools, tool => Assert.True(tool.ReadOnly));
         Assert.All(tools, tool => Assert.False(tool.Destructive));
         Assert.All(tools, tool => Assert.True(tool.Idempotent));
         Assert.All(tools, tool => Assert.False(tool.OpenWorld));
+
+        // Exactly one deliberate write exception exists on the machine surface: knowledge.propose.
+        var propose = Assert.Single(tools, tool => !tool.ReadOnly);
+        Assert.Equal("knowledge.propose", propose.Name);
+        Assert.All(
+            tools.Where(tool => tool.Name != "knowledge.propose"),
+            tool => Assert.True(tool.ReadOnly, $"{tool.Name} must stay read-only."));
     }
 
     [Fact]
-    public void ToolCatalog_HasNoMutationOrControlVerb()
+    public void ToolCatalog_HasNoMutationOrControlVerbExceptTheDeliberateProposal()
     {
         var forbidden = new[]
         {
@@ -79,16 +90,20 @@ public sealed class McpCatalogTests
             .Select(name => name!)
             .ToArray();
 
-        foreach (var name in names)
+        Assert.Contains("knowledge.propose", names);
+
+        foreach (var name in names.Where(name => name != "knowledge.propose"))
         {
-            var suffix = name["atrium_".Length..];
-            var verbs = suffix.Split('_');
+            var suffix = name.StartsWith("atrium_", StringComparison.Ordinal)
+                ? name["atrium_".Length..]
+                : name;
+            var verbs = suffix.Split('_', '.');
             Assert.DoesNotContain(verbs, verb => forbidden.Contains(verb, StringComparer.Ordinal));
         }
     }
 
     [Fact]
-    public void ToolType_DependsOnlyOnReadServices()
+    public void ToolType_DependsOnlyOnReadServicesAndTheCurationProposalService()
     {
         var allowed = new HashSet<Type>
         {
@@ -102,7 +117,9 @@ public sealed class McpCatalogTests
             typeof(AgentAtrium.Web.Services.IMetricsService),
             // The clock only derives the metrics window; it cannot change state.
             typeof(TimeProvider),
-            typeof(AgentAtrium.Supervisor.SupervisorState)
+            typeof(AgentAtrium.Supervisor.SupervisorState),
+            // The curation service backs knowledge.list/search/get and the single propose write.
+            typeof(AgentAtrium.Core.Knowledge.IKnowledgeCurationService)
         };
 
         var constructor = Assert.Single(typeof(AtriumMcpTools).GetConstructors());
@@ -329,11 +346,18 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         using var list = await RpcAsync(host.Client, 2, "tools/list", new { });
         var tools = list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
-        Assert.Equal(14, tools.Length);
+        Assert.Equal(18, tools.Length);
         Assert.All(tools, tool =>
         {
-            Assert.True(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
             Assert.False(tool.GetProperty("annotations").GetProperty("destructiveHint").GetBoolean());
+            if (tool.GetProperty("name").GetString() == "knowledge.propose")
+            {
+                Assert.False(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
+            }
+            else
+            {
+                Assert.True(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
+            }
         });
 
         Assert.DoesNotContain(
@@ -800,6 +824,59 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task Loop_ReportsTheProjectRosterCapacitySeparatelyFromTheProcessWidePool()
+    {
+        await using var db = Database.CreateDbContext();
+        var first = await TestData.SeedTaskGraphAsync(db);
+        var second = await TestData.SeedTaskGraphAsync(db);
+
+        await using var host = await AtriumMcpHost.StartAsync(Database, Token, Now);
+        // The pool spans both projects; each project still owns only one agent.
+        host.Services.GetRequiredService<SupervisorState>().SetCapacity(2);
+
+        var firstLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = first.Project.Id });
+        Assert.Equal(1, firstLoop.GetProperty("projectCapacity").GetInt32());
+        Assert.Equal(2, firstLoop.GetProperty("poolCapacity").GetInt32());
+        // The legacy field keeps its old process-wide value so existing clients are not broken.
+        Assert.Equal(2, firstLoop.GetProperty("maxConcurrentRuns").GetInt32());
+
+        var secondLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = second.Project.Id });
+        Assert.Equal(1, secondLoop.GetProperty("projectCapacity").GetInt32());
+        Assert.Equal(2, secondLoop.GetProperty("poolCapacity").GetInt32());
+
+        // A second agent on the first project raises only that project's capacity.
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = first.Project.Id,
+            RoleId = first.Role.Id,
+            DisplayName = "Second builder",
+            Initials = "SB",
+            Color = "#000000",
+            DeskIndex = 1
+        });
+        await db.SaveChangesAsync();
+
+        var widenedLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = first.Project.Id });
+        Assert.Equal(2, widenedLoop.GetProperty("projectCapacity").GetInt32());
+        Assert.Equal(2, widenedLoop.GetProperty("poolCapacity").GetInt32());
+
+        var unchangedLoop = await CallToolAsync(
+            host.Client,
+            "atrium_get_loop",
+            new { projectId = second.Project.Id });
+        Assert.Equal(1, unchangedLoop.GetProperty("projectCapacity").GetInt32());
+    }
+
+    [Fact]
     public async Task Board_ExposesActiveDoneGoalsAgentsAndLoop()
     {
         var seed = await SeedAsync();
@@ -1052,8 +1129,12 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         await using var client = await McpClient.CreateAsync(transport);
         var tools = await client.ListToolsAsync();
-        Assert.Equal(14, tools.Count);
-        Assert.All(tools, tool => Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint));
+        Assert.Equal(18, tools.Count);
+        Assert.All(
+            tools.Where(tool => tool.Name != "knowledge.propose"),
+            tool => Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint));
+        Assert.False(
+            tools.Single(tool => tool.Name == "knowledge.propose").ProtocolTool.Annotations?.ReadOnlyHint);
 
         var result = await client.CallToolAsync(
             "atrium_list_projects",
@@ -1062,6 +1143,70 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         var text = result.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>().First().Text;
         using var document = JsonDocument.Parse(text);
         Assert.Equal(seed.Project.Id, document.RootElement.GetProperty("items")[0].GetProperty("id").GetGuid());
+    }
+
+    [Fact]
+    public async Task KnowledgePropose_IsTheOnlyWrite_AndAlwaysPersistsProposed()
+    {
+        var seed = await SeedAsync();
+        await using var host = await AtriumMcpHost.StartAsync(Database, Token, Now);
+
+        using var list = await RpcAsync(host.Client, 21, "tools/list", new { });
+        var proposeTool = Assert.Single(
+            list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray(),
+            tool => tool.GetProperty("name").GetString() == "knowledge.propose");
+        Assert.False(proposeTool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean());
+        Assert.False(proposeTool.GetProperty("annotations").GetProperty("destructiveHint").GetBoolean());
+
+        var properties = proposeTool.GetProperty("inputSchema")
+            .GetProperty("properties")
+            .EnumerateObject()
+            .Select(property => property.Name)
+            .ToArray();
+        foreach (var parameter in new[] { "projectId", "scope", "roleId", "title", "body", "tags", "source" })
+        {
+            Assert.Contains(properties, name => string.Equals(name, parameter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var proposed = await CallToolAsync(host.Client, "knowledge.propose", new
+        {
+            projectId = seed.Project.Id,
+            scope = "Project",
+            title = "Review the MCP proposal path",
+            body = "A machine may propose knowledge, but a human must approve it before any agent uses it.",
+            tags = new[] { "mcp", "curation" },
+            source = "Run"
+        });
+        Assert.Equal("Proposed", proposed.GetProperty("status").GetString());
+        Assert.Equal("agent:mcp", proposed.GetProperty("author").GetString());
+        Assert.Equal("Run", proposed.GetProperty("sourceKind").GetString());
+        var entryId = proposed.GetProperty("id").GetGuid();
+
+        // Every read tool must hide the proposal: list, search and get are active-only.
+        var active = await CallToolAsync(host.Client, "knowledge.list", new { projectId = seed.Project.Id });
+        Assert.Equal(0, active.GetProperty("total").GetInt32());
+
+        var search = await CallToolAsync(host.Client, "knowledge.search", new
+        {
+            projectId = seed.Project.Id,
+            query = "MCP proposal path"
+        });
+        Assert.Equal(0, search.GetProperty("total").GetInt32());
+
+        using var get = await RpcAsync(host.Client, 22, "tools/call", new
+        {
+            name = "knowledge.get",
+            arguments = new { projectId = seed.Project.Id, entryId }
+        });
+        Assert.True(get.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.KnowledgeEntries.SingleAsync(entry => entry.Id == entryId);
+        Assert.Equal(KnowledgeStatus.Proposed, row.Status);
+        Assert.Null(row.ApprovedBy);
+        Assert.Null(row.ApprovedAt);
+        Assert.Equal(KnowledgeSourceKind.Run, row.SourceKind);
+        Assert.Equal("agent:mcp", row.Author);
     }
 
     private static async Task<HttpResponseMessage> PostInitializeAsync(

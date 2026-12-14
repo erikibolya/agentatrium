@@ -96,15 +96,26 @@ public static class ProjectSyncApi
                     $"No project exists with id {projectId}."));
             }
 
-            var result = await worktrees.SyncCheckoutAsync(
-                project,
-                request?.ReplaceStaleAutoSyncBranches ?? true,
-                cancellationToken);
+            try
+            {
+                var result = await worktrees.SyncCheckoutAsync(
+                    project,
+                    request?.ReplaceStaleAutoSyncBranches ?? true,
+                    cancellationToken);
 
-            var response = ProjectSyncResponse.From(result);
-            return result.Succeeded
-                ? Results.Ok(response)
-                : Results.Json(response, statusCode: StatusCodes.Status409Conflict);
+                var response = ProjectSyncResponse.From(result);
+                return result.Succeeded
+                    ? Results.Ok(response)
+                    : Results.Json(response, statusCode: StatusCodes.Status409Conflict);
+            }
+            catch (WorktreeMutationNotPermittedException ex)
+            {
+                // This web process is passive for supervisor scheduling. The active instance owns
+                // the checkout; report a typed conflict instead of starting a competing merge.
+                return Results.Json(
+                    new ProjectSyncErrorResponse("supervisor_passive", ex.Message),
+                    statusCode: StatusCodes.Status409Conflict);
+            }
         });
 
         return app;

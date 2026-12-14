@@ -42,7 +42,9 @@ reachable.
 
 ### What the Holly gate does now
 
-1. Resolve the GHCR digest and compare it with the last deployed digest.
+1. Resolve the GHCR digest and compare it with the last deployed digest. A digest that is new to
+   the state file but already runs is recorded as deployed without a drain; a no-op compose would
+   not restart the process, so a normal deploy pass would fail verification.
 2. Snapshot the live app drain state (the drain row's `instanceId` is logged but is only its
    creator, not a restart proof). Unreachable is a hard stop.
 3. `POST /api/maintenance/drain` with wait. Only `Ready` continues.
@@ -61,7 +63,7 @@ Update schedule on every pass; the stack template keeps `auto_update = false`. O
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/maintenance/drain` | Blocks claims, pauses every running loop, then waits for live work. `{"timeoutSeconds":300,"wait":true}`. |
-| `GET /api/maintenance/status` | Live state, active run count, reviewer-session count, paused project ids, instance id and a remaining-work list. |
+| `GET /api/maintenance/status` | Live state, active run count, reviewer-session count, review-decision count, live worker-command count, paused project ids, instance id and a remaining-work list. The state is `Blocked`, never `Idle`, while the claim gate is closed without an active drain row. |
 | `POST /api/maintenance/resume` | Marks the deploy successful and resumes the loops this drain paused. |
 | `POST /api/maintenance/abort` | Cancels the deploy, resumes the paused loops and records any work that was still live. |
 
@@ -74,13 +76,30 @@ publish them to the internet.
 - **Pending claim:** a task claimed by a supervisor pipeline but whose `Run` row is not inserted
   yet. The executor resolves the project, agent and model before inserting the run; the in-memory
   in-flight registration is included so the drain cannot report `Ready` in that gap.
-- **Reviewer session:** a `Review` task whose latest run succeeded and has neither a reviewer
-  verdict nor a decision. The verdict is written only after the reviewer OpenCode session ends, so
-  a missing verdict is the live reviewer gate (in flight or interrupted by a crash). A
-  reviewer-approved run waiting for a human decision is durable: the restart cannot lose it, so it
-  does not hold the deploy.
+- **Reviewer session:** a `Review` task whose latest run succeeded, has neither a reviewer
+  verdict nor a decision, and either belongs to a `Running` project loop or holds a live
+  `ReviewAttempt` (`Pending`/`Prompted` with a future lease). The verdict is written only after the
+  reviewer OpenCode session ends, so a missing verdict is the live reviewer gate (in flight or
+  holding its durable attempt). The drain pauses every Running loop; a `Review` row left in a
+  stopped or paused loop has no scheduler to advance it, so it is durable work the next process
+  resumes after the restart, not live work for this deploy. A reviewer-approved run waiting for a
+  human decision is durable too and does not hold the deploy.
+- **Review decision:** a task with a live `DecisionClaimToken`/`DecisionClaimUntil`. A human or
+  autonomous approve takes the claim before it merges and releases it only after the worktree and
+  branch prune, so the claim covers the whole shared-checkout mutation. A reject/request-changes
+  also holds it while it transitions the task. An expired claim is not live; a crashed decision
+  leaves it to expire instead of blocking the deploy forever.
+- **Live worker command:** a non-terminal `WorkerCommands` row a worker can still execute: a
+  `Pending` row with a future `ExpiresAt` (or the legacy no-deadline row) or a `Running` row with
+  a future `LeaseUntil` (or the legacy row the heartbeat still renews). Expired rows are ignored
+  even before the stale-command sweep settles them. The drain is app-wide, so every such command
+  counts, not just commands for one project's default worker.
 
-The drain returns `Ready` only when every count is zero. `POST /drain` answers `200` for `Ready`
+The drain returns `Ready` only when every count is zero. A repeated `POST /drain` joins a `Draining`
+row and renews its deadline to at least `now + timeoutSeconds` (a longer existing budget is never
+shortened), so a retried deploy does not inherit an expired deadline from a cancelled waiter. A
+`Ready` row is reused only while every count is still zero; work that appeared after it was
+recorded opens a fresh `Draining` row with a fresh budget. `POST /drain` answers `200` for `Ready`
 and `409 Conflict` with the same report for `TimedOut`. The status endpoint always answers `200`.
 
 ## Durable state and automatic resume

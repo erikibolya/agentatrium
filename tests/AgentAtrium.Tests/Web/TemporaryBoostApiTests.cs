@@ -6,6 +6,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Builder;
@@ -150,6 +151,81 @@ public sealed class TemporaryBoostApiTests(PostgresFixture fixture) : DatabaseTe
         Assert.False(await db.Agents.AnyAsync(agent => agent.TemporaryBoostId != null));
     }
 
+    [Theory]
+    [InlineData("someone-else")]
+    [InlineData(TemporaryBoostActors.Supervisor)]
+    public async Task AdminStart_IgnoresTheBodyActorAndRecordsTheAuthenticatedAccountOnTheLifecycleEvents(
+        string spoofedActor)
+    {
+        var time = TimeProvider.System;
+        var (project, role) = await SeedAsync(time);
+        var admin = await SeedAccountAsync(AccountRole.Admin, "Boost Admin");
+        var current = new MutableCurrentAccount(admin.Id);
+        await using var host = await BoostApiHost.StartAsync(Database, currentAccount: current);
+
+        var startedResponse = await host.Client.PostAsJsonAsync(
+            $"/api/boost/{project.Id}",
+            new TemporaryBoostApiRequest(
+                "duration",
+                [new TemporaryBoostRoleApiRequest(role.Id, 2)],
+                Minutes: 30,
+                Actor: spoofedActor));
+        Assert.Equal(HttpStatusCode.OK, startedResponse.StatusCode);
+        var started = await startedResponse.Content.ReadFromJsonAsync<TemporaryBoostStartResponse>();
+        Assert.NotNull(started);
+        var accountId = admin.Id.ToString("N");
+        Assert.Equal(accountId, started!.Boost.CreatedBy);
+
+        var stoppedResponse = await host.Client.PostAsync(
+            $"/api/boost/{project.Id}/stop?boostId={started.Boost.Id}",
+            null);
+        Assert.Equal(HttpStatusCode.OK, stoppedResponse.StatusCode);
+
+        await using var db = Database.CreateDbContext();
+        var boost = await db.TemporaryBoosts.AsNoTracking()
+            .SingleAsync(row => row.Id == started.Boost.Id);
+        Assert.Equal(accountId, boost.CreatedBy);
+
+        // The normal lifecycle is unchanged, and every event carries the acting account rather than
+        // the body's spoof or a trusted internal label.
+        var events = await db.TemporaryBoostEvents.AsNoTracking()
+            .Where(row => row.BoostId == boost.Id)
+            .Select(row => new { row.Type, row.Actor })
+            .ToListAsync();
+        Assert.Equal(4, events.Count);
+        Assert.Contains(events, row => row.Type == TemporaryBoostEventTypes.Created);
+        Assert.Contains(events, row => row.Type == TemporaryBoostEventTypes.Started);
+        Assert.Contains(events, row => row.Type == TemporaryBoostEventTypes.Stopped);
+        Assert.Contains(events, row => row.Type == TemporaryBoostEventTypes.Cleaned);
+        Assert.All(events, row => Assert.Equal(accountId, row.Actor));
+        Assert.DoesNotContain(events, row => row.Actor == spoofedActor);
+    }
+
+    [Fact]
+    public async Task NonAdminStart_IsForbiddenAndWritesNothingEvenWithABodyActor()
+    {
+        var time = TimeProvider.System;
+        var (project, role) = await SeedAsync(time);
+        var member = await SeedAccountAsync(AccountRole.User, "Boost Member");
+        await AddMembershipAsync(project.Id, member.Id);
+        var current = new MutableCurrentAccount(member.Id);
+        await using var host = await BoostApiHost.StartAsync(Database, currentAccount: current);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/boost/{project.Id}",
+            new TemporaryBoostApiRequest(
+                "duration",
+                [new TemporaryBoostRoleApiRequest(role.Id, 1)],
+                Minutes: 30,
+                Actor: "someone-else"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.TemporaryBoosts.AnyAsync(row => row.ProjectId == project.Id));
+        Assert.False(await db.Agents.AnyAsync(agent =>
+            agent.ProjectId == project.Id && agent.TemporaryBoostId != null));
+    }
+
     private async Task<(Project Project, Role Role)> SeedAsync(TimeProvider time, int readyTasks = 0)
     {
         await using var db = Database.CreateDbContext();
@@ -205,6 +281,37 @@ public sealed class TemporaryBoostApiTests(PostgresFixture fixture) : DatabaseTe
         return (project, role);
     }
 
+    private async Task<Account> SeedAccountAsync(AccountRole role, string displayName)
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N");
+        var account = new Account
+        {
+            DisplayName = displayName,
+            Email = $"{suffix}@example.test",
+            NormalizedEmail = $"{suffix}@example.test",
+            PasswordHash = "not-used-by-this-test",
+            SecurityStamp = suffix,
+            Role = role,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.Accounts.Add(account);
+        await db.SaveChangesAsync();
+        return account;
+    }
+
+    private async Task AddMembershipAsync(Guid projectId, Guid accountId)
+    {
+        await using var db = Database.CreateDbContext();
+        db.ProjectMemberships.Add(new ProjectMembership
+        {
+            ProjectId = projectId,
+            AccountId = accountId,
+            CanReview = false
+        });
+        await db.SaveChangesAsync();
+    }
+
     /// <summary>A member without the roster capability: the API must answer 403 and write nothing.</summary>
     private sealed class DenyAllProjectAccess : IProjectAccess
     {
@@ -252,7 +359,8 @@ public sealed class TemporaryBoostApiTests(PostgresFixture fixture) : DatabaseTe
 
         public static async Task<BoostApiHost> StartAsync(
             DatabaseHarness database,
-            bool denyAccess = false)
+            bool denyAccess = false,
+            ICurrentAccount? currentAccount = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -271,6 +379,12 @@ public sealed class TemporaryBoostApiTests(PostgresFixture fixture) : DatabaseTe
             if (denyAccess)
             {
                 builder.Services.AddSingleton<IProjectAccess, DenyAllProjectAccess>();
+            }
+            else if (currentAccount is not null)
+            {
+                builder.Services.AddSingleton(currentAccount);
+                builder.Services.AddScoped<IProjectAccess>(
+                    _ => new ProjectAccessService(factory, currentAccount));
             }
 
             builder.Services.AddScoped<TemporaryBoostService>();

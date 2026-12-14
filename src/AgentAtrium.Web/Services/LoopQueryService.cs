@@ -54,8 +54,11 @@ public sealed class LoopQueryService(
         var loop = await loops.GetAsync(projectId, cancellationToken);
         var readyCount = await queue.CountReadyAsync(projectId, cancellationToken);
         var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);
+        var projectCapacity = await LoadProjectCapacityAsync(projectId, cancellationToken);
         var snapshot = supervisor.Snapshot();
-        var maxConcurrentRuns = snapshot.Capacity;
+        // The legacy MCP field keeps its process-wide value; the project-scoped roster is reported
+        // next to it so an external reader is never told one project can run the whole pool.
+        var poolCapacity = snapshot.Capacity;
         var active = activeTasks.FirstOrDefault();
 
         return new LoopRead(
@@ -79,8 +82,24 @@ public sealed class LoopQueryService(
                     active.Title,
                     active.RunStatus.ToString(),
                     active.StartedAt),
-            maxConcurrentRuns,
+            // Legacy MaxConcurrentRuns: unchanged process-wide pool value for existing clients.
+            poolCapacity,
+            projectCapacity,
+            poolCapacity,
             snapshot.ToRead());
+    }
+
+    /// <summary>
+    /// This project's own roster capacity, using the same <see cref="ProjectRoleCapacity"/> read as
+    /// the loop panel and HTTP API. The process-wide pool is a separate number.
+    /// </summary>
+    private async Task<int> LoadProjectCapacityAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var roles = await ProjectRoleCapacity.ReadAsync(db, projectId, cancellationToken);
+        return roles.Sum(role => role.Agents);
     }
 
     private async Task<IReadOnlyList<LoopActiveTask>> LoadActiveTasksAsync(

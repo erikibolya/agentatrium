@@ -101,6 +101,37 @@ public static class LoopBudgetCalculator
     }
 
     /// <summary>
+    /// Evaluates the task, project and daily budgets with outstanding in-flight reservations added
+    /// to the project and daily spend. The narrowest scope wins: task, then project, then daily.
+    /// </summary>
+    /// <remarks>
+    /// Reservations are deliberately not added to <paramref name="taskSpentUsd"/>: a task has at
+    /// most one active run, so its own reservation cannot race another claim, and counting the
+    /// estimate against the task cap would block a legitimate run that fits the cap.
+    /// </remarks>
+    public static LoopBudgetDecision Evaluate(
+        decimal totalSpentUsd,
+        decimal reservedUsd,
+        decimal projectBudgetUsd,
+        decimal spentTodayUsd,
+        decimal reservedTodayUsd,
+        decimal? dailyBudgetUsd,
+        decimal taskSpentUsd,
+        decimal? taskBudgetUsd)
+    {
+        var task = EvaluateTask(taskSpentUsd, taskBudgetUsd);
+        return task.Exhausted
+            ? task
+            : Evaluate(
+                totalSpentUsd,
+                reservedUsd,
+                projectBudgetUsd,
+                spentTodayUsd,
+                reservedTodayUsd,
+                dailyBudgetUsd);
+    }
+
+    /// <summary>
     /// Evaluates the project and daily budgets.
     /// </summary>
     /// <param name="totalSpentUsd">Persisted cost of every terminal run in the project.</param>
@@ -121,6 +152,34 @@ public static class LoopBudgetCalculator
         decimal totalSpentUsd,
         decimal projectBudgetUsd,
         decimal spentTodayUsd,
+        decimal? dailyBudgetUsd) =>
+        Evaluate(totalSpentUsd, 0m, projectBudgetUsd, spentTodayUsd, 0m, dailyBudgetUsd);
+
+    /// <summary>
+    /// Evaluates the project and daily budgets with outstanding in-flight reservations.
+    /// </summary>
+    /// <param name="totalSpentUsd">Persisted cost of every terminal run in the project.</param>
+    /// <param name="reservedUsd">Budget held by outstanding builder-run reservations in the project.</param>
+    /// <param name="projectBudgetUsd">The project-wide hard limit. Zero allows no spend; a negative value is invalid.</param>
+    /// <param name="spentTodayUsd">Persisted cost of terminal runs started in the current UTC day.</param>
+    /// <param name="reservedTodayUsd">Reserved budget for builder runs that started in the current UTC day.</param>
+    /// <param name="dailyBudgetUsd">
+    /// The optional daily hard limit; null disables the daily gate. Zero allows no spend today; a
+    /// negative value is invalid.
+    /// </param>
+    /// <remarks>
+    /// The counted spend is <paramref name="totalSpentUsd"/> + <paramref name="reservedUsd"/>
+    /// (and the same pair for the day). A reservation is an estimate held for an in-flight run,
+    /// so equality with a reservation is a real stop: the remaining budget is already committed.
+    /// The detail says how much came from terminal runs and how much is reserved, so a wait or a
+    /// stop caused by concurrency is explainable instead of looking like phantom spend.
+    /// </remarks>
+    public static LoopBudgetDecision Evaluate(
+        decimal totalSpentUsd,
+        decimal reservedUsd,
+        decimal projectBudgetUsd,
+        decimal spentTodayUsd,
+        decimal reservedTodayUsd,
         decimal? dailyBudgetUsd)
     {
         if (projectBudgetUsd < 0m)
@@ -132,13 +191,16 @@ public static class LoopBudgetCalculator
                 $"The project budget of ${Format(projectBudgetUsd)} is invalid (negative); no work may start.");
         }
 
-        if (totalSpentUsd >= projectBudgetUsd)
+        var countedTotal = totalSpentUsd + reservedUsd;
+        if (countedTotal >= projectBudgetUsd)
         {
             return new LoopBudgetDecision(
                 LoopBudgetGate.Project,
-                totalSpentUsd,
+                countedTotal,
                 projectBudgetUsd,
-                $"The project budget of ${Format(projectBudgetUsd)} is exhausted: ${Format(totalSpentUsd)} spent by terminal runs.");
+                reservedUsd > 0m
+                    ? $"The project budget of ${Format(projectBudgetUsd)} is exhausted: ${Format(totalSpentUsd)} spent by terminal runs and ${Format(reservedUsd)} reserved by in-flight builder runs."
+                    : $"The project budget of ${Format(projectBudgetUsd)} is exhausted: ${Format(totalSpentUsd)} spent by terminal runs.");
         }
 
         if (dailyBudgetUsd is < 0m)
@@ -150,13 +212,16 @@ public static class LoopBudgetCalculator
                 $"The daily budget of ${Format(dailyBudgetUsd.Value)} is invalid (negative); no work may start.");
         }
 
-        if (dailyBudgetUsd is { } daily && spentTodayUsd >= daily)
+        var countedToday = spentTodayUsd + reservedTodayUsd;
+        if (dailyBudgetUsd is { } daily && countedToday >= daily)
         {
             return new LoopBudgetDecision(
                 LoopBudgetGate.Daily,
-                spentTodayUsd,
+                countedToday,
                 daily,
-                $"The daily budget of ${Format(daily)} is exhausted: ${Format(spentTodayUsd)} spent today (UTC).");
+                reservedTodayUsd > 0m
+                    ? $"The daily budget of ${Format(daily)} is exhausted: ${Format(spentTodayUsd)} spent today (UTC) and ${Format(reservedTodayUsd)} reserved by in-flight builder runs."
+                    : $"The daily budget of ${Format(daily)} is exhausted: ${Format(spentTodayUsd)} spent today (UTC).");
         }
 
         return LoopBudgetDecision.None;

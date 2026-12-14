@@ -263,28 +263,29 @@ public sealed class TaskPriorityRenderingTests
     [Theory]
     [InlineData(WorkItemStatus.Done)]
     [InlineData(WorkItemStatus.Cancelled)]
-    public async Task Home_IncompleteGoalWithATerminalStatusStaysReadOnly(WorkItemStatus status)
+    public async Task Home_TerminalGoalStaysReadOnlyOnTheDoneTab(WorkItemStatus status)
     {
-        var delegated = Card(AlphaId, "Delegated goal", priority: 2, status, Now.AddHours(-2))
+        var goal = Card(AlphaId, "Finished goal", priority: 2, status, Now.AddHours(-2))
             with
             {
                 ChildTaskCount = 2,
-                ChildTasksDone = 1,
-                ChildTasksRunning = 1
+                ChildTasksDone = 2,
+                ChildTasksRunning = 0
             };
-        var dashboard = new MutableDashboardService(Snapshot(delegated));
+        var dashboard = new MutableDashboardService(Snapshot(goal));
         await using var host = await HomeHost.StartAsync(dashboard, new RecordingTaskService(dashboard));
 
-        // The goal is still on the In progress tab as Delegated, but its own status is terminal and
-        // UpdatePriorityAsync rejects that status, so the row must render a plain badge.
-        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
-        Assert.Contains("data-testid=\"board-tab-progress\"", host.Html);
-        Assert.Contains("Delegated", host.Html);
+        // The goal's persisted status already agrees with its children, so it belongs to Done and
+        // its priority is read-only because UpdatePriorityAsync rejects a terminal status.
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("done"); return Task.CompletedTask; });
+        Assert.Contains("data-testid=\"board-tab-done\"", host.Html);
+        Assert.Contains("Finished goal", host.Html);
+        Assert.Contains($"data-display-status=\"{status}\"", host.Html);
         Assert.Contains("data-testid=\"priority-readonly\"", host.Html);
         Assert.DoesNotContain("data-testid=\"task-priority-control\"", host.Html);
         Assert.DoesNotContain("data-testid=\"task-priority-button\"", host.Html);
 
-        await host.InvokeAsync(() => host.Page.SelectTaskAsync(delegated));
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(goal));
         Assert.Contains("data-testid=\"sidebar-priority\"", host.Html);
         Assert.Contains("data-testid=\"priority-readonly-sidebar\"", host.Html);
         Assert.DoesNotContain("data-testid=\"task-priority-button-sidebar\"", host.Html);

@@ -190,7 +190,27 @@ public static class AtriumSeeder
             CostToday = 0.00m
         };
 
+        // A fresh database is migrated before it is seeded, so the AddProjectTeams backfill has no
+        // projects to work on. Seed the project's default team explicitly, exactly as the backfill
+        // would create it, and put the whole seeded roster in it. Roles stay shared.
+        var team = new Team
+        {
+            Project = project,
+            Name = Team.DefaultName,
+            Slug = Team.DefaultSlug,
+            Color = Team.DefaultColor,
+            IsDefault = true,
+            CreatedAt = now.AddDays(-2),
+            UpdatedAt = now.AddDays(-2)
+        };
+
+        foreach (var agent in new[] { aria, milo, nova, iris, sol, lina })
+        {
+            agent.Team = team;
+        }
+
         db.Projects.Add(project);
+        db.Teams.Add(team);
         db.ProjectLoops.Add(loop);
         db.Roles.AddRange(orchestrator, programmer, designer, reviewer, qa);
         db.Agents.AddRange(aria, milo, nova, iris, sol, lina);

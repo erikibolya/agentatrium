@@ -57,24 +57,36 @@ public interface IWorktreeService
     /// worktree is gone is checked out again; otherwise a new branch and worktree are created.
     /// It never returns a path that belongs to another branch.
     /// </summary>
+    /// <param name="expectedCommitSha">
+    /// Optional reviewed commit the retained task branch must still contain. When it is gone, the
+    /// old tip is kept on an audit branch and the task branch is recreated from the current base.
+    /// </param>
     /// <exception cref="WorktreeException">The repository, base ref, branch or path is unusable.</exception>
     Task<WorktreeHandle> EnsureAsync(
         Project project,
         TaskItem task,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null);
+        Guid? workerId = null,
+        string? expectedCommitSha = null);
 
     /// <summary>
     /// Same as <see cref="EnsureAsync"/> but also reports whether the checkout was created,
     /// adopted as-is, or recreated from a kept branch. The executor uses this to emit accurate
     /// <c>worktree.created</c>, <c>worktree.reused</c> and <c>worktree.recreated</c> events.
     /// </summary>
+    /// <param name="expectedCommitSha">
+    /// The reviewed commit the retained task branch must still contain. When the checkout is on
+    /// the task branch but its history no longer contains this commit, the old branch is preserved
+    /// under an audit ref and a fresh task branch is created from the current base. A null value
+    /// keeps the older adopt-as-is behaviour.
+    /// </param>
     /// <exception cref="WorktreeException">The repository, base ref, branch or path is unusable.</exception>
     Task<WorktreeEnsureResult> EnsureWithResultAsync(
         Project project,
         TaskItem task,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null);
+        Guid? workerId = null,
+        string? expectedCommitSha = null);
 
     /// <summary>Returns <c>true</c> when <c>git status --porcelain</c> reports any change.</summary>
     /// <exception cref="WorktreeException">The worktree is missing or git failed.</exception>
@@ -132,12 +144,30 @@ public interface IWorktreeService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// True when the worktree's committed tree still contains at least one file below
+    /// <paramref name="repositoryRelativePath"/>. The approved-design review uses it to prove the
+    /// Design Lab files were removed from the final tree even though they exist in the run base.
+    /// </summary>
+    /// <exception cref="WorktreeException">The worktree is missing or git failed.</exception>
+    Task<bool> HeadContainsPathAsync(
+        WorktreeHandle handle,
+        string repositoryRelativePath,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Merges <paramref name="sourceBranch"/> into the project's default branch with a merge
     /// commit (<c>--no-ff</c>) in the project's main checkout. It refuses <c>main</c>/<c>master</c>,
     /// a checkout on another branch, a dirty checkout, a missing branch and a branch tip that no
     /// longer equals <paramref name="expectedCommitSha"/>. A conflict is aborted so the main
     /// checkout stays usable, and is reported as a typed <see cref="WorktreeException"/>.
     /// </summary>
+    /// <remarks>
+    /// A recovered automatic integration can leave the run branch on the verified integration
+    /// commit instead of the reviewed commit. When <paramref name="integrationCommitSha"/> names
+    /// that exact recorded tip and <paramref name="expectedCommitSha"/> is an ancestor of it, the
+    /// verified integration tip is merged instead. Any other moved tip is still
+    /// <see cref="WorktreeFailureReason.StaleCommit"/>.
+    /// </remarks>
     /// <exception cref="WorktreeException">
     /// <see cref="WorktreeFailureReason.ProtectedBranch"/>,
     /// <see cref="WorktreeFailureReason.WrongBranch"/>,
@@ -153,7 +183,8 @@ public interface IWorktreeService
         string expectedCommitSha,
         string? message = null,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null);
+        Guid? workerId = null,
+        string? integrationCommitSha = null);
 
     /// <summary>
     /// Merges the project default branch into the run branch inside the run worktree, so a reviewed
@@ -208,6 +239,38 @@ public interface IWorktreeService
         Project project,
         string branch,
         bool force = false,
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
+
+    /// <summary>
+    /// Reads the tip of a local branch in the project's shared checkout (the review merge target)
+    /// without changing it. The production implementation routes the read to the worker that owns
+    /// the checkout, so the server never reads a worker-local path or a different local clone.
+    /// Returns <see langword="null"/> only when the branch does not exist.
+    /// </summary>
+    /// <exception cref="WorktreeException">
+    /// <see cref="WorktreeFailureReason.InvalidRepository"/> when the checkout is missing and
+    /// <see cref="WorktreeFailureReason.CommandFailed"/> when git cannot resolve the ref.
+    /// </exception>
+    Task<string?> ResolveBranchHeadAsync(
+        Project project,
+        string branch,
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
+
+    /// <summary>
+    /// True when <paramref name="commitSha"/> is already an ancestor of the project's default
+    /// branch. The superseded-task reconciliation uses it to prove that a blocked task's work is
+    /// on the default branch before closing the task. An unknown commit or a git failure is a
+    /// typed failure, never a silent "false".
+    /// </summary>
+    /// <exception cref="WorktreeException">
+    /// <see cref="WorktreeFailureReason.InvalidRepository"/> when the checkout is missing and
+    /// <see cref="WorktreeFailureReason.CommandFailed"/> when git cannot resolve the commit.
+    /// </exception>
+    Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+        Project project,
+        string commitSha,
         CancellationToken cancellationToken = default,
         Guid? workerId = null);
 }

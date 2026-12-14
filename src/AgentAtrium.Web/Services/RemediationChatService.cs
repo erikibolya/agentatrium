@@ -27,8 +27,9 @@ namespace AgentAtrium.Web.Services;
 /// Every exchange is claimed by moving the row to <see cref="RemediationChatStatus.Waiting"/>, and
 /// every terminal transition is conditional on that claim. A Stop or New conversation therefore
 /// wins over an in-flight exchange instead of being undone when the late answer arrives. If the
-/// checkout guarded for the exchange changes, the conversation closes for good, its session is
-/// cleared and stopped, and the answer is discarded; the compromised session is never reused.
+/// checkout guarded for the exchange changes, or a worker checkout cannot be inspected at all,
+/// the conversation closes for good, its session is cleared and stopped, and the answer is
+/// discarded; the compromised or unverifiable session is never reused.
 /// </para>
 /// </remarks>
 public interface IRemediationChatService
@@ -284,10 +285,12 @@ public sealed class RemediationChatService(
             return RemediationChatResult.Failed(UiText.RemediationChat.Closed);
         }
 
-        // A conversation that ended because the agent changed the checkout is finished for good.
-        // Its OpenCode session is cleared and stopped on the violation; it must never be prompted
-        // again, even if a row written before this rule still says Unavailable.
-        if (string.Equals(chat.LastErrorCode, RemediationChatErrorCodes.ReadOnlyViolation, StringComparison.Ordinal))
+        // A conversation that ended because the agent changed the checkout, or because the worker
+        // checkout could not be inspected, is finished for good. Its OpenCode session is cleared
+        // and stopped on the violation; it must never be prompted again, even if a row written
+        // before this rule still says Unavailable.
+        if (string.Equals(chat.LastErrorCode, RemediationChatErrorCodes.ReadOnlyViolation, StringComparison.Ordinal) ||
+            string.Equals(chat.LastErrorCode, RemediationChatErrorCodes.GuardUnavailable, StringComparison.Ordinal))
         {
             return RemediationChatResult.Failed(UiText.RemediationChat.Closed, Map(chat));
         }
@@ -332,17 +335,41 @@ public sealed class RemediationChatService(
 
         // Guard the exact checkout the session runs in. A task without a run falls back to the
         // project checkout, so the guard must cover that path too; guarding only LatestWorktree
-        // would leave the no-run conversation with no read-only check at all.
-        var sessionDirectory = string.IsNullOrWhiteSpace(task.LatestWorktree)
-            ? task.ProjectRepoPath
-            : task.LatestWorktree;
+        // would leave the no-run conversation with no read-only check at all. The worker id is the
+        // same one the router derives for this directory: the latest run's worker for a run
+        // worktree, or the project default worker for a worker-backed project checkout.
+        var usesLatestWorktree = !string.IsNullOrWhiteSpace(task.LatestWorktree);
+        var sessionDirectory = usesLatestWorktree ? task.LatestWorktree : task.ProjectRepoPath;
+        var sessionWorkerId = usesLatestWorktree ? task.LatestRunWorkerId : task.ProjectDefaultWorkerId;
         string? worktreeBefore = null;
 
         try
         {
             // The chat is read-only by role, but the claim is checked against the real checkout. A
             // changed HEAD or dirty state after the agent answered means the answer is not trusted.
-            worktreeBefore = await worktreeGuard.CaptureStateAsync(sessionDirectory, cancellationToken);
+            var before = await worktreeGuard.CaptureStateAsync(
+                sessionDirectory,
+                sessionWorkerId,
+                cancellationToken);
+
+            // A worker checkout the guard cannot inspect is an unverifiable write surface. Never
+            // prompt it: close the conversation instead of assuming "no violation".
+            if (sessionWorkerId is not null && !before.Inspected)
+            {
+                await CloseOnGuardFailureAsync(
+                    chatId,
+                    projectId,
+                    chat.TaskId,
+                    chat.RunId,
+                    sessionId,
+                    cancellationToken);
+                var blocked = await ReadChatAsync(chatId, projectId, cancellationToken);
+                return blocked is null
+                    ? RemediationChatResult.Failed(UiText.RemediationChat.NotFound)
+                    : RemediationChatResult.Ok(Map(blocked));
+            }
+
+            worktreeBefore = before.State;
 
             if (string.IsNullOrWhiteSpace(sessionId))
             {
@@ -373,13 +400,30 @@ public sealed class RemediationChatService(
 
             var answer = await agent.AskAsync(sessionId, prompt, cancellationToken);
             var answeredAt = time.GetUtcNow();
-            var worktreeAfter = await worktreeGuard.CaptureStateAsync(sessionDirectory, cancellationToken);
+            var after = await worktreeGuard.CaptureStateAsync(
+                sessionDirectory,
+                sessionWorkerId,
+                cancellationToken);
+            var guardFailed = sessionWorkerId is not null && !after.Inspected;
             var readOnlyViolated =
                 worktreeBefore is not null &&
-                worktreeAfter is not null &&
-                !string.Equals(worktreeBefore, worktreeAfter, StringComparison.Ordinal);
+                after.Inspected &&
+                !string.Equals(worktreeBefore, after.State, StringComparison.Ordinal);
 
-            if (readOnlyViolated)
+            if (guardFailed)
+            {
+                // The prompt already ran but the worker checkout cannot be read again. The exchange
+                // is unverified, so discard the answer and abandon the session instead of treating
+                // two unusable snapshots as "no violation".
+                await CloseOnGuardFailureAsync(
+                    chatId,
+                    projectId,
+                    chat.TaskId,
+                    chat.RunId,
+                    sessionId,
+                    cancellationToken);
+            }
+            else if (readOnlyViolated)
             {
                 // The checkout changed during a read-only exchange. Discard the answer so it can
                 // never become retry guidance, clear the compromised session and close the
@@ -602,6 +646,46 @@ public sealed class RemediationChatService(
             clearSession);
     }
 
+    /// <summary>
+    /// Closes a conversation whose worker checkout could not be inspected. No answer from the
+    /// exchange is accepted and the session is cleared and stopped, so a client can never reuse a
+    /// potentially unverified session. The close is conditional on the send claim, exactly like a
+    /// read-only violation.
+    /// </summary>
+    private async Task CloseOnGuardFailureAsync(
+        Guid chatId,
+        Guid projectId,
+        Guid taskId,
+        Guid? runId,
+        string? sessionId,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var closed = await TryCompleteAsync(
+            chatId,
+            RemediationChatStatus.Closed,
+            RemediationChatErrorCodes.GuardUnavailable,
+            UiText.RemediationChat.GuardUnavailable,
+            close: true,
+            clearSession: true,
+            Notice(
+                chatId,
+                projectId,
+                taskId,
+                runId,
+                RemediationChatAuthor.System,
+                RemediationChatMessageKind.Notice,
+                UiText.RemediationChat.GuardUnavailable,
+                now),
+            now,
+            cancellationToken);
+
+        if (closed && !string.IsNullOrWhiteSpace(sessionId))
+        {
+            await StopSessionsAsync([sessionId], CancellationToken.None);
+        }
+    }
+
     private async Task RecordFailureAsync(
         Guid chatId,
         Guid projectId,
@@ -669,7 +753,7 @@ public sealed class RemediationChatService(
                 WHERE "Id" = {chatId}
                   AND "ProjectId" = {projectId}
                   AND "Status" IN ({active}, {unavailable})
-                  AND ("LastErrorCode" IS NULL OR "LastErrorCode" <> {RemediationChatErrorCodes.ReadOnlyViolation})
+                  AND ("LastErrorCode" IS NULL OR "LastErrorCode" NOT IN ({RemediationChatErrorCodes.ReadOnlyViolation}, {RemediationChatErrorCodes.GuardUnavailable}))
                 RETURNING "Id"
             )
             INSERT INTO "RemediationChatMessages"
@@ -864,6 +948,12 @@ public sealed class RemediationChatService(
                     .OrderByDescending(run => run.StartedAt)
                     .ThenByDescending(run => run.Id)
                     .Select(run => run.WorktreePath)
+                    .FirstOrDefault(),
+                task.Project.DefaultWorkerId,
+                task.Runs
+                    .OrderByDescending(run => run.StartedAt)
+                    .ThenByDescending(run => run.Id)
+                    .Select(run => run.WorkerId)
                     .FirstOrDefault()))
             .SingleOrDefaultAsync(cancellationToken);
 
@@ -985,5 +1075,7 @@ public sealed class RemediationChatService(
         string DefaultBranch,
         string ProjectRepoPath,
         string? ReviewerAgentName,
-        string? LatestWorktree);
+        string? LatestWorktree,
+        Guid? ProjectDefaultWorkerId,
+        Guid? LatestRunWorkerId);
 }

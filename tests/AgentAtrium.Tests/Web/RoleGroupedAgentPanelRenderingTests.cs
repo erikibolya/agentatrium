@@ -65,6 +65,9 @@ public sealed class RoleGroupedAgentPanelRenderingTests
         Assert.Empty(RoleHeadings(team, "Designer"));
         Assert.DoesNotContain(
             designer.Ancestors().TakeWhile(ancestor => ancestor != team),
+            ancestor => TestId(ancestor) == "project-panel-agent-group");
+        Assert.DoesNotContain(
+            designer.Ancestors().TakeWhile(ancestor => ancestor != team),
             ancestor => RoleHeadings(ancestor, "Designer").Count > 0);
     }
 
@@ -78,12 +81,18 @@ public sealed class RoleGroupedAgentPanelRenderingTests
         // One heading, above the rows, named with the role display name.
         var heading = AssertSingleRoleHeading(team, "Programmer");
 
-        var group = FindRoleGroup(team, "Programmer", [MiloId, SolId]);
-        Assert.True(
-            group is not null,
-            "The 'Programmer' heading is not wrapped in a group that contains only Milo and Sol.");
+        // The repeated role renders exactly one group container, labelled by its role heading and
+        // carrying the localized role display name.
+        var group = Assert.Single(
+            team.Descendants(),
+            element => TestId(element) == "project-panel-agent-group");
+        Assert.Equal("Programmer", (string?)group.Attribute("data-role"));
+        Assert.Equal(heading, group.Descendants().Single(element => TestId(element) == "project-panel-role-heading"));
+        Assert.Equal(
+            heading.Attribute("id")!.Value,
+            (string?)group.Attribute("aria-labelledby"));
 
-        var inside = AgentRows(group!);
+        var inside = AgentRows(group);
         Assert.Equal(2, inside.Count);
         Assert.Equal(
             new[] { MiloId, SolId }.OrderBy(id => id),
@@ -202,6 +211,64 @@ public sealed class RoleGroupedAgentPanelRenderingTests
     }
 
     [Fact]
+    public async Task MixedRoster_GroupsOnlyTheRepeatedRole_andKeepsTheSelectedAgentMarked()
+    {
+        var snapshot = CreateSnapshot();
+        var html = await RenderPanelAsync(snapshot, SolId);
+        var team = ParseTeam(ParsePanel(html));
+
+        // Exactly one group exists, for the repeated Programmer role, carrying the role display
+        // name as data-role and its heading as the accessible name.
+        var group = Assert.Single(
+            team.Descendants(),
+            element => TestId(element) == "project-panel-agent-group");
+        Assert.Equal("Programmer", (string?)group.Attribute("data-role"));
+
+        var heading = Assert.Single(
+            group.Descendants(),
+            element => TestId(element) == "project-panel-role-heading");
+        Assert.Equal("Programmer", ElementText(heading));
+        Assert.Equal(
+            heading.Attribute("id")!.Value,
+            (string?)group.Attribute("aria-labelledby"));
+
+        // Only the repeated role's agents are listed inside the group, in roster order, with both
+        // names, and without the redundant per-row role label.
+        var rows = AgentRows(group);
+        Assert.Equal(new[] { MiloId, SolId }, rows.Select(AgentId));
+        Assert.Equal(new[] { "Milo", "Sol" }, rows.Select(ElementText));
+        Assert.Equal(1, RoleTextCount(group, "Programmer"));
+
+        // The heading renders above the first agent row of its group.
+        var documentOrder = group.Descendants().ToList();
+        Assert.True(
+            documentOrder.IndexOf(heading) < documentOrder.IndexOf(rows[0]),
+            "The role heading must render above its agent rows.");
+
+        // Selection still marks exactly the selected agent inside the group.
+        Assert.Equal(
+            "true",
+            (string?)Assert.Single(rows, row => AgentId(row) == SolId).Attribute("data-selected"));
+        Assert.Equal(
+            "false",
+            (string?)Assert.Single(rows, row => AgentId(row) == MiloId).Attribute("data-selected"));
+
+        // The single-agent role keeps the unchanged plain row: same classes, its role label and no
+        // group chrome around it.
+        var designer = Assert.Single(AgentRows(team), row => AgentId(row) == NovaId);
+        Assert.Equal(UnselectedAgentRowClass, (string?)designer.Attribute("class"));
+        Assert.Equal("Nova Designer", ElementText(designer));
+        Assert.Equal("false", (string?)designer.Attribute("data-selected"));
+        Assert.DoesNotContain(
+            designer.Ancestors().TakeWhile(ancestor => ancestor != team),
+            ancestor => TestId(ancestor) == "project-panel-agent-group");
+
+        // The full team order matches the roster: the repeated role's rows stay together in
+        // first-seen role order, followed by the single-agent role.
+        Assert.Equal(new[] { MiloId, SolId, NovaId }, AgentRows(team).Select(AgentId));
+    }
+
+    [Fact]
     public async Task CzechMode_RendersTheCzechRoleHeading_andTheCzechSingleRowLabel()
     {
         using var culture = CultureScope.Use("cs");
@@ -213,6 +280,12 @@ public sealed class RoleGroupedAgentPanelRenderingTests
         // while the automation hooks stay English.
         AssertSingleRoleHeading(team, "Programátor");
         Assert.Empty(RoleHeadings(team, "Programmer"));
+
+        // The group container carries the Czech display name, not the stored role identifier.
+        var group = Assert.Single(
+            team.Descendants(),
+            element => TestId(element) == "project-panel-agent-group");
+        Assert.Equal("Programátor", (string?)group.Attribute("data-role"));
 
         var designer = Assert.Single(AgentRows(team), row => AgentId(row) == NovaId);
         Assert.Contains("Designér", ElementText(designer));
@@ -251,6 +324,28 @@ public sealed class RoleGroupedAgentPanelRenderingTests
                     ["InitialView"] = "office"
                 });
             var output = await renderer.RenderComponentAsync<Home>(parameters);
+            return output.ToHtmlString();
+        });
+    }
+
+    /// <summary>Renders the shared panel alone with an explicit selection, as the board does.</summary>
+    private static async Task<string> RenderPanelAsync(DashboardSnapshot snapshot, Guid? selectedAgentId)
+    {
+        var services = BuildServices(snapshot);
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = await renderer.RenderComponentAsync<ProjectPanel>(
+                ParameterView.FromDictionary(new Dictionary<string, object?>
+                {
+                    ["Snapshot"] = snapshot,
+                    ["ProjectId"] = snapshot.ProjectId,
+                    ["SelectedAgentId"] = selectedAgentId,
+                    ["LiveState"] = "live",
+                    ["LiveText"] = "Live"
+                }));
             return output.ToHtmlString();
         });
     }
@@ -342,26 +437,6 @@ public sealed class RoleGroupedAgentPanelRenderingTests
             + "instead of repeating the role text in every agent row.");
 
         return headings[0];
-    }
-
-    /// <summary>
-    /// The nearest ancestor that contains exactly <paramref name="agentIds"/> as agent rows and no
-    /// other agent. That is the role group container; the team section itself fails the check
-    /// because it also holds the single-agent role.
-    /// </summary>
-    private static XElement? FindRoleGroup(XElement team, string displayName, IReadOnlyList<Guid> agentIds)
-    {
-        var heading = RoleHeadings(team, displayName).FirstOrDefault();
-        if (heading is null)
-        {
-            return null;
-        }
-
-        var expected = agentIds.OrderBy(id => id).ToArray();
-        return heading.Ancestors()
-            .TakeWhile(ancestor => ancestor != team)
-            .FirstOrDefault(ancestor =>
-                AgentRows(ancestor).Select(AgentId).OrderBy(id => id).SequenceEqual(expected));
     }
 
     private static string ElementText(XElement element) =>

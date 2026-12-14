@@ -38,6 +38,29 @@ public static class ReviewActors
 {
     public const string Human = "human";
     public const string Supervisor = "supervisor";
+
+    /// <summary>
+    /// A human action is written as the authenticated account's 32-character id. This reads the
+    /// id back from a decision actor, so the payload can carry a structured <c>accountId</c> while
+    /// the existing <c>actor</c> field stays compatible.
+    /// </summary>
+    public static Guid? ParseAccountId(string? actor)
+    {
+        if (string.IsNullOrWhiteSpace(actor))
+        {
+            return null;
+        }
+
+        var trimmed = actor.Trim();
+        if (trimmed.Length == 32 && Guid.TryParseExact(trimmed, "N", out var accountId))
+        {
+            return accountId;
+        }
+
+        return trimmed.Length == 36 && Guid.TryParseExact(trimmed, "D", out accountId)
+            ? accountId
+            : null;
+    }
 }
 
 /// <summary>One file/line finding from the reviewer.</summary>
@@ -193,6 +216,10 @@ public sealed record ReviewDecisionPayload
     public Guid RunId { get; init; }
     public ReviewDecisionKind Decision { get; init; }
     public string Actor { get; init; } = "human";
+
+    /// <summary>The authenticated account that decided, when the actor is an account id.</summary>
+    public Guid? AccountId { get; init; }
+
     public string? Feedback { get; init; }
     public ReviewVerdict? ReviewerVerdict { get; init; }
     public string? ReviewerSummary { get; init; }
@@ -225,13 +252,42 @@ public sealed record ReviewDecisionPayload
     /// <summary>True when an automatic integration recovered a conflicting merge.</summary>
     public bool IntegrationRecovered { get; init; }
 
-    /// <summary>The run branch tip after the successful integration, including the integrated default branch.</summary>
+    /// <summary>
+    /// The run branch tip after the successful integration, including the integrated default
+    /// branch. A later approval retry reuses this exact tip; the merge is refused unless the
+    /// reviewed commit is still its ancestor.
+    /// </summary>
     public string? IntegrationCommitSha { get; init; }
 
     /// <summary>A bounded summary of the automatic integration attempts.</summary>
     public string? IntegrationDetail { get; init; }
 
+    /// <summary>
+    /// The instruction written when an approved run was returned to the queue because automatic
+    /// integration failed. It carries the rebase expectation and the bounded integration evidence
+    /// into the next attempt's prompt.
+    /// </summary>
+    public string? RemediationDetail { get; init; }
+
     public string? ErrorCode { get; init; }
     public string? Error { get; init; }
     public DateTimeOffset DecidedAt { get; init; }
+
+    /// <summary>
+    /// SHA-256 of the reviewer evidence that drove this automatic retry/block/split. Null on a
+    /// human decision or an older automatic decision written before the signature existed.
+    /// </summary>
+    public string? ReviewFeedbackSignature { get; init; }
+
+    /// <summary>How many consecutive automatic attempts carried this same signature.</summary>
+    public int? ReviewFeedbackRepeat { get; init; }
+
+    /// <summary>How many distinct reviewer signatures the task has seen, including this one.</summary>
+    public int? ReviewFeedbackDistinct { get; init; }
+
+    /// <summary>The deterministic policy reason when the task was split.</summary>
+    public string? SplitReason { get; init; }
+
+    /// <summary>The Orchestrator remediation goal created for a split, when one exists.</summary>
+    public Guid? SplitGoalTaskId { get; init; }
 }

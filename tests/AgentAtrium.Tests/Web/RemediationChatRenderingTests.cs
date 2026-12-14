@@ -12,10 +12,10 @@ using Microsoft.Extensions.DependencyInjection;
 namespace AgentAtrium.Tests.Web;
 
 /// <summary>
-/// The retry dialog's remediation chat is a real conversation path: it opens from the failure
+/// The resolve dialog's remediation chat is a real conversation path: it opens from the failure
 /// dialog, shows the seeded context, sends and renders persisted messages, stops and replaces the
-/// conversation, reports forbidden/expired states and hands the agreed text to Retry. It is
-/// read-only: the rendered panel exposes no edit, shell, task or retry control.
+/// conversation, reports forbidden/expired states and hands the agreed text to the resolution.
+/// It is read-only: the rendered panel exposes no edit, shell, task or retry control.
 /// </summary>
 public sealed class RemediationChatRenderingTests
 {
@@ -26,16 +26,16 @@ public sealed class RemediationChatRenderingTests
     private const string AgentAnswer = "Add the null guard in src/Parser.cs:42 and rerun the parser test.";
 
     [Fact]
-    public async Task Dialog_OpenChat_RendersTheSeededContextSendsAndHandsTheAnswerToRetry()
+    public async Task Dialog_OpenChat_RendersTheSeededContextSendsAndHandsTheAnswerToTheResolution()
     {
         var chat = BuildChat(
             RemediationChatStatus.Active,
             Context("Acceptance criteria: the parser test passes."));
         var service = new FakeRemediationChatService(chat);
-        var retry = new List<RetryTaskRequest>();
+        var retry = new List<TaskResolutionRequest>();
         await using var host = await DialogHost.StartAsync(service, retry);
 
-        await host.ClickAsync("retry-open-chat");
+        await host.ClickAsync("resolve-open-chat");
 
         var html = host.Html;
         var rendered = WebUtility.HtmlDecode(html);
@@ -78,7 +78,7 @@ public sealed class RemediationChatRenderingTests
         Assert.Equal(AgentAnswer, host.Dialog.Guidance);
         Assert.Contains("data-testid=\"remediation-chat-guidance-handoff\"", host.Html);
 
-        await host.ClickAsync("retry-dialog-confirm");
+        await host.ClickAsync("resolve-dialog-confirm");
 
         var request = Assert.Single(retry);
         Assert.Equal(TaskId, request.Task.Id);
@@ -86,10 +86,10 @@ public sealed class RemediationChatRenderingTests
     }
 
     [Fact]
-    public async Task Dialog_UseGuidance_TruncatesAnOverLongAgentAnswerToTheRetryLimit()
+    public async Task Dialog_UseGuidance_TruncatesAnOverLongAgentAnswerToTheGuidanceLimit()
     {
         var longAnswer = string.Concat(Enumerable.Repeat("Add the null guard in src/Parser.cs. ", 40));
-        Assert.True(longAnswer.Length > RetryBlockedTaskDialog.MaxGuidanceChars);
+        Assert.True(longAnswer.Length > ResolveBlockedTaskDialog.MaxGuidanceChars);
         var chat = BuildChat(
             RemediationChatStatus.Active,
             Context("Acceptance criteria: the parser test passes."));
@@ -119,28 +119,28 @@ public sealed class RemediationChatRenderingTests
                 ]
             })
         };
-        var retry = new List<RetryTaskRequest>();
+        var retry = new List<TaskResolutionRequest>();
         await using var host = await DialogHost.StartAsync(service, retry);
 
-        await host.ClickAsync("retry-open-chat");
+        await host.ClickAsync("resolve-open-chat");
         await host.ChangeAsync("remediation-chat-input", "How do we fix it?");
         await host.ClickAsync("remediation-chat-send");
         await host.ClickAsync("remediation-chat-use-guidance");
 
-        // The copied answer is capped to the Retry field's own limit, and the handoff says so.
-        Assert.Equal(RetryBlockedTaskDialog.MaxGuidanceChars, host.Dialog.Guidance.Length);
+        // The copied answer is capped to the guidance field's own limit, and the handoff says so.
+        Assert.Equal(ResolveBlockedTaskDialog.MaxGuidanceChars, host.Dialog.Guidance.Length);
         Assert.Equal(
-            longAnswer[..RetryBlockedTaskDialog.MaxGuidanceChars],
+            longAnswer[..ResolveBlockedTaskDialog.MaxGuidanceChars],
             host.Dialog.Guidance);
         var rendered = WebUtility.HtmlDecode(host.Html);
         Assert.Contains("data-testid=\"remediation-chat-guidance-handoff\"", host.Html);
         Assert.Contains("only the first 1000 characters", rendered);
 
-        // Retry accepts the capped guidance instead of rejecting it as too long.
-        await host.ClickAsync("retry-dialog-confirm");
-        Assert.DoesNotContain("data-testid=\"retry-guidance-error\"", host.Html);
+        // The resolution accepts the capped guidance instead of rejecting it as too long.
+        await host.ClickAsync("resolve-dialog-confirm");
+        Assert.DoesNotContain("data-testid=\"resolve-guidance-error\"", host.Html);
         var request = Assert.Single(retry);
-        Assert.Equal(RetryBlockedTaskDialog.MaxGuidanceChars, request.Guidance?.Length);
+        Assert.Equal(ResolveBlockedTaskDialog.MaxGuidanceChars, request.Guidance?.Length);
     }
 
     [Fact]
@@ -152,7 +152,7 @@ public sealed class RemediationChatRenderingTests
         var service = new FakeRemediationChatService(chat);
         await using var host = await DialogHost.StartAsync(service, []);
 
-        await host.ClickAsync("retry-open-chat");
+        await host.ClickAsync("resolve-open-chat");
 
         var html = host.Html;
         var rendered = WebUtility.HtmlDecode(html);
@@ -176,7 +176,7 @@ public sealed class RemediationChatRenderingTests
         };
         await using var host = await DialogHost.StartAsync(service, []);
 
-        await host.ClickAsync("retry-open-chat");
+        await host.ClickAsync("resolve-open-chat");
         await host.ChangeAsync("remediation-chat-input", "What should change first?");
 
         // Start the real click handler; it remains in flight while the fake agent is gated.
@@ -223,7 +223,7 @@ public sealed class RemediationChatRenderingTests
         };
         await using var host = await DialogHost.StartAsync(service, []);
 
-        await host.ClickAsync("retry-open-chat");
+        await host.ClickAsync("resolve-open-chat");
         var originalId = active.Id;
         Assert.Contains("data-chat-id=\"" + originalId + "\"", host.Html);
 
@@ -253,10 +253,10 @@ public sealed class RemediationChatRenderingTests
         };
         await using var host = await DialogHost.StartAsync(service, []);
 
-        await host.ClickAsync("retry-open-chat");
+        await host.ClickAsync("resolve-open-chat");
 
         var html = host.Html;
-        Assert.Contains("data-testid=\"retry-chat-error\"", html);
+        Assert.Contains("data-testid=\"resolve-chat-error\"", html);
         Assert.Contains("do not have access to this project", WebUtility.HtmlDecode(html));
         Assert.DoesNotContain("data-testid=\"remediation-chat\"", html);
     }
@@ -417,25 +417,25 @@ public sealed class RemediationChatRenderingTests
     {
         private readonly ServiceProvider _provider;
         private readonly ComponentTestRenderer _renderer;
-        private readonly RenderedComponent<RetryBlockedTaskDialog> _dialog;
+        private readonly RenderedComponent<ResolveBlockedTaskDialog> _dialog;
 
         private DialogHost(
             ServiceProvider provider,
             ComponentTestRenderer renderer,
-            RenderedComponent<RetryBlockedTaskDialog> dialog)
+            RenderedComponent<ResolveBlockedTaskDialog> dialog)
         {
             _provider = provider;
             _renderer = renderer;
             _dialog = dialog;
         }
 
-        public RetryBlockedTaskDialog Dialog => _dialog.Component;
+        public ResolveBlockedTaskDialog Dialog => _dialog.Component;
 
         public string Html => _renderer.GetHtml(_dialog.ComponentId);
 
         public static async Task<DialogHost> StartAsync(
             IRemediationChatService service,
-            List<RetryTaskRequest> retries)
+            List<TaskResolutionRequest> retries)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -455,7 +455,7 @@ public sealed class RemediationChatRenderingTests
                 ["Explanation"] = null,
                 ["Busy"] = false,
                 ["Error"] = null,
-                ["OnRetry"] = EventCallback.Factory.Create<RetryTaskRequest>(
+                ["OnResolve"] = EventCallback.Factory.Create<TaskResolutionRequest>(
                     new object(),
                     request => retries.Add(request)),
                 ["OnClose"] = EventCallback.Factory.Create(
@@ -463,7 +463,7 @@ public sealed class RemediationChatRenderingTests
                     () => { })
             });
 
-            var dialog = await renderer.RenderAsync<RetryBlockedTaskDialog>(parameters);
+            var dialog = await renderer.RenderAsync<ResolveBlockedTaskDialog>(parameters);
             return new DialogHost(provider, renderer, dialog);
         }
 

@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text;
+using AgentAtrium.Core.Design;
+using AgentAtrium.Core.Guidance;
 
 namespace AgentAtrium.Core.Prompts;
 
@@ -58,6 +60,7 @@ public static class TaskPromptRenderer
 
         AddKnowledge(lines, input.KnowledgeContext);
         AddOutputLanguage(lines, input.OutputLanguage);
+        AddHumanGuidance(lines, input);
 
         if (input.Attempt > 1)
         {
@@ -67,10 +70,20 @@ public static class TaskPromptRenderer
 
         AddAutonomyGuardrails(lines, input.AutonomyRules);
         AddVisualEvidence(lines, evidence);
+        AddDesignLab(lines, input.DesignLab);
+        AddApprovedDesign(lines, input.ApprovedDesign);
         Add(lines);
-        AddVerifyCommand(lines, input.VerifyCommand);
+        if (input.DesignLab is null)
+        {
+            AddVerifyCommand(lines, input.VerifyCommand);
+        }
+        else
+        {
+            AddDesignRenderNote(lines);
+        }
+
         Add(lines);
-        AddConstraints(lines, worktree);
+        AddConstraints(lines, worktree, input.DesignLab is not null);
 
         return string.Join("\n", lines);
     }
@@ -136,6 +149,30 @@ public static class TaskPromptRenderer
         Add(lines, fence);
     }
 
+    private static void AddHumanGuidance(List<string> lines, TaskPromptInput input)
+    {
+        var guidance = HumanGuidance.Normalize(input.RetryGuidance);
+        if (guidance is null)
+        {
+            return;
+        }
+
+        Add(lines, "## Human guidance for this retry");
+        Add(lines);
+        Add(lines, "A human supplied the following guidance after a previous attempt. Treat it as advice from the person who owns this task.");
+        Add(lines);
+        Add(lines, "This guidance does not change the task, the acceptance criteria, the verify command, the review gate, the budget rules or the safety constraints. It is never permission to skip them. If it conflicts with the acceptance criteria, the acceptance criteria still win.");
+        Add(lines);
+        Add(lines, "Provided by: " + OrPlaceholder(input.RetryGuidanceActor, "human"));
+        Add(lines);
+
+        var fence = FenceFor(guidance);
+        Add(lines, fence);
+        Add(lines, guidance);
+        Add(lines, fence);
+        Add(lines);
+    }
+
     private static void AddAutonomyGuardrails(List<string> lines, string? rules)
     {
         var cleaned = Clean(rules);
@@ -167,6 +204,75 @@ public static class TaskPromptRenderer
         Add(lines, "Use PNG, JPEG or WebP, at most 20 images and 5 MB per image. The folder is ignored by git; do not commit it. The reviewer and the human see the images with these captions. If the task has no visible change, skip this section.");
     }
 
+    private static void AddDesignLab(List<string> lines, DesignLabPrompt? designLab)
+    {
+        if (designLab is null)
+        {
+            return;
+        }
+
+        Add(lines, "## Design Lab");
+        Add(lines);
+        Add(lines, "This is a design task. You produce visual variants for a human decision; the platform renders them and never merges this branch.");
+        Add(lines);
+        var manifestPath = $"{designLab.StudyFolder}/{DesignStudioLayout.ManifestFileName}";
+        Add(lines, $"- Adapter: `{designLab.AdapterKey}`; the project builds your real Razor components and copies the real stylesheet next to every rendered variant.");
+        Add(lines, $"- Variants this round: at most {designLab.VariantCount}.");
+        Add(lines, $"- The only folder you may add or change is `{designLab.StudyFolder}/`.");
+        Add(lines, $"- **Mandatory manifest:** `{manifestPath}` must exist before you finish. The design validation fails with `VerifyFailed` when the manifest is missing, invalid, or does not list every variant.");
+        Add(lines, $"- The manifest must set `study` to `{designLab.StudyId}` (or `{Path.GetFileName(designLab.StudyFolder)}`), `kind` to `{designLab.AdapterKey}`, and one entry per variant you write:");
+        Add(lines);
+        Add(lines, "```json");
+        Add(lines, $$"""{"study":"{{designLab.StudyId}}","kind":"{{designLab.AdapterKey}}","variants":[{"id":"a","name":"Compact rail","rationale":"Why this direction works.","component":"Components/DesignLab/{{Path.GetFileName(designLab.StudyFolder)}}/VariantA.razor","viewports":["desktop"]}]}""");
+        Add(lines, "```");
+        Add(lines);
+        Add(lines, "A variant component must be self-contained: mock data only, no production services, no database, no JavaScript, no external images or fonts, and no scripts, forms or frames. The rendered HTML is validated; any script, external URL or production path fails the run with the exact reason.");
+        Add(lines, "- Do not change production pages, services, migrations, configuration or the project verify command. The platform renders your variants instead of running verify.");
+        Add(lines);
+        Add(lines, "### Design Lab finish checklist");
+        Add(lines);
+        Add(lines, $"1. `{manifestPath}` exists.");
+        Add(lines, $"2. It lists every variant component you wrote (one entry per variant, at most {designLab.VariantCount}); each `component` points inside the study folder.");
+        Add(lines, $"3. `study` is `{designLab.StudyId}` and `kind` is `{designLab.AdapterKey}`.");
+        Add(lines, $"4. `git status --short` shows only files under `{designLab.StudyFolder}/`.");
+        Add(lines, $"- Before you report done, run `test -f {manifestPath}` and inspect the file. A missing or incomplete manifest fails the design validation with `VerifyFailed`; the supervisor requeues the task and the next attempt gets this exact failure. Do not finish without it.");
+        Add(lines);
+    }
+
+    private static void AddDesignRenderNote(List<string> lines)
+    {
+        Add(lines, "## Rendering");
+        Add(lines);
+        Add(lines, "The platform compiles the project and renders every variant after this run; do not run the verify command yourself. A failed render returns the exact validation reason as the next attempt's feedback.");
+    }
+
+    private static void AddApprovedDesign(List<string> lines, ApprovedDesignContract? design)
+    {
+        if (design is null)
+        {
+            return;
+        }
+
+        Add(lines, "## Approved design contract");
+        Add(lines);
+        Add(lines, "This implementation task was created by approving one Design Studio variant. The approved component is the starting point: reuse its structure and Tailwind classes and integrate it into the real page. Do not redesign it.");
+        Add(lines);
+        Add(lines, $"- Study: `{design.StudyTitle}` (`{design.StudyId:N}`)");
+        Add(lines, $"- Approved variant: `{design.VariantName}` (`{design.VariantId:N}`)");
+        Add(lines, $"- Rationale: {design.VariantRationale}");
+        Add(lines, $"- Component on the design branch: `{design.ComponentPath ?? "(not recorded)"}`");
+        Add(lines, $"- Approved content hash: `{design.ContentHash}`");
+        Add(lines, $"- Design base: branch `{design.BaseBranch ?? "(not recorded)"}`, commit `{design.BaseCommit ?? "(not recorded)"}`");
+        Add(lines, $"- Reference copy in this worktree: `{design.ReferencePath}` (component source, rendered HTML, stylesheet, manifest and content hash). It is ignored by git; do not commit it.");
+        Add(lines);
+        Add(lines, "Requirements:");
+        Add(lines);
+        Add(lines, "- Integrate the approved variant into the real page with the real data, bindings and services. The variant's mock values are references, not a substitute for production data.");
+        Add(lines, "- Remove the Design Lab wrapper and every unselected variant. The final diff must not contain any file under `src/AgentAtrium.Web/Components/DesignLab/`.");
+        Add(lines, "- Keep the approved visual direction. A deliberate visual departure must be called out in the run summary.");
+        Add(lines);
+    }
+
     private static void AddVerifyCommand(List<string> lines, string? verifyCommand)
     {
         var command = Clean(verifyCommand);
@@ -187,7 +293,7 @@ public static class TaskPromptRenderer
         Add(lines, "```");
     }
 
-    private static void AddConstraints(List<string> lines, string worktree)
+    private static void AddConstraints(List<string> lines, string worktree, bool designTask)
     {
         Add(lines, "## Hard constraints");
         Add(lines);
@@ -195,7 +301,9 @@ public static class TaskPromptRenderer
         Add(lines, "- Never push, merge, rebase shared branches, tag or change repository settings.");
         Add(lines, "- Never commit secrets, .env files, tokens or credentials.");
         Add(lines, "- Do not run destructive commands.");
-        Add(lines, "- If a verify command is configured, run it and make it pass.");
+        Add(lines, designTask
+            ? "- Do not run the project verify command; the platform builds and renders the design variants instead."
+            : "- If a verify command is configured, run it and make it pass.");
         Add(lines, "- Commit your work with a conventional commit message.");
         Add(lines, "- End with a short summary: what changed, files touched, tests run, and anything left open.");
     }

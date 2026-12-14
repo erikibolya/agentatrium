@@ -78,6 +78,35 @@ public sealed class WorkerEvidenceCommandTests
     }
 
     [Fact]
+    public void MaximumEvidenceSnapshot_FitsTheCompletionTransportWithAMargin()
+    {
+        // Five files at the per-file cap are exactly the 25 MiB total cap. The base64 transport is
+        // ~33.3 MiB before the JSON envelope, above Kestrel's old 30,000,000-byte default and
+        // below the raised completion limit.
+        var bytes = new byte[ReviewEvidenceLimits.MaxFileBytes];
+        var files = Enumerable.Range(0, 5)
+            .Select(index => new WorkerEvidenceFile(
+                $"capture-{index}.png",
+                Convert.ToBase64String(bytes),
+                bytes.Length))
+            .ToArray();
+        var snapshot = new WorkerEvidenceSnapshot(
+            @"D:\dev\repo\.atrium\worktrees\run\.agentatrium\evidence",
+            """{"items":[]}""",
+            files);
+
+        var json = JsonSerializer.SerializeToUtf8Bytes(snapshot, JsonOptions);
+
+        Assert.True(
+            json.Length > 30_000_000,
+            $"The old Kestrel limit must be exceeded by a maximum capture, but the payload was {json.Length} bytes.");
+        Assert.True(
+            json.Length < WorkerCommandLimits.CompletionBodyBytes,
+            $"A maximum capture must fit the completion body limit with margin: {json.Length} >= {WorkerCommandLimits.CompletionBodyBytes}.");
+        Assert.True(json.Length < ReviewEvidenceLimits.MaxBase64TransportBytes);
+    }
+
+    [Fact]
     public void EvidenceCommands_UseTheFileLaneAndTheEvidenceDeadline()
     {
         Assert.Equal(WorkerCommandLane.FileWrite, WorkerCommandLanes.Resolve(WorkerCommandKinds.FilePrepareEvidence));

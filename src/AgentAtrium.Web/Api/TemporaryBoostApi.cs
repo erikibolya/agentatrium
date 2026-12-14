@@ -8,9 +8,9 @@ namespace AgentAtrium.Web.Api;
 /// </summary>
 /// <remarks>
 /// Reading a boost needs project read access. Previewing, starting and stopping one needs the
-/// <see cref="ProjectCapability.HireAgent"/> capability, which the auth model reserves for an
-/// administrator or a project member the owner deliberately allowed to manage the roster. The
-/// estimate is read-only and never creates agents.
+/// <see cref="ProjectCapability.HireAgent"/> capability, which <see cref="ProjectAccessService"/>
+/// grants only to an administrator; a regular project member cannot be granted it. The estimate is
+/// read-only and never creates agents.
 /// </remarks>
 public static class TemporaryBoostApi
 {
@@ -135,9 +135,12 @@ public static class TemporaryBoostApi
                 request.Minutes ?? 30,
                 request.TaskIds,
                 request.SnapshotClaimableTasks ?? request.TaskIds is not { Count: > 0 },
-                string.IsNullOrWhiteSpace(request.Actor) ? TemporaryBoostActors.Human : request.Actor,
                 request.Ceiling);
-            var result = await boosts.StartAsync(projectId, start, cancellationToken);
+
+            // The durable actor is the authenticated account, never the request body. The legacy
+            // Actor field stays in the payload for wire compatibility but is deliberately ignored.
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
+            var result = await boosts.StartAsync(projectId, start, actor, cancellationToken);
             return result.Succeeded
                 ? Results.Ok(new TemporaryBoostStartResponse(
                     TemporaryBoostStatusResponse.From(result.Boost!),
@@ -161,10 +164,11 @@ public static class TemporaryBoostApi
                 return denied;
             }
 
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
             var result = await boosts.StopAsync(
                 projectId,
                 boostId,
-                TemporaryBoostActors.Human,
+                actor,
                 cancellationToken);
             return result.Succeeded
                 ? Results.Ok(new TemporaryBoostStopResponse(
@@ -207,6 +211,14 @@ public static class TemporaryBoostApi
     }
 }
 
+/// <summary>
+/// The boost start body.
+/// </summary>
+/// <remarks>
+/// <c>Actor</c> is kept for wire compatibility and ignored: the endpoint derives the durable actor
+/// from the authenticated account, so a request can never attribute a boost to another person or to
+/// a trusted internal label such as <c>supervisor</c>.
+/// </remarks>
 public sealed record TemporaryBoostApiRequest(
     string? Mode,
     IReadOnlyList<TemporaryBoostRoleApiRequest>? Roles,

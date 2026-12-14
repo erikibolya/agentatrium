@@ -497,6 +497,131 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
     }
 
     [Fact]
+    public async Task HardwareAwarePool_PausedProjectDoesNotConsumeTheRunningProjectsWorkerCapacity()
+    {
+        // The S13 regression: alpha and beta both have four agents, the cluster has four session
+        // slots, and only alpha is running. The whole non-archived roster used to be trimmed, so
+        // alpha received two slots and beta's paused share was never claimable.
+        var alpha = await SeedProjectAsync(
+            "alpha",
+            readyCount: 6,
+            createdAt: Now.AddMinutes(-2),
+            agentCount: 4);
+        var beta = await SeedProjectAsync(
+            "beta",
+            readyCount: 6,
+            createdAt: Now.AddMinutes(-1),
+            agentCount: 4,
+            loopStatus: LoopStatus.Paused);
+
+        var workerNode = await AddOnlineWorkerAsync(capacity: 4);
+        await AssignDefaultWorkerAsync(alpha.Project.Id, workerNode.Id);
+
+        var time = new ManualTimeProvider(Now);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 4,
+            time: time,
+            capacitySource: new HardwareAwareSupervisorCapacity(Database.CreateFactory()));
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(4).WaitAsync(WaitTimeout);
+
+        Assert.Equal(4, executor.MaxConcurrent);
+        Assert.Equal(4, executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id));
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+
+        var snapshot = state.Snapshot();
+        Assert.Equal(4, snapshot.Capacity);
+        Assert.Equal(4, snapshot.Loads.Single(load => load.ProjectId == alpha.Project.Id).Slots);
+        Assert.DoesNotContain(snapshot.Loads, load => load.ProjectId == beta.Project.Id);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task HardwareAwarePool_NoRunningProjectClaimsNothing()
+    {
+        var alpha = await SeedProjectAsync(
+            "alpha",
+            readyCount: 2,
+            createdAt: Now.AddMinutes(-2),
+            agentCount: 4,
+            loopStatus: LoopStatus.Paused);
+        var beta = await SeedProjectAsync(
+            "beta",
+            readyCount: 2,
+            createdAt: Now.AddMinutes(-1),
+            agentCount: 4,
+            loopStatus: LoopStatus.Paused);
+
+        await AddOnlineWorkerAsync(capacity: 4);
+
+        var time = new ManualTimeProvider(Now);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 4,
+            time: time,
+            capacitySource: new HardwareAwareSupervisorCapacity(Database.CreateFactory()));
+
+        await worker.RunPoolOnceAsync().WaitAsync(WaitTimeout);
+
+        Assert.Empty(executor.Claims);
+        Assert.Equal(0, executor.StartedCount);
+        Assert.Equal(0, state.Snapshot().ActiveCount);
+        Assert.Empty(state.Snapshot().Loads);
+    }
+
+    [Fact]
+    public async Task HardwareAwarePool_ResumingAProject_RecomputesTheSplitForTheNextFreedSlot()
+    {
+        var alpha = await SeedProjectAsync(
+            "alpha",
+            readyCount: 6,
+            createdAt: Now.AddMinutes(-2),
+            agentCount: 4);
+        var beta = await SeedProjectAsync(
+            "beta",
+            readyCount: 6,
+            createdAt: Now.AddMinutes(-1),
+            agentCount: 4,
+            loopStatus: LoopStatus.Paused);
+
+        var workerNode = await AddOnlineWorkerAsync(capacity: 4);
+        await AssignDefaultWorkerAsync(alpha.Project.Id, workerNode.Id);
+
+        var time = new ManualTimeProvider(Now);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 4,
+            time: time,
+            capacitySource: new HardwareAwareSupervisorCapacity(Database.CreateFactory()));
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(4).WaitAsync(WaitTimeout);
+        Assert.All(executor.Claims, claim => Assert.Equal(alpha.Project.Id, claim.ProjectId));
+
+        var loops = new ProjectLoopStore(Database.CreateFactory(), time);
+        var resumed = await loops.ResumeAsync(beta.Project.Id, ProjectLoopActors.Human, Now);
+        Assert.True(resumed.Succeeded, resumed.Outcome.ToString());
+
+        // Alpha is over its new two-slot share, so the next freed slot goes to the resumed project.
+        Assert.True(executor.ReleaseProject(alpha.Project.Id));
+        await executor.WaitForStartedAsync(5).WaitAsync(WaitTimeout);
+
+        var resumedClaim = executor.Claims[4];
+        Assert.Equal(beta.Project.Id, resumedClaim.ProjectId);
+        Assert.Equal(4, executor.MaxConcurrent);
+
+        var snapshot = state.Snapshot();
+        var alphaLoad = snapshot.Loads.Single(load => load.ProjectId == alpha.Project.Id);
+        var betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
+        Assert.Equal(2, alphaLoad.Slots);
+        Assert.Equal(2, betaLoad.Slots);
+        Assert.True(alphaLoad.OverShare);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
     public async Task TemporaryBoost_AddsSlotsOnlyToItsOwnProject_AndEndingTheBoostRemovesThem()
     {
         var alpha = await SeedProjectAsync(
@@ -894,6 +1019,30 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
 
         await db.SaveChangesAsync();
         return new SeededProject(project, role, agent);
+    }
+
+    private async Task<WorkerNode> AddOnlineWorkerAsync(int capacity)
+    {
+        await using var db = Database.CreateDbContext();
+        var worker = new WorkerNode
+        {
+            Name = $"fair-share-worker-{Guid.NewGuid():N}",
+            TokenHash = Guid.NewGuid().ToString("N"),
+            EffectiveSessionCapacity = capacity,
+            RecommendedSessionCapacity = capacity,
+            LastSeenAt = DateTimeOffset.UtcNow
+        };
+        db.Workers.Add(worker);
+        await db.SaveChangesAsync();
+        return worker;
+    }
+
+    private async Task AssignDefaultWorkerAsync(Guid projectId, Guid workerId)
+    {
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects.SingleAsync(row => row.Id == projectId);
+        project.DefaultWorkerId = workerId;
+        await db.SaveChangesAsync();
     }
 
     private async Task AddReviewTaskAsync(SeededProject project)

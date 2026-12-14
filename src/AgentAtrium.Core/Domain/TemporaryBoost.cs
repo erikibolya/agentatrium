@@ -52,6 +52,16 @@ public sealed class TemporaryBoost
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid ProjectId { get; set; }
     public Project Project { get; set; } = null!;
+
+    /// <summary>
+    /// The team the boost staffs. Every externalist it creates inherits this value, so a temporary
+    /// agent is grouped and counted exactly like a permanent member of that team. The
+    /// AddTemporaryBoostTeam backfill and a fresh boost both persist it; it is nullable only for a
+    /// hand-built project that predates teams.
+    /// </summary>
+    public Guid? TeamId { get; set; }
+    public Team? Team { get; set; }
+
     public TemporaryBoostMode Mode { get; set; } = TemporaryBoostMode.Duration;
     public TemporaryBoostStatus Status { get; set; } = TemporaryBoostStatus.Active;
 
@@ -104,11 +114,20 @@ public sealed class TemporaryBoost
 /// <summary>One role's share of a temporary boost. Serialized as jsonb on the boost row.</summary>
 public sealed record TemporaryBoostRoleAllocation(Guid RoleId, string RoleName, int Agents);
 
-/// <summary>Actors recorded on a boost and its audit events.</summary>
+/// <summary>
+/// Labels for trusted server-side boost actors. An interactive boost records the authenticated
+/// account id instead, so these constants are written only by internal code (the scheduler, the
+/// reaper and unattributed legacy callers) and are never accepted from a request body.
+/// </summary>
 public static class TemporaryBoostActors
 {
+    /// <summary>Legacy label for a human action that could not resolve an account id.</summary>
     public const string Human = "human";
+
+    /// <summary>Written by the periodic reaper when it expires or completes a boost.</summary>
     public const string Reaper = "temporary-boost-reaper";
+
+    /// <summary>Written by the supervisor/auto scheduler when it expands a boost.</summary>
     public const string Supervisor = "supervisor";
 }
 

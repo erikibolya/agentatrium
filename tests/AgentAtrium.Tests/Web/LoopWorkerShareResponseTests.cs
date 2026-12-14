@@ -52,18 +52,27 @@ public sealed class LoopWorkerShareResponseTests
                         "default",
                         "abc1234",
                         Now,
-                        TimeSpan.FromSeconds(100))
-                ]));
+                        TimeSpan.FromSeconds(100),
+                        "new1234",
+                        nameof(WorkerBuildState.Stale),
+                        nameof(WorkerBuildDriftReason.CommitMismatch))
+                ],
+                ClaimsBlocked: true));
 
         var response = LoopStatusResponse.From(view);
 
         Assert.NotNull(response.PlatformHealth);
         Assert.Equal(nameof(LoopMaintenanceDisposition.NeedsAttention), response.PlatformHealth!.State);
         Assert.True(response.PlatformHealth.NeedsAttention);
+        Assert.True(response.PlatformHealth.ClaimsBlocked);
         Assert.Equal(LoopStopReason.RepeatedFailure.ToString(), response.PlatformHealth.AttentionReason);
         var worker = Assert.Single(response.PlatformHealth.Workers);
         Assert.Equal(workerId, worker.WorkerId);
         Assert.Equal("abc1234", worker.BuildCommit);
+        Assert.Equal("new1234", worker.ExpectedBuildCommit);
+        Assert.Equal(nameof(WorkerBuildState.Stale), worker.BuildState);
+        Assert.Equal(nameof(WorkerBuildDriftReason.CommitMismatch), worker.BuildDriftReason);
+        Assert.True(worker.IsStaleWorker);
         Assert.Equal(100, worker.HeartbeatAge!.Value.TotalSeconds);
         Assert.Equal(nameof(WorkerHealthState.Stale), worker.Health);
     }

@@ -747,6 +747,14 @@ version generated from the persisted rows, with explicit `missing` markers where
 If generation fails, no partial row is written and the API reports the failure instead of serving a
 fake report; the window-end sweep retries. The session still becomes terminal.
 
+A terminal session is a closed envelope. Requesting changes on a `Review` feature after the session
+ended is refused with a typed conflict and the feature stays in `Review` for approve/reject; a plan
+that would reassign the goal or create child tasks is blocked with
+`TaskStopReason.AutonomySessionEnded`; and the review coordinator refuses any reject/request-changes
+that would return an autonomy task to `Ready` under a terminal session. None of these paths rewrite
+the session row or create a run outside the session. Only approve and reject remain available after
+the session ends because they do not requeue work.
+
 ### 7.6 Supervisor-side session gate
 
 `SupervisorLoop` gains one deterministic guard, evaluated before the existing claim, after the

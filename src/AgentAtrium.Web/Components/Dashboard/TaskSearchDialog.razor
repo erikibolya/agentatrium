@@ -290,24 +290,19 @@
         _ => UiText.Search.MatchedField
     };
 
-    private static string DisplayStatus(TaskCard task) =>
-        task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount
-            ? UiText.Task.Delegated
-            : UiText.Status.TaskLabel(task.Status);
+    private static string DisplayStatus(TaskCard task) => UiText.Status.TaskLabel(task.Status);
 
     private static string StatusDot(TaskCard task) =>
-        task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount
-            ? "bg-[#38bdf8]"
-            : task.Status switch
-            {
-                WorkItemStatus.Ready => "bg-sky-400",
-                WorkItemStatus.Running => "bg-[#a3e635]",
-                WorkItemStatus.Review => "bg-[#f472b6]",
-                WorkItemStatus.Blocked => "bg-[#f87171]",
-                WorkItemStatus.Done => "bg-emerald-400",
-                WorkItemStatus.Cancelled => "bg-[#64748b]",
-                _ => "bg-[#64748b]"
-            };
+        task.Status switch
+        {
+            WorkItemStatus.Ready => "bg-sky-400",
+            WorkItemStatus.Running => "bg-[#a3e635]",
+            WorkItemStatus.Review => "bg-[#f472b6]",
+            WorkItemStatus.Blocked => "bg-[#f87171]",
+            WorkItemStatus.Done => "bg-emerald-400",
+            WorkItemStatus.Cancelled => "bg-[#64748b]",
+            _ => "bg-[#64748b]"
+        };
 
     /// <summary>Renders a field with every query occurrence wrapped in a mark element.</summary>
     private RenderFragment Highlighted(string? text) => builder =>

@@ -294,4 +294,90 @@ public sealed class LoopBudgetCalculatorTests
         Assert.Equal(LoopBudgetGate.Task, decision.Gate);
         Assert.Equal(2.000000000000000001m, decision.SpentUsd);
     }
+
+    [Fact]
+    public void ProjectReservation_IsAddedToTerminalSpendAndStopsAtEquality()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0m,
+            reservedUsd: 1m,
+            projectBudgetUsd: 1m,
+            spentTodayUsd: 0m,
+            reservedTodayUsd: 1m,
+            dailyBudgetUsd: null);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Project, decision.Gate);
+        Assert.Equal(1m, decision.SpentUsd);
+        Assert.Contains("$0.00 spent by terminal runs", decision.Detail);
+        Assert.Contains("$1.00 reserved by in-flight builder runs", decision.Detail);
+    }
+
+    [Fact]
+    public void ProjectReservation_BelowTheLimitLeavesTheGateOpen()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0.25m,
+            reservedUsd: 0.74m,
+            projectBudgetUsd: 1m,
+            spentTodayUsd: 0.25m,
+            reservedTodayUsd: 0.74m,
+            dailyBudgetUsd: null);
+
+        Assert.False(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.None, decision.Gate);
+    }
+
+    [Fact]
+    public void DailyReservation_StopsAtEqualityAndNamesTheReservedAmount()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0m,
+            reservedUsd: 0m,
+            projectBudgetUsd: 100m,
+            spentTodayUsd: 0.40m,
+            reservedTodayUsd: 0.60m,
+            dailyBudgetUsd: 1m);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Daily, decision.Gate);
+        Assert.Contains("daily budget", decision.Detail);
+        Assert.Contains("$0.60 reserved by in-flight builder runs", decision.Detail);
+    }
+
+    [Fact]
+    public void Combined_TaskCapIgnoresABuilderReservationForTheSameRun()
+    {
+        // A task has at most one active run; its reservation is an estimate for that run, not a
+        // second claim. Counting it against the task cap would block a run that still fits.
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0m,
+            reservedUsd: 1m,
+            projectBudgetUsd: 100m,
+            spentTodayUsd: 0m,
+            reservedTodayUsd: 1m,
+            dailyBudgetUsd: null,
+            taskSpentUsd: 0m,
+            taskBudgetUsd: 1m);
+
+        Assert.False(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.None, decision.Gate);
+    }
+
+    [Fact]
+    public void Combined_TaskCapStillWinsOverAnOpenProjectWithReservations()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0m,
+            reservedUsd: 1m,
+            projectBudgetUsd: 100m,
+            spentTodayUsd: 0m,
+            reservedTodayUsd: 1m,
+            dailyBudgetUsd: null,
+            taskSpentUsd: 1m,
+            taskBudgetUsd: 1m);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Task, decision.Gate);
+    }
 }

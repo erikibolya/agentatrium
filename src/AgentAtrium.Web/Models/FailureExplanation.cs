@@ -33,7 +33,7 @@ public enum FailureBranchState
     NotReady
 }
 
-/// <summary>One concrete next action for the retry flow.</summary>
+/// <summary>One concrete next action for the resolution flow.</summary>
 public enum FailureNextStepKind
 {
     FixVerify,
@@ -46,7 +46,10 @@ public enum FailureNextStepKind
     FixInfrastructure,
     FixConfiguration,
     Inspect,
-    Retry
+    Retry,
+
+    /// <summary>Look at the smaller child tasks created for a stalled reviewer feedback loop.</summary>
+    ReviewChildren
 }
 
 /// <summary>One action with its localized label.</summary>
@@ -67,6 +70,23 @@ public sealed record FailureReviewEvidence(
     string ReviewerAgent,
     string? ErrorCode,
     string? Error);
+
+/// <summary>One child task created by a split remediation goal.</summary>
+public sealed record FailureSplitChild(Guid TaskId, string Title, WorkItemStatus Status);
+
+/// <summary>
+/// The persisted split evidence for a task whose reviewer feedback stopped changing. The signature
+/// and repeat count come from the decision payload; the goal and children are read from their own
+/// durable rows, never invented for the UI.
+/// </summary>
+public sealed record FailureSplitEvidence(
+    string Signature,
+    int RepeatCount,
+    Guid GoalTaskId,
+    string? GoalTitle,
+    WorkItemStatus? GoalStatus,
+    IReadOnlyList<FailureSplitChild> Children,
+    string Reason);
 
 /// <summary>
 /// The latest persisted run of a task, bounded for the Needs Attention panel. Free-text fields are
@@ -97,7 +117,12 @@ public sealed record FailureLatestRunEvidence(
     string? DecisionFeedback = null,
     string? DecisionErrorCode = null,
     string? DecisionError = null,
-    string? DiffStat = null);
+    string? DiffStat = null,
+    string? DecisionFeedbackSignature = null,
+    int? DecisionFeedbackRepeat = null,
+    int? DecisionFeedbackDistinct = null,
+    Guid? SplitGoalTaskId = null,
+    string? SplitReason = null);
 
 /// <summary>Budget and lease evidence for a blocked task.</summary>
 public sealed record FailureBudgetEvidence(
@@ -122,7 +147,7 @@ public sealed record FailureBranchEvidence(
 
 /// <summary>
 /// The typed "Why this stopped" read model. It is small enough for the board card and complete
-/// enough for the retry dialog to explain a code, review, branch, timeout, budget or
+/// enough for the resolve dialog to explain a code, review, branch, timeout, budget or
 /// infrastructure failure without opening the run page.
 /// </summary>
 public sealed record TaskFailureExplanation(
@@ -142,7 +167,8 @@ public sealed record TaskFailureExplanation(
     FailureBudgetEvidence Budget,
     FailureBranchEvidence Branch,
     IReadOnlyList<FailureEventEvidence> RecentEvents,
-    DateTimeOffset GeneratedAt)
+    DateTimeOffset GeneratedAt,
+    FailureSplitEvidence? Split = null)
 {
     public bool IsCodeFailure => Classification == FailureClassification.Code;
 
@@ -154,9 +180,6 @@ public sealed record TaskFailureExplanation(
     /// <summary>A stable code for markup and tests; the human copy is localized.</summary>
     public string CauseCode => Cause;
 }
-
-/// <summary>One retry request from the dialog, including the optional human guidance.</summary>
-public sealed record RetryTaskRequest(TaskCard Task, string? Guidance);
 
 /// <summary>The result of an authorized explanation lookup.</summary>
 public enum FailureExplanationStatus
@@ -293,6 +316,22 @@ public static class TaskFailureAnalyzer
             return (FailureClassification.Infrastructure, "infrastructure", text.SummaryInfrastructure);
         }
 
+        if (facts.StopReason == TaskStopReason.ReviewFeedbackSplit)
+        {
+            return (
+                FailureClassification.Review,
+                "review_feedback_split",
+                text.SummaryReviewFeedbackSplit);
+        }
+
+        if (facts.StopReason == TaskStopReason.ReviewFeedbackStalled)
+        {
+            return (
+                FailureClassification.Review,
+                "review_feedback_stalled",
+                text.SummaryReviewFeedbackStalled);
+        }
+
         if (ReviewerRejected(run))
         {
             return (
@@ -342,7 +381,8 @@ public static class TaskFailureAnalyzer
             return (FailureClassification.Code, "empty_diff", text.SummaryEmptyDiff);
         }
 
-        if (facts.StopReason == TaskStopReason.Cancelled || run?.Status == RunStatus.Cancelled)
+        if (facts.StopReason is TaskStopReason.Cancelled or TaskStopReason.Superseded ||
+            run?.Status == RunStatus.Cancelled)
         {
             return (FailureClassification.Cancelled, "cancelled", text.SummaryCancelled);
         }
@@ -353,7 +393,8 @@ public static class TaskFailureAnalyzer
             return (FailureClassification.Infrastructure, "session_directory", text.SummarySessionDirectory);
         }
 
-        if (facts.StopReason == TaskStopReason.HumanBlocked || IsConfigurationFailure(run))
+        if (facts.StopReason is TaskStopReason.HumanBlocked or TaskStopReason.ReviewerConfigFailed ||
+            IsConfigurationFailure(run))
         {
             return (FailureClassification.Configuration, "configuration", text.SummaryConfiguration);
         }
@@ -422,6 +463,25 @@ public static class TaskFailureAnalyzer
 
             AddVerifyEvidence(evidence, run, text);
             AddReviewEvidence(evidence, run, text);
+
+            if (!string.IsNullOrWhiteSpace(run.DecisionFeedbackSignature))
+            {
+                evidence.Add(string.Format(
+                    CultureInfo.CurrentCulture,
+                    text.EvidenceReviewFeedbackSignature,
+                    ReviewFeedbackSignature.Shorten(run.DecisionFeedbackSignature),
+                    run.DecisionFeedbackRepeat ?? 1,
+                    run.DecisionFeedbackDistinct ?? 1));
+            }
+
+            if (!string.IsNullOrWhiteSpace(run.SplitReason))
+            {
+                evidence.Add(string.Format(
+                    CultureInfo.CurrentCulture,
+                    text.EvidenceReviewSplitReason,
+                    run.SplitReason));
+            }
+
             AddBranchEvidence(evidence, branch, text);
 
             evidence.Add(string.Format(
@@ -622,6 +682,16 @@ public static class TaskFailureAnalyzer
                 Add(FailureNextStepKind.RetryWithGuidance, text.ActionRetryWithGuidance);
                 break;
 
+            case FailureClassification.Review when cause == "review_feedback_split":
+                Add(FailureNextStepKind.ReviewChildren, text.ActionReviewChildren);
+                Add(FailureNextStepKind.Inspect, text.ActionInspect);
+                break;
+
+            case FailureClassification.Review when cause == "review_feedback_stalled":
+                Add(FailureNextStepKind.AddressReview, text.ActionAddressReview);
+                Add(FailureNextStepKind.Inspect, text.ActionInspect);
+                break;
+
             case FailureClassification.Review:
                 Add(FailureNextStepKind.AddressReview, text.ActionAddressReview);
                 Add(FailureNextStepKind.RetryWithGuidance, text.ActionRetryWithGuidance);
@@ -807,7 +877,8 @@ public static class TaskFailureAnalyzer
         HasReason(run, RunFailureReason.AgentMissing) ||
         HasReason(run, RunFailureReason.ProjectMissing) ||
         HasReason(run, RunFailureReason.PromptFailed) ||
-        HasReason(run, RunFailureReason.DelegationPlanInvalid);
+        HasReason(run, RunFailureReason.DelegationPlanInvalid) ||
+        HasReason(run, RunFailureReason.AuditReportInvalid);
 
     private static bool HasReason(FailureLatestRunEvidence? run, RunFailureReason reason) =>
         run?.FailureReason is { Length: > 0 } value &&

@@ -64,7 +64,8 @@ public sealed record AutonomyFeatureResponse(
     string RecommendationReason,
     AutonomyFeatureDecisionResponse? Decision,
     AutonomyEvidenceResponse[] Evidence,
-    bool CanDecide)
+    bool CanDecide,
+    bool CanRequestChanges)
 {
     public static AutonomyFeatureResponse From(AutonomyFeatureView feature) =>
         new(
@@ -123,7 +124,8 @@ public sealed record AutonomyFeatureResponse(
                 screenshot.Title,
                 screenshot.Caption,
                 ScreenshotUrl(feature.RunId!.Value, screenshot.FileName))).ToArray(),
-            feature.CanDecide);
+            feature.CanDecide,
+            feature.CanRequestChanges);
 
     private static string ScreenshotUrl(Guid runId, string fileName) =>
         $"/api/runs/{runId}/evidence/{Uri.EscapeDataString(fileName)}";
@@ -313,6 +315,10 @@ public static class AutonomySessionReviewApi
             new AutonomyReviewErrorResponse(
                 "conflict",
                 outcome.Message ?? "Another decision already won.")),
+        AutonomyReviewError.SessionEnded => Results.Conflict(
+            new AutonomyReviewErrorResponse(
+                "session_ended",
+                outcome.Message ?? "The autonomy session has ended; the feature was not requeued.")),
         AutonomyReviewError.Forbidden => Results.Json(
             new AutonomyReviewErrorResponse(
                 "forbidden",

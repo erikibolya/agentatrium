@@ -30,6 +30,7 @@ public sealed class TaskQueryService(IDbContextFactory<AtriumDbContext> factory)
     [
         "task.transitioned",
         "task.retried",
+        "task.cancelled",
         "task.delegated",
         "task.reassigned",
         "review.pending"
@@ -121,6 +122,17 @@ public sealed class TaskQueryService(IDbContextFactory<AtriumDbContext> factory)
                 task.CompletedAt,
                 task.StopReason,
                 task.StopDetail,
+                task.Kind,
+                task.SourceDesignStudyId,
+                DesignStudyId = task.DesignStudy != null
+                    ? task.DesignStudy.Id
+                    : task.SourceDesignStudyId,
+                DesignStudyTitle = task.DesignStudy != null
+                    ? task.DesignStudy.Title
+                    : (task.SourceDesignStudy != null ? task.SourceDesignStudy.Title : null),
+                DesignStudyStatus = task.DesignStudy != null
+                    ? task.DesignStudy.Status
+                    : (task.SourceDesignStudy != null ? task.SourceDesignStudy.Status : (DesignStudyStatus?)null),
                 LatestRun = task.Runs
                     .OrderByDescending(run => run.Attempt)
                     .ThenByDescending(run => run.StartedAt)
@@ -178,7 +190,12 @@ public sealed class TaskQueryService(IDbContextFactory<AtriumDbContext> factory)
                 row.StopReason?.ToString(),
                 McpRedaction.Text(row.StopDetail),
                 row.LatestRun?.Id,
-                row.LatestRun?.Status.ToString());
+                row.LatestRun?.Status.ToString(),
+                row.Kind.ToString(),
+                row.SourceDesignStudyId,
+                row.DesignStudyId,
+                row.DesignStudyTitle,
+                row.DesignStudyStatus?.ToString());
         }).ToArray();
 
         return new PageResult<TaskSummaryRead>(items, total, limit, offset);
@@ -195,6 +212,8 @@ public sealed class TaskQueryService(IDbContextFactory<AtriumDbContext> factory)
             .Include(item => item.Project)
             .Include(item => item.Role)
             .Include(item => item.ParentTask)
+            .Include(item => item.DesignStudy)
+            .Include(item => item.SourceDesignStudy)
             .SingleOrDefaultAsync(item => item.Id == taskId, cancellationToken);
 
         if (task is null)
@@ -246,6 +265,7 @@ public sealed class TaskQueryService(IDbContextFactory<AtriumDbContext> factory)
                 run.StartedAt,
                 run.EndedAt,
                 run.CostUsd,
+                run.ReviewCostUsd,
                 run.Tokens,
                 run.FailureReason,
                 run.CommitSha,
@@ -293,12 +313,17 @@ public sealed class TaskQueryService(IDbContextFactory<AtriumDbContext> factory)
                 run.StartedAt,
                 run.EndedAt,
                 run.EndedAt is { } ended ? (ended - run.StartedAt).TotalSeconds : null,
-                run.CostUsd,
+                run.CostUsd + run.ReviewCostUsd,
                 run.Tokens,
                 McpRedaction.Text(run.FailureReason),
                 run.CommitSha,
                 run.BranchName,
-                run.VerifyExitCode)).ToArray());
+                run.VerifyExitCode)).ToArray(),
+            task.Kind.ToString(),
+            task.SourceDesignStudyId,
+            task.DesignStudy?.Id ?? task.SourceDesignStudyId,
+            task.DesignStudy?.Title ?? task.SourceDesignStudy?.Title,
+            task.DesignStudy?.Status.ToString() ?? task.SourceDesignStudy?.Status.ToString());
     }
 
     public async Task<PageResult<TaskTransitionRead>> ListTransitionsAsync(

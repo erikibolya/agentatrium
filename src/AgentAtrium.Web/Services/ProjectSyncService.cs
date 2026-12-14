@@ -35,7 +35,8 @@ public sealed class ProjectSyncService(
     IOptions<ProjectSyncOptions> options,
     ILogger<ProjectSyncService> logger,
     SupervisorRunCoordinator? runCoordinator = null,
-    MaintenanceGate? maintenance = null) : BackgroundService
+    MaintenanceGate? maintenance = null,
+    SupervisorLeaseService? lease = null) : BackgroundService
 {
     private const string PullRequestBody =
         "This branch was assembled by AgentAtrium's ProjectSyncService from the local integration " +
@@ -57,6 +58,15 @@ public sealed class ProjectSyncService(
         var settings = options.Value;
         if (!settings.Enabled)
         {
+            return new ProjectSyncTickResult(now, []);
+        }
+
+        // Checkout synchronization mutates the shared checkout. Only the supervisor lease owner may
+        // do that; a passive web instance must not race the active process even on its hosted tick.
+        if (lease is { IsOwner: false })
+        {
+            logger.LogDebug(
+                "Project checkout sync skipped because this app instance is passive.");
             return new ProjectSyncTickResult(now, []);
         }
 
@@ -169,6 +179,16 @@ public sealed class ProjectSyncService(
                 workerId,
                 ProjectSyncState.Disabled,
                 "A deployment drain is active; checkout synchronization is waiting.",
+                at);
+        }
+
+        if (lease is { IsOwner: false })
+        {
+            return new ProjectSyncReport(
+                project.Id,
+                workerId,
+                ProjectSyncState.Disabled,
+                "This app instance is passive; checkout synchronization waits for the active supervisor.",
                 at);
         }
 

@@ -41,7 +41,20 @@ public enum RunFailureReason
     /// <summary>The project verify command exited non-zero, timed out or is not configured.</summary>
     VerifyFailed,
 
-    /// <summary>The task lease was lost before the run finished.</summary>
+    /// <summary>
+    /// The verify command left the worktree dirty, so the commit the reviewer would be given is
+    /// not the tree that was verified. The run commit was written before verify and is kept
+    /// together with the verify output and the dirty worktree; the output is never folded into
+    /// the reviewed commit.
+    /// </summary>
+    VerifyDirtyTree,
+
+    /// <summary>
+    /// The task lease was lost before the run finished. This is an infrastructure failure: the
+    /// worker, database or queue coordination lost the renewal, not the task. It is retried on the
+    /// separate infrastructure budget and never counts as a task-attributable failure in the
+    /// project loop's repeated-failure streak.
+    /// </summary>
     LeaseLost,
 
     /// <summary>
@@ -82,5 +95,12 @@ public enum RunFailureReason
     /// the task with <see cref="TaskStopReason.BudgetExhausted"/>; it never retries, because a retry
     /// would keep spending.
     /// </summary>
-    BudgetExhausted
+    BudgetExhausted,
+
+    /// <summary>
+    /// A read-only audit returned a report the parser refused: missing, ambiguous, malformed,
+    /// oversized or over the finding cap. The run fails, the report is persisted as Failed with the
+    /// typed reason and the task is blocked for a human. It is never retried automatically.
+    /// </summary>
+    AuditReportInvalid
 }

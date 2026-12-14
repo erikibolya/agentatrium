@@ -36,8 +36,11 @@ The gate is fail-closed and performs these steps in order:
    turned off again on the next tick.
 1. **Resolve the GHCR digest** for `ATRIUM_GATE_IMAGE` (default
    `ghcr.io/erikibolya/agentatrium:dev`).
-2. **Compare with the state file.** When the digest equals the last successfully deployed digest,
-   nothing happens. `--force` redeploys the same digest.
+2. **Compare with the state file and the running container.** When the digest equals the last
+   successfully deployed digest, nothing happens. When it is new to the state file but the same
+   digest already runs (a manual rollout, or a state file written before the image was deployed),
+   the gate records it as deployed without draining: a no-op compose would never restart the old
+   process, so the normal verification would fail. `--force` redeploys the same digest.
 3. **Snapshot the app.** The gate logs the current drain state and the drain row's `instanceId`
    from `GET /api/maintenance/status`. `instanceId` is the row's creator and does not change when
    the process restarts; it is diagnostic only. An unreachable app is a hard stop: no drain, no
@@ -54,7 +57,10 @@ The gate is fail-closed and performs these steps in order:
    - `resumedBy=startup` (only the new process's startup recovery writes this marker; the drain
      row's `instanceId` is its creator and is deliberately not used as the restart proof);
    - `claimsBlocked=false` (the gate is reopened for new work);
-   - when a container name is configured, the running image digest equals the GHCR digest.
+   - when a container name is configured, the running image digest equals the GHCR digest;
+   - `GET /api/health/ready` returns `200` (the new process applied every migration and owns the
+     schema it was built for). A failed migration therefore fails the deploy instead of leaving a
+     healthy container on an old schema.
 
    A normal `docker compose up -d app` returns before ASP.NET is listening, and the old container
    stops answering while it is recreated. The verification therefore **polls**
@@ -63,8 +69,10 @@ The gate is fail-closed and performs these steps in order:
    polls the running digest the same way. A short unreachable window is a restart in progress, not
    a failed deploy. A `Resumed` status without `resumedBy=startup` (for example a previous explicit
    resume) is not accepted as a restart proof.
-7. **Record the digest durably** as `deployed` only after that verification. A deploy that reports
-   success without restarting the process is rejected. If the digest cannot be written to the state
+7. **Record the digest durably** as `deployed` only after that verification, then rewrite the
+   optional stack `.env` pin (`ATRIUM_GATE_ENV_FILE`) to the same digest so a manual
+   `docker compose up -d` cannot start an older image. A deploy that reports success without
+   restarting the process is rejected. If the digest cannot be written to the state
    file, the pass fails loudly with exit `73` instead of reporting a deploy: a lost digest would make
    the next tick drain and restart the same image again. The gate checks that the state directory is
    writable *before* it drains, so a bad install never restarts the app.

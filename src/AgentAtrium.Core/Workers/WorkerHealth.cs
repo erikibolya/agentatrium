@@ -13,13 +13,23 @@ public enum WorkerHealthState
 
 /// <summary>
 /// One classification shared by the workers page, the loop API and platform maintenance. The
-/// online window is the presence window the heartbeat itself uses; stale is a shorter warning
-/// window so a worker does not disappear silently between heartbeats.
+/// online window is derived from the worker's reported heartbeat interval; stale is a shorter
+/// warning window so a worker does not disappear silently between heartbeats.
 /// </summary>
 public static class WorkerHealthPolicy
 {
-    /// <summary>A worker is online for this long after its last heartbeat.</summary>
+    /// <summary>
+    /// The default and minimum presence window. A worker that has not reported its heartbeat
+    /// interval (an older build) is judged against this window.
+    /// </summary>
     public static readonly TimeSpan OnlineWindow = TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds);
+
+    /// <summary>
+    /// The longest presence window any accepted heartbeat interval can produce. Used as the broad
+    /// pre-filter for queries that must then apply each worker's own window.
+    /// </summary>
+    public static readonly TimeSpan MaxOnlineWindow = TimeSpan.FromSeconds(
+        WorkerTokens.OnlineSecondsFor(WorkerTokens.MaxHeartbeatSeconds));
 
     /// <summary>
     /// The minimum warning window before the online window expires. A worker that has not reported
@@ -28,15 +38,24 @@ public static class WorkerHealthPolicy
     public static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(90);
 
     /// <summary>
+    /// The presence window for one worker: the default 180 seconds or three reported heartbeat
+    /// intervals, whichever is longer. The reported interval is bounded by
+    /// <see cref="WorkerTokens.MaxHeartbeatSeconds"/>, so a malformed value cannot make the worker
+    /// effectively immortal.
+    /// </summary>
+    public static TimeSpan OnlineWindowFor(int? heartbeatSeconds) =>
+        TimeSpan.FromSeconds(WorkerTokens.OnlineSecondsFor(heartbeatSeconds));
+
+    /// <summary>
     /// The warning window for one worker. A worker reports its own heartbeat interval, so a slower
     /// heartbeat (for example 120 s) gets proportionally more room instead of being reported stale
-    /// between every pair of beats. The floor stays <see cref="StaleAfter"/>; a very slow heartbeat
-    /// whose window reaches past <see cref="OnlineWindow"/> simply has no stale band and goes from
-    /// online to offline, which is the honest reading for that configuration.
+    /// between every pair of beats. The floor stays <see cref="StaleAfter"/>; a heartbeat of 60 s or
+    /// more has no stale band because its presence window is also three intervals, so it goes
+    /// straight from online to offline, which is the honest reading for that configuration.
     /// </summary>
     public static TimeSpan StaleAfterFor(int? heartbeatSeconds)
     {
-        if (heartbeatSeconds is not { } seconds || seconds <= 0)
+        if (WorkerTokens.EffectiveHeartbeatSeconds(heartbeatSeconds) is not { } seconds)
         {
             return StaleAfter;
         }
@@ -70,7 +89,7 @@ public static class WorkerHealthPolicy
         }
 
         var age = now - lastSeen;
-        if (age > OnlineWindow)
+        if (age > OnlineWindowFor(heartbeatSeconds))
         {
             return WorkerHealthState.Offline;
         }

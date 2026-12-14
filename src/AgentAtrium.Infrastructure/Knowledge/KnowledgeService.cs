@@ -422,6 +422,42 @@ public sealed partial class KnowledgeService(
         return KnowledgeWriteResult.Ok(document.Id, document.Status);
     }
 
+    public async Task<KnowledgeWriteResult> DisableAsync(
+        Guid projectId,
+        Guid documentId,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(actor) || KnowledgeActors.IsAgent(actor))
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.AgentCannotActivate,
+                "Only a human can disable active project knowledge.");
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var document = await db.KnowledgeDocuments
+            .FirstOrDefaultAsync(row => row.Id == documentId && row.ProjectId == projectId, cancellationToken);
+
+        if (document is null)
+        {
+            return await MissingOrCrossProjectAsync(db, projectId, documentId, cancellationToken);
+        }
+
+        if (document.Status != KnowledgeStatus.Active)
+        {
+            return KnowledgeWriteResult.Fail(KnowledgeError.AlreadyDecided,
+                "Only an active knowledge document can be disabled.");
+        }
+
+        // Disable is a human curation action. The row and every citation stay as history; the
+        // prompt read only selects Active, so the next run stops injecting it.
+        document.Status = KnowledgeStatus.Archived;
+        document.UpdatedAt = time.GetUtcNow();
+        await db.SaveChangesAsync(cancellationToken);
+
+        return KnowledgeWriteResult.Ok(document.Id, document.Status);
+    }
+
     public async Task<KnowledgeSearchResult> SearchAsync(
         Guid projectId,
         string query,
@@ -570,6 +606,28 @@ public sealed partial class KnowledgeService(
                 row.Excerpt,
                 row.CreatedAt))
             .ToArray();
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, int>> CountCitationsAsync(
+        Guid projectId,
+        IReadOnlyCollection<Guid> documentIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (documentIds.Count == 0)
+        {
+            return new Dictionary<Guid, int>();
+        }
+
+        var ids = documentIds.Distinct().ToArray();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var counts = await db.KnowledgeCitations
+            .AsNoTracking()
+            .Where(citation => citation.ProjectId == projectId && ids.Contains(citation.DocumentId))
+            .GroupBy(citation => citation.DocumentId)
+            .Select(group => new { DocumentId = group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+
+        return counts.ToDictionary(row => row.DocumentId, row => row.Count);
     }
 
     private async Task TryEmbedAsync(

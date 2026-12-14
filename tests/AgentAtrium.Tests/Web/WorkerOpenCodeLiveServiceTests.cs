@@ -154,10 +154,63 @@ public sealed class WorkerOpenCodeLiveServiceTests
 
         var result = Assert.Single(results);
         Assert.False(result.Reachable);
+        Assert.False(result.Delayed);
         Assert.False(result.Live.IsOnline);
         Assert.Empty(result.Live.Sessions);
         Assert.Contains("erik-pc", result.Live.Message);
         Assert.Contains("unreachable", result.Live.Message);
+    }
+
+    [Fact]
+    public async Task GetAsync_WhenTheProbeTimesOut_ReportsDelayedNotUnreachable()
+    {
+        var bridge = new RecordingBridge(
+            _ => Task.FromException<string>(
+                new WorkerCommandFailedException(
+                    "The worker command 'opencode.live' timed out after 20 seconds.")));
+        var service = CreateService(bridge, TimeProvider.System);
+
+        var results = await service.GetAsync([new WorkerLiveRequest(WorkerId, "erik-pc")]);
+
+        var result = Assert.Single(results);
+        Assert.True(result.Reachable);
+        Assert.True(result.Delayed);
+        Assert.False(result.Live.IsOnline);
+        Assert.Empty(result.Live.Sessions);
+        Assert.Contains("erik-pc", result.Live.Message);
+        Assert.Contains("has not answered the live probe", result.Live.Message);
+        Assert.False(result.Live.Message.Contains("unreachable", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task GetAsync_WhenAProbeTimesOutAfterAGoodRead_KeepsTheSessionsAndMarksDelayed()
+    {
+        var at = DateTimeOffset.UtcNow;
+        var bridge = new RecordingBridge(call => call == 1
+            ? Task.FromResult(Payload("ses_alive", at))
+            : Task.FromException<string>(
+                new WorkerCommandFailedException(
+                    "The worker command 'opencode.live' timed out after 20 seconds.")));
+        var clock = new MutableClock(at);
+        var service = CreateService(
+            bridge,
+            clock,
+            new WorkerOpenCodeLiveOptions
+            {
+                CacheLifetime = TimeSpan.Zero,
+                StaleLifetime = TimeSpan.Zero
+            });
+
+        var first = Assert.Single(await service.GetAsync([new WorkerLiveRequest(WorkerId, "erik-pc")]));
+        Assert.True(first.Live.IsOnline);
+        Assert.Equal("ses_alive", Assert.Single(first.Live.Sessions).SessionId);
+
+        var delayed = Assert.Single(await service.GetAsync([new WorkerLiveRequest(WorkerId, "erik-pc")]));
+        Assert.True(delayed.Reachable);
+        Assert.True(delayed.Delayed);
+        Assert.True(delayed.Stale);
+        Assert.True(delayed.Live.IsOnline);
+        Assert.Equal("ses_alive", Assert.Single(delayed.Live.Sessions).SessionId);
     }
 
     private static WorkerOpenCodeLiveService CreateService(

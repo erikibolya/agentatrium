@@ -23,6 +23,13 @@ public static class KnowledgeActors
 {
     public const string Human = "human";
 
+    /// <summary>
+    /// The trusted Orchestrator auto-curator actor. It is not an agent actor: it is the one
+    /// supervisor-owned path allowed to activate the bounded guideline documents defined by
+    /// <see cref="KnowledgeAutoCuratorKeys"/>. Every other machine actor stays propose-only.
+    /// </summary>
+    public const string Orchestrator = "orchestrator:auto-curator";
+
     /// <summary>Actors an agent may use when it proposes knowledge through its own tooling.</summary>
     public static bool IsAgent(string? actor)
     {

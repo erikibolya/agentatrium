@@ -176,7 +176,10 @@ public sealed class ProjectAccessService(
 
         if (identity.IsMachine && capability == ProjectCapability.Read)
         {
-            return ProjectAccessDecision.AllowedAccess(projectId, isAdmin: true, canReview: true);
+            // The machine surface is a full-instance *reader*, not an administrator or a reviewer.
+            // Read authority is the Allowed result itself (and the null visible-project set); the
+            // public decision must never hand a future write path the human admin bypass.
+            return ProjectAccessDecision.AllowedAccess(projectId, isAdmin: false, canReview: false);
         }
 
         if (identity.AccountId is not { } accountId)

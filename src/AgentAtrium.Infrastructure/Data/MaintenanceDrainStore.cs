@@ -66,23 +66,52 @@ public sealed class MaintenanceDrainStore(
             .SingleOrDefaultAsync(row => row.Id == id, cancellationToken);
     }
 
-    /// <summary>Records the project ids this drain paused and the initial report counts.</summary>
-    public async Task RecordPausedProjectsAsync(
+    /// <summary>
+    /// Records the project ids this drain paused and the initial report counts. A repeated drain
+    /// request that joins a still-Draining row also passes <paramref name="renewedDeadline"/> and
+    /// <paramref name="renewedBy"/>: the deadline is extended (never shortened) and the joining
+    /// actor is recorded, so a retry does not inherit a stranded attempt's expired budget.
+    /// Returns false when the row is no longer Draining; the caller must then open a fresh attempt
+    /// instead of reviving a finished one.
+    /// </summary>
+    public async Task<bool> RecordPausedProjectsAsync(
         Guid id,
         IReadOnlyList<Guid> projectIds,
         int activeRunCount,
         int reviewerSessionCount,
         string? message,
+        DateTimeOffset? renewedDeadline = null,
+        string? renewedBy = null,
         CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var row = await db.MaintenanceDrains.SingleAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (renewedDeadline is { } deadline)
+        {
+            // A row another waiter or process already finished must not be revived with a new
+            // actor and deadline; the coordinator opens a fresh drain instead.
+            if (row.State != MaintenanceDrainState.Draining)
+            {
+                return false;
+            }
+
+            // A retried deploy may request a shorter budget than the drain already has; the
+            // effective budget is max(existing, now + requested timeout).
+            row.DeadlineAt = deadline > row.DeadlineAt ? deadline : row.DeadlineAt;
+            if (!string.IsNullOrWhiteSpace(renewedBy))
+            {
+                row.Actor = renewedBy;
+            }
+        }
+
         row.PausedProjectIds = projectIds.ToList();
         row.InitialActiveRunCount = activeRunCount;
         row.InitialReviewerSessionCount = reviewerSessionCount;
         row.Message = message;
         row.UpdatedAt = time.GetUtcNow();
         await db.SaveChangesAsync(cancellationToken);
+        return true;
     }
 
     /// <summary>

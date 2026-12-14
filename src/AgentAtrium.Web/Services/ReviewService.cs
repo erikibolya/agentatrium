@@ -142,6 +142,7 @@ public sealed class ReviewService(
         ReviewDecisionFailure.MergeFailed => ReviewDecisionError.MergeFailed,
         ReviewDecisionFailure.PreflightFailed => ReviewDecisionError.PreflightFailed,
         ReviewDecisionFailure.Validation => ReviewDecisionError.Validation,
+        ReviewDecisionFailure.SessionEnded => ReviewDecisionError.Conflict,
         _ => ReviewDecisionError.Unexpected
     };
 

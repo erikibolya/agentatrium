@@ -54,24 +54,39 @@ public sealed class WorkerGitWorktreeService(
         Project project,
         TaskItem task,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null)
+        Guid? workerId = null,
+        string? expectedCommitSha = null)
     {
         var target = ResolveWorker(project, workerId);
         return target is null
-            ? await local.EnsureAsync(project, task, cancellationToken)
-            : (await RemoteEnsureAsync(project, task, target.Value, cancellationToken)).Handle;
+            ? await local.EnsureAsync(
+                project,
+                task,
+                cancellationToken,
+                expectedCommitSha: expectedCommitSha)
+            : (await RemoteEnsureAsync(
+                project,
+                task,
+                target.Value,
+                cancellationToken,
+                expectedCommitSha)).Handle;
     }
 
     public async Task<WorktreeEnsureResult> EnsureWithResultAsync(
         Project project,
         TaskItem task,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null)
+        Guid? workerId = null,
+        string? expectedCommitSha = null)
     {
         var target = ResolveWorker(project, workerId);
         return target is null
-            ? await local.EnsureWithResultAsync(project, task, cancellationToken)
-            : await RemoteEnsureAsync(project, task, target.Value, cancellationToken);
+            ? await local.EnsureWithResultAsync(
+                project,
+                task,
+                cancellationToken,
+                expectedCommitSha: expectedCommitSha)
+            : await RemoteEnsureAsync(project, task, target.Value, cancellationToken, expectedCommitSha);
     }
 
     public Task<bool> IsDirtyAsync(
@@ -135,6 +150,19 @@ public sealed class WorkerGitWorktreeService(
                 cancellationToken)
             : local.ResolveHeadAsync(handle, cancellationToken);
 
+    public Task<bool> HeadContainsPathAsync(
+        WorktreeHandle handle,
+        string repositoryRelativePath,
+        CancellationToken cancellationToken = default) =>
+        handle.WorkerId is { } workerId
+            ? RemoteAsync<bool>(
+                workerId,
+                WorkerCommandKinds.GitHeadContainsPath,
+                new { handle, path = repositoryRelativePath },
+                GitTimeout,
+                cancellationToken)
+            : local.HeadContainsPathAsync(handle, repositoryRelativePath, cancellationToken);
+
     public Task RemoveAsync(
         WorktreeHandle handle,
         bool force,
@@ -154,7 +182,8 @@ public sealed class WorkerGitWorktreeService(
         string expectedCommitSha,
         string? message = null,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null)
+        Guid? workerId = null,
+        string? integrationCommitSha = null)
     {
         var target = ResolveWorker(project, workerId);
         return target is null
@@ -163,11 +192,12 @@ public sealed class WorkerGitWorktreeService(
                 sourceBranch,
                 expectedCommitSha,
                 message,
-                cancellationToken)
+                cancellationToken,
+                integrationCommitSha: integrationCommitSha)
             : RemoteAsync<WorktreeMergeResult>(
                 target.Value,
                 WorkerCommandKinds.GitMerge,
-                new WorkerMergeRequest(ToRef(project), sourceBranch, expectedCommitSha, message),
+                new WorkerMergeRequest(ToRef(project), sourceBranch, expectedCommitSha, message, integrationCommitSha),
                 GitTimeout,
                 cancellationToken);
     }
@@ -223,16 +253,56 @@ public sealed class WorkerGitWorktreeService(
                 cancellationToken);
     }
 
+    public async Task<string?> ResolveBranchHeadAsync(
+        Project project,
+        string branch,
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
+    {
+        var target = ResolveWorker(project, workerId);
+        if (target is null)
+        {
+            return await local.ResolveBranchHeadAsync(project, branch, cancellationToken);
+        }
+
+        var result = await RemoteAsync<WorkerBranchHeadResult>(
+            target.Value,
+            WorkerCommandKinds.GitResolveBranchHead,
+            new WorkerBranchHeadRequest(ToRef(project), branch),
+            GitTimeout,
+            cancellationToken);
+
+        return string.IsNullOrWhiteSpace(result.Sha) ? null : result.Sha.Trim();
+    }
+
+    public Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+        Project project,
+        string commitSha,
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
+    {
+        var target = ResolveWorker(project, workerId);
+        return target is null
+            ? local.IsCommitAncestorOfDefaultBranchAsync(project, commitSha, cancellationToken)
+            : RemoteAsync<bool>(
+                target.Value,
+                WorkerCommandKinds.GitIsAncestor,
+                new WorkerAncestryRequest(ToRef(project), commitSha),
+                GitTimeout,
+                cancellationToken);
+    }
+
     private async Task<WorktreeEnsureResult> RemoteEnsureAsync(
         Project project,
         TaskItem task,
         Guid workerId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? expectedCommitSha = null)
     {
         var result = await RemoteAsync<WorkerWorktreeEnsure>(
             workerId,
             WorkerCommandKinds.GitEnsure,
-            new WorkerWorktreeRequest(ToRef(project), ToRef(task)),
+            new WorkerWorktreeRequest(ToRef(project), ToRef(task), expectedCommitSha),
             GitTimeout,
             cancellationToken);
         return new WorktreeEnsureResult(
@@ -333,5 +403,7 @@ public sealed class WorkerGitWorktreeService(
             task.Description,
             task.AcceptanceCriteria,
             task.Attempts,
-            task.MaxAttempts);
+            task.MaxAttempts,
+            task.BaseBranch,
+            task.BaseCommit);
 }

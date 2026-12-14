@@ -12,8 +12,9 @@ public enum LoopOutcomeKind
     RanTask,
 
     /// <summary>
-    /// Nothing ran, but the loop must keep polling: a run is still active, or a ready task is
-    /// waiting for its retry backoff. <see cref="LoopOutcome.NoWorkDetail"/> explains which.
+    /// Nothing ran, but the loop must keep polling: a run is still active, a ready task waits for
+    /// its retry backoff, a review is due, or a role/capacity/dependency wait holds the work.
+    /// <see cref="LoopOutcome.NoWorkDetail"/> explains which.
     /// </summary>
     NoWork,
 
@@ -32,7 +33,10 @@ public enum LoopWaitKind
     /// <summary>A Ready task is held back by its retry backoff.</summary>
     Retry,
 
-    /// <summary>A reviewer-approved task is waiting for the human decision.</summary>
+    /// <summary>
+    /// A Review task is waiting for the reviewer lane or a human decision. The loop stays Running;
+    /// this is not a retry backoff and the board shows "waiting for review".
+    /// </summary>
     Review,
 
     /// <summary>A Ready task needs a same-role agent that the project roster does not have.</summary>
@@ -42,7 +46,20 @@ public enum LoopWaitKind
     /// Ready work targets a worker whose effective session capacity is already fully claimed. The
     /// task stays Ready and the loop stays Running; the worker/review lane frees a slot later.
     /// </summary>
-    WorkerCapacity
+    WorkerCapacity,
+
+    /// <summary>
+    /// Ready work is held back by an unfinished dependency or an earlier task in the same work
+    /// scope. The queue cannot claim it yet; the loop stays Running until that earlier work
+    /// finishes.
+    /// </summary>
+    Dependency,
+
+    /// <summary>
+    /// The project's remaining project or daily budget is held by in-flight builder reservations.
+    /// The loop stays Running; the reservation settles when those runs persist their terminal cost.
+    /// </summary>
+    Budget
 }
 
 /// <summary>Result of one <see cref="SupervisorLoop.ExecuteOnceAsync"/> tick.</summary>
@@ -99,8 +116,9 @@ public sealed record LoopOutcome
     public string? StopDetail { get; }
 
     /// <summary>
-    /// Why a <see cref="LoopOutcomeKind.NoWork"/> tick is waiting: an active run or a retry
-    /// backoff. Null for every other outcome. This is a log/status hint, never durable state.
+    /// Why a <see cref="LoopOutcomeKind.NoWork"/> tick is waiting: an active run, a retry backoff,
+    /// a due review, a missing role, a full worker lane or an unfinished dependency. Null for
+    /// every other outcome. This is a log/status hint, never durable state.
     /// </summary>
     public string? NoWorkDetail { get; }
 
@@ -174,6 +192,38 @@ public sealed record LoopOutcome
             detail,
             waitKind: LoopWaitKind.WorkerCapacity);
 
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick whose Ready work waits for an unfinished
+    /// dependency or an earlier same-scope task. The loop stays Running; the claim source cannot
+    /// take the row until that earlier work finishes.
+    /// </summary>
+    public static LoopOutcome WaitingForDependency(string detail) =>
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            waitKind: LoopWaitKind.Dependency);
+
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick whose remaining project or daily budget is held
+    /// by in-flight builder reservations. The loop stays Running; the next tick retries after the
+    /// reservation is released.
+    /// </summary>
+    public static LoopOutcome WaitingForBudget(string detail) =>
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            waitKind: LoopWaitKind.Budget);
+
     public static LoopOutcome RanTask(
         WorkItem work,
         RunOutcome runOutcome,
@@ -183,4 +233,37 @@ public sealed record LoopOutcome
 
     public static LoopOutcome Stopped(LoopStopReason reason, string? detail = null) =>
         new(LoopOutcomeKind.Stopped, null, null, null, reason, detail, null);
+
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick that advanced one review in the reserved
+    /// reviewer lane. The loop stays Running; the worker only projects the result and status hint.
+    /// </summary>
+    public static LoopOutcome Reviewed(ReviewGateResult review, string detail) =>
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            review,
+            LoopWaitKind.Review);
+
+    /// <summary>
+    /// Attaches the reviewer result to an outcome that already ran the builder. The direct
+    /// single-tick host path uses this after it has completed the builder pipeline and run the
+    /// reviewer outside the builder slot.
+    /// </summary>
+    public LoopOutcome WithReview(ReviewGateResult review) =>
+        new(
+            Kind,
+            Work,
+            RunOutcome,
+            LifecycleResult,
+            StopReason,
+            StopDetail,
+            NoWorkDetail,
+            review,
+            WaitKind);
 }

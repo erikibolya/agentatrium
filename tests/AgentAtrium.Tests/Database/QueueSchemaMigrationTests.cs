@@ -73,6 +73,17 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         var projectIndexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "Projects");
         Assert.Contains("ix_projects_archived_at", projectIndexes.Keys);
         Assert.Contains("IS NULL", projectIndexes["ix_projects_archived_at"], StringComparison.Ordinal);
+
+        Assert.True(await SchemaCatalog.TableExistsAsync(temp.ConnectionString, "BudgetReservations"));
+        var reservationIndexes = await SchemaCatalog.IndexesAsync(
+            temp.ConnectionString,
+            "BudgetReservations");
+        Assert.Contains("ux_budget_reservations_task_attempt", reservationIndexes.Keys);
+        Assert.Contains("ix_budget_reservations_project_started", reservationIndexes.Keys);
+        Assert.Contains(
+            "UNIQUE",
+            reservationIndexes["ux_budget_reservations_task_attempt"],
+            StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -102,6 +113,57 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
                 Fixture.ConnectionString,
                 "TaskItems",
                 "InfrastructureAttempts"));
+    }
+
+    [Fact]
+    public async Task ReviewCostMigration_BackfillsDistinctReviewerSessionCostsFromApprovalPayloads()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            var previous = db.Database.GetMigrations()
+                .Single(migration => migration.EndsWith("_AddWorkerCommandExpiry", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(previous);
+        }
+
+        var projectId = Guid.NewGuid();
+        var roleId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+
+        await SeedReviewCostHistoryAsync(
+            temp.ConnectionString,
+            projectId,
+            roleId,
+            agentId,
+            taskId,
+            runId,
+            [
+                ("ses_review_a", 0.01m),
+                ("ses_review_b", 0.02m),
+                // A repeated payload for the same session must be counted once, not twice.
+                ("ses_review_a", 0.01m)
+            ]);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+        }
+
+        await using var verify = temp.CreateDbContext();
+        var run = await verify.Runs.AsNoTracking().SingleAsync(row => row.Id == runId);
+        Assert.Equal(0.03m, run.ReviewCostUsd);
+
+        var ledger = await verify.RunReviewCosts.AsNoTracking()
+            .Where(row => row.RunId == runId)
+            .OrderBy(row => row.SessionId)
+            .ToListAsync();
+        Assert.Equal(2, ledger.Count);
+        Assert.Equal(new[] { "ses_review_a", "ses_review_b" }, ledger.Select(row => row.SessionId));
+        Assert.Equal(0.03m, ledger.Sum(row => row.CostUsd));
     }
 
     [Fact]
@@ -622,6 +684,74 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         var initial = db.Database.GetMigrations()
             .Single(migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
         await db.GetService<IMigrator>().MigrateAsync(initial);
+    }
+
+    /// <summary>
+    /// Seeds the schema just before the review-cost migration with one project, task, succeeded
+    /// run and review approvals whose payloads carry the historical reviewer cost evidence.
+    /// </summary>
+    private static async Task SeedReviewCostHistoryAsync(
+        string connectionString,
+        Guid projectId,
+        Guid roleId,
+        Guid agentId,
+        Guid taskId,
+        Guid runId,
+        IReadOnlyList<(string SessionId, decimal CostUsd)> reviews)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand { Connection = connection };
+
+        var sql = new StringBuilder(
+            """
+            INSERT INTO "Projects" ("Id", "Name", "RepoPath", "DefaultBranch", "BudgetUsd", "CreatedAt")
+            VALUES (@projectId, @projectName, '/tmp/migration', 'dev', 25.00, now());
+
+            INSERT INTO "Roles" ("Id", "Name", "AgentName", "Model", "SystemPrompt", "PermissionsJson")
+            VALUES (@roleId, @roleName, 'migration-role', NULL, 'test', '{}');
+
+            INSERT INTO "Agents" ("Id", "ProjectId", "RoleId", "DisplayName", "Initials", "Color", "DeskIndex", "State", "CurrentTask", "StateChangedAt", "CostToday")
+            VALUES (@agentId, @projectId, @roleId, 'Migration Agent', 'MA', '#111111', 0, 'Idle', NULL, NULL, 0);
+
+            INSERT INTO "TaskItems" ("Id", "ProjectId", "RoleId", "Title", "Description", "AcceptanceCriteria", "Status", "Priority", "Attempts", "MaxAttempts", "CreatedAt", "StartedAt", "CompletedAt")
+            VALUES (@taskId, @projectId, @roleId, 'Migration review task', 'old', 'old', 'Review', 2, 1, 3, now() - interval '1 hour', now() - interval '50 minutes', NULL);
+
+            INSERT INTO "Runs" ("Id", "TaskId", "AgentInstanceId", "OpenCodeSessionId", "Status", "StartedAt", "EndedAt", "CostUsd", "Tokens", "Summary")
+            VALUES (@runId, @taskId, @agentId, 'ses_old_builder', 'Succeeded', now() - interval '40 minutes', now() - interval '30 minutes', 0.10, 100, 'old run');
+            """);
+        sql.AppendLine();
+
+        command.Parameters.AddWithValue("projectId", projectId);
+        command.Parameters.AddWithValue("projectName", $"migration-project-{projectId:N}");
+        command.Parameters.AddWithValue("roleId", roleId);
+        command.Parameters.AddWithValue("roleName", $"migration-role-{roleId:N}");
+        command.Parameters.AddWithValue("agentId", agentId);
+        command.Parameters.AddWithValue("taskId", taskId);
+        command.Parameters.AddWithValue("runId", runId);
+
+        for (var index = 0; index < reviews.Count; index++)
+        {
+            var payload = JsonSerializer.Serialize(new
+            {
+                schema = "review/v1",
+                reviewer = new { sessionId = reviews[index].SessionId },
+                costUsd = reviews[index].CostUsd,
+                tokens = 10
+            });
+
+            sql.AppendLine(
+                $"""
+                INSERT INTO "Approvals" ("Id", "RunId", "Kind", "PayloadJson", "Status", "CreatedAt", "DecidedAt")
+                VALUES (@approvalId{index}, @runId, 'review', @payload{index}::jsonb, 'Approved', now() - interval '{reviews.Count - index} minutes', now() - interval '{reviews.Count - index} minutes');
+                """);
+
+            command.Parameters.AddWithValue($"approvalId{index}", Guid.NewGuid());
+            command.Parameters.AddWithValue($"payload{index}", payload);
+        }
+
+        command.CommandText = sql.ToString();
+        await command.ExecuteNonQueryAsync();
     }
 
     private static async Task<int> ReadTaskAttemptsAsync(string connectionString, Guid taskId)

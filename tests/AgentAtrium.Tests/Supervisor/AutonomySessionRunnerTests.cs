@@ -363,6 +363,57 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task StopAsync_WithAFeatureInReview_LeavesItForHumanReviewAndCreatesNoNewRun()
+    {
+        var graph = await SeedProjectAsync();
+        var session = await AddSessionAsync(
+            graph.Project.Id,
+            maxProposals: 2,
+            status: AutonomySessionStatus.Running,
+            startedAt: Now.AddMinutes(-5));
+        var review = await AddAutonomyTaskAsync(
+            graph.Project.Id,
+            graph.Role.Id,
+            session.Id,
+            proposalId: null,
+            WorkItemStatus.Review,
+            "autonomy feature in review");
+        var runner = CreateRunner(new ManualTimeProvider(Now));
+
+        var stopped = await runner.StopAsync(graph.Project.Id, "human");
+        Assert.True(stopped.Succeeded);
+        Assert.Equal(AutonomySessionStatus.Cancelled, stopped.Session!.Status);
+        Assert.Equal(AutonomyStopReason.StoppedByHuman, stopped.Session.StopReason);
+        Assert.NotNull(stopped.Session.EndedAt);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            // The review is in flight and stays for a human; stopping must not cancel or requeue it.
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+            Assert.Null(task.StopReason);
+            Assert.Null(task.StopDetail);
+
+            var saved = await db.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+            Assert.Equal(AutonomySessionStatus.Cancelled, saved.Status);
+            Assert.Equal(AutonomyStopReason.StoppedByHuman, saved.StopReason);
+            Assert.NotNull(saved.EndedAt);
+            Assert.Equal(0, await db.AutonomyProposals.AsNoTracking().CountAsync());
+            Assert.False(await db.TaskItems.AsNoTracking().AnyAsync(row =>
+                row.AutonomySessionId == session.Id &&
+                row.Status != WorkItemStatus.Review));
+        }
+
+        // A later tick sees a terminal session and creates no proposal or runnable work.
+        var tick = await runner.TickAsync();
+        Assert.Equal(0, tick.CreatedSessions);
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(0, await verify.AutonomyProposals.AsNoTracking().CountAsync());
+        Assert.Single(await verify.TaskItems.AsNoTracking().ToListAsync());
+        Assert.Equal(WorkItemStatus.Review, (await verify.TaskItems.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
     public async Task Tick_WhenReviewModeChangesToAutonomousMidSession_StopsTheActiveSession()
     {
         var graph = await SeedProjectAsync();

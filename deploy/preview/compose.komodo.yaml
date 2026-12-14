@@ -15,3 +15,13 @@ services:
   app:
     build: !reset null
     image: ${ATRIUM_APP_IMAGE:-ghcr.io/erikibolya/agentatrium:dev}
+
+  opencode:
+    # The live stack must mount the committed neutral role-assistant agent at the OpenCode system
+    # agent directory. `!override` keeps the live mount list authoritative instead of appending a
+    # second copy of the preview clone or the state volume.
+    volumes: !override
+      - /mnt/user/Development/repos/AgentAtrium-preview:/workspace
+      - agentatrium-preview-opencode-data:/home/ubuntu/.local/share/opencode
+      - /mnt/user/ProgramDataSSD/OpenCode/data/auth.json:/home/ubuntu/.local/share/opencode/auth.json:ro
+      - /mnt/user/Development/repos/AgentAtrium-preview/deploy/opencode/agents:/etc/opencode/agents:ro

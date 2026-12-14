@@ -124,7 +124,14 @@ public sealed record AutonomyFeatureView(
     AutonomyDecisionKind? RecommendedDecision,
     string RecommendationReason,
     IReadOnlyList<ReviewScreenshot> Screenshots,
-    bool CanReview = true)
+    bool CanReview = true,
+
+    /// <summary>
+    /// True while the owning session can still accept a requeued attempt. Request changes is
+    /// hidden/disabled for a terminal session; approve and reject remain available because they
+    /// do not create a run.
+    /// </summary>
+    bool CanRequestChanges = true)
 {
     /// <summary>
     /// The exact eligibility rule for the page's controls: the task is in Review, this is the

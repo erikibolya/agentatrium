@@ -1,10 +1,13 @@
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Worker;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -113,6 +116,43 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task Capacity_StoppedAndExpiredBoostsOpenNoSlotTheQueueRefuses()
+    {
+        var seed = await SeedProjectAsync(agentCount: 1, workerCapacity: 2, namePrefix: "phantom");
+        var now = DateTimeOffset.UtcNow;
+
+        // Both temporary agents stay "live" by their own TemporaryUntil, but the queue refuses
+        // them: one boost is stopped and the other is active past its deadline.
+        await AddTemporaryAgentAsync(
+            seed,
+            now.AddHours(1),
+            TemporaryBoostStatus.Stopped,
+            expiresAt: now.AddMinutes(-1),
+            deskIndex: 100);
+        await AddTemporaryAgentAsync(
+            seed,
+            now.AddHours(1),
+            TemporaryBoostStatus.Active,
+            expiresAt: now.AddMinutes(-1),
+            deskIndex: 101);
+        await SeedTasksAsync(seed, 3);
+
+        var hardware = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+        var hardwareCapacities = await hardware.GetProjectCapacitiesAsync([seed.Project.Id]);
+        Assert.Equal(1, hardwareCapacities[seed.Project.Id]);
+        Assert.Equal(hardwareCapacities.Values.Sum(), await hardware.GetCapacityAsync());
+
+        var roster = new RosterSupervisorCapacity(Database.CreateFactory());
+        var rosterCapacities = await roster.GetProjectCapacitiesAsync(null);
+        Assert.Equal(1, rosterCapacities[seed.Project.Id]);
+        Assert.Equal(rosterCapacities.Values.Sum(), await roster.GetCapacityAsync());
+
+        // One permanent agent means exactly one claim: the phantom slots never appear.
+        Assert.NotNull(await Queue.TryClaimAsync(seed.Project.Id, "phantom-1", TimeSpan.FromMinutes(10)));
+        Assert.Null(await Queue.TryClaimAsync(seed.Project.Id, "phantom-2", TimeSpan.FromMinutes(10)));
+    }
+
+    [Fact]
     public async Task TryClaim_AnAgentOnAFreeWorkerCanStillRunWhenAnotherWorkerIsFull()
     {
         // One project, but one agent is pinned to a genuinely full worker and one to a free worker.
@@ -201,6 +241,92 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task LoweredOverride_SurvivesAConcurrentHeartbeatAndTheClaimStopsAtIt()
+    {
+        var seed = await SeedProjectAsync(agentCount: 6, workerCapacity: 12, namePrefix: "capacity-race");
+        var token = WorkerTokens.Create();
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = await db.Workers.SingleAsync(row => row.Id == seed.WorkerId);
+            worker.TokenHash = WorkerTokens.Hash(token);
+            worker.HardwareProfileJson = JsonSerializer.Serialize(FakeHardware());
+            worker.HardwareProbedAt = DateTimeOffset.UtcNow;
+            worker.RecommendedSessionCapacity = 12;
+            worker.EffectiveSessionCapacity = 12;
+            await db.SaveChangesAsync();
+        }
+
+        // The heartbeat reads the old override (none) while paused, then the operator lowers the cap
+        // and the heartbeat resumes with a new hardware recommendation. The persisted effective cap
+        // must stay at the operator's two sessions; the claim below proves the scheduler agrees.
+        var gate = new HeartbeatReadGateInterceptor();
+        var heartbeatService = new WorkerRegistryService(
+            Database.CreateRetryingFactory(options => options.AddInterceptors(gate)),
+            TimeProvider.System);
+        var overrideService = new WorkerRegistryService(
+            Database.CreateFactory(),
+            TimeProvider.System);
+
+        gate.Arm();
+        var heartbeat = heartbeatService.HeartbeatAsync(
+            token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: SlowHardware()));
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            var lowered = await overrideService.SetCapacityOverrideAsync(seed.WorkerId, 2);
+            Assert.True(lowered.Succeeded, lowered.Error);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        var response = await heartbeat.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.NotNull(response);
+        Assert.Equal(6, response!.RecommendedSessionCapacity);
+        Assert.Equal(2, response.EffectiveSessionCapacity);
+
+        var view = await ReadWorkerViewAsync(seed.WorkerId);
+        Assert.Equal(2, view.SessionCapacityOverride);
+        Assert.Equal(6, view.RecommendedSessionCapacity);
+        Assert.Equal(2, view.SessionCapacity);
+
+        await SeedTasksAsync(seed, 3);
+        Assert.NotNull(await Queue.TryClaimAsync(seed.Project.Id, "race-1", TimeSpan.FromMinutes(10)));
+        Assert.NotNull(await Queue.TryClaimAsync(seed.Project.Id, "race-2", TimeSpan.FromMinutes(10)));
+        Assert.Null(await Queue.TryClaimAsync(seed.Project.Id, "race-3", TimeSpan.FromMinutes(10)));
+
+        var blocked = await Queue.GetWorkerCapacityBlockedReadyAsync(seed.Project.Id);
+        Assert.NotNull(blocked);
+        Assert.Equal(seed.WorkerName, blocked!.Worker);
+        Assert.Equal(2, blocked.EffectiveCapacity);
+    }
+
+    private static WorkerHardwareProfile FakeHardware() => new(
+        LogicalCores: 16,
+        PhysicalCores: 8,
+        TotalRamBytes: 32L * 1024 * 1024 * 1024,
+        AvailableRamBytes: 32L * 1024 * 1024 * 1024,
+        GpuName: null,
+        GpuVramBytes: null,
+        OperatingSystem: "Windows 11",
+        Architecture: "X64",
+        CapturedAt: DateTimeOffset.UtcNow);
+
+    /// <summary>A smaller machine: 4 physical cores and 16 GiB recommend six sessions.</summary>
+    private static WorkerHardwareProfile SlowHardware() => new(
+        LogicalCores: 8,
+        PhysicalCores: 4,
+        TotalRamBytes: 16L * 1024 * 1024 * 1024,
+        AvailableRamBytes: 16L * 1024 * 1024 * 1024,
+        GpuName: null,
+        GpuVramBytes: null,
+        OperatingSystem: "Windows 11",
+        Architecture: "X64",
+        CapturedAt: DateTimeOffset.UtcNow);
+
+    [Fact]
     public async Task TryClaim_ConcurrentClaimsNeverExceedTheWorkerCap()
     {
         var seed = await SeedProjectAsync(agentCount: 5, workerCapacity: 2, namePrefix: "concurrent");
@@ -237,6 +363,77 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task TryClaim_ComputesTheLeaseAfterWaitingForTheWorkerAdvisoryLock()
+    {
+        // A claimant that loses the worker lock race is blocked inside its transaction. The lease
+        // must be read after that wait, or it is already expired when the claim commits.
+        var seed = await SeedProjectAsync(agentCount: 1, workerCapacity: 1, namePrefix: "lease-lock");
+        await SeedTasksAsync(seed, 1);
+
+        await using var lockConnection = new NpgsqlConnection(Database.ConnectionString);
+        await lockConnection.OpenAsync();
+        await using var lockTransaction = await lockConnection.BeginTransactionAsync();
+        await using (var lockCommand = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended(@key, 0));",
+            lockConnection,
+            lockTransaction))
+        {
+            lockCommand.Parameters.AddWithValue("key", seed.WorkerId.ToString("D"));
+            await lockCommand.ExecuteNonQueryAsync();
+        }
+
+        var lease = TimeSpan.FromSeconds(1);
+        var claimTask = Queue.TryClaimAsync(seed.Project.Id, "lease-lock-worker", lease);
+
+        var releasedAt = DateTimeOffset.UtcNow;
+        try
+        {
+            // Wait until the claim is really parked on the worker lock, then stay past the whole
+            // lease. A timestamp taken before the wait would be expired at commit.
+            await WaitForAdvisoryLockWaiterAsync();
+            await Task.Delay(lease + TimeSpan.FromMilliseconds(750));
+            releasedAt = DateTimeOffset.UtcNow;
+        }
+        finally
+        {
+            // Always release the lock so the claim finishes even when an assertion above fails.
+            await lockTransaction.CommitAsync();
+        }
+
+        var claim = Assert.IsType<TaskClaim>(await claimTask.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.NotNull(claim.Task.StartedAt);
+        Assert.True(
+            claim.Task.StartedAt.Value >= releasedAt,
+            $"StartedAt {claim.Task.StartedAt:o} must be after the worker lock release at {releasedAt:o}.");
+        Assert.True(
+            claim.LeaseUntil > releasedAt,
+            $"LeaseUntil {claim.LeaseUntil:o} was already expired when the claim committed after {releasedAt:o}.");
+        Assert.InRange(
+            claim.LeaseUntil - claim.Task.StartedAt.Value,
+            lease - TimeSpan.FromMilliseconds(1),
+            lease + TimeSpan.FromMilliseconds(1));
+
+        // The returned lease is live, so recovery leaves the claim alone at its own expiry instant.
+        Assert.Equal(0, await Queue.RecoverExpiredAsync(seed.Project.Id, claim.LeaseUntil));
+
+        // Once genuinely expired, the normal recovery path requeues the task.
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.TaskItems
+                .Where(task => task.Id == claim.TaskId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    task => task.LeaseUntil,
+                    DateTimeOffset.UtcNow.AddMinutes(-1)));
+        }
+
+        Assert.Equal(1, await Queue.RecoverExpiredAsync(seed.Project.Id, DateTimeOffset.UtcNow));
+        var recovered = await ReadTaskAsync(claim.TaskId);
+        Assert.Equal(WorkItemStatus.Ready, recovered.Status);
+        Assert.Null(recovered.LeaseOwner);
+        Assert.Null(recovered.LeaseUntil);
+    }
+
+    [Fact]
     public async Task ProjectCapacities_CapTheRosterWithTheClusterRoomAcrossProjects()
     {
         // Two projects share one worker with three session slots. The per-project breakdown the
@@ -248,7 +445,8 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
         await RevokeWorkerAsync(beta.WorkerId);
 
         var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
-        var capacities = await provider.GetProjectCapacitiesAsync();
+        var capacities = await provider.GetProjectCapacitiesAsync(
+            [alpha.Project.Id, beta.Project.Id]);
 
         Assert.True(capacities.ContainsKey(alpha.Project.Id));
         Assert.True(capacities.ContainsKey(beta.Project.Id));
@@ -265,7 +463,8 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
         var beta = await SeedProjectAsync(agentCount: 1, workerCapacity: 8, namePrefix: "roomy-beta");
 
         var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
-        var capacities = await provider.GetProjectCapacitiesAsync();
+        var capacities = await provider.GetProjectCapacitiesAsync(
+            [alpha.Project.Id, beta.Project.Id]);
 
         Assert.Equal(2, capacities[alpha.Project.Id]);
         Assert.Equal(1, capacities[beta.Project.Id]);
@@ -354,6 +553,41 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
         return tasks;
     }
 
+    private async Task AddTemporaryAgentAsync(
+        Seed seed,
+        DateTimeOffset temporaryUntil,
+        TemporaryBoostStatus status,
+        DateTimeOffset? expiresAt,
+        int deskIndex)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var db = Database.CreateDbContext();
+        var boost = new TemporaryBoost
+        {
+            ProjectId = seed.Project.Id,
+            Mode = TemporaryBoostMode.Duration,
+            Status = status,
+            RequestedAgents = 1,
+            GrantedAgents = 1,
+            ExpiresAt = expiresAt,
+            CreatedAt = now.AddMinutes(-5),
+            StatusChangedAt = now.AddMinutes(-1)
+        };
+        db.TemporaryBoosts.Add(boost);
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = seed.Project.Id,
+            RoleId = seed.RoleId,
+            DisplayName = $"Temporary {deskIndex}",
+            Initials = "TP",
+            Color = "#ffffff",
+            DeskIndex = deskIndex,
+            TemporaryUntil = temporaryUntil,
+            TemporaryBoost = boost
+        });
+        await db.SaveChangesAsync();
+    }
+
     private async Task<WorkerNode> AddWorkerAsync(string name, int? capacity)
     {
         await using var db = Database.CreateDbContext();
@@ -394,6 +628,33 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
     {
         var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
         return (await registry.GetAsync(workerId))!;
+    }
+
+    private async Task WaitForAdvisoryLockWaiterAsync()
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await using var probe = new NpgsqlConnection(Database.ConnectionString);
+            await probe.OpenAsync();
+            await using var command = new NpgsqlCommand(
+                """
+                SELECT COUNT(*)
+                FROM pg_locks
+                WHERE locktype = 'advisory'
+                  AND NOT granted
+                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database());
+                """,
+                probe);
+            if ((long)(await command.ExecuteScalarAsync())! > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+
+        Assert.Fail("The claim never parked on the worker advisory lock.");
     }
 
     private async Task<TaskItem> ReadTaskAsync(Guid taskId)

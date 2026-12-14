@@ -30,7 +30,19 @@ public static class McpReadMapping
             snapshot.Capacity,
             snapshot.LastRecoveryAt,
             snapshot.LastRecoveredCount,
-            McpRedaction.Text(snapshot.LastRecoveryError));
+            McpRedaction.Text(snapshot.LastRecoveryError),
+            snapshot.Lease is { } lease
+                ? new SupervisorLeaseRead(
+                    lease.IsOwner,
+                    lease.InstanceId,
+                    lease.OwnerId,
+                    lease.WorkerId,
+                    lease.LeaseExpiresAt,
+                    lease.AcquiredAt,
+                    lease.ReleasedAt,
+                    lease.UpdatedAt,
+                    McpRedaction.Text(lease.LastError))
+                : null);
 
     public static BoardAgentRead ToBoardAgent(this AgentCard agent) =>
         new(

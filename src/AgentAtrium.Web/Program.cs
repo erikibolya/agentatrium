@@ -196,14 +196,38 @@ builder.Services.AddScoped<AutonomySessionReviewService>();
 builder.Services.AddScoped<IAutonomySessionReviewService>(
     services => services.GetRequiredService<AutonomySessionReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
+builder.Services.AddScoped<TeamSettingsService>();
 builder.Services.AddScoped<TemporaryBoostService>();
 builder.Services.AddSingleton<TemporaryBoostAutoScheduler>();
 builder.Services.AddSingleton<AgentAtrium.Supervisor.IAutoBoostScheduler>(
     services => services.GetRequiredService<TemporaryBoostAutoScheduler>());
 builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
+builder.Services.AddScoped<KnowledgePageService>();
+builder.Services.AddScoped<IKnowledgePageService>(services => services.GetRequiredService<KnowledgePageService>());
+builder.Services.AddScoped<DesignDecisionService>();
+builder.Services.AddScoped<IDesignDecisionService>(services => services.GetRequiredService<DesignDecisionService>());
+builder.Services.AddScoped<IDesignService>(services => new DesignService(
+    services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<AtriumDbContext>>(),
+    services.GetRequiredService<TimeProvider>(),
+    services.GetService<IProjectAccess>(),
+    services.GetRequiredService<IDesignDecisionService>(),
+    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorSignal>(),
+    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorEvents>()));
+builder.Services.AddScoped<DesignPreviewService>();
+builder.Services.AddScoped<IDesignPreviewService>(services => services.GetRequiredService<DesignPreviewService>());
+builder.Services.AddScoped<IDesignMetricsService, DesignMetricsService>();
+builder.Services.AddHostedService<DesignPreviewReaper>();
+builder.Services.AddHttpClient(AgentAtrium.Web.Api.DesignLivePreviewApi.HttpClientName, client =>
+{
+    // The preview proxy only talks to a loopback instance; a bounded timeout keeps a hung
+    // instance from holding a request thread.
+    client.Timeout = TimeSpan.FromSeconds(20);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<ITaskService, TaskService>();
+builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
+builder.Services.AddScoped<ITaskRunNowService, TaskRunNowService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();
 builder.Services.AddScoped<ITaskRecoveryService>(services =>
     services.GetRequiredService<TaskRecoveryCoordinator>());
@@ -216,15 +240,26 @@ builder.Services.Configure<RemediationChatOptions>(
 builder.Services.AddSingleton<IRemediationChatAgent, OpenCodeRemediationChatAgent>();
 builder.Services.AddSingleton<IRemediationChatWorktreeGuard, WorktreeRemediationChatGuard>();
 builder.Services.AddScoped<IRemediationChatService, RemediationChatService>();
+builder.Services.Configure<RolePromptAssistantOptions>(
+    builder.Configuration.GetSection(RolePromptAssistantOptions.SectionName));
+builder.Services.AddSingleton<IRolePromptAssistantAgent, OpenCodeRolePromptAssistantAgent>();
+// Singleton so MaxConcurrentDrafts bounds the whole application instance, not one Blazor circuit.
+builder.Services.AddSingleton<IRolePromptAssistantService, RolePromptAssistantService>();
 builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();
+builder.Services.AddSingleton<IPlatformBuildIdentity, PlatformBuildIdentity>();
 builder.Services.AddSingleton<WorkerCommandService>();
 builder.Services.AddSingleton<IWorkerCommandBridge>(services => services.GetRequiredService<WorkerCommandService>());
+builder.Services.AddScoped<WorkerUpdateService>();
 builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveService>();
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
+builder.Services.AddSingleton<AgentAtrium.Core.Workers.IWorkerDesignFiles, WorkerCommandDesignFiles>();
+builder.Services.AddSingleton<AgentAtrium.Core.Design.IDesignWorkerRenderer, WorkerDesignRenderer>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
+builder.Services.AddSingleton<AgentAtrium.Core.Queue.IRecoveredRunSessionInterrupter>(
+    services => services.GetRequiredService<WorkerOpenCodeRouter>());
 
 // In-process platform maintenance replaces the single-developer watchdog for loop recovery,
 // stale worker-command cleanup and worker health. The coordinator is a normal singleton so the
@@ -240,6 +275,22 @@ builder.Services.AddOptions<PlatformMaintenanceOptions>()
     .ValidateOnStart();
 builder.Services.AddSingleton<PlatformMaintenanceCoordinator>();
 builder.Services.AddHostedService<PlatformMaintenanceService>();
+
+// Per-project working hours: a deterministic DB poll that starts/pauses loops at the window
+// boundaries. It never cancels an in-flight run and never overrides a human or safety stop.
+builder.Services.AddOptions<SupervisorScheduleOptions>()
+    .Bind(builder.Configuration.GetSection(SupervisorScheduleOptions.SectionName))
+    .Validate(
+        options => options.PollSeconds > 0,
+        "SupervisorSchedule:PollSeconds must be positive.")
+    .Validate(
+        options => options.InitialDelaySeconds >= 0,
+        "SupervisorSchedule:InitialDelaySeconds must not be negative.")
+    .Validate(
+        options => options.ManualOverrideMinutes > 0,
+        "SupervisorSchedule:ManualOverrideMinutes must be positive.")
+    .ValidateOnStart();
+builder.Services.AddHostedService<SupervisorScheduleService>();
 
 // Read-only MCP surface for external AI clients. It reuses the dashboard, run, task, queue and
 // metrics read services and is guarded by the bearer-token/loopback middleware below.
@@ -272,6 +323,14 @@ builder.Services.AddHostedService(
     services => services.GetRequiredService<ProjectSyncService>());
 
 var app = builder.Build();
+
+// The artifact root is operational state, not a secret: one line makes a preview that cannot
+// find its stored file diagnosable without guessing the deployment volume.
+app.Logger.LogInformation(
+    "Design Studio artifact root: {RootPath}.",
+    app.Services
+        .GetRequiredService<Microsoft.Extensions.Options.IOptions<AgentAtrium.Core.Design.DesignStudioOptions>>()
+        .Value.ResolveArtifactRoot());
 
 // Capture the raw peer address before forwarded headers rewrite it. The MCP loopback boundary
 // trusts only a direct local connection, never a spoofed X-Forwarded-For from the proxy network.
@@ -349,6 +408,14 @@ app.Use(async (context, next) =>
     context.Response.Redirect(target);
 });
 
+// SameSite=Lax already blocks the ordinary cross-site top-level POST. This second fence refuses
+// an unsafe /api request whose Origin/Sec-Fetch-Site provenance names another origin, so a
+// same-site page cannot submit a cookie-authenticated write. It runs after the cookie gate (an
+// anonymous /api request keeps its 401) and skips the two machine surfaces, which validate their
+// own deployment key or worker token. Requests with neither header are non-browser first-party
+// callers and still reach endpoint authorization without a browser CSRF token.
+app.UseAtriumApiCsrfGuard();
+
 // Explicit UseAuthorization suppresses the framework's automatic global one and keeps the
 // endpoint metadata (RequireAuthorization / AllowAnonymous) consistent with the gate above.
 app.UseAuthorization();
@@ -359,6 +426,25 @@ app.UseAntiforgery();
 // only app endpoints that are anonymous here; the MCP path is admitted by its own guard.
 app.MapStaticAssets().AllowAnonymous();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agentatrium" }))
+    .AllowAnonymous();
+app.MapGet("/api/health/ready", async (
+        DatabaseReadinessProbe readinessProbe,
+        CancellationToken cancellationToken) =>
+    {
+        var readiness = await readinessProbe.CheckAsync(cancellationToken);
+        var payload = new
+        {
+            status = readiness.Status,
+            database = readiness.Status == DatabaseReadinessProbe.MigrationsPending
+                ? "ok"
+                : readiness.Status,
+            migrations = readiness.AppliedMigrations,
+            pending = readiness.PendingMigrations
+        };
+        return readiness.Ready
+            ? Results.Ok(payload)
+            : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
+    })
     .AllowAnonymous();
 
 app.MapAuthApi();
@@ -380,6 +466,7 @@ app.MapProjectSyncApi();
 // call; the project page only renders the same controls after the same check.
 app.MapProjectMembershipApi();
 app.MapTaskApi();
+app.MapAuditApi();
 
 // Administrator-only account administration: paginated users, global role changes and
 // deactivation. A regular user is refused by the same server-side check on every call.
@@ -387,8 +474,11 @@ app.MapAdminUserApi();
 
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
+app.MapDesignPreviewApi();
+app.MapDesignLivePreviewApi();
 app.MapAutonomyReportApi();
 app.MapKnowledgeApi();
+app.MapKnowledgeCurationApi();
 
 // The autonomy session review page is the only human decision surface: it reads the persisted
 // report and posts approve / request changes / reject for one feature at a time. It sits behind
@@ -397,6 +487,7 @@ app.MapAutonomySessionReviewApi();
 
 // Worker registration and heartbeat. Tokens are per worker, so the machine surface keeps its own
 // bearer check; the registry UI is a human page behind the cookie gate.
+app.UseWorkerCompletionBodyLimit();
 app.MapWorkerApi();
 app.MapAutonomyApi();
 

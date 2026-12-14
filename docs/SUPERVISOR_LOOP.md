@@ -76,6 +76,7 @@ run concurrently with other pipelines.
 | `ReviewGate` | read-only reviewer session, verdict parsing, `review/v1` approval row | task/run/agent state |
 | `ReviewPolicyGate` + `ReviewDecisionCoordinator` | reject/error retry, autonomous approval, human decision, merge, prune, `review.decision/v1` | builder execution |
 | Human | Start/Pause/Resume/Stop, human approve/reject, project configuration | reviewer verdict |
+| `SupervisorScheduleService` | start/resume inside working hours, pause with `PausedBySchedule` at window end | run cancellation, safety stops, human/deploy pauses |
 
 ### 1.3 Bounded pipeline pool
 
@@ -255,7 +256,7 @@ exactly those in `TaskStateMachine`:
 |---|---|---|---|
 | `Backlog` | `Ready`, `Cancelled` | human/task service | `TaskItems.Status` |
 | `Ready` | `Running`, `Backlog`, `Cancelled` | queue claim (`Ready -> Running`); human/task service for the rest | `TaskItems.Status`; claim writes lease/attempts |
-| `Running` | `Review`, `Ready`, `Blocked`, `Cancelled` | executor (`Running -> Review` success CAS); lifecycle (`Running -> Ready` retry, `Running -> Blocked` failure, `Running -> Done` for a multi-task goal); human/task service (`Cancelled`) | task row, run row, `task.transitioned` |
+| `Running` | `Review`, `Ready`, `Blocked`, `Cancelled` | executor (`Running -> Review` success CAS); lifecycle (`Running -> Ready` retry, `Running -> Blocked` failure, `Running -> Backlog` for a multi-task goal's derived parent state); human/task service (`Cancelled`) | task row, run row, `task.transitioned` |
 | `Review` | `Done`, `Ready`, `Blocked`, `Cancelled` | review policy (`Review -> Done` merge/legacy auto-complete, `Review -> Ready` reject/error, `Review -> Blocked` budget/merge failure); human/task service (`Cancelled`) | task row, `review.decision` approval, `task.transitioned` |
 | `Blocked` | `Ready`, `Cancelled` | human/task service | task row |
 | `Done` | — | terminal | task row |
@@ -266,7 +267,7 @@ exactly those in `TaskStateMachine`:
 `Ready` or `Blocked`. After a successful run, `RunLifecycle` leaves the task in `Review` (the
 normal path) and the review policy owns every later transition. The only exceptions are the
 explicit legacy `Supervisor:AutoCompleteReview=true` path (`Review -> Done` without a reviewer)
-and delegation (`Running -> Done` or `Running -> Ready`), both of which are owned by
+and delegation (`Running -> Backlog` or `Running -> Ready`), both of which are owned by
 `RunLifecycle` and are not the review path.
 
 **Review is not terminal.** A task in `Review` is not "done" and is not an empty queue. It either
@@ -280,9 +281,11 @@ The task row plus the run/approval row remain primary.
 **Task stop reasons.** When a task leaves the queue for a reason other than success,
 `TaskItems.StopReason` (`TaskStopReason`) and `StopDetail` are written. The current reasons are
 `MaxAttempts`, `VerifyFailed`, `WorktreeFailed`, `OpenCodeFailed`, `Timeout`, `Cancelled`,
-`HumanBlocked`, `EmptyDiff`, `SessionDirectory`, `InfrastructureFailed` and
-`ReviewMergeFailed`; `None` means no stop reason. The detail is capped at 4 KB by the lifecycle
-and review policy.
+`HumanBlocked`, `EmptyDiff`, `SessionDirectory`, `InfrastructureFailed`,
+`ReviewMergeFailed`, `ReviewCheckoutNotReady`, `ReviewerConfigFailed`,
+`AutonomyMultiTaskRejected`, `AutonomySessionEnded`, `BudgetExhausted`,
+`ReviewFeedbackSplit` and `ReviewFeedbackStalled`; `None` means no stop reason. The detail is
+capped at 4 KB by the lifecycle and review policy.
 
 #### Goal delegation and the `Delegated` projection
 
@@ -294,12 +297,14 @@ priority 1–5, max attempts 1–10, unique titles and no `Reviewer` role. The l
 | Plan shape | Transition | Result |
 |---|---|---|
 | one task | `Running -> Ready` | the goal row itself is reassigned to the specialist: role/title/description/criteria/priority/`MaxAttempts` change, lease is cleared, same worktree/branch is reused; `task.reassigned` |
-| two to eight tasks | `Running -> Done` | the goal is Done and children are inserted as `Ready` with `ParentTaskId = goal`; `task.delegated` |
+| two to eight tasks | `Running -> Backlog` | the goal is open while its children run; children are inserted as `Ready` with `ParentTaskId = goal`; `task.delegated`; the last child Done/Cancelled reconciles the goal to `Done` |
 | invalid plan | no task change | the orchestrator run fails with `DelegationPlanInvalid`; the normal failure path retries or blocks; no task is created |
 
-`Delegated` is **not** a `WorkItemStatus`. It is a board projection: a goal whose own status is
-Done but whose children are not all Done is shown on the Active tab as `Delegated` until every
-child is Done. The goal's planning worktree is retained as evidence and is never merged or
+`Delegated` is **not** a `WorkItemStatus`. It is retired as a board projection. A goal's persisted
+status is derived from its children by `ParentGoalStatusRule` / `IGoalStatusReconciler`: while any
+child is open the goal is `Backlog`, and when the last child is Done or Cancelled the goal is
+`Done` with `CompletedAt`. The board renders that persisted status, and the `Goal n/m` badge still
+shows child progress. The goal's planning worktree is retained as evidence and is never merged or
 reviewed.
 
 Source: `TaskStateMachine.cs`, `RunLifecycle.cs` (`CompleteDelegationAsync`,
@@ -342,6 +347,8 @@ durable outer-loop state; a restart reads it before doing anything. `LoopStatus`
 | `Running` | Pause | `Paused` | `PausedByHuman` | deadline kept, actor/time |
 | `Paused` | Resume | `Running` | cleared | deadline shifted forward by the paused duration (`now - UpdatedAt`), actor/time |
 | `Running` or `Paused` | Stop | `Stopped` | `StoppedByHuman` | deadline kept as history, actor/time |
+| `Running` | schedule window end | `Paused` | `PausedBySchedule` | deadline kept, actor `scheduler`, in-flight pipelines finish |
+| `Paused` | schedule window start | `Running` | cleared | deadline shifted by the paused duration, actor `scheduler` |
 | `Running` | supervisor gate | `Stopped` | `QueueEmpty`, `BudgetExhausted`, `Deadline` or `RepeatedFailure` | `TryStopAsync` conditional UPDATE, supervisor actor/time |
 | `Running` | automatic QueueEmpty restart | `Running` | cleared by Start | `StartedAt`/deadline are replaced by the new Start |
 
@@ -351,8 +358,9 @@ Every human transition also reads the row, checks the expected status and uses a
 UPDATE keyed by that status; a lost race is `Conflict`, not an overwrite.
 
 `LoopStopReason` values written by the current supervisor are `QueueEmpty`, `BudgetExhausted`,
-`Deadline` and `RepeatedFailure`; humans write `PausedByHuman` and `StoppedByHuman`; `None` is the
-fresh/cleared state. `OpenCodeUnavailable`, `MaxAttempts` and `UnexpectedError` exist in the enum
+`Deadline` and `RepeatedFailure`; the working-hours scheduler writes `PausedBySchedule`; humans
+write `PausedByHuman` and `StoppedByHuman`; `None` is the fresh/cleared state.
+`OpenCodeUnavailable`, `MaxAttempts` and `UnexpectedError` exist in the enum
 but are not written by the current loop. `StopDetail` is human-readable and persisted with every
 stop.
 
@@ -363,7 +371,8 @@ dependency/scope predicate) or any `Review` row, and whose loop is `Stopped`/`Pa
 actor. A human stop, a budget stop, a deadline stop and a repeated-failure
 stop are never restarted. A newly created project row is `Stopped` with `StopReason = null`, so if
 it already contains Ready/Review work it can be started by this path without a human; an empty
-project stays idle.
+project stays idle. A `PausedBySchedule` row is not eligible: the working-hours scheduler owns that
+pause and resumes it at the next window.
 
 Source: `ProjectLoopStore.cs`, `SupervisorKeepAlive.cs`, `SupervisorLoop.cs` (`StopAsync`),
 `src/AgentAtrium.Web/Services/LoopControlService.cs`.
@@ -410,10 +419,15 @@ idempotent, a different decision is a conflict, and only one decision row is exp
 |---|---|---|---|---|
 | no decision | reviewer `Approve` + `Human` mode | no decision, waits | remains `Review` | `review.pending`/existing review approval |
 | no decision | reviewer `Approve` + `Autonomous` mode | `Approved` | `Review -> Done` after merge | `review.decision`, merge, prune evidence |
-| no decision | reviewer `Reject` | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, `review.auto_retry` |
-| no decision | reviewer `Error` (non-infrastructure) | `Rejected` | `Review -> Ready` or `Review -> Blocked` | `review.decision`, reviewer error snapshot |
+| no decision | reviewer `Reject` with a new/changed feedback signature | `Rejected` | `Review -> Ready` or `Review -> Blocked` at the agent budget | `review.decision` with the signature/repeat counters, `review.auto_retry` |
+| no decision | reviewer `Reject`/output `Error` with the same signature beyond the limit, or two independent blockers | `Rejected` | `Review -> Blocked` (`ReviewFeedbackSplit`) | `review.decision` with the signature/repeat and goal id, `task.split` (`goal_created`), one Ready Orchestrator remediation goal |
+| no decision | the same stall but a safe split cannot be created | `Rejected` | `Review -> Blocked` (`ReviewFeedbackStalled`) | `review.decision` with the typed stalled error, `review.feedback_stalled`; no goal, no loop |
+| no decision | reviewer `Error` (configuration: role/model/worktree/branch/commit) | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `review.configuration_failed`; attempts unchanged |
+| no decision | stored `review` approval payload unreadable | no decision | `Review -> Blocked` | `TaskStopReason.ReviewerConfigFailed`, `MalformedApprovalPayload` in `StopDetail`, `review.payload_unreadable`; attempts unchanged |
+| no decision | reviewer `Error` (output, new/changed signature) | `Rejected` | `Review -> Ready` or `Review -> Blocked` at the agent budget | `review.decision`, reviewer error snapshot |
 | no decision | reviewer `Error` (infrastructure) | no decision | remains `Review` | infrastructure counter/backoff, `review.infrastructure_failure` |
-| no decision | autonomous merge exhausted | `Rejected` with `ErrorCode = AutoMergeFailed` | `Review -> Blocked` | `review.decision`, `review.auto_merge_failed` |
+| no decision | autonomous merge/verify failure, repairable and under the auto-repair limits | no decision | `Review -> Ready` with merge guidance | `review.auto_repair` (repair key, attempt/limits, error summary, conflicts, verify exit code); next builder run reuses the branch/worktree |
+| no decision | autonomous merge exhausted or not repairable | `Rejected` with `ErrorCode = AutoMergeFailed`/typed code | `Review -> Blocked` | `review.decision`, `review.auto_merge_failed` (or `review.preflight_failed`); `StopDetail` names the repeated signature or the backstop |
 | one decision | same decision repeated | unchanged | none | idempotent success; an approved decision may retry only the prune |
 | one decision | different decision | unchanged | none | `Conflict` |
 
@@ -430,6 +444,58 @@ reviewer outcome through the coordinator. A crash before the policy step leaves 
 
 Source: `ReviewDecisionCoordinator.cs`, `ReviewPolicyGate.cs`, `ReviewModels.cs`,
 `src/AgentAtrium.Web/Services/ReviewService.cs`.
+
+### 2.6 Reviewer feedback signature and automatic split
+
+A reviewer reject or output error is retried only while the feedback is actually changing.
+`ReviewFeedbackSignature` computes a lower-case SHA-256 over the verdict, typed error code/message,
+the reviewer summary and feedback, and the blocker/major findings sorted by severity, file, line
+and message. Timestamps, approval/run ids and the model's finding order are excluded; whitespace is
+normalized. The signature is written to the `review.decision/v1` payload and every
+`review.auto_retry`, `review.feedback_stalled`, `task.split` and `task.transitioned` payload. Prior
+automatic reject decisions for the task are read newest first; a human decision is a boundary, and
+an older payload without the field is re-hashed from its reviewer snapshot.
+
+`ReviewFeedbackPolicy.Decide` is pure and deterministic. Its inputs are the signature, the
+consecutive repeat count, the number of distinct signatures, the number of blocker findings on
+distinct files, the hard `AgentAttempts >= MaxAttempts` state and the configured limits. The action
+order is: multiple independent blockers -> split; repeat beyond the same-signature limit -> split;
+distinct signatures beyond the cap -> split; hard budget -> block; otherwise retry.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `Supervisor:ReviewFeedbackSameSignatureLimit` | `1` | One repeated signature is tolerated; the next identical one stalls and splits. `0` splits on the first occurrence, negative disables the guard. |
+| `Supervisor:ReviewFeedbackMaxDistinctAttempts` | `4` | Maximum distinct signatures before the task is split. Non-positive disables the cap. The hard `AgentAttempts` budget still applies when it is smaller. |
+| `Supervisor:ReviewFeedbackMultipleBlockerLimit` | `2` | Blocker findings on distinct files that split immediately. `0` disables this trigger. |
+| `Supervisor:ReviewFeedbackMaxSplitDepth` | `1` | Maximum split depth. A normal task is depth 0; its remediation goal is depth 1. At the limit the stalled task blocks instead of splitting again. `0` disables splitting. |
+
+A split is one transaction that CAS-stops the original task (`Review -> Blocked`,
+`TaskStopReason.ReviewFeedbackSplit`, lease/claim cleared), inserts the `review.decision` row with
+the signature/repeat/distinct counters, goal id and reason, inserts one `Ready` Orchestrator
+remediation goal, and writes `task.split` with `stage = "goal_created"`. The goal description
+carries the original task id/title/description/acceptance criteria, the latest run/commit/branch/
+worktree, every reviewer finding/feedback, the signature/repeat count and a
+`[atrium:review-split source=... depth=... signature=...]` marker. The goal is a top-level Ready
+task (`ParentTaskId` is null) so the parent-goal projection cannot later mark the blocked original
+`Done`. The existing delegation lifecycle creates the `Ready` children with
+`ParentTaskId = goal`; it emits `task.split` with `stage = "children_created"` and the child ids,
+and the normal `task.delegated` event remains the goal's plan evidence.
+
+A stalled task that cannot be split safely (depth at the limit, splitting disabled, no eligible
+Orchestrator agent, an autonomy-session feature, or an invalid plan returned by the split goal)
+becomes `Blocked` with `TaskStopReason.ReviewFeedbackStalled`, a typed `review.feedback_stalled`
+event and no goal. The branch, worktree, reviewed run and reviewer evidence are kept in every case.
+The hard agent budget, S10 review attempts, R4 configuration classification, S9 review cost, budget
+reservation, protected-branch, merge/verify auto-repair and human review rules are unchanged.
+
+The Resolve read model (`TaskFailureExplanation`) exposes the signature/repeat/distinct counters,
+the split reason, the goal and its current child tasks. The dialog shows the reviewer requirement
+that kept repeating, the child work and the retained original branch; it does not offer a
+"let the orchestrator repair" action.
+
+Source: `ReviewFeedbackSignature.cs`, `ReviewFeedbackPolicy.cs`, `ReviewSplitMarker.cs`,
+`ReviewDecisionCoordinator.cs` (`SplitOrBlockStalledAsync`, `SplitAfterReviewAsync`),
+`RunLifecycle.cs` (`CompleteDelegationAsync`), `TaskFailureExplanationService.cs`.
 
 ## 3. Claim -> run -> verify -> review pipeline
 
@@ -634,16 +700,23 @@ always conditional on `Review`; a stale/non-`Review` task is a no-op.
 | `Approve` | `Human` | wait for a human; no decision, no merge | remains `Review` | review approval; loop reports "waiting for a human review decision" |
 | `Approve` | `Autonomous` | merge the reviewed commit into `Project.DefaultBranch`, then prune | `Review -> Done` | `review.decision` approved, `review.merged`/`review.auto_approved`, prune evidence |
 | `Reject` | either | automatic retry with the reviewer evidence and backoff, or block at the agent attempt budget | `Review -> Ready` or `Review -> Blocked` | `review.decision` rejected, `review.auto_retry`, `task.transitioned` |
-| `Error` (non-infrastructure) | either | same as reject; the typed error is copied into the decision | `Review -> Ready` or `Review -> Blocked` | `review.decision` rejected with reviewer error snapshot |
+| `Error` (configuration: missing/invalid role or model, missing worktree/branch/commit) | either | block for a human; the reviewer never ran and a builder retry cannot repair the cause | `Review -> Blocked` | `review.configuration_failed`, `TaskStopReason.ReviewerConfigFailed`, reviewer error code in `StopDetail`; attempts unchanged |
+| unreadable stored `review` payload | either | block for a human; no reviewer retry can read the same corrupt row, and the blocked task leaves `Review` so later candidates are not starved | `Review -> Blocked` | `review.payload_unreadable`, `TaskStopReason.ReviewerConfigFailed`, `MalformedApprovalPayload` in `StopDetail`; attempts unchanged |
+| `Error` (output: malformed verdict, OpenCode failure, worktree modification) | either | retry with the reviewer evidence and backoff, or block at the agent attempt budget | `Review -> Ready` or `Review -> Blocked` | `review.decision` rejected with reviewer error snapshot |
 | `Error` (infrastructure: worker/OpenCode lane, timeout, evidence) | either | keep the completed run in `Review`, increment `InfrastructureAttempts`, set `AvailableAt = now + RetryBackoffSeconds`, retry the reviewer; block after `MaxInfrastructureFailures` | remains `Review`, or `Review -> Blocked` | `review.infrastructure_failure`, `task.transitioned` on block |
 
-The reject/error path never waits for a human. It writes a `review.decision` with actor
+The reject/output-error path never waits for a human. It writes a `review.decision` with actor
 `supervisor`, `Decision=Reject`, the reviewer verdict/findings/feedback/error, and no human
 feedback. Below the attempt budget the task returns to `Ready` at
 `now + Supervisor:RetryBackoffSeconds` with the lease cleared; at
 `AgentAttempts >= MaxAttempts` it becomes `Blocked` with `TaskStopReason.MaxAttempts`. The next
 builder prompt loads the latest decision payload, so reviewer findings/feedback and the typed
-error are present as reviewer evidence, never as human feedback.
+error are present as reviewer evidence, never as human feedback. A reviewer configuration or
+run-evidence failure is the exception: the reviewer never ran, so the policy blocks immediately
+with `TaskStopReason.ReviewerConfigFailed`, keeps the completed run and spends no builder attempt.
+An unreadable stored `review` payload is the same terminal attention state, not a retry: the row
+can never become a verdict, so the policy blocks with `MalformedApprovalPayload` in `StopDetail`
+and `review.payload_unreadable`, keeping the run and approval for a human to repair or replace.
 
 In `Human` mode, the human can approve or reject only a reviewer-approved, latest, succeeded run
 in `Review`. Approve merges and prunes; reject requires feedback and returns `Review -> Ready`/
@@ -704,8 +777,38 @@ Source: `ReviewPolicyGate.cs`, `ReviewDecisionCoordinator.cs` (`ApplyGateResultA
 **Failure handling.** A merge conflict that is not recovered:
 - in `Human` mode returns a typed `MergeFailed`, leaves the task in `Review`, keeps the worktree/
   branch and leaves the main checkout clean;
-- in `Autonomous` mode blocks with `TaskStopReason.ReviewMergeFailed` and a decision payload with
-  `ErrorCode="AutoMergeFailed"`, keeping the worktree/branch for inspection.
+- in `Autonomous` mode returns the task to `Ready` for one bounded remediation carrying the
+  reviewer findings and integration output when the resolver cannot resolve an integration
+  conflict; a repeated failure blocks with `TaskStopReason.ReviewMergeFailed` and a decision
+  payload with `ErrorCode="AutoMergeFailed"`. `Supervisor:MaxIntegrationRemediations` (default 1,
+  zero disables) bounds it. A verify failure after a successful integration, or a repeated
+  stale-base merge failure, runs the deterministic auto-repair policy: a repairable
+  `AutoMergeFailed`/`RepeatedMergeFailure` under the limits returns the task to `Ready` with
+  builder guidance and a `review.auto_repair` event. Only an exhausted signature/backstop, a spent
+  remediation or a non-repairable failure blocks with `TaskStopReason.ReviewMergeFailed` and a
+  decision payload with `ErrorCode="AutoMergeFailed"` (or the typed preflight reason), keeping the
+  worktree/branch for inspection.
+
+**Auto-repair policy.** `AutoRepairPolicy` computes a deterministic failure signature: a SHA-256
+hex prefix over the error code, the default-branch name and head, the verify exit code, the
+normalized verify error lines and the conflict file set. Evidence comes from the latest
+`review.merge_failed`, `review.integration_attempt` and `review.auto_merge_failed` events for the
+run: conflict paths from `gitStderr`/`gitStdout`, verify output/exit code, `strategy` and
+`attemptKey`; the block error is the fallback when no event exists. Backslashes, the run
+worktree/repository prefixes (`<worktree>`), timestamps, GUIDs and duplicate whitespace are
+normalized before hashing. The same failure after a repair therefore keeps the same key; a new
+default head, conflict file set or verify error produces a different key and may repair again.
+When the policy repairs, one transaction CAS-updates `TaskItems` from `Review` to `Ready` under the
+same run/attempt/claim guards as the block path, resets `AgentAttempts=0`, normalizes
+`MaxAttempts`, sets `AvailableAt=now`, clears the lease/start/completion/stop/decision claim, and
+inserts the durable `review.auto_repair` row. The description receives one bounded
+(<=1000-character) `Supervisor auto-repair guidance:` section: merge the current default branch into
+the worktree, keep both the task and default-branch changes, resolve every conflict, run the project
+verify command and commit the merge. A best-effort `task.transitioned` mirrors `Review -> Ready`.
+`Supervisor:AutoRepairSameFailureLimit` (default 2) bounds repairs for one signature;
+`Supervisor:AutoRepairMaxAttempts` (default 8) is the hard per-task backstop across signatures; zero
+on either disables auto-repair and restores block-immediately. Checkout preflight, reviewer
+configuration, budget and protected-branch failures never auto-repair.
 
 A checkout preflight failure is a separate typed refusal:
 - in `Human` mode returns a typed `PreflightFailed`, a `409`/`review.preflight_failed` on the API,
@@ -723,10 +826,17 @@ coordinator counts earlier `review.merge_failed`, `review.auto_merge_failed` and
 task blocks with `ReviewMergeFailed`/`RepeatedMergeFailure`. Because the key contains the
 default-branch head, a repaired default branch (merged with its remote, a resolved auto-sync
 branch, a fresh commit) produces a new key and the reviewed commit may be retried deliberately.
+On a worker-backed project the head comes from that worker's own checkout through
+`git.resolveBranchHead`; the server never reads a local clone. If the worker cannot return the
+head, the decision fails closed with `DefaultBranchHeadUnavailable` and a
+`ReviewCheckoutNotReady` stop instead of merging without the cap.
 `review.preflight_failed` is deliberately excluded from that count: cleaning a dirty checkout or
 checking out the default branch repairs the merge target without moving its head, and the
 preflight failure already blocks the task instead of requeueing it. A checkout preflight, a merge
-conflict and a failed integration verify (build failure) are never requeued by the watchdog.
+conflict and a failed integration verify (build failure) are not requeued by the watchdog; an
+unresolved conflict uses the separate, bounded `MaxIntegrationRemediations` path described above,
+and a verify or repeated merge failure uses the explicit `AutoRepairPolicy` step, each only while
+its own limits allow it.
 
 A timeout/cancellation aborts the merge with a non-cancellable `git merge --abort`. If the
 checkout is still dirty afterwards (a killed merge can leave a staged tree without `MERGE_HEAD`),
@@ -747,10 +857,12 @@ For a loop that is `Running`, the checks run in this fixed order:
 2. **Deadline.** If `DeadlineAt` is set and `now >= DeadlineAt`, stop with `Deadline`. A null
    deadline is not a stop.
 3. **Project budget**, then **daily budget.** Sum the persisted cost of terminal runs
-   (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) joined through `TaskItems.ProjectId`; the daily
-   gate uses terminal runs whose `StartedAt` is in the current UTC day. Stop with
-   `BudgetExhausted` if spend is greater than or equal to the limit. The project gate is checked
-   before the daily gate, so a loop that exhausts both reports the project reason.
+   (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) joined through `TaskItems.ProjectId` plus the
+   live builder `BudgetReservations`; the daily gate uses terminal runs and reservations whose
+   `StartedAt` is in the current UTC day. Stop with `BudgetExhausted` only when terminal spend
+   itself is at or above the limit; when live reservations consume the remaining headroom the loop
+   waits with `NoWork` / `Budget` instead of persisting a stop. The project gate is checked before
+   the daily gate, so a loop that exhausts both reports the project reason.
 4. **Repeated failure.** Consider the newest `MaxConsecutiveFailures` terminal runs that started at
    or after `ProjectLoop.StartedAt`, ordered by `EndedAt ?? StartedAt` descending then id. If the
    full set is failures (`Failed`, `TimedOut`, `Cancelled`), stop with `RepeatedFailure`.
@@ -765,9 +877,10 @@ For a loop that is `Running`, the checks run in this fixed order:
    only restarts `QueueEmpty`). It is independent of `MaxConsecutiveFailures`: when that gate is
    disabled with a non-positive value, the no-progress guard still runs.
 6. **Claim / no-work checks.** Under the claim gate, advance a due review first (it has its own
-   reserved lane); otherwise refuse a builder claim when the builder pool is full; call the
-   work source; if nothing is claimable, distinguish in-flight work, an active run, a retry
-   backoff, a due-but-unclaimed race and Review work (§4.4).
+   reserved lane); otherwise refuse a builder claim when the builder pool is full; take a durable
+   budget reservation (bind it to the exact claim or return it when the work source finds nothing);
+   call the work source; if nothing is claimable, distinguish in-flight work, an active run, a
+   retry backoff, a due-but-unclaimed race, reserved budget and Review work (§4.4).
 7. **QueueEmpty.** Only when there is no claimable Ready row, no active run, no in-flight pipeline,
    no retry backoff, no actionable Review task and no reviewer-approved work waiting for a human:
    `TryStopAsync` writes `Stopped`, `QueueEmpty`, a detail and the supervisor actor in one
@@ -795,6 +908,7 @@ Stopped loop.
 | Repeated failure streak | supervisor | `Stopped`, `RepeatedFailure` | no |
 | No task reached Done inside the no-progress window while work waits | supervisor | `Stopped`, `NoProgress` with counts and last-Done timestamp | no; a human repairs the cause and Starts |
 | Empty queue | supervisor | `Stopped`, `QueueEmpty` | yes, when a Ready row with attempts left or a Review row appears (the keep-alive query does not check deps/scope; see §4.4) |
+| Working-hours window end | scheduler | `Paused`, `PausedBySchedule` | yes, at the next window by the same scheduler; in-flight runs finish |
 | Reviewer-approved work in `Human` mode | no stop | loop stays `Running`, `NoWork` + detail | n/a (waits for human) |
 
 `SupervisorKeepAlive` restarts only a loop whose `StopReason` is `null` or `QueueEmpty`. Every
@@ -813,11 +927,63 @@ query.
 - A human Pause/Stop is never overwritten by a supervisor gate: `TryStopAsync` only updates a
   still-`Running` row; `KeepAlive` refuses `PausedByHuman`/`StoppedByHuman`; the loop checks the
   row before and after the claim gate.
+- A `PausedBySchedule` pause is likewise never overwritten by `TryStopAsync` (it only matches
+  `Running`), keep-alive or platform maintenance. Only the schedule service's conditional
+  `ResumeByScheduleAsync` (or a human Resume/Run now) can clear it.
 - **Known gap:** because in-flight pipelines are not cancelled, a pipeline already running when a
   human presses Pause/Stop can still complete its review policy; in `Autonomous` mode that means
   it can still merge an approved run after the human stop. Stop is a loop gate, not a run-kill
   switch. The README/`SPEC.md` "Kill switch" wording is not the current bounded-pool behaviour.
   A separate run cancellation/kill switch is future work.
+
+### 4.3.1 Working hours and `PausedBySchedule`
+
+A project can store one optional `ProjectSupervisorSchedules` row: an enable flag, an IANA time
+zone (default `Europe/Prague`), up to 14 local windows, and `FinishInProgress = true`.
+`WindowsJson` is a jsonb array; each window has a Mon-Sun day mask and `HH:mm` start/end. Windows
+do not cross midnight in this phase, start must be earlier than end, and overlapping or touching
+windows are merged by the pure `SupervisorScheduleCalculator`. A disabled schedule may have no
+windows; an enabled one needs at least one. `FinishInProgress = false` is rejected with the typed
+`HardStopNotSupported` error because there is no run cancellation/kill switch in this phase.
+
+The hosted `SupervisorScheduleService` (`SupervisorSchedule:PollSeconds`, default 45 s) is a
+deterministic database poll, not a model call. It skips entirely while the deployment drain blocks
+claims or while this app instance is a passive supervisor. For each configured non-archived project:
+
+- **Inside a window** (or an active manual override): a `Stopped` loop with `StopReason` `null` or
+  `QueueEmpty` starts with actor `scheduler` only when `ProjectWorkAvailability` proves the next
+  tick can progress; a `PausedBySchedule` loop resumes with actor `scheduler`; a `Running` loop is
+  a no-op.
+- **Outside every window**: a `Running` loop pauses with `PausedBySchedule` and actor `scheduler`;
+  a `PausedBySchedule` loop is a no-op. In-flight runs, leases and reviewer sessions are not
+  cancelled or interrupted. The pause blocks new claims only, so "finish in progress" is the
+  same bounded-pool pause semantics as a human Pause (§4.3). The window is also a **start gate**:
+  keep-alive and platform maintenance ask `SupervisorScheduleStore.IsWithinEffectiveWindowAsync`
+  before restarting a `Stopped`/`QueueEmpty` loop, so work that arrives outside the hours waits for
+  the next window instead of starting and being paused 45 seconds later.
+- **Disabled**: only a `PausedBySchedule` loop resumes. Turning the schedule off cannot strand a
+  project, and a human/deploy pause or any safety stop stays untouched.
+
+The schedule never starts or resumes a `StoppedByHuman`, `PausedByHuman`, `PausedForDeploy`,
+`BudgetExhausted`, `Deadline`, `RepeatedFailure`, `NoProgress`, `OpenCodeUnavailable`,
+`UnexpectedError` or `MaxAttempts` loop. Only the safe `null`/`QueueEmpty` stop is startable. The
+keep-alive path refuses `PausedBySchedule`, and maintenance classifies every `Paused` loop as owned
+by its pause, so neither restarts it. Both paths also refuse the `QueueEmpty` restart outside the
+effective window (or an active override); the schedule poll is not their only fence.
+
+**Manual override.** A human Start/Resume outside the windows, or a task-level Run now by an actor
+with `ManageLoop`, writes `ManualOverrideUntil = now +
+SupervisorSchedule:ManualOverrideMinutes` (default 60) on the schedule row. While it is in the
+future the schedule treats the project as inside a window and does not pause the loop. A Run now on
+a `PausedBySchedule` loop resumes it as the human actor, so the existing Run now/task flow is not
+weakened. A member with only `SubmitTask` can still promote the task to Ready, but Run now does not
+create the override or resume a schedule pause; that would let the member extend the administrator's
+working-hours policy. An explicit human Pause/Stop clears the override. Disabling the schedule also
+clears it. The settings panel shows the active override, the schedule-pause state and the next
+start/stop.
+
+Source: `ProjectSupervisorSchedule`, `SupervisorScheduleCalculator`, `SupervisorScheduleStore`,
+`SupervisorScheduleService`, `ProjectLoopStore.PauseByScheduleAsync`/`ResumeByScheduleAsync`.
 
 ### 4.4 QueueEmpty: what is and is not an empty queue
 
@@ -834,7 +1000,7 @@ scope task in Ready/Running/Review). The loop uses it to distinguish these cases
 | A Ready row is blocked by an unfinished dependency | unclaimable; not queued work | can still reach `QueueEmpty`; the claim loop itself does not spin (but see the keep-alive caveat below) |
 | A Ready row is blocked by an earlier same-scope `Ready`/`Running`/`Review` task | unclaimable; not queued work | can still reach `QueueEmpty`; the claim loop itself does not spin (but see the keep-alive caveat below) |
 | An active run (`Starting`/`Running`/`WaitingForApproval`) exists | `NoWork` | stays `Running` |
-| Another pipeline of this coordinator is in flight | `NoWork` | stays `Running` |
+| Another pipeline of this project is in flight | `NoWork` | stays `Running` |
 | A `Review` task has an actionable latest succeeded run (missing verdict, reviewer reject/error, autonomous approve) and is not held by an infrastructure backoff | `NoWork`; the loop advances the review gate | stays `Running` |
 | A `Review` task is held by an infrastructure backoff (`AvailableAt` in the future) | `NoWork`; the reviewer is not retried until the backoff | stays `Running` |
 | A `Review` task is reviewer-approved and waiting for a human (`Human` mode) | `NoWork` with "waiting for a human review decision" | stays `Running` |
@@ -1012,31 +1178,50 @@ Source: `SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`, `SupervisorCapacit
 
 ### 5.4 Project and daily USD budgets
 
-- **Spend basis.** The project gate sums `Runs.CostUsd` for terminal runs (`Succeeded`, `Failed`,
-  `TimedOut`, `Cancelled`) whose task belongs to the project. The daily gate sums terminal runs
-  whose `StartedAt` is in the current UTC day (`[dayStart, dayStart + 1 day)`). The sums are
-  decimal throughout (`LoopBudgetCalculator`), never `double`.
-- **Equality is exhausted.** The gate stops when `spent >= limit`, not only when strictly above.
+- **Spend basis.** The project gate sums `Runs.CostUsd + Runs.ReviewCostUsd` for terminal
+  runs (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) whose task belongs to the project, plus the
+  live `BudgetReservations` of in-flight builder runs. The daily gate does the same for terminal
+  runs and reservations whose `StartedAt` is in the current UTC day
+  (`[dayStart, dayStart + 1 day)`). The sums are decimal throughout (`LoopBudgetCalculator`),
+  never `double`.
+- **Equality is exhausted.** The gate stops when `spent + reserved >= limit`, not only when
+  strictly above.
 - **Zero is valid.** A project or daily budget of `0` is a hard "no spend" limit and stops
   immediately (even with zero spend). A daily budget of `null` disables the daily gate.
 - **Negative is invalid and exhausted.** A negative project or daily limit is treated as an
   exhausted budget stop with an explicit "invalid (negative)" detail. No work may start under a
   nonsensical limit.
 - **Precedence.** Project is evaluated before daily; a loop that exhausts both reports the project
-  reason. The first budget decision is persisted as `BudgetExhausted` with the limit and spend.
-- **Per-tick, not atomic.** The check is a snapshot before the claim; concurrent supervisors can
-  slightly overshoot a just-under-limit check. The intended deployment is one worker per project.
+  reason. The first terminal-spend budget decision is persisted as `BudgetExhausted` with the limit
+  and spend. A fully reserved project waits with `NoWork` / `Budget` instead of persisting a stop;
+  only terminal spend itself is a durable stop.
+- **Reserved at claim time.** `BudgetReservationStore.TryReserveAsync` takes a row under a
+  per-project advisory lock before the work source is asked for work; the amount is
+  `Supervisor:BudgetReservationUsd` capped by the remaining project and daily headroom. The row is
+  bound to the exact `(TaskId, Attempt)` claim before the pipeline registers. The lifecycle
+  releases it on success, failure, timeout, cancellation and a run-less budget block; lease
+  recovery deletes a crashed run's row; an unbound ticket expires after two minutes. A reservation
+  is an estimate, not a cap: the live poll raises its own row to the accrued cost and still
+  interrupts at the real limit.
 - **Not the source of truth.** `AgentInstance.CostToday` is a display cache and is not used for
   the gate. It is not updated by lease recovery and is not a daily rollover ledger.
-- **Reviewer cost gap.** The reviewer session's cost is stored on the `review` approval payload
-  but is not added to a `Run` row and therefore is not counted by the project/daily budget (the
-  gate sums terminal runs only). Multiple reviewer passes each carry their own payload cost, none
-  of which is budgeted. This is a known gap.
-- **No per-task budget.** Per-task caps and alerts are later work; the current budgets are project
-  and daily only.
+- **Reviewer cost is budgeted.** A reviewer session's cost is written to
+  `Runs.ReviewCostUsd` and to the per-session `RunReviewCosts` ledger with the approval payload
+  as evidence. The unique `(RunId, SessionId)` ledger key makes a repeated write idempotent;
+  distinct reviewer attempts accumulate. The claim-time task cap, the live run check and the
+  project/daily gates all add `ReviewCostUsd` to the builder's own `CostUsd`, never instead of
+  it. A review is not started when the builder already exhausted a budget; the loop stops or the
+  task blocks exactly as the corresponding gate would.
+- **Per-task budget.** A task's own `BudgetUsd` is a hard cap on its terminal-run spend,
+  including reviewer cost. It is evaluated before a claim, during a live run and before an inline
+  reviewer; a task-only cap blocks that task and leaves the project loop Running. It does not
+  raise a separate alert.
 
-Source: `LoopBudgetCalculator.cs`, `LoopBudgetCalculatorTests.cs`, `SupervisorLoop.cs`
-(`EvaluateStopConditionsAsync`), `ReviewModels.cs` (`ReviewApprovalPayload.CostUsd`).
+Source: `LoopBudgetCalculator.cs`, `BudgetReservationStore.cs`, `LoopBudgetCalculatorTests.cs`,
+`SupervisorLoopTests.cs` (reservation admission), `RunExecutorTests.cs` (live poll),
+`SupervisorLoop.cs` (`EvaluateStopConditionsAsync`), `RunLifecycle.cs` (release),
+`ReviewModels.cs` (`ReviewApprovalPayload.CostUsd`), `ReviewGate.cs`
+(`PersistReviewCostAsync`).
 
 ### 5.5 Repeated-failure streak
 
@@ -1081,12 +1266,15 @@ second failure classifier:
 **Watchdog cooperation.** Only reviewer infrastructure failures
 (`ReviewErrorCodes.IsInfrastructure`: worker/OpenCode lane, timeout, evidence) are retried on the
 reviewer's infrastructure budget. `ReviewMergeFailed`, `ReviewCheckoutNotReady`, merge conflicts,
-integration/build failures and `PreflightFailed` never auto-requeue a builder attempt. An external
-watchdog may reopen the same reviewed run. A merge/integration/build failure is refused by the
-`attemptKey` guard until the default-branch head changes; a checkout preflight failure blocks the
-task again when the checkout is still dirty or on the wrong branch, but once the checkout is
-cleaned or checked out to the default branch the same reviewed commit may retry without moving the
-head.
+integration/build failures and `PreflightFailed` never auto-requeue a builder attempt; an
+unresolved integration conflict may use the single bounded `MaxIntegrationRemediations` return, and
+a repairable verify/repeated merge failure is returned to the builder only by the deterministic
+`AutoRepairPolicy` described in §3.10, with its own signature and per-task limits. Configuration,
+budget and protected-branch failures never auto-requeue a builder attempt. An external watchdog may
+reopen the same reviewed run. A merge/integration/build failure is refused by the `attemptKey` guard
+until the default-branch head changes; a checkout preflight failure blocks the task again when the
+checkout is still dirty or on the wrong branch, but once the checkout is cleaned or checked out to
+the default branch the same reviewed commit may retry without moving the head.
 
 Source: `SupervisorLoop.cs` (`EvaluateNoProgressAsync`), `SupervisorOptions.cs`,
 `ReviewDecisionCoordinator.cs`, `RunFailureClassifier.cs`.
@@ -1103,14 +1291,14 @@ Source: `SupervisorLoop.cs` (`EvaluateNoProgressAsync`), `SupervisorOptions.cs`,
 | Merge checkout must be on the default branch | Review preflight `InspectCheckoutAsync`: `git rev-parse --abbrev-ref HEAD` must equal `Project.DefaultBranch` (a detached HEAD is refused) | `WrongBranch` / `ReviewCheckoutNotReady` | `GitWorktreeService.cs` |
 | Merge checkout must be clean | `git status --porcelain` must be empty | `DirtyRepository` / `ReviewCheckoutNotReady`; merge not attempted | `GitWorktreeService.cs` |
 | Merge checkout must not be behind or diverged | Compare `HEAD` with the remote-tracking default (`@{upstream}`, `branch.<default>.remote`/`merge`, or `origin/<default>`) via `git rev-list --left-right --count` | `BehindRemote`/`DivergedFromRemote`; merge not attempted; a checkout with no remote-tracking ref is `Ready` | `GitWorktreeService.cs` |
-| The same stale merge must not loop | Automatic merge/integration/build failures record `attemptKey = <default>@<head>#<reviewed commit>`; at `MaxRepeatedMergeFailures` the retry blocks with `ReviewMergeFailed`/`RepeatedMergeFailure`; a repaired default head makes a new key. Checkout preflight failures are excluded because cleaning/wrong-branch repairs do not move the head and already block the task | `ReviewMergeFailed`; branch/worktree kept; no automatic replay of the stale base | `ReviewDecisionCoordinator.cs` |
+| The same stale merge must not loop | Automatic merge/integration/build failures record `attemptKey = <default>@<head>#<reviewed commit>`; at `MaxRepeatedMergeFailures` the retry blocks with `ReviewMergeFailed`/`RepeatedMergeFailure`; a repaired default head makes a new key. The separate `AutoRepairPolicy` may first return the task to `Ready` with guidance while its signature/backstop limits allow. Checkout preflight failures are excluded because cleaning/wrong-branch repairs do not move the head and already block the task | `ReviewMergeFailed`; branch/worktree kept; no automatic replay of the stale base | `ReviewDecisionCoordinator.cs`, `AutoRepairPolicy.cs` |
 | A stale auto-sync branch or PR must not block sync | `SyncCheckoutAsync` merges the remote default into a clean local default, backs up every stale `chore/auto-sync-*` branch as `atrium-backup/*`, deletes it, and creates a fresh branch from the current local default when it is ahead; a matching `origin/chore/auto-sync-*` — including a remote-only leftover whose local branch is already gone — is reported as a typed `AutoSyncPullRequestOpen` blocker naming it instead of claiming a clean replacement; dirty/wrong-branch/conflict/timeout returns a typed blocker and changes no branch without a backup | `ProjectSyncOutcome`/`ProjectSyncBlocker`; nothing is deleted without a backup; local dev is never left behind silently | `GitWorktreeService.cs`, `ProjectSyncApi.cs` |
 | No-progress churn guard | `Supervisor:NoProgressWindowMinutes` with waiting work and no recent `Done` | `Stopped`/`NoProgress` with counts and last-Done detail; not auto-restarted | `SupervisorLoop.cs` |
-| Review retries are infrastructure-only | `ReviewErrorCodes.IsInfrastructure` gates the reviewer infrastructure budget; `ReviewMergeFailed`/`ReviewCheckoutNotReady`/conflict/build failures block instead of requeueing | typed task stop; no builder requeue | `ReviewDecisionCoordinator.cs`, `RunFailureClassifier.cs` |
+| Review retries are infrastructure-only | `ReviewErrorCodes.IsInfrastructure` gates the reviewer infrastructure budget; a merge/verify failure may use the separate deterministic auto-repair budget (bounded by `AutoRepairSameFailureLimit`/`AutoRepairMaxAttempts`), while `ReviewMergeFailed`/`ReviewCheckoutNotReady`/configuration/protected-branch failures still block instead of requeueing when exhausted or non-repairable | typed task stop; no unbounded builder requeue | `ReviewDecisionCoordinator.cs`, `AutoRepairPolicy.cs`, `RunFailureClassifier.cs`, `ReviewErrorCodes.cs` |
 | Merge source must exist and be the approved commit | Branch must resolve; its tip must equal `Run.CommitSha`; the merge uses that exact SHA | `BranchNotFound`, `StaleCommit` | `GitWorktreeService.cs` |
 | Merge must be serialized and non-cancellable | The shared `ProjectCheckoutMutationGate` `SemaphoreSlim` serializes the review merge and `SyncCheckoutAsync`; `git merge --no-ff` runs with `CancellationToken.None` and a bounded command timeout; cleanup on failure is non-cancellable | timeout/cancel is `MergeFailed`/`MergeConflict`/`MergeTimeout`; checkout restored | `ProjectCheckoutMutationGate.cs`, `ReviewDecisionCoordinator.cs`, `GitWorktreeService.cs` |
 | Merge must not discard human work | The checkout was verified clean before the merge; cleanup aborts `MERGE_HEAD`, resets/cleans a still-dirty tree left by the killed merge, and verifies clean afterwards | cleanup diagnostics are surfaced, not hidden | `GitWorktreeService.cs` (`CleanupFailedMergeAsync`) |
-| Conflict integration is bounded | `Supervisor:IntegrationAttempts` (default 2, zero disables) merges the default branch into the run branch with `-X ours` then `-X theirs`, verifies, and retries the main merge; never increments agent attempts | exhausted: `MergeFailed` in Human mode, blocked `ReviewMergeFailed`/`AutoMergeFailed` in Autonomous; worktree/branch kept | `ReviewDecisionCoordinator.cs`, `GitWorktreeService.cs` |
+| Conflict integration is bounded | `Supervisor:IntegrationAttempts` (default 2, zero disables) merges the default branch into the run branch with `-X ours` then `-X theirs`, verifies, and retries the main merge; never increments agent attempts. `Supervisor:MaxIntegrationRemediations` (default 1) bounds the return to the programmer for an unresolved conflict | exhausted: `MergeFailed` in Human mode; in Autonomous an unresolved conflict first returns `Ready` with reviewer findings + integration output, a repeated exhaustion or spent remediation blocks `ReviewMergeFailed`/`AutoMergeFailed`; a verify failure after integration uses `AutoRepairPolicy` while its limits allow; worktree/branch kept | `ReviewDecisionCoordinator.cs`, `AutoRepairPolicy.cs`, `GitWorktreeService.cs` |
 | Prune only after a successful merge | `PruneAsync` runs only after the merge and the `Review -> Done` + decision transaction; `RemoveAsync(force:false)` refuses a dirty worktree; branch delete only after merge | prune failure is recorded (`worktreePruned=false`, `pruneError`), task stays `Done`; retry prune | `ReviewDecisionCoordinator.cs` |
 | Human approve only for a reviewer-approved latest succeeded `Review` run | `DecideAsync` checks task `Review`, latest run, `Succeeded`, reviewer `Approve`, commit/branch/worktree present, no existing decision; in `Human` mode this is the normal path, while `Autonomous` normally merges first but still accepts a human decision if the run is still in `Review` | `InvalidState`, `Conflict`, `ReviewPending`, `Validation`; no transition | `ReviewDecisionCoordinator.cs` |
 | Human reject requires feedback | Human rejection with empty feedback is rejected before any write | `Validation`; max 4 KB | `ReviewDecisionCoordinator.cs` |
@@ -1133,18 +1321,20 @@ completes the decision; a human reject in that window is possible and would retu
 |---|---|---|
 | Crash before the run row is inserted | `TaskItems` is `Running` with a lease and `Attempts` | lease expiry -> `RecoverExpiredAsync`: no orphan run, task requeued/blocks on infrastructure budget; agent reset |
 | Crash after `Starting`/`Running` run row | run row, task lease, `run.started` | orphan run -> `Failed`/`LeaseExpired`, `run.failed`, pending approvals expired, task requeued (30 s) or blocked at `MaxInfrastructureFailures`; agent `Idle`/`Error` |
-| Crash after the executor's success transaction but before `RunLifecycle` | task `Review`, run `Succeeded`, commit/worktree, `run.succeeded`/`worktree.retained`; no `review.pending` | the loop's review-advance path runs the reviewer for the succeeded run; the lifecycle cost marker is not replayed, so `AgentInstance.CostToday` can miss this cost (run row/project budget still count it) |
+| Crash leaves the run `Succeeded` with a commit but the task still `Running` when its lease expires | run `Succeeded` + commit, task `Running`, no `review.pending` | `RecoverExpiredAsync` moves `Running -> Review` and writes the `review.pending` marker and the run's agent cost in the same recovery transaction; a repeated recovery or a late lifecycle finds the marker and adds no second cost |
+| Crash after the executor's success transaction but before `RunLifecycle`, with the task already `Review` | task `Review`, run `Succeeded`, commit/worktree, `run.succeeded`/`worktree.retained`; no `review.pending` | the loop's review-advance path runs the reviewer for the succeeded run; this shape is already past lease recovery, so the lifecycle cost marker is still not replayed and `AgentInstance.CostToday` can miss this cost (run row/project budget still count it) |
 | Crash after `review.pending` but before the reviewer | `review.pending` marker, agent cost, task `Review` | next tick sees no `review` approval and starts the reviewer; the marker makes lifecycle idempotency safe |
-| Reviewer crashes/times out before a durable approval | task `Review`, run `Succeeded`, no approval or an infrastructure error | next tick retries the reviewer; an infrastructure error is retried on `InfrastructureAttempts` and blocks after `MaxInfrastructureFailures`; a non-infrastructure error is recorded and the policy returns the task to `Ready`/`Blocked` |
+| Reviewer crashes/times out before a durable approval | task `Review`, run `Succeeded`, no approval or an infrastructure error | next tick retries the reviewer; an infrastructure error is retried on `InfrastructureAttempts` and blocks after `MaxInfrastructureFailures`; a reviewer configuration or run-evidence failure blocks with `ReviewerConfigFailed` and does not spend a builder attempt; an output error is recorded and the policy returns the task to `Ready`/`Blocked` |
+| Missing reviewer role or invalid reviewer model | typed `ReviewerRoleMissing`/`ReviewerRoleInvalid`/`ReviewerModelInvalid`, `ApprovalStatus.Pending` review approval, no reviewer session | the policy blocks the task with `ReviewerConfigFailed`, keeps the completed run/worktree and writes `review.configuration_failed`; no builder rerun and no new agent attempt |
 | Malformed reviewer output | typed `Error`/`Pending` approval with `ErrorCode`/`Error`, no approval fabricated | policy writes `review.decision` reject; task `Ready` with backoff or `Blocked` at the agent budget; the next prompt carries the typed reviewer error |
 | Crash after reviewer approval but before policy | `review` approval, task `Review` | `FindReviewToAdvance`/`ApplyGateResultAsync` retries the idempotent policy: Human waits, Autonomous merges, reject/error requeues |
 | Project checkout is stale at approve time | task `Review` (Human) or `Blocked` with `ReviewCheckoutNotReady` (Autonomous), run `Succeeded`, worktree/branch intact; `review.preflight_failed` or a typed `PreflightFailed` response | repair via `POST /api/projects/{id}/sync` (merge remote, replace a stale auto-sync branch with a backup) or check out/clean the default branch by hand. In Human mode approve the same run again; in Autonomous mode use Retry (`Blocked -> Ready`, a new run) after checking the branch. `GET /api/projects/{id}/checkout` shows the typed state |
-| The same automatic merge failed before the base was repaired | decision payload `ErrorCode` (`AutoMergeFailed`/preflight reason), `RepeatedMergeFailure` on a later merge/build retry, task `Blocked` | repair the default branch; the `attemptKey` changes and one deliberate retry is allowed. A dirty/wrong-branch preflight repair does not move the head, so it is not counted as a repeated merge; repair the checkout and use Retry. The branch/worktree are never deleted for a failed merge |
+| The same automatic merge failed after an auto-repair or a spent remediation | `review.auto_repair` events with the same `repairKey`, or `review.remediation_requested`, task `Ready`; after the limit, `Blocked` with a `StopDetail` naming the repeated signature | an unresolved conflict first returns `Ready`/`IntegrationRemediation` with the reviewer findings and integration output; a verify or repeated merge failure returns `Ready` with merge guidance (auto-repair). Only the exhausted signature/per-task backstop or a spent remediation blocks. A new default head/conflict set/verify error is a new key and may repair again. The branch/worktree are never deleted for a failed merge |
 | Crash after merge but before `Review -> Done` + decision | merge commit in the default branch, task `Review`, no decision | a repeated approve sees `AlreadyMerged`, writes the decision and moves `Review -> Done`; a human reject in this window is a residual risk |
 | Crash after `Done` + decision but before prune | task `Done`, decision payload with `worktreePruned=false` | repeated approve/Retry prune removes the worktree/branch and updates the payload; a missing worktree/branch counts as pruned/deleted |
 | Crash after prune but before payload update | task `Done`, decision payload stale | repeated approve retries prune; missing worktree/branch are treated as success; payload is corrected |
 | Policy/reviewer throws unexpectedly | reviewer approval (if any) remains durable; task `Review` | the loop logs and the next tick retries; a review policy exception never invents a transition |
-| Existing review approval payload unreadable | `review` approval row exists | `ReviewGate` returns `MalformedApprovalPayload`; the policy returns `Conflict`; the task stays `Review`; the loop retries on the next tick without a dedicated backoff (known gap) |
+| Existing review approval payload unreadable | `review` approval row exists | `ReviewGate` returns `MalformedApprovalPayload`; the policy blocks `Review -> Blocked` with `TaskStopReason.ReviewerConfigFailed`, the typed code in `StopDetail` and `review.payload_unreadable`; the task leaves `Review`, so the next tick can advance a healthy review and the same corrupt row is not retried forever |
 | Duplicate reviewer sessions (two processes) | both may append `review` approvals | latest approval wins; there is no unique `(RunId, Kind)` index; residual risk |
 | Expired lease while the loop is Paused/Stopped | task `Running`, lease expires | the independent recovery timer reclaims it; it never claims work and does not restart the loop |
 | Project archived during a run | run/approval/task rows remain | the project is not selected/claimed; recovery only considers non-archived projects; an in-flight pipeline can still finish |
@@ -1152,15 +1342,21 @@ completes the decision; a human reject in that window is possible and would retu
 **Cost-cache gaps.** Two paths deliberately keep the run row as the source of truth and do not
 update the display cache:
 
-1. `RecoverExpiredAsync` does not add the recovered run's `CostUsd` to `AgentInstance.CostToday`;
-   the run row and project budget count it.
-2. A crash after the executor success transaction but before `RunLifecycle` means no
-   `review.pending` marker is written; the review-advance path starts the reviewer but does not
-   replay the lifecycle cost, so `CostToday` can miss that run's cost. The run row/project budget
-   still count it.
+1. For a failed/requeued orphan run, `RecoverExpiredAsync` does not add the recovered run's
+   `CostUsd` to `AgentInstance.CostToday`; the run row and project budget count it. The
+   committed-success path that recovery moves to `Review` is the exception: it writes the
+   `review.pending` marker and the run's agent cost together, exactly once per run.
+2. A crash after the executor success transaction but before `RunLifecycle`, with the task already
+   back in `Review`, means no `review.pending` marker is written; the review-advance path starts
+   the reviewer but does not replay the lifecycle cost, so `CostToday` can miss that run's cost.
+   The run row/project budget still count it. The `Running` shape of the same crash is covered by
+   lease recovery above.
 
-In addition, the reviewer session cost is recorded on the `review` approval payload but is not
-added to a run or to the project/daily budget at all. These are known gaps, not silent successes.
+In addition, the reviewer session cost is written to `Runs.ReviewCostUsd` and the
+`RunReviewCosts` ledger, so the project/daily/task gates count it. The approval payload remains
+the per-session evidence. A process crash after the reviewer session ends but before that write
+can still lose the last session's cost; the next reviewer attempt is a new session and is
+counted normally.
 
 ## 8. Open questions and residual risks
 
@@ -1174,8 +1370,9 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 3. **Residual risk — reviewer read-only is not an OS sandbox.** The role permissions, prompt and
    worktree/HEAD check are the enforcement. A misconfigured role with write access outside the
    worktree is not contained.
-4. **Residual risk — reviewer cost is unbudgeted.** Reviewer sessions cost money but are not
-   counted by the project/daily budget; only the approval payload records the cost.
+4. **Residual risk — a crashed reviewer write can lose its cost.** The reviewer cost is written
+   only after the session ends. A process crash before that write loses the last session's cost
+   from the ledger; the approval payload may also be absent. The next attempt is counted normally.
 5. **Residual risk — `CostToday` can miss costs.** Lease recovery and the crash-before-lifecycle
    path do not update `AgentInstance.CostToday`; it is a display cache, not the budget source.
 6. **Residual risk — merge-before-decision.** A crash between the merge commit and the decision
@@ -1193,9 +1390,10 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 10. **Known gap — no separate review-round counter.** The code bounds rounds with
     `AgentAttempts`/`MaxAttempts`, so the development loop's fixed two-round cap only holds at the
     default `MaxAttempts = 3`; a task configured with more attempts gets more rounds.
-11. **Known gap — unreadable approval payload has no backoff.** The task stays in `Review` and the
-    loop retries every tick; there is no `AvailableAt`/infrastructure budget for this specific
-    corruption path.
+11. **Resolved — unreadable approval payload is a typed block.** The task leaves `Review` and is
+    blocked with `TaskStopReason.ReviewerConfigFailed` and `MalformedApprovalPayload` in
+    `StopDetail`; a malformed reviewer *verdict* is still a readable `Error` payload and keeps its
+    automatic retry.
 12. **Known gap — the goal planning worktree has no prune path.** A multi-task goal's planning
     worktree is retained for inspection and is never merged or pruned; a one-task goal reuses the
     worktree for the specialist and follows the normal review/prune path.

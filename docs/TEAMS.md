@@ -956,7 +956,8 @@ Entry points: `role-ai-draft` in the role editor and `team-role-ai` in the team 
   the snapshot and never persists to the server.
 - Inside a group, the existing role grouping is preserved exactly: a role with one agent keeps the
   original single row with its role label; two or more agents of a role collapse into
-  `project-panel-role-group` with `project-panel-role-heading`, whose `id` is
+  `project-panel-agent-group` (whose `data-role` is the localized role display name) with
+  `project-panel-role-heading`, whose `id` is
   `project-panel-role-heading-{teamId}-{index}` and whose `aria-labelledby` points at it, so the
   same role index in two teams never repeats an id. Agent rows keep `project-panel-agent`,
   `data-agent-id`, `data-selected`.
@@ -1125,8 +1126,9 @@ No surface renders an optimistic team, role or assignment.
 
 One request contains:
 
-- `brief`: the human's short description, trimmed, 1–1,000 characters and at most 4,000 UTF-8
-  bytes. Required. Redacted with the existing `McpRedaction.Text` rules before it is sent.
+- `brief`: the human's short description, trimmed, 1 to `MaxBriefChars` characters (default
+  1,000, clamped 1–4,000) and at most 4,000 UTF-8 bytes. Required. Redacted with the existing
+  `McpRedaction.Text` rules before it is sent.
 - `scope`: `shared` or `team`; `teamId` required for team scope.
 - Context, built by the server from the database (never from browser-supplied ids):
   - project name, default branch and review mode;
@@ -1151,13 +1153,16 @@ Configuration lives in one options group, `Atrium:RoleAssistant`:
 | `RoleName` | `Reviewer` | Resolved in the **shared** library only. A team role with this name is never used. |
 | `AgentName` | `atrium-role-assistant` | The dedicated neutral read-only OpenCode agent that actually runs the session. |
 | `TimeoutSeconds` | `60` | Clamped to 10–300. |
+| `MaxBriefChars` | `1000` | The human brief cap in characters, clamped 1–4,000; also bounded to 4,000 UTF-8 bytes. The UI counter and the server check read the same clamped value. |
 | `MaxContextBytes` | `4096` | Truncates at a line boundary with `[truncated]`. |
 | `MaxPromptBytes` | `16384` | The deterministic prompt cap. |
+| `MaxDraftPromptChars` | `16384` | The drafted system-prompt cap, clamped 1,024–65,536. |
 | `MaxResponseBytes` | `32768` | The OpenCode answer cap. |
+| `MaxConcurrentDrafts` | `1` | Drafts this application instance may run at once, clamped 1–4; a further request is `AssistantBusy`. |
 
-The brief cap is fixed at 1–1,000 characters and 4,000 UTF-8 bytes; it is not configurable, so
-the `AssistantBriefTooLong` copy stays accurate. The remaining caps above are deployment settings
-with the stated defaults.
+Every value above is a deployment setting with the stated default. The brief cap is configurable,
+so the `AssistantBriefTooLong` copy stays length-neutral; the dialog shows the active cap next to
+the counter and refuses a longer brief before the request leaves the browser.
 
 Availability is checked in this order, before any session or scratch directory exists:
 
@@ -1343,7 +1348,7 @@ reachable and is raised by exactly the condition named:
 | `AssistantRoleUnsafe` | The resolved role's permissions are not all `deny`, or `AgentName` is blank or equals any role's `AgentName`. |
 | `AssistantModelInvalid` | The resolved role's model does not parse. |
 | `AssistantBriefRequired` | The brief is empty or whitespace. |
-| `AssistantBriefTooLong` | The brief exceeds 1,000 chars or 4,000 UTF-8 bytes. |
+| `AssistantBriefTooLong` | The brief exceeds `MaxBriefChars` (default 1,000, clamped 1–4,000) or 4,000 UTF-8 bytes. |
 | `AssistantUnreachable` | The worker is offline/revoked, or the OpenCode transport fails for a reason other than a timeout or an unknown agent. |
 | `AssistantTimeout` | The total request deadline expires, including a wait inside the worker's assistant lane. The session is interrupted once. |
 | `AssistantCancelled` | The human cancels or the circuit closes while the request is in flight. |
@@ -1568,7 +1573,7 @@ a localized message.
 | `Errors.RoleScopeImmutable` | A role cannot change between shared and team scope. Create a new role instead. | Role nemůže změnit rozsah mezi sdílenou a týmovou. Vytvořte novou roli. |
 | `Errors.BoostTeamMismatch` | Every task in this boost must belong to the boost team. | Každý úkol v tomto navýšení musí patřit týmu navýšení. |
 | `Errors.AssistantBriefRequired` | Enter a short brief for the role. | Zadejte krátké zadání role. |
-| `Errors.AssistantBriefTooLong` | The brief is longer than 1,000 characters. | Zadání je delší než 1 000 znaků. |
+| `Errors.AssistantBriefTooLong` | The brief is longer than the configured limit. | Zadání je delší než povolený limit. |
 | `Errors.AssistantTimeout` | The draft timed out. Try again. Nothing was saved. | Návrh vypršel. Zkuste to znovu. Nic nebylo uloženo. |
 | `Errors.AssistantUnreachable` | The assistant could not be reached. Nothing was saved. | Asistenta se nepodařilo kontaktovat. Nic nebylo uloženo. |
 | `Errors.AssistantInvalidOutput` | The assistant returned an invalid draft. Nothing was saved. | Asistent vrátil neplatný návrh. Nic nebylo uloženo. |
@@ -1613,7 +1618,7 @@ existing `Team.Loading` copy (`Loading teams…` / `Načítání týmů…`).
 Shipped IDs this slice reuses unchanged (do not rename them; existing tests assert them):
 `project-panel`, `project-panel-project`, `project-panel-team` (the outer section that wraps all
 team groups), `project-panel-team-heading` (its `id`), `project-panel-agent`,
-`project-panel-role-group`, `project-panel-role-heading`, `project-panel-supervisor`,
+`project-panel-agent-group`, `project-panel-role-heading`, `project-panel-supervisor`,
 `project-panel-opencode`, `pixel-office`, `office-floor-roster`, `office-desk`,
 `office-approval-desk`, `office-selection`, `ring-legend-trigger`, `hire-button-sidebar`,
 `boost-button-sidebar`, `settings-role-library`, `settings-role`, `hire-role`. The team groups

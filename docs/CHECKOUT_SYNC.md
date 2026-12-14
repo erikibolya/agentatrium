@@ -162,29 +162,50 @@ Each automatic merge attempt is keyed by
 earlier `review.merge_failed`, `review.auto_merge_failed` and `review.integration_exhausted`
 events with the same key. At `Supervisor:MaxRepeatedMergeFailures` (default 1) it refuses the
 retry and blocks the task with `TaskStopReason.ReviewMergeFailed` and
-`RepeatedMergeFailure`. The branch and worktree are kept.
+`RepeatedMergeFailure`. The branch and worktree are kept. A first exhausted integration in
+Autonomous mode is different: it returns the task to `Ready` once with the reviewer findings and
+integration output (`IntegrationRemediation`, bounded by `Supervisor:MaxIntegrationRemediations`)
+so the programmer can rebase and fix the merged tree; a repeated failure blocks.
 
 A merge conflict, a failed integration verify (build failure) and an unexpected merge failure use
 this guard. Repairing the default branch changes its head, so the key changes and one deliberate
 retry is allowed. A watchdog that simply reopens the same run cannot replay the stale base.
+
+Before that guard is allowed to block a merge/verify failure, `AutoRepairPolicy` returns the task
+to `Ready` with bounded merge guidance while `Supervisor:AutoRepairSameFailureLimit` (default 2)
+for the same deterministic failure signature and `Supervisor:AutoRepairMaxAttempts` (default 8) for
+the task remain. The signature hashes the error code, default head and branch, verify exit code,
+normalized verify errors and conflict file set from the latest durable merge events, so a new
+default head, conflict or verify error is a new key and may repair again. Each repair writes one
+`review.auto_repair` event and keeps the same branch/worktree for the next builder run. Only an
+exhausted signature/backstop or a non-repairable failure blocks.
+
+The default head is read from the checkout that owns the project: a worker-backed project reads it
+with `git.resolveBranchHead` on its worker, never from a server-local clone. If the worker cannot
+return the head, the decision fails closed with `DefaultBranchHeadUnavailable` and a
+`ReviewCheckoutNotReady` stop rather than silently skipping the cap.
 
 `review.preflight_failed` is deliberately **not** part of that key. Cleaning a dirty checkout or
 checking out the default branch repairs the merge target without moving its head, so counting
 preflight events would permanently refuse the recovered checkout. The preflight failure already
 blocks the task; it does not requeue work.
 
-They are never requeued as infrastructure failures; only reviewer infrastructure failures
-(worker/OpenCode lane, timeout, evidence) are retried on the infrastructure budget.
+A preflight failure is never requeued as an infrastructure failure. Only reviewer infrastructure
+failures (worker/OpenCode lane, timeout, evidence) use the infrastructure budget, and merge/verify
+failures use the separate bounded auto-repair budget.
 
 ### Retrying a Blocked task
 
-A merge/build/preflight failure leaves the task `Blocked`, not `Ready`. The only legal next
-transition is `Blocked -> Ready` through the board's **Retry** action (a new run). There is no
-"reopen the same run into Review" transition. Before retrying:
+A preflight failure leaves the task `Blocked` immediately. A merge/verify failure is first returned
+to `Ready` by the auto-repair policy; it blocks only after the same-signature or per-task limit is
+reached. For a blocked task the only legal next transition is `Blocked -> Ready` through the
+board's **Retry** action (a new run). There is no "reopen the same run into Review" transition.
+Before retrying:
 
 - repair the checkout (`POST .../sync`, or clean/check out by hand), and
-- if the branch conflicts with the repaired default, rebase or recreate the task branch onto the
-  current default (the existing worktree/branch is kept after a failed merge).
+- if the branch conflicts with the repaired default, the retry's guidance asks the builder to merge
+  the current default and keep both sides; the existing worktree/branch is kept after a failed
+  merge.
 
 In **Human** review mode a preflight failure leaves the task in `Review` (nothing is blocked),
 so after the repair the human approves the same reviewed run again.
@@ -262,7 +283,9 @@ use the manual recovery steps below.
    `OpenPullRequestBranches`, then run the sync again to create a fresh auto-sync branch.
 5. If the task is `Review` (Human mode preflight refusal), approve the same run again after the
    repair. A dirty/wrong-branch repair does not need a new default head.
-6. If the task is `Blocked` with `ReviewCheckoutNotReady`/`ReviewMergeFailed`, repair the
-   checkout and the task branch, then use **Retry** on the board (`Blocked -> Ready`, a new
-   run). Do not reopen the old run into `Review`.
+6. If the task is `Ready` with `IntegrationRemediation`, the next run already carries the
+   rebase instruction and integration output; check that the task branch is fixed. If the task is
+   `Blocked` with `ReviewCheckoutNotReady`/`ReviewMergeFailed`, repair the checkout and the task
+   branch, then use **Retry** on the board (`Blocked -> Ready`, a new run). Do not reopen the old
+   run into `Review`.
 7. If the loop is `Stopped` with `NoProgress`, fix the named cause and Start the loop.

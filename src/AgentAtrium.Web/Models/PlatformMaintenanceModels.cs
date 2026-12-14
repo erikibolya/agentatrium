@@ -15,7 +15,10 @@ public sealed record ProjectWorkerHealthView(
     string Assignment,
     string? BuildCommit,
     DateTimeOffset? LastSeenAt,
-    TimeSpan? HeartbeatAge)
+    TimeSpan? HeartbeatAge,
+    string? ExpectedBuildCommit = null,
+    string BuildState = nameof(WorkerBuildState.Unknown),
+    string? BuildDriftReason = null)
 {
     public bool Stale => Health == nameof(WorkerHealthState.Stale);
 
@@ -25,6 +28,9 @@ public sealed record ProjectWorkerHealthView(
     public bool Revoked => Health == nameof(WorkerHealthState.Revoked);
 
     public bool Healthy => Health == nameof(WorkerHealthState.Online);
+
+    /// <summary>The typed StaleWorker flag: a known worker commit differs from the platform build.</summary>
+    public bool IsStaleWorker => BuildState == nameof(WorkerBuildState.Stale);
 }
 
 /// <summary>
@@ -35,7 +41,8 @@ public sealed record ProjectPlatformHealthView(
     string State,
     string? Reason,
     string? Detail,
-    IReadOnlyList<ProjectWorkerHealthView> Workers)
+    IReadOnlyList<ProjectWorkerHealthView> Workers,
+    bool ClaimsBlocked = false)
 {
     /// <summary>
     /// Only <see cref="LoopMaintenanceDisposition.NeedsAttention"/> is an attention state. A

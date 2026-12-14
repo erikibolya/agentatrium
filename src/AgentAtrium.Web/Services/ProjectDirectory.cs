@@ -38,7 +38,7 @@ public sealed record ProjectOption(
 /// <remarks>
 /// An archived project is read-only history and is invisible to <see cref="ListAsync"/>: it is not
 /// offered as a switcher entry or a board default. <see cref="ListArchivedAsync"/> is the explicit
-/// path used by the Projects page's Archived filter. Restore is the only path back.
+/// path used by lifecycle replacement pickers. Restore is the only path back.
 /// </remarks>
 public interface IProjectDirectory
 {

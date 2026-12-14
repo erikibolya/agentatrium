@@ -3,8 +3,9 @@
 
 @* The primary navigation is always the same anchor markup on every page. When the host owns an
    in-place switch (Board/Office on Home) it passes a callback; the link keeps its real href and
-   only the default navigation is prevented. Runs, Projects, Settings and Workers keep the href
-   and navigate normally, so the rendered navigation DOM and geometry never change with the view.
+   only the default navigation is prevented. Runs, Settings and Workers keep the href and navigate
+   normally, so the rendered navigation DOM and geometry never change with the view. Projects is
+   not a tab: the header switcher lists the same permitted projects and keeps the current page.
    The selected project travels in every Board/Office/Runs href so switching category keeps the
    project control on the same selection instead of falling back to the default project.
    The language links keep a real href for no-JS and middle-click, but the click is handled in the
@@ -28,20 +29,30 @@
        @onclick="OnOffice"
        @onclick:preventDefault="OnOffice.HasDelegate">@UiText.Nav.Office</a>
 
+    <a href="@DesignsHref"
+       data-testid="nav-designs"
+       aria-current="@(Current == "designs" ? "page" : null)"
+       class="@ItemClass(Current == "designs")">@UiText.Nav.Designs</a>
+
+    <a href="@AuditsHref"
+       data-testid="nav-audits"
+       aria-current="@(Current == "audits" ? "page" : null)"
+       class="@ItemClass(Current == "audits")">@UiText.Nav.Audits</a>
+
     <a href="@RunsHref"
        data-testid="nav-runs"
        aria-current="@(Current == "runs" ? "page" : null)"
        class="@ItemClass(Current == "runs")">@UiText.Nav.Runs</a>
 
+    <a href="@KnowledgeHref"
+       data-testid="nav-knowledge"
+       aria-current="@(Current == "knowledge" ? "page" : null)"
+       class="@ItemClass(Current == "knowledge")">@UiText.Nav.Knowledge</a>
+
     <a href="/metrics"
        data-testid="nav-metrics"
        aria-current="@(Current == "metrics" ? "page" : null)"
        class="@ItemClass(Current == "metrics")">Metrics</a>
-
-    <a href="/projects"
-       data-testid="nav-projects"
-       aria-current="@(Current == "projects" ? "page" : null)"
-       class="@ItemClass(Current == "projects")">@UiText.Nav.Projects</a>
 
     <a href="/settings"
        data-testid="nav-settings"
@@ -135,7 +146,13 @@
 
     private string OfficeHref => ProjectHref("/office");
 
+    private string DesignsHref => ProjectHref("/designs");
+
+    private string AuditsHref => ProjectHref("/audits");
+
     private string RunsHref => ProjectHref("/runs");
+
+    private string KnowledgeHref => ProjectHref("/knowledge");
 
     private string ProjectHref(string path) =>
         ProjectId is { } projectId ? $"{path}?project={projectId}" : path;

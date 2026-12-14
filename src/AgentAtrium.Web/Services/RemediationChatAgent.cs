@@ -54,47 +54,101 @@ public interface IRemediationChatAgent
 }
 
 /// <summary>
+/// The result of one read-only checkout snapshot. <see cref="State"/> is set only when the exact
+/// checkout the chat session runs in was inspected. A worker checkout that cannot be inspected is
+/// a typed <see cref="FailureReason"/> so the chat can fail closed; a missing local path or a local
+/// git failure keeps the historic "nothing to verify" behaviour.
+/// </summary>
+public sealed record RemediationChatWorktreeSnapshot(
+    string? State,
+    WorktreeFailureReason? FailureReason = null)
+{
+    /// <summary>True when the checkout was read and <see cref="State"/> is usable.</summary>
+    public bool Inspected => State is not null;
+
+    public static RemediationChatWorktreeSnapshot Captured(string state) => new(state);
+
+    public static RemediationChatWorktreeSnapshot Failed(WorktreeFailureReason? reason) => new(null, reason);
+}
+
+/// <summary>
 /// A narrow snapshot seam for the chat's read-only guarantee. The production implementation reads
-/// the real checkout's HEAD and dirty state; tests can replace it without git. <see cref="CaptureStateAsync"/>
-/// returns null when the path is absent or not a usable worktree, in which case there is nothing to
-/// verify and the exchange proceeds.
+/// the real checkout's HEAD and dirty state; tests can replace it without git. The worker id names
+/// the worker that owns the checkout, so the same checkout the chat session runs in is inspected.
 /// </summary>
 public interface IRemediationChatWorktreeGuard
 {
-    /// <summary>Returns an opaque state string for the worktree, or null when it cannot be read.</summary>
-    Task<string?> CaptureStateAsync(string? worktreePath, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Returns an opaque state string for the worktree, or a typed failure when it cannot be read.
+    /// The caller must not treat a failed snapshot of a worker checkout as "no violation".
+    /// </summary>
+    Task<RemediationChatWorktreeSnapshot> CaptureStateAsync(
+        string? worktreePath,
+        Guid? workerId,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>
 /// Compares the real worktree before and after a chat exchange, mirroring the review gate. A chat
-/// agent that edits or commits anything changes the state and is never trusted.
+/// agent that edits or commits anything changes the state and is never trusted. With a worker id
+/// the worktree adapter routes both reads to that worker, so a worker-local path is never checked
+/// against the app container.
 /// </summary>
 public sealed class WorktreeRemediationChatGuard(
     IWorktreeService worktrees,
     ILogger<WorktreeRemediationChatGuard> logger) : IRemediationChatWorktreeGuard
 {
-    public async Task<string?> CaptureStateAsync(
+    public async Task<RemediationChatWorktreeSnapshot> CaptureStateAsync(
         string? worktreePath,
+        Guid? workerId,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(worktreePath))
         {
-            return null;
+            return RemediationChatWorktreeSnapshot.Failed(WorktreeFailureReason.WorktreeNotFound);
         }
 
         try
         {
-            // Only Path is used by ResolveHeadAsync and IsDirtyAsync; the chat has no branch/base
-            // facts to supply and never needs them.
-            var handle = new WorktreeHandle(worktreePath, string.Empty, string.Empty);
+            // Only Path and WorkerId are used by ResolveHeadAsync and IsDirtyAsync; the chat has no
+            // branch/base facts to supply and never needs them. A worker id routes the same
+            // checkout the chat session runs in to the worker that owns it.
+            var handle = new WorktreeHandle(worktreePath, string.Empty, string.Empty, workerId);
             var head = await worktrees.ResolveHeadAsync(handle, cancellationToken);
             var dirty = await worktrees.IsDirtyAsync(handle, cancellationToken);
-            return head + "|" + (dirty ? "dirty" : "clean");
+            return RemediationChatWorktreeSnapshot.Captured(head + "|" + (dirty ? "dirty" : "clean"));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (WorktreeException ex)
         {
-            logger.LogDebug(ex, "The remediation chat could not read the worktree state at {Path}.", worktreePath);
-            return null;
+            if (workerId is { } failedWorker)
+            {
+                logger.LogWarning(
+                    ex,
+                    "The remediation chat could not inspect worker {WorkerId}'s checkout at {Path}; the exchange fails closed.",
+                    failedWorker,
+                    worktreePath);
+            }
+            else
+            {
+                logger.LogDebug(ex, "The remediation chat could not read the worktree state at {Path}.", worktreePath);
+            }
+
+            return RemediationChatWorktreeSnapshot.Failed(ex.Reason);
+        }
+        catch (Exception ex) when (workerId is not null)
+        {
+            // Any other failure to read a worker checkout is still an unverifiable checkout. The
+            // chat must fail closed; only a local checkout keeps the historic pass-through.
+            logger.LogWarning(
+                ex,
+                "The remediation chat could not inspect worker {WorkerId}'s checkout at {Path}; the exchange fails closed.",
+                workerId,
+                worktreePath);
+            return RemediationChatWorktreeSnapshot.Failed(WorktreeFailureReason.CommandFailed);
         }
     }
 }

@@ -21,14 +21,14 @@ public sealed class GoalRowViewRenderingTests
     private static readonly Guid ChildB = Guid.Parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
 
     [Fact]
-    public async Task CollapsedGoal_HidesTheStepsAndShowsDelegatedProgress()
+    public async Task CollapsedGoal_HidesTheStepsAndShowsThePersistedOpenStatus()
     {
         var html = WebUtility.HtmlDecode(await RenderAsync(expanded: false));
 
         Assert.Contains("Vrchní menu", html);
         Assert.Contains("data-testid=\"row-goal-badge\"", html);
         Assert.Contains("Goal 1/2", html);
-        Assert.Contains("data-display-status=\"Delegated\"", html);
+        Assert.Contains("data-display-status=\"Backlog\"", html);
         Assert.Contains("data-testid=\"goal-toggle\"", html);
         Assert.Contains("aria-expanded=\"false\"", html);
         Assert.DoesNotContain("data-testid=\"goal-steps\"", html);
@@ -61,12 +61,12 @@ public sealed class GoalRowViewRenderingTests
         Assert.DoesNotContain("Working · 1 steps", html);
 
         // The badge sits right after the existing Goal x/y pill, the row stays collapsed and
-        // the goal keeps its Delegated status instead of turning into a running task.
+        // the goal row shows its persisted Backlog status instead of a UI-derived label.
         Assert.True(
             html.IndexOf("data-testid=\"row-goal-badge\"", StringComparison.Ordinal) <
             html.IndexOf("data-testid=\"row-goal-active-badge\"", StringComparison.Ordinal));
         Assert.Contains("Goal 1/2", html);
-        Assert.Contains("data-display-status=\"Delegated\"", html);
+        Assert.Contains("data-display-status=\"Backlog\"", html);
         Assert.DoesNotContain("data-testid=\"goal-steps\"", html);
     }
 
@@ -81,18 +81,21 @@ public sealed class GoalRowViewRenderingTests
     }
 
     [Fact]
-    public async Task ExpandedGoal_WithEditableSteps_KeepsTheTerminalGoalAndDoneStepReadOnly()
+    public async Task ExpandedGoal_WhenTheGoalIsDone_KeepsTheGoalAndDoneStepsReadOnly()
     {
         var html = WebUtility.HtmlDecode(await RenderAsync(
             expanded: true,
-            withRunningChild: false,
-            editable: true));
+            editable: true,
+            goalStatus: WorkItemStatus.Done,
+            allDone: true));
 
-        // Only the Ready step is editable. The goal's own status is Done even though unfinished
-        // children keep it on the Active tab, and UpdatePriorityAsync rejects that status.
-        Assert.Equal(1, Count(html, "data-testid=\"task-priority-control\""));
-        Assert.Equal(2, Count(html, "data-testid=\"priority-readonly\""));
+        // A completed goal and its Done steps are terminal, so UpdatePriorityAsync would reject a
+        // write and the row renders no editable priority control.
+        Assert.Equal(0, Count(html, "data-testid=\"task-priority-control\""));
+        Assert.Equal(3, Count(html, "data-testid=\"priority-readonly\""));
         Assert.Contains("data-testid=\"goal-toggle\"", html);
+        Assert.Contains("Goal 2/2", html);
+        Assert.Contains("data-display-status=\"Done\"", html);
     }
 
     private static int Count(string html, string value) =>
@@ -101,16 +104,20 @@ public sealed class GoalRowViewRenderingTests
     private static async Task<string> RenderAsync(
         bool expanded,
         bool withRunningChild = true,
-        bool editable = false)
+        bool editable = false,
+        WorkItemStatus goalStatus = WorkItemStatus.Backlog,
+        bool allDone = false)
     {
-        var childStatuses = withRunningChild
-            ? new[] { WorkItemStatus.Running, WorkItemStatus.Ready }
-            : [WorkItemStatus.Ready, WorkItemStatus.Done];
+        var childStatuses = allDone
+            ? new[] { WorkItemStatus.Done, WorkItemStatus.Done }
+            : withRunningChild
+                ? new[] { WorkItemStatus.Running, WorkItemStatus.Ready }
+                : [WorkItemStatus.Ready, WorkItemStatus.Done];
         var goal = new TaskCard(
             GoalId,
             "Vrchní menu",
             "Orchestrator",
-            WorkItemStatus.Done,
+            goalStatus,
             2,
             null,
             null,
@@ -120,8 +127,8 @@ public sealed class GoalRowViewRenderingTests
             Now.AddHours(-1),
             LatestRun: null,
             ChildTaskCount: 2,
-            ChildTasksDone: 1,
-            ChildTasksRunning: withRunningChild ? 1 : 0);
+            ChildTasksDone: allDone ? 2 : 1,
+            ChildTasksRunning: allDone ? 0 : withRunningChild ? 1 : 0);
         var children = new[]
         {
             new TaskCard(

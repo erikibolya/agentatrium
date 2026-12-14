@@ -32,10 +32,11 @@ public sealed record SearchTextSegment(string Text, bool Highlighted);
 public static class TaskSearch
 {
     /// <summary>
-    /// The union of the Queued and In progress tabs: top-level work that is not Done/Cancelled, a
-    /// multi-step goal whose children are not all Done (shown as Delegated), and the non-terminal
-    /// children of those goals so a step can be found without expanding the row first.
-    /// Done and Cancelled rows never enter the set; the Done tab has its own list.
+    /// The union of the Queued and In progress tabs: top-level work that is not Done/Cancelled,
+    /// plus the non-terminal children of those goals so a step can be found without expanding the
+    /// row first. The persisted goal status already reflects its children, so the search never
+    /// derives a second lifecycle state. Done and Cancelled rows never enter the set; the Done tab
+    /// has its own list.
     /// </summary>
     public static IReadOnlyList<TaskCard> ActiveTasks(IEnumerable<TaskCard> tasks)
     {
@@ -165,8 +166,7 @@ public static class TaskSearch
     public static string Normalize(string? value) => Fold(value ?? string.Empty);
 
     private static bool IsActive(TaskCard task) =>
-        task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled ||
-        task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount;
+        task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled;
 
     private static bool Matches(TaskCard task, IReadOnlyList<string> terms)
     {

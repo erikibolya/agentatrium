@@ -97,6 +97,17 @@
                     </label>
                 </div>
 
+                <label class="flex cursor-pointer items-start gap-2 rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2" data-testid="submit-task-visual-change-row">
+                    <input data-testid="submit-task-visual-change"
+                           type="checkbox"
+                           @bind="_input.VisualChange"
+                           class="mt-0.5 h-3.5 w-3.5 rounded border-[#475569] bg-[#0b1120] text-[#c084fc] focus:ring-[#c084fc]/40" />
+                    <span class="min-w-0">
+                        <span class="block text-[12px] font-semibold text-[#e2e8f0]">@UiText.Design.VisualChange</span>
+                        <span class="block text-[10px] leading-4 text-[#94a3b8]">@UiText.Design.VisualChangeHint</span>
+                    </span>
+                </label>
+
                 @if (_error is not null)
                 {
                     <p data-testid="submit-task-error" role="alert" class="rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[12px] text-red-100">@_error</p>

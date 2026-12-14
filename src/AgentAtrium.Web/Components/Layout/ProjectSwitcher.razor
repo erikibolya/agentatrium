@@ -1,28 +1,129 @@
-@using AgentAtrium.Web.Services
+@using AgentAtrium.Web.Components.Projects
 @inject IProjectDirectory Directory
 @inject NavigationManager Navigation
+@inject IServiceProvider Services
 
-@if (Projects.Count > 1)
-{
-    <label class="flex min-w-0 items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-2 py-1.5">
-        <span class="hidden font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8] sm:inline">@UiText.Common.Project</span>
-        <select data-testid="project-switcher"
-                aria-label="@UiText.Common.Project"
-                class="min-w-0 max-w-[190px] cursor-pointer truncate border-0 bg-transparent text-[12px] font-medium text-[#e2e8f0] outline-none"
-                @onchange="SelectAsync">
-            @foreach (var project in Projects)
+@* The header project switcher. It reads the same permitted project list as the board and changes
+   the active project in place: a host page that owns the live circuit passes OnSelect, every other
+   page keeps its path, route parameters and query string and only replaces the project value. The
+   popover, search, keyboard handling and the admin-only New project dialog never invent state. *@
+<div class="relative shrink-0" data-testid="project-switcher-root">
+    <button type="button"
+            id="@TriggerId"
+            data-testid="project-switcher"
+            data-current-project-id="@CurrentProject?.Id"
+            aria-haspopup="dialog"
+            aria-expanded="@(_open ? "true" : "false")"
+            aria-controls="@PopoverId"
+            aria-label="@TriggerLabel"
+            class="relative z-50 flex h-10 w-[9.5rem] min-w-0 max-w-[13rem] shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-2.5 py-1.5 text-left transition hover:border-[#38bdf8]/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]/60 sm:w-[12.5rem]"
+            @onclick="ToggleAsync"
+            @onkeydown="HandleTriggerKeyDownAsync">
+        <span class="hidden shrink-0 font-mono text-[9px] uppercase tracking-[0.14em] text-[#94a3b8] sm:inline">@UiText.Common.Project</span>
+        <span data-testid="project-switcher-current" class="min-w-0 flex-1 truncate text-[12px] font-semibold text-[#e2e8f0]">@CurrentName</span>
+        <span aria-hidden="true" class="shrink-0 text-[10px] text-[#94a3b8]">▾</span>
+    </button>
+
+    @if (_open)
+    {
+        <div data-testid="project-switcher-backdrop"
+             class="fixed inset-0 z-40 cursor-default"
+             @onclick="CloseAsync"></div>
+
+        <div id="@PopoverId"
+             data-testid="project-switcher-popover"
+             role="dialog"
+             aria-label="@UiText.Projects.SwitcherAria"
+             class="fixed left-2 right-2 top-[4.25rem] z-50 rounded-2xl border border-[#334155] bg-[#0f172a] p-2 shadow-2xl shadow-black/60 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-[min(92vw,22rem)]"
+             @onkeydown="HandleDialogKeyDownAsync">
+            @if (Projects.Count > SearchThreshold)
             {
-                <option value="@project.Id" selected="@(project.Id == ProjectId)">@project.Name</option>
+                <label class="mb-2 block">
+                    <span class="sr-only">@UiText.Projects.SwitcherSearch</span>
+                    <input id="@SearchId"
+                           data-testid="project-switcher-search"
+                           type="search"
+                           autocomplete="off"
+                           placeholder="@UiText.Projects.SwitcherSearch"
+                           aria-label="@UiText.Projects.SwitcherSearch"
+                           class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] text-[#e2e8f0] outline-none placeholder:text-[#64748b] focus:border-[#38bdf8]/60"
+                           @bind="SearchText"
+                           @bind:event="oninput"
+                           @onkeydown="HandleSearchKeyDownAsync"
+                           @onkeydown:stopPropagation="true" />
+                </label>
             }
-        </select>
-    </label>
-}
+
+            <div role="listbox"
+                 aria-label="@UiText.Projects.SwitcherAria"
+                 class="max-h-[min(55vh,18rem)] overflow-y-auto scrollbar-thin"
+                 @onkeydown="HandleListKeyDownAsync">
+                @if (FilteredProjects.Count == 0)
+                {
+                    <p data-testid="project-switcher-empty" class="px-3 py-4 text-center text-[12px] text-[#94a3b8]">
+                        @UiText.Projects.SwitcherEmpty
+                    </p>
+                }
+                @foreach (var project in FilteredProjects)
+                {
+                    var selected = project.Id == CurrentProject?.Id;
+                    var index = IndexOf(project);
+                    <button type="button"
+                            id="@OptionId(project)"
+                            role="option"
+                            aria-selected="@(selected ? "true" : "false")"
+                            aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Projects.SwitcherSwitchTo, project.Name)"
+                            data-testid="project-switcher-option"
+                            data-project-id="@project.Id"
+                            data-current="@(selected ? "true" : null)"
+                            tabindex="@(index == _focusIndex ? "0" : "-1")"
+                            class="@OptionClass(selected)"
+                            @onclick="() => ChooseAsync(project)">
+                        <span class="min-w-0 flex-1 truncate">@project.Name</span>
+                        @if (selected)
+                        {
+                            <span data-testid="project-switcher-current-check" aria-hidden="true" class="shrink-0 text-[#7dd3fc]">✓</span>
+                        }
+                    </button>
+                }
+            </div>
+
+            <div class="mt-2 flex flex-wrap items-center gap-1 border-t border-[#334155] pt-2">
+                @if (CurrentProject is { } current)
+                {
+                    <a data-testid="project-switcher-settings"
+                       href="@($"/settings/{current.Id}")"
+                       class="inline-flex flex-1 items-center justify-center rounded-lg px-2.5 py-2 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#172033] hover:text-white">
+                        @UiText.Projects.SwitcherSettings
+                    </a>
+                }
+                @if (_isAdmin)
+                {
+                    <button type="button"
+                            data-testid="project-switcher-new"
+                            class="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-2 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70"
+                            @onclick="OpenNewProjectAsync">
+                        <span aria-hidden="true">+</span> @UiText.Projects.NewProject
+                    </button>
+                }
+            </div>
+        </div>
+    }
+</div>
+
+<NewProjectDialog Open="_newProjectOpen"
+                  OnClose="CloseNewProjectAsync"
+                  OnCreated="CreatedProjectAsync" />
 
 @code {
-    /// <summary>The project currently being viewed; null means the default oldest project.</summary>
+    private const int SearchThreshold = 6;
+    private const string TriggerId = "project-switcher-trigger";
+    private const string PopoverId = "project-switcher-popover";
+
+    /// <summary>The project currently being viewed; null means the default (oldest) project.</summary>
     [Parameter] public Guid? ProjectId { get; set; }
 
-    /// <summary>When set, the board switches in place instead of navigating and reloading.</summary>
+    /// <summary>When set, the page switches in place instead of navigating and reloading.</summary>
     [Parameter] public EventCallback<Guid> OnSelect { get; set; }
 
     /// <summary>
@@ -31,41 +132,385 @@
     /// </summary>
     [Parameter] public int RefreshToken { get; set; }
 
-    private IReadOnlyList<ProjectOption> Projects { get; set; } = [];
+    /// <summary>
+    /// The cascading authentication state, when the host supplies it. It is the fallback admin
+    /// check for a test host that does not register <see cref="IProjectAccess"/>.
+    /// </summary>
+    [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
+
+    private IReadOnlyList<ProjectOption> _projects = [];
+    private string _search = string.Empty;
+    private int _focusIndex;
+    private bool _open;
+    private bool _newProjectOpen;
+    private bool _isAdmin;
+    private bool _adminChecked;
+    private IJSObjectReference? _jsModule;
+
+    /// <summary>The permitted project list, exposed for rendering and interaction tests.</summary>
+    public IReadOnlyList<ProjectOption> Projects => _projects;
+
+    /// <summary>True while the switcher popover is open.</summary>
+    public bool IsOpen => _open;
+
+    /// <summary>True while the admin-only create dialog is open.</summary>
+    public bool NewProjectOpen => _newProjectOpen;
+
+    /// <summary>The roving option index, exposed for keyboard tests.</summary>
+    public int FocusIndex => _focusIndex;
+
+    /// <summary>True when the current principal may see and use New project.</summary>
+    public bool IsAdmin => _isAdmin;
+
+    /// <summary>Test seam: re-render after a method was called outside a Blazor event handler.</summary>
+    public Task RefreshUiAsync() => InvokeAsync(StateHasChanged);
+
+    /// <summary>The search box value; assigning it filters the rendered options.</summary>
+    public string SearchText
+    {
+        get => _search;
+        set
+        {
+            _search = value ?? string.Empty;
+            _focusIndex = 0;
+        }
+    }
+
+    /// <summary>The project shown in the trigger, or null when no permitted project exists.</summary>
+    public ProjectOption? CurrentProject =>
+        _projects.FirstOrDefault(project => project.Id == ProjectId) ?? _projects.FirstOrDefault();
+
+    /// <summary>The options after the optional search filter.</summary>
+    public IReadOnlyList<ProjectOption> FilteredProjects =>
+        string.IsNullOrWhiteSpace(_search)
+            ? _projects
+            : _projects
+                .Where(project => project.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+    private string CurrentName => CurrentProject?.Name ?? UiText.Projects.SwitcherNoProject;
+
+    private string TriggerLabel =>
+        $"{UiText.Projects.SwitcherCurrent}: {CurrentName}. {UiText.Projects.SwitcherAria}";
+
+    private const string SearchId = "project-switcher-search";
 
     protected override async Task OnParametersSetAsync()
     {
+        await LoadProjectsAsync();
+        await LoadAdminAsync();
+    }
+
+    /// <summary>Re-reads the permitted project list; the board reads the same directory.</summary>
+    public async Task LoadProjectsAsync()
+    {
         try
         {
-            Projects = await Directory.ListAsync();
+            _projects = await Directory.ListAsync();
         }
         catch (Exception)
         {
             // Navigation must not break the page when the directory read fails; the page itself
             // reports the database failure.
-            Projects = [];
+            _projects = [];
+        }
+
+        _focusIndex = Math.Clamp(_focusIndex, 0, Math.Max(0, FilteredProjects.Count - 1));
+    }
+
+    private async Task LoadAdminAsync()
+    {
+        if (_adminChecked)
+        {
+            return;
+        }
+
+        _adminChecked = true;
+        if (Services.GetService(typeof(IProjectAccess)) is IProjectAccess access)
+        {
+            try
+            {
+                _isAdmin = await access.IsAdminAsync();
+                return;
+            }
+            catch (Exception)
+            {
+                _isAdmin = false;
+                return;
+            }
+        }
+
+        if (AuthenticationState is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var state = await AuthenticationState;
+            _isAdmin = state.User.Identity?.IsAuthenticated == true
+                && state.User.IsInRole(AccountRole.Admin.ToString());
+        }
+        catch (Exception)
+        {
+            _isAdmin = false;
         }
     }
 
-    /// <summary>Test seam and the select handler; it preserves the current page.</summary>
-    public async Task SelectAsync(ChangeEventArgs args)
+    /// <summary>Opens the popover and moves focus to the search box or the current option.</summary>
+    public async Task OpenAsync()
     {
-        if (!Guid.TryParse(args.Value?.ToString(), out var projectId))
+        _open = true;
+        _search = string.Empty;
+        _focusIndex = Math.Max(0, IndexOf(CurrentProject));
+        await InvokeAsync(StateHasChanged);
+        await FocusByIdAsync(Projects.Count > SearchThreshold ? SearchId : FocusedOptionId());
+    }
+
+    /// <summary>Closes the popover and returns focus to the trigger.</summary>
+    public async Task CloseAsync()
+    {
+        if (!_open)
         {
             return;
         }
+
+        _open = false;
+        await InvokeAsync(StateHasChanged);
+        await FocusByIdAsync(TriggerId);
+    }
+
+    /// <summary>Click handler for the trigger.</summary>
+    public async Task ToggleAsync()
+    {
+        if (_open)
+        {
+            await CloseAsync();
+            return;
+        }
+
+        await OpenAsync();
+    }
+
+    /// <summary>Arrow Down opens the popover on the trigger.</summary>
+    public async Task HandleTriggerKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "ArrowDown")
+        {
+            await OpenAsync();
+        }
+        else if (args.Key == "Escape")
+        {
+            await CloseAsync();
+        }
+    }
+
+    /// <summary>Escape closes the popover even when focus is on a footer action.</summary>
+    public async Task HandleDialogKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await CloseAsync();
+        }
+    }
+
+    /// <summary>
+    /// Roving list focus. Enter and Space use the option button's native activation, so a keypress
+    /// selects exactly once, and Tab keeps moving through the options and footer actions instead of
+    /// closing the popover before Project settings or New project is reachable.
+    /// </summary>
+    public async Task HandleListKeyDownAsync(KeyboardEventArgs args)
+    {
+        switch (args.Key)
+        {
+            case "ArrowDown":
+                await MoveFocusAsync(_focusIndex >= FilteredProjects.Count - 1 ? 0 : _focusIndex + 1);
+                break;
+            case "ArrowUp":
+                await MoveFocusAsync(_focusIndex <= 0 ? Math.Max(0, FilteredProjects.Count - 1) : _focusIndex - 1);
+                break;
+            case "Home":
+                await MoveFocusAsync(0);
+                break;
+            case "End":
+                await MoveFocusAsync(Math.Max(0, FilteredProjects.Count - 1));
+                break;
+            case "Escape":
+                await CloseAsync();
+                break;
+        }
+    }
+
+    /// <summary>Arrow Down from the search box moves into the option list.</summary>
+    public async Task HandleSearchKeyDownAsync(KeyboardEventArgs args)
+    {
+        switch (args.Key)
+        {
+            case "ArrowDown":
+                await MoveFocusAsync(0);
+                break;
+            case "ArrowUp":
+                await MoveFocusAsync(Math.Max(0, FilteredProjects.Count - 1));
+                break;
+            case "Enter":
+                if (_focusIndex >= 0 && _focusIndex < FilteredProjects.Count)
+                {
+                    await ChooseAsync(FilteredProjects[_focusIndex]);
+                }
+                break;
+            case "Escape":
+                await CloseAsync();
+                break;
+        }
+    }
+
+    private async Task MoveFocusAsync(int index)
+    {
+        if (FilteredProjects.Count == 0)
+        {
+            return;
+        }
+
+        _focusIndex = Math.Clamp(index, 0, FilteredProjects.Count - 1);
+        await InvokeAsync(StateHasChanged);
+        await FocusByIdAsync(FocusedOptionId());
+    }
+
+    /// <summary>
+    /// Selects a project in place. A host page that owns the live circuit handles the switch; every
+    /// other page keeps its current path, route parameters and query string and replaces only the
+    /// project value, so switching never navigates to the board.
+    /// </summary>
+    public async Task ChooseAsync(ProjectOption project)
+    {
+        _open = false;
+        await InvokeAsync(StateHasChanged);
+        await FocusByIdAsync(TriggerId);
 
         if (OnSelect.HasDelegate)
         {
-            await OnSelect.InvokeAsync(projectId);
+            await OnSelect.InvokeAsync(project.Id);
             return;
         }
 
-        var path = new Uri(Navigation.Uri).AbsolutePath;
-        var target = path.StartsWith("/settings", StringComparison.OrdinalIgnoreCase)
-            ? $"/settings/{projectId}"
-            : $"{path}?project={projectId}";
+        Navigation.NavigateTo(BuildProjectTarget(project.Id));
+    }
 
-        Navigation.NavigateTo(target);
+    /// <summary>
+    /// Builds the same-page URL with the new project. Settings and Knowledge keep the project in
+    /// the route; every other page keeps every other query key and value untouched.
+    /// </summary>
+    public string BuildProjectTarget(Guid projectId)
+    {
+        var relative = Navigation.ToBaseRelativePath(Navigation.Uri);
+        var hash = string.Empty;
+        var hashIndex = relative.IndexOf('#');
+        if (hashIndex >= 0)
+        {
+            hash = relative[hashIndex..];
+            relative = relative[..hashIndex];
+        }
+
+        var queryIndex = relative.IndexOf('?');
+        var path = queryIndex < 0 ? relative : relative[..queryIndex];
+        var query = queryIndex < 0 ? string.Empty : relative[(queryIndex + 1)..];
+        path = "/" + path.TrimStart('/');
+
+        var remaining = query
+            .Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Where(part => !part.StartsWith("project=", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        if (path.Equals("/settings", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/settings/", StringComparison.OrdinalIgnoreCase) ||
+            path.Equals("/knowledge", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/knowledge/", StringComparison.OrdinalIgnoreCase))
+        {
+            var root = path.StartsWith("/settings", StringComparison.OrdinalIgnoreCase) ? "/settings" : "/knowledge";
+            var suffix = remaining.Length == 0 ? string.Empty : "?" + string.Join("&", remaining);
+            return $"{root}/{projectId}{suffix}{hash}";
+        }
+
+        var parts = remaining.Append("project=" + projectId);
+        return $"{path}?{string.Join("&", parts)}{hash}";
+    }
+
+    /// <summary>Opens the admin-only create dialog.</summary>
+    public async Task OpenNewProjectAsync()
+    {
+        if (!_isAdmin)
+        {
+            return;
+        }
+
+        _open = false;
+        _newProjectOpen = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>Closes the create dialog without selecting anything.</summary>
+    public async Task CloseNewProjectAsync()
+    {
+        _newProjectOpen = false;
+        await InvokeAsync(StateHasChanged);
+        await FocusByIdAsync(TriggerId);
+    }
+
+    /// <summary>Refreshes the list, selects the created project and keeps the current page.</summary>
+    public async Task CreatedProjectAsync(Guid projectId)
+    {
+        _newProjectOpen = false;
+        await LoadProjectsAsync();
+        await InvokeAsync(StateHasChanged);
+        await ChooseAsync(new ProjectOption(projectId, string.Empty));
+    }
+
+    private int IndexOf(ProjectOption? project)
+    {
+        if (project is null)
+        {
+            return 0;
+        }
+
+        var options = FilteredProjects;
+        for (var index = 0; index < options.Count; index++)
+        {
+            if (options[index].Id == project.Id)
+            {
+                return index;
+            }
+        }
+
+        return 0;
+    }
+
+    private string FocusedOptionId()
+    {
+        var options = FilteredProjects;
+        return options.Count == 0 ? SearchId : OptionId(options[Math.Clamp(_focusIndex, 0, options.Count - 1)]);
+    }
+
+    private static string OptionId(ProjectOption project) => $"project-switcher-option-{project.Id}";
+
+    private static string OptionClass(bool selected) => selected
+        ? "flex w-full items-center gap-2 rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-left text-[12px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]/60"
+        : "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12px] font-medium text-[#cbd5e1] transition hover:bg-[#172033] hover:text-white outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]/60";
+
+    private async Task FocusByIdAsync(string id)
+    {
+        if (Services.GetService(typeof(IJSRuntime)) is not IJSRuntime js)
+        {
+            return;
+        }
+
+        try
+        {
+            _jsModule ??= await js.InvokeAsync<IJSObjectReference>("import", "/js/project-lifecycle.js");
+            await _jsModule.InvokeVoidAsync("focusById", id);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or NotSupportedException or JSException)
+        {
+            // A disconnected circuit or a test host without JS must not break the switcher.
+        }
     }
 }

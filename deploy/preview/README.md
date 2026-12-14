@@ -40,6 +40,18 @@ read-only agent guarantee: a deployment that wants a stronger reviewer should ma
 to a genuinely read-only OpenCode agent (for example `plan` or `explore` when its prompt and
 permissions fit) instead of sharing `build`.
 
+## AI role assistant agent in the preview
+
+The role-library **Draft with AI** control runs a read-only OpenCode session with the neutral
+`atrium-role-assistant` agent. The agent file is committed at
+`deploy/opencode/agents/atrium-role-assistant.md`; the preview compose mounts that directory
+read-only at `/etc/opencode/agents`, and the Komodo override repeats the mount so the live stack
+gets it too. A runtime without the file rejects agent selection and the dialog shows the typed
+unavailable state instead of creating a session. The assistant drafts into
+`<project.RepoPath>/.atrium/role-assistant/<uuid>`, which the app and the dedicated OpenCode service
+share at `/workspace`; review it once with a disabled `Atrium:RoleAssistant` configuration before
+enabling it, then confirm a test draft through **Create role**.
+
 ## Why OpenCode is isolated
 
 The shared `opencode` container on Holly mounts `/mnt/user`, the Docker socket and the shared
@@ -346,6 +358,54 @@ The real deployment is a Komodo Stack with `files_on_host = true`. See
 `compose.komodo.yaml` override without `build` (it runs the published GHCR dev image, not the
 local-only tag), the auth-file mount, ownership, first start and health check. Do not hand-edit a
 live stack that Komodo manages.
+
+## Design renderer sandbox
+
+Design variants are Razor components, so they are C# and must be treated as untrusted. The app
+image includes `bubblewrap`, Node 20 and a pre-installed Tailwind CLI. Before each render the
+adapter takes a sanitized source snapshot that excludes `.git`, `.env`, `appsettings*.json`,
+`secrets.json` and signing material. The renderer sees only that snapshot (read-only), copies it
+into a writable temp tree, builds it there, rebuilds Tailwind from the real source (including the
+new Design Lab components), and runs inside a user/mount/pid/network namespace: only the temp
+output is writable, there is no network, and `prlimit` bounds CPU/address space/file size. The app
+container needs `security_opt: seccomp=unconfined` for bubblewrap to create user namespaces; the
+untrusted code still runs inside that namespace, not in the app.
+
+If the host cannot use user namespaces, set `DesignStudio:Isolation=docker` and use the renderer
+image from `deploy/design-renderer/Dockerfile` with a Docker socket. That mode gives the renderer
+a sibling container with `--network none`, a read-only root, and CPU/memory/pids limits. Never set
+`DesignStudio:AllowUnsandboxedRenderer=true` in a deployment.
+
+## Design live preview (D5)
+
+The on-demand live preview is disabled unless every preview key is configured. It starts a
+preview-only container on an `--internal` network, publishes only a loopback port, runs read-only
+with a non-root user and a dedicated preview database, and is stopped by its TTL or by the studio
+`Stop live preview` action. The static snapshot remains the default and the fallback.
+
+```yaml
+environment:
+  DesignStudio__LivePreviewEnabled: "true"
+  DesignStudio__PreviewRetentionHours: "4"
+  DesignStudio__PreviewImage: agentatrium-design-preview:dev
+  DesignStudio__PreviewNetwork: atrium-design-preview
+  DesignStudio__PreviewBindAddress: 127.0.0.1
+  DesignStudio__PreviewDatabaseConnection: "Host=preview-db;Database={database};Username=preview;Password=${PREVIEW_DB_PASSWORD}"
+  DesignStudio__PreviewSigningKey: ${PREVIEW_SIGNING_KEY}
+  DesignStudio__PreviewLaunchTimeoutSeconds: "120"
+```
+
+`PREVIEW_SIGNING_KEY` must be at least 32 random characters, and `PREVIEW_DB_PASSWORD` belongs to a
+preview-only database. Both come from the deployment secret store; never commit them. The preview
+image must be built from the design branch and must serve the selected variant against the preview
+database. The platform proxies the running instance as an opaque-origin sandbox (`sandbox
+allow-scripts`, no `allow-same-origin`, `connect-src 'none'`, `form-action 'none'`), so
+agent-authored preview code cannot read the platform session or call production APIs. Without a
+Docker socket or a configured preview host, leave `LivePreviewEnabled` off: the studio then shows no
+live action and keeps the static preview.
+
+See [`docs/DESIGN_PREVIEW.md`](../../docs/DESIGN_PREVIEW.md) for the lifecycle, isolation flags,
+knowledge proposal and test inventory.
 
 ## Operating rules
 

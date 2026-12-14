@@ -117,6 +117,22 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Whether the project has at least one <see cref="WorkItemStatus.Ready"/> task the queue could
+    /// claim right now. This is the exact claim predicate: due, agent attempts left, dependencies
+    /// done, no earlier same-scope task, a same-role agent on the roster, an idle agent, a worker
+    /// with a free session, and an active (non-archived) project.
+    /// </summary>
+    /// <remarks>
+    /// The keep-alive and platform maintenance use this instead of counting any Ready row, so a
+    /// task waiting on a dependency, a work scope, a retry backoff, a hire or a full worker never
+    /// resets a stopped loop's <c>StartedAt</c>/<c>DeadlineAt</c>. It is the existence form of the
+    /// claim, not a second, weaker predicate.
+    /// </remarks>
+    Task<bool> HasClaimableWorkAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Returns the earliest <see cref="TaskItem.AvailableAt"/> among the project's claimable
     /// <see cref="WorkItemStatus.Ready"/> tasks, or <c>null</c> when the project has none.
     /// </summary>
@@ -129,6 +145,22 @@ public interface ITaskQueue
     /// task waiting on work cannot keep the loop waiting forever.
     /// </remarks>
     Task<DateTimeOffset?> GetNextReadyAtAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Counts the project's <see cref="WorkItemStatus.Ready"/> tasks with attempts left that the
+    /// claim predicate cannot take because an unfinished dependency or an earlier same-scope task
+    /// is still ahead of them. Backoff, staffing and worker capacity are not part of this count;
+    /// they have their own reads and wait states.
+    /// </summary>
+    /// <remarks>
+    /// The supervisor uses this to tell a dependency/scope wait from an empty queue. Such a row is
+    /// not returned by <see cref="CountReadyAsync"/> or <see cref="GetNextReadyAtAsync"/>, because
+    /// both use the claim predicate, so without this read the no-work path would stop the loop with
+    /// <c>QueueEmpty</c> while the project is legitimately waiting for earlier work.
+    /// </remarks>
+    Task<int> CountDeferredReadyAsync(
         Guid projectId,
         CancellationToken cancellationToken = default);
 
@@ -183,9 +215,20 @@ public interface ITaskQueue
     /// <see cref="TaskItem.InfrastructureAttempts"/> advances, because a dead worker is the same
     /// infrastructure class as an unavailable worker. Only after the queue's maximum infrastructure
     /// failures is the task blocked with <see cref="TaskStopReason.InfrastructureFailed"/>. When the
-    /// latest run for the task is already <see cref="RunStatus.Succeeded"/>, the task is moved
-    /// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> and is never
-    /// requeued: a successful run is the stronger fact.
+    /// latest run for the task is already <see cref="RunStatus.Succeeded"/> with a recorded commit,
+    /// the task is moved <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/>
+    /// and is never requeued: a builder success wrote the commit in the same transaction as that
+    /// transition, so it is the stronger fact. That path records the same <c>review.pending</c>
+    /// marker and run agent cost as a normal builder success, in the same recovery transaction and
+    /// exactly once per run: a run that already carries the marker is not charged again. A Succeeded
+    /// run without a commit is an orchestrator delegation crash (run success and goal/children/cost
+    /// are separate transactions): the goal is requeued on the infrastructure budget so the plan is
+    /// replayed, never sent to code review. Before a non-terminal orphan run is failed, recovery
+    /// interrupts its recorded <c>OpenCodeSessionId</c> on the run's <c>WorkerId</c> through
+    /// <see cref="IRecoveredRunSessionInterrupter"/> while the task row is still locked, so no new
+    /// attempt can start first. When the session cannot be interrupted, the run gets a
+    /// <c>worktree.unsafe</c> event: the next attempt must remove/recreate the checkout instead of
+    /// adopting one an orphan may still be editing. A terminal run is never interrupted.
     /// </summary>
     /// <returns>The number of expired leases recovered.</returns>
     Task<int> RecoverExpiredAsync(

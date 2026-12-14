@@ -132,6 +132,35 @@ public sealed class ProjectPanelOpenCodeRenderingTests
     }
 
     [Fact]
+    public async Task DelayedProbe_ShowsLiveViewDelayedInsteadOfOffline()
+    {
+        // The worker answers its heartbeat, but the live probe crossed its deadline while the
+        // OpenCode server was busy. That is a delayed view, not an offline worker.
+        var snapshot = OfficeTestSupport.CreateSnapshot() with
+        {
+            OpenCode = new OpenCodeHealth(
+                false,
+                null,
+                "Worker 'erik-pc' OpenCode has not answered the live probe within 20 s."),
+            SessionCount = 0,
+            LiveSessions = [],
+            OpenCodeStreamConnected = false,
+            OpenCodeWorkerId = WorkerId,
+            OpenCodeWorkerName = "erik-pc",
+            OpenCodeProbeDelayed = true
+        };
+
+        var html = await RenderAsync(snapshot);
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("Live view delayed", rendered);
+        Assert.Contains("probe delayed", rendered);
+        Assert.Contains("has not answered the live probe", rendered);
+        Assert.Contains("Worker 'erik-pc' is online", rendered);
+        Assert.DoesNotContain("OpenCode is offline", rendered);
+    }
+
+    [Fact]
     public async Task StaleWorkerRead_ShowsLastSeenWhileTheRefreshRuns()
     {
         var fetchedAt = OfficeTestSupport.Now.AddSeconds(-9);

@@ -1,0 +1,203 @@
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Services
+@inject IDesignService Designs
+
+@* The minimal Design Studio brief surface. It is shown in the board's Backlog selection so an
+   administrator can write the brief and approve it. The study, not this component, owns the gate:
+   the design task stays Backlog until ApproveBriefAsync moves it to Ready. *@
+<section data-testid="design-brief-panel"
+         data-design-study-id="@_study?.Id"
+         data-design-status="@(_study?.Status.ToString())"
+         class="mt-3 rounded-xl border border-[#c084fc]/25 bg-[#c084fc]/[0.06] p-3">
+    <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+            <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#e9d5ff]">@UiText.Design.PanelTitle</p>
+            <p class="mt-0.5 text-[11px] leading-4 text-[#cbd5e1]">@UiText.Design.PanelHint</p>
+        </div>
+        @if (_study is { } loaded)
+        {
+            <span data-testid="design-brief-status"
+                  data-design-status="@loaded.Status"
+                  class="shrink-0 rounded-full border border-[#c084fc]/35 bg-[#c084fc]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#e9d5ff]">@UiText.Design.StatusLabel(loaded.Status)</span>
+        }
+    </div>
+
+    @if (_loading)
+    {
+        <p data-testid="design-brief-loading" class="mt-3 text-[12px] text-[#94a3b8]">@UiText.Design.Loading</p>
+    }
+    else if (_study is not { } study)
+    {
+        <p data-testid="design-brief-missing" role="alert" class="mt-3 text-[12px] leading-5 text-amber-200">@(_error ?? UiText.Design.NoDesignerNote)</p>
+    }
+    else
+    {
+        <div class="mt-3 flex flex-wrap items-center gap-2 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8]">
+            <span data-testid="design-brief-round">@string.Format(CultureInfo.CurrentCulture, UiText.Design.Round, study.Round, study.MaxRounds)</span>
+            <span aria-hidden="true">·</span>
+            <span>@string.Format(CultureInfo.CurrentCulture, UiText.Design.Variants, study.VariantCount)</span>
+        </div>
+
+        @if (CanManage && study.CanEditBrief)
+        {
+            <label class="mt-3 grid gap-1">
+                <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Design.BriefLabel</span>
+                <textarea data-testid="design-brief-input"
+                          @bind="_brief"
+                          rows="6"
+                          maxlength="20000"
+                          class="resize-y rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] leading-5 text-[#e2e8f0] outline-none focus:border-[#c084fc]/60"></textarea>
+            </label>
+
+            <p class="mt-2 text-[10px] leading-4 text-[#94a3b8]">@UiText.Design.ApproveBriefHint</p>
+
+            <div class="mt-3 flex flex-wrap items-center gap-2">
+                <button type="button"
+                        data-testid="design-brief-save"
+                        disabled="@_busy"
+                        class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#cbd5e1] transition hover:border-[#c084fc]/50 hover:text-white disabled:opacity-40"
+                        @onclick="SaveAsync">@(_busy ? UiText.Design.SavingBrief : UiText.Design.SaveBrief)</button>
+                <button type="button"
+                        data-testid="design-brief-approve"
+                        disabled="@_busy"
+                        class="rounded-xl border border-[#c084fc]/45 bg-[#c084fc]/15 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#e9d5ff] transition hover:border-[#c084fc]/80 disabled:opacity-40"
+                        @onclick="ApproveAsync">@UiText.Design.ApproveBriefAction</button>
+            </div>
+        }
+        else
+        {
+            <p data-testid="design-brief-readonly"
+               class="mt-3 whitespace-pre-wrap break-words rounded-xl border border-[#334155] bg-black/20 px-3 py-2 text-[12px] leading-5 text-[#cbd5e1]">@study.Brief</p>
+            @if (!study.CanEditBrief)
+            {
+                <p data-testid="design-brief-readonly-notice" class="mt-2 text-[10px] leading-4 text-[#94a3b8]">@UiText.Design.ReadOnlyNotice</p>
+            }
+        }
+
+        @if (_message is not null)
+        {
+            <p data-testid="design-brief-message" role="status" class="mt-2 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-2.5 py-1.5 text-[11px] text-[#a7f3d0]">@_message</p>
+        }
+        @if (_error is not null)
+        {
+            <p data-testid="design-brief-error" role="alert" class="mt-2 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-2.5 py-1.5 text-[11px] text-[#fecaca]">@_error</p>
+        }
+    }
+</section>
+
+@code {
+    /// <summary>The active project; the service re-checks read/manage access on every call.</summary>
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+
+    [Parameter, EditorRequired] public Guid TaskId { get; set; }
+
+    /// <summary>True for a project administrator; a member sees the brief read-only.</summary>
+    [Parameter] public bool CanManage { get; set; }
+
+    /// <summary>Raised after a successful save or approval so the board re-reads the task state.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private DesignStudyView? _study;
+    private string _brief = string.Empty;
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+    private string? _message;
+
+    /// <summary>Test seam: the loaded study, exactly as persisted.</summary>
+    public DesignStudyView? Study => _study;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_study is { } current && current.TaskId == TaskId && current.ProjectId == ProjectId)
+        {
+            return;
+        }
+
+        _loading = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            _study = await Designs.GetByTaskAsync(ProjectId, TaskId);
+            _brief = _study?.Brief ?? string.Empty;
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.LoadFailed;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_busy || _study is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var result = await Designs.UpdateBriefAsync(ProjectId, _study.Id, _brief);
+            if (!result.Succeeded || result.Study is null)
+            {
+                _error = result.Message ?? UiText.Design.SaveFailed;
+                return;
+            }
+
+            _study = result.Study;
+            _brief = result.Study.Brief;
+            _message = UiText.Design.Saved;
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.SaveFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ApproveAsync()
+    {
+        if (_busy || _study is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var result = await Designs.ApproveBriefAsync(ProjectId, _study.Id);
+            if (!result.Succeeded || result.Study is null)
+            {
+                _error = result.Message ?? UiText.Design.ApproveFailed;
+                return;
+            }
+
+            _study = result.Study;
+            _brief = result.Study.Brief;
+            _message = UiText.Design.Approved;
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.ApproveFailed;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

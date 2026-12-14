@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Prompts;
 
 namespace AgentAtrium.Core.Reviews;
@@ -34,6 +35,12 @@ public sealed record ReviewPromptInput
     public int? VerifyDurationMs { get; init; }
     public string? VerifyStdout { get; init; }
     public string? VerifyStderr { get; init; }
+
+    /// <summary>
+    /// The approved design contract for an implementation task created from a Design Studio
+    /// variant. Null for every other task and leaves the reviewer prompt unchanged.
+    /// </summary>
+    public ApprovedDesignContract? ApprovedDesign { get; init; }
 
     /// <summary>The language the reviewer must write the verdict prose in. Null keeps the prompt unchanged.</summary>
     public string? OutputLanguage { get; init; }
@@ -142,6 +149,27 @@ public static class ReviewPromptRenderer
         {
             lines.Add(input.KnowledgeContext.Trim());
             lines.Add(string.Empty);
+        }
+
+        if (input.ApprovedDesign is { } design)
+        {
+            lines.AddRange(
+            [
+                "## Approved design contract",
+                string.Empty,
+                "This implementation implements one approved Design Studio variant. The approved component is the contract; the approved visual direction must survive integration.",
+                string.Empty,
+                "- Study: `" + design.StudyTitle + "` (`" + design.StudyId.ToString("N") + "`)",
+                "- Approved variant: `" + design.VariantName + "` (`" + design.VariantId.ToString("N") + "`)",
+                "- Rationale: " + design.VariantRationale,
+                "- Component on the design branch: `" + (design.ComponentPath ?? "(not recorded)") + "`",
+                "- Approved content hash: `" + design.ContentHash + "`",
+                "- Reference copy: `" + design.ReferencePath + "`",
+                string.Empty,
+                "Reject when the implementation ignores or redesigns the approved direction, when the real data/bindings are missing, or when the final diff still contains any file under `" +
+                    ApprovedDesignContract.DesignLabDiffPrefix + "` (the Design Lab wrapper and unselected variants must be removed).",
+                string.Empty
+            ]);
         }
 
         if (outputLanguage.Length > 0)

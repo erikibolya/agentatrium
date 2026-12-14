@@ -47,6 +47,14 @@ public static class AutonomySessionStateMachine
             or AutonomySessionStatus.Cancelled
             or AutonomySessionStatus.Skipped;
 
+    /// <summary>
+    /// True while the session may still queue or execute work. A terminal session is a closed
+    /// envelope: it never creates a new run, a reassigned goal or a child task. The check is
+    /// shared by the review decision, the lifecycle and the control surfaces so a stopped session
+    /// cannot silently requeue work through a second path.
+    /// </summary>
+    public static bool AcceptsNewWork(AutonomySessionStatus status) => !IsTerminal(status);
+
     public static AutonomySessionStatus Transition(
         AutonomySessionStatus from,
         AutonomySessionStatus to)

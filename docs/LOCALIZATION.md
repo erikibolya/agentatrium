@@ -200,7 +200,7 @@ This resolves placement on every surface that renders the shared navigation:
 - Runs (`RunHistory.razor`),
 - run detail (`RunDetailPage.razor`),
 - `/office-preview` (it uses `AppHeader` too),
-- and, because they render the same `AppNavigation`, `/projects`, `/settings/{id}` and `/workers`.
+- and, because they render the same `AppNavigation`, `/settings/{id}` and `/workers`.
 
 The control is never page-specific and never moves when the category changes. The existing
 `overflow-x-auto` wrapper in `AppHeader` keeps the nav scrollable on narrow screens; the switcher
@@ -622,8 +622,10 @@ The following are stable identifiers and must remain byte-identical in both mode
    `project-archive-dialog`, `danger-delete-project`, …) are listed in
    `docs/PROJECT_LIFECYCLE.md` §10.3. The shared chrome IDs are owned by the components, not by
    `docs/UI_POLISH.md` (which governs the 64 px header geometry, navigation placement and
-   responsive rules): `app-nav`, `nav-board`, `nav-office`, `nav-runs`, `nav-projects`,
-   `nav-settings` and `nav-workers` in `AppNavigation.razor`; `theme-toggle` in
+   responsive rules): `app-nav`, `nav-board`, `nav-office`, `nav-runs`,
+   `nav-settings` and `nav-workers` in `AppNavigation.razor`; the project switcher names
+   `project-switcher`, `project-switcher-option`, `project-switcher-search` and
+   `project-switcher-new` in `ProjectSwitcher.razor`; `theme-toggle` in
    `ThemeToggle.razor`; `task-run-evidence` in `TaskCardView.razor` and `TaskRowView.razor`. This
    feature adds exactly two new names, `language-toggle` and `language-error`; neither is
    translated. A translated `data-testid` breaks every automation and is a defect. Add both new

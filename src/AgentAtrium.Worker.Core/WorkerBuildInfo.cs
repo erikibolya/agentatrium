@@ -1,4 +1,5 @@
 using System.Reflection;
+using AgentAtrium.Core;
 
 namespace AgentAtrium.Worker.Core;
 
@@ -11,32 +12,15 @@ public static class WorkerBuildInfo
 {
     private static readonly Assembly WorkerAssembly = typeof(WorkerBuildInfo).Assembly;
 
-    public static string? AppVersion =>
-        WorkerAssembly.GetName().Version?.ToString(3);
+    public static string? AppVersion => BuildStamp.Version(WorkerAssembly);
 
-    public static string? BuildCommit => ParseCommit(
-        WorkerAssembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+    public static string? BuildCommit => BuildStamp.Commit(WorkerAssembly);
 
     /// <summary>
     /// Returns the source-revision tail of an informational version, or null. Only the text after
     /// <c>+</c> is a commit; a plain version like <c>1.0.0</c> is not evidence of a build commit and
     /// must not be shown as one.
     /// </summary>
-    public static string? ParseCommit(string? informationalVersion)
-    {
-        if (string.IsNullOrWhiteSpace(informationalVersion))
-        {
-            return null;
-        }
-
-        var value = informationalVersion.Trim();
-        var separator = value.IndexOf('+');
-        if (separator < 0)
-        {
-            return null;
-        }
-
-        var commit = value[(separator + 1)..].Trim();
-        return commit.Length == 0 ? null : commit;
-    }
+    public static string? ParseCommit(string? informationalVersion) =>
+        BuildStamp.ParseCommit(informationalVersion);
 }
