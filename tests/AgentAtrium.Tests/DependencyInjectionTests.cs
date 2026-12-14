@@ -1,6 +1,7 @@
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
@@ -87,5 +88,20 @@ public sealed class DependencyInjectionTests
 
         Assert.NotNull(queue);
         Assert.Same(queue, provider.GetService<ITaskQueue>());
+    }
+
+    [Fact]
+    public void AddAtriumInfrastructure_RegistersKnowledgeWithDisabledEmbeddingsByDefault()
+    {
+        using var provider = BuildProvider();
+        using var scope = provider.CreateScope();
+
+        var embeddings = scope.ServiceProvider.GetRequiredService<IEmbeddingClient>();
+        Assert.False(embeddings.Enabled);
+        Assert.Equal("nomic-embed-text", embeddings.Model);
+        Assert.Equal(768, embeddings.Dimensions);
+
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IKnowledgeCurationService>());
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IKnowledgeRetrievalService>());
     }
 }
