@@ -12,27 +12,30 @@ No schema, API, package, status or database change is involved. The snapshot alr
 field the four tabs need (`TaskCard.Status`, `Priority`, `CreatedAt`, `LatestRun.EndedAt`,
 `ParentTaskId`, `ChildTaskCount`, `ChildTasksDone`).
 
-> **Parent-goal reconciliation.** A goal's persisted status is derived from its children
-> (`ParentGoalStatusRule` and `IGoalStatusReconciler`): while any child is open the goal is
-> `Backlog`, and when every child is Done/Cancelled the goal is `Done` with `CompletedAt`. The
-> board renders that persisted value directly: an open goal stays Queued, a blocked top-level goal
-> lands on Failed and is rendered with the persisted `Blocked` pill. The old "terminal incomplete
-> goal / Delegated" projection is retired; keep the `Goal n/m` badge and the active-step badge,
-> which are child progress, not a second status.
+> **Parent-goal reconciliation and board projection.** A goal's persisted status is derived from
+> its children (`ParentGoalStatusRule` and `IGoalStatusReconciler`): while any child is open the goal
+> is `Backlog`, and when every child is Done/Cancelled the goal is `Done` with `CompletedAt`. The
+> board never edits that persisted status. For placement only, a `Backlog` goal with at least one
+> child step in `Running` or `Review` projects into **In progress**; a `Backlog` goal whose open
+> children are only `Backlog`/`Ready` stays **Queued**. A goal whose children are all closed is
+> already persisted `Done` and stays **Done**; a blocked top-level goal lands on **Failed** and is
+> rendered with the persisted `Blocked` pill. The old "terminal incomplete goal / Delegated"
+> projection stays retired: the goal row pill is still `Backlog`, and the `Goal n/m` and active-step
+> badges remain child progress evidence, not a second status.
 
 ## 0. Decisions at a glance
 
 | Question | Decision |
 | --- | --- |
 | Tab labels | **Queued** · **In progress** · **Failed** · **Done** (sentence case, exactly these strings) |
-| Tab 1 membership | `Backlog` + `Ready` top-level tasks |
-| Tab 2 membership | `Running` + `Review` top-level tasks (Review is an open approval gate, not a failure) |
+| Tab 1 membership | `Backlog` + `Ready` top-level tasks, including `Backlog` goals whose children are only `Backlog`/`Ready` |
+| Tab 2 membership | `Running` + `Review` top-level tasks, plus `Backlog` goals with at least one child step in `Running` or `Review` (Review is an open approval gate, not a failure) |
 | Tab 3 membership | `Blocked` top-level tasks only |
 | Tab 4 membership | `Done` + `Cancelled` top-level tasks |
 | Blocked row pill | `Blocked`, never `Failed`. Blocked is the persisted status of work that attempted a run and got stuck |
-| Incomplete goal | A goal with open children persists as `Backlog` (Queued); the supervisor reconciles it to `Done` only when every child is closed. A blocked top-level goal lands on Failed |
+| Incomplete goal | A goal with open children persists as `Backlog`; it projects to In progress while a child is `Running` or `Review`, otherwise it stays Queued. The supervisor reconciles it to `Done` only when every child is closed. A blocked top-level goal lands on Failed |
 | Tab 1 order | `Priority` ascending, then `CreatedAt` ascending, then `Id` ascending |
-| Tab 2 order | Band 0: `Review`; band 1: `Running`. Within a band: `Priority`, `CreatedAt`, `Id` |
+| Tab 2 order | Band 0: `Review` rows and projected `Backlog` goals with a `Review` child; band 1: `Running` rows and projected goals whose active steps are only `Running`. Within a band: `Priority`, `CreatedAt`, `Id` |
 | Tab 3 order | `Priority` ascending, then `CreatedAt` ascending, then `Id` ascending |
 | Tab 4 order | `LatestRun.EndedAt ?? CreatedAt` descending, then `Priority` ascending, then `Id` ascending |
 | Counts | One badge per tab, counting **top-level rows only**; the four counts sum to the number of top-level tasks; `0` is rendered, never hidden |
@@ -108,24 +111,31 @@ a second line instead of causing horizontal page overflow.
 
 A goal keeps a persisted `Backlog` status while any child is open and becomes `Done` when every
 child is `Done` or `Cancelled`; `ChildTaskCount` excludes cancelled children, so a goal whose only
-children were cancelled still closes. The board never derives a second display status. A top-level
-goal whose persisted status is `Blocked` lands on Failed like any other blocked top-level row.
+children were cancelled still closes. The board never derives a second display status and never
+changes the persisted status. For placement it projects a `Backlog` goal into In progress when the
+snapshot contains at least one child task row of that goal in `Running` or `Review`; a `Backlog`
+goal whose children are only `Backlog`/`Ready` stays Queued. A top-level goal whose persisted status
+is `Blocked` lands on Failed like any other blocked top-level row, even if a child is active.
 
-| `WorkItemStatus` | Normal top-level task | Goal with open children | Row pill |
-| --- | --- | --- | --- |
-| `Backlog` | **Queued** | **Queued** | `Backlog` |
-| `Ready` | **Queued** | **Queued** | `Ready` |
-| `Running` | **In progress** | **In progress** | `Working` |
-| `Review` | **In progress** | **In progress** | `Review` |
-| `Blocked` | **Failed** | **Failed** | `Blocked` |
-| `Done` | **Done** | **Done** | `Done` |
-| `Cancelled` | **Done** | **Done** | `Cancelled` |
+| `WorkItemStatus` | Normal top-level task | Goal with open children in Backlog/Ready only | Goal with a Running/Review child | Row pill |
+| --- | --- | --- | --- | --- |
+| `Backlog` | **Queued** | **Queued** | **In progress** | `Backlog` |
+| `Ready` | **Queued** | **Queued** | **Queued** | `Ready` |
+| `Running` | **In progress** | **In progress** | **In progress** | `Working` |
+| `Review` | **In progress** | **In progress** | **In progress** | `Review` |
+| `Blocked` | **Failed** | **Failed** | **Failed** | `Blocked` |
+| `Done` | **Done** | **Done** | **Done** | `Done` |
+| `Cancelled` | **Done** | **Done** | **Done** | `Cancelled` |
 
 Canonical placement function (single source for the four lists, the search pool and the entry
-points):
+points). Child activity is read from the same project snapshot's child task rows
+(`candidate.ParentTaskId == goal.Id`), never from `ChildTasksRunning`, run evidence or a heuristic:
 
 ```text
-TabOf(task):                       // precondition: task.ParentTaskId is null
+TabOf(task, snapshotTasks):        // precondition: task.ParentTaskId is null
+  if task.Status == Backlog
+     and any child row in snapshotTasks with ParentTaskId == task.Id
+         and Status in { Running, Review } -> "progress"
   if task.Status in { Backlog, Ready }   -> "queued"
   if task.Status in { Running, Review }  -> "progress"
   if task.Status == Blocked              -> "failed"
@@ -133,6 +143,9 @@ TabOf(task):                       // precondition: task.ParentTaskId is null
 ```
 
 Passing a child row to `TabOf` is a programming error and must never happen in the board code.
+`TopLevelTasks`, the counts, search selection (`SelectTaskFromSearchAsync`), task submission and
+intake (`OnTaskSubmittedAsync`, `SendIntakeAsync`) all call this one function with the current
+snapshot tasks, so they cannot drift.
 
 Invariants the implementation and its tests must hold:
 
@@ -142,21 +155,29 @@ Invariants the implementation and its tests must hold:
    DoneTasks.Count` equals the number of top-level tasks in the snapshot (including cancelled
    work).
 3. **Children never own a tab.** Only top-level rows are counted, sorted and rendered as board
-   cards. A child row renders only when its goal is expanded, exactly as today.
+   cards. A child row renders only when its goal is expanded, exactly as today, including a child
+   step whose activity projected its Backlog goal into In progress.
 4. **Done contains only finished work.** A goal is `Done` only after every child is closed by the
    parent-goal rule; the board never moves a `Backlog` goal into Done by looking at its children.
+   A `Backlog` goal with a `Running`/`Review` child projects only to In progress and keeps its
+   persisted `Backlog` pill.
 5. **Failed contains only Blocked work.** Do not derive membership from attempts, run evidence or
-   a UI-side failure heuristic.
+   a UI-side failure heuristic; a blocked top-level row stays Failed even when it has active
+   children.
 6. **No extra bucket.** There is no "Other", "Archived" or "Unassigned" tab. A persisted status
    outside the seven enum values is a bug; do not hide it in a fifth list.
 
 ### 2.1 Goal rows and child progress
 
-- A goal is a normal top-level row in the tab of its persisted status. While a child is open the
-  persisted status is `Backlog` (Queued); when every child is closed it is `Done` (Done tab); a
-  blocked top-level goal lands on Failed and shows the persisted `Blocked` pill.
-- The row pill is `data-display-status` equal to the persisted status. The UI no longer derives a
-  `Delegated` label, and `Done` means the children are finished.
+- A goal is a top-level row. A `Backlog` goal with only `Backlog`/`Ready` children is in Queued; a
+  `Backlog` goal with a `Running` or `Review` child projects into In progress; when every child is
+  closed the goal persists as `Done` and lands on Done; a blocked top-level goal lands on Failed and
+  shows the persisted `Blocked` pill.
+- The row pill is `data-display-status` equal to the persisted status (an active-child goal in
+  In progress still shows `Backlog`). The UI no longer derives a `Delegated` label, and `Done` means
+  the children are finished.
+- The `Goal n/m` badge and the `Working · n steps` badge remain child progress evidence; the tab
+  projection does not change their values.
 - The `Goal n/m` badge and the `Working · n steps` badge remain child progress evidence.
 - A goal with open children is not terminal, so its priority is editable like any other Backlog
   or Running row. A Blocked row on Failed is also non-terminal and editable; a completed Done goal
@@ -189,15 +210,18 @@ Priority ASC, CreatedAt ASC, Id ASC
 ### 3.2 In progress (tab 2)
 
 ```text
-Band 0: Status == Review
-Band 1: Status == Running
+Band 0: Status == Review, or a Backlog goal with a Review child step
+Band 1: Status == Running, or a Backlog goal whose active child steps are only Running
 then Priority ASC, CreatedAt ASC, Id ASC
 ```
 
-- Review leads regardless of priority: it is an open approval gate, not a failure.
-- `ProgressRank` returns `0` for `Review` and `1` for `Running`; `Home` calls
-  `BoardOrdering.Sort(ProgressTasks, ProgressRank)`. Blocked work is not in this tab and never
-  receives a rank here.
+- Review leads regardless of priority: it is an open approval gate, not a failure. A `Backlog`
+  goal whose snapshot children include a `Review` step joins band 0; a `Backlog` goal with only
+  `Running` active children joins band 1.
+- `ProgressRank(task, snapshotTasks)` returns `0` for a persisted `Review` row or a `Backlog` goal
+  with a `Review` child, and `1` otherwise; `Home` calls
+  `BoardOrdering.Sort(ProgressTasks, task => ProgressRank(task, snapshotTasks))`. Blocked work is
+  not in this tab and never receives a rank here.
 - Within a band, priority then age matches the queue/priority contract in
   `docs/BOARD_PRIORITY_SEARCH.md`. A priority change can reorder inside a band but never crosses
   band 0/1 (Review stays above Running).
@@ -429,17 +453,19 @@ handles in `OpenBoardReviewAsync`.
 open-work tabs (Queued ∪ In progress ∪ Failed):
 
 ```text
-include a top-level task t  iff  TabOf(t) is "queued", "progress" or "failed"
+include a top-level task t  iff  TabOf(t, snapshotTasks) is "queued", "progress" or "failed"
 include a child c of such a t iff  c.Status is not Done and not Cancelled
 ```
 
 A top-level `Done`/`Cancelled` task is therefore always excluded, because the reconciled status
 only becomes terminal when every child is closed. No `Done`/`Cancelled` child is ever included.
-Blocked/Failed top-level rows and their non-terminal children remain searchable.
+Blocked/Failed top-level rows, open goals (including a `Backlog` goal projected to In progress by
+an active child) and their non-terminal children remain searchable.
 
-This is what `IsActive` implements (`not Done/Cancelled` for the parent and the child), so the
-behaviour follows the persisted status; comments call it the open-work pool of Queued, In progress
-and Failed. Do not widen the pool to Done and do not filter the pool to Running only.
+This is what `IsActive` implements (`not Done/Cancelled` for the parent and the child), so a
+`Backlog` goal stays in the pool whether it stays Queued or projects to In progress; comments call
+it the open-work pool of Queued, In progress and Failed. Do not widen the pool to Done and do not
+filter the pool to Running only.
 
 **Visible search copy** must name failed work in both languages. The English strings in
 `AtriumText` and the Czech strings in `CzechText` are:
@@ -472,9 +498,9 @@ Rules for this copy:
 1. Switches the view to the board if it is not already there (existing).
 2. Resolves the owning top-level row: for a top-level result that is the task; for a child result
    its `ParentTaskId` row.
-3. Sets `_boardTab = TabOf(owner)` so the row is guaranteed to be rendered. A Queued result opens
-   Queued, an In-progress result opens In progress, a Failed/Blocked result opens Failed. It never
-   opens Done.
+3. Sets `_boardTab = TabOf(owner, snapshot.Tasks)` so the row is guaranteed to be rendered. A
+   Queued result opens Queued, an In-progress result (including a projected active-child goal)
+   opens In progress, a Failed/Blocked result opens Failed. It never opens Done.
 4. Adds a child result's parent to `_expandedGoalIds` (existing).
 5. Calls `SelectTaskAsync` on the result (existing), then `ScrollTaskIntoViewAsync` on the result's
    id and returns focus to the Search trigger via the existing close flow.
@@ -488,10 +514,10 @@ Rules for this copy:
 - On a successful `SendIntakeAsync`, the service has persisted one `Ready` Orchestrator goal and
   returned its `TaskId`. After the existing `RefreshAsync()`:
   1. Find the created task in the fresh snapshot by id.
-  2. If found, set `_boardTab = TabOf(task)` (normally `queued`; if the supervisor already claimed
-     it, `progress`; if it blocked, `failed`), render the new tab (`StateHasChanged`), then
-     `ScrollTaskIntoViewAsync(taskId)`. Scrolling only works once the row is in the DOM, so the
-     render must complete first.
+  2. If found, set `_boardTab = TabOf(task, _snapshot.Tasks)` (normally `queued`; if the
+     supervisor already claimed it or an active child projected it, `progress`; if it blocked,
+     `failed`), render the new tab (`StateHasChanged`), then `ScrollTaskIntoViewAsync(taskId)`.
+     Scrolling only works once the row is in the DOM, so the render must complete first.
   3. If not found, leave the current tab unchanged.
   4. Keep the existing success message and modal close; do not select the task and do not open the
      run detail (there may be no run yet).
@@ -515,16 +541,20 @@ Implementation surface in `Home.razor`:
 
 - `_boardTab` default `"queued"`; `ClearBoard` and `SelectProjectByIdAsync` reset to `"queued"`.
 - `QueuedTasks`, `ProgressTasks`, `FailedTasks` and `DoneTasks` filter top-level rows through
-  `TabOf`; keep `DoneTasks`'s persisted `Status is Done or Cancelled` filter.
+  `TabOf(task, snapshotTasks)`; keep `DoneTasks`'s persisted `Status is Done or Cancelled` filter.
+  The helper reads child statuses from the same snapshot's other task rows and never writes a
+  persisted status or changes `ParentGoalStatusRule`.
 - `BoardTasks`, `BoardEmptyText` and `BoardHint` switch on all four canonical values.
-- `ProgressRank` returns 0 for `Review` and 1 for `Running` (no Blocked); Queued and Failed use a
-  constant 0 rank.
+- `ProgressRank(task, snapshotTasks)` returns 0 for a persisted `Review` row or a `Backlog` goal
+  with a `Review` child, and 1 for Running rows and goals with only Running active steps (no
+  Blocked); Queued and Failed use a constant 0 rank.
 - `SelectBoardTab` whitelist, `OpenBoardReviewAsync`, `SelectTaskFromSearchAsync`,
-  `SendIntakeAsync`, `SelectProjectByIdAsync`, `ClearBoard` and the tab/panel markup per §5/§6.
+  `SendIntakeAsync`, `OnTaskSubmittedAsync`, `SelectProjectByIdAsync`, `ClearBoard` and the
+  tab/panel markup per §5/§6.
 - The §6.5 visible search copy in `AtriumText`/`CzechText` (rendered by `Home.razor` and
   `TaskSearchDialog.razor`); no user-visible "active" wording remains in the board/search surface.
-- `TabOf` is the only placement helper; the lists, counts, search selection and new-task selection
-  call it, so they cannot drift.
+- `TabOf` is the only placement helper; the lists, counts, search selection, task submission and
+  new-task selection call it with the same snapshot tasks, so they cannot drift.
 
 Tests that pin the four-tab contract:
 
@@ -533,8 +563,12 @@ Tests that pin the four-tab contract:
 | `Home_BoardTabs_RenderQueuedByDefaultWithFourTabsAndCounts` | four `role=tab`, ordered ids/testids/`data-board-tab`, `flex-wrap`, one `aria-selected="true"`, four count ids |
 | `Home_BoardTabs_EveryTopLevelTaskAppearsInExactlyOneTab` | all four tabs; sum of counts equals top-level rows; no duplicate id in the union |
 | `Home_BoardTabs_EachStatusLandsOnItsOnlyTab` | parameterized over all seven statuses including `Blocked -> failed` and `Review -> progress` |
-| `Home_BoardTabs_GoalUsesItsPersistedReconciledStatus` | open goal is queued as `Backlog` with the persisted pill; a Done goal stays on Done |
-| `Home_BoardTabs_BlockedGoalLandsOnFailedWhileOpenGoalStaysQueued` | blocked top-level goal appears on Failed with the `Blocked` pill while an open goal stays Queued |
+| `Home_BoardTabs_GoalWithRunningChildStepLandsInProgressAndKeepsChildExpandable` | Backlog goal with a Running child row is counted/rendered on In progress, absent from Queued, keeps the `Backlog` pill and still expands its child step without changing counts |
+| `Home_BoardTabs_GoalWithReviewChildStepLandsInProgressInTheReviewBand` | Backlog goal with a Review child row lands on In progress in band 0 ahead of a Running root row |
+| `Home_BoardTabs_GoalWithOnlyBacklogOrReadyChildrenStaysInQueued` | Backlog goal whose child rows are only Backlog/Ready stays counted/rendered on Queued and absent from In progress |
+| `Home_BoardTabs_GoalWithAllDoneOrCancelledChildrenStaysInDone` | persisted Done goal with Done/Cancelled child rows stays on Done, expands only the non-cancelled step and is absent from the other tabs |
+| `Home_BoardTabs_IndependentRootTasksKeepCurrentPlacement` | all seven root statuses keep their existing tab counts and rendered placement |
+| `Home_BoardTabs_BlockedGoalLandsOnFailedWhileBacklogChildGoalStaysQueued` | blocked top-level goal appears on Failed with the `Blocked` pill even with an active child, while a Backlog goal with only a Ready child stays Queued |
 | `Home_BoardTabs_QueuedOrdersByPriorityThenAge` | P1 Backlog above P3 Ready; equal priority by `CreatedAt` |
 | `Home_BoardTabs_ProgressOrdersReviewBeforeRunning` | Review band before Running, priority inside bands, Blocked absent from In progress and present on Failed |
 | `Home_BoardTabs_FailedOrdersByPriorityThenCreatedAt` | Failed lists only Blocked rows ordered priority, creation, id |
