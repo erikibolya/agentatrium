@@ -54,14 +54,11 @@ public sealed class ParallelTestSuiteIsolationTests
             Assert.NotEqual(
                 Path.Combine(first, "AgentAtrium.Tests.dll"),
                 Path.Combine(second, "AgentAtrium.Tests.dll"));
-            // testhost.dll is copied on every OS; testhost.exe exists only on Windows.
+            // testhost.dll is the test host assembly copied to the output on every OS. VSTest
+            // resolves the native launcher itself; an apphost testhost.exe is not part of the
+            // normal test project output on Windows, so do not require it here.
             Assert.True(File.Exists(Path.Combine(first, "testhost.dll")));
             Assert.True(File.Exists(Path.Combine(second, "testhost.dll")));
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.True(File.Exists(Path.Combine(first, "testhost.exe")));
-                Assert.True(File.Exists(Path.Combine(second, "testhost.exe")));
-            }
 
             var firstProbe = Path.Combine(first, "probe.json");
             var secondProbe = Path.Combine(second, "probe.json");
