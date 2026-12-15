@@ -764,6 +764,87 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
         Assert.False(unknown.IsStaleWorker);
     }
 
+    [Fact]
+    public async Task HeartbeatAsync_StoresTheReportedFullSuiteCapSeparatelyFromSessions()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                null,
+                null,
+                null,
+                [],
+                Hardware: FakeHardware(),
+                TestSuiteCapacity: 3));
+
+        Assert.NotNull(response);
+        Assert.Equal(12, response!.EffectiveSessionCapacity);
+        Assert.Equal(3, response.EffectiveTestSuiteCapacity);
+
+        var stored = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(12, stored.SessionCapacity);
+        Assert.Equal(3, stored.ReportedTestSuiteCapacity);
+        Assert.Equal(3, stored.TestSuiteCapacity);
+    }
+
+    [Fact]
+    public async Task SetTestSuiteCapacityOverride_ChangesOnlyTheSuiteCapAndNeverTheSessionCap()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                null,
+                null,
+                null,
+                [],
+                Hardware: FakeHardware(),
+                TestSuiteCapacity: 4));
+
+        var updated = await service.SetTestSuiteCapacityOverrideAsync(created.Worker!.Id, 2);
+
+        Assert.True(updated.Succeeded, updated.Error);
+        Assert.Equal(4, updated.Worker!.ReportedTestSuiteCapacity);
+        Assert.Equal(2, updated.Worker.TestSuiteCapacityOverride);
+        Assert.Equal(2, updated.Worker.TestSuiteCapacity);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.Workers.AsNoTracking().SingleAsync();
+        // The coding/run limit is untouched: the suite cap is a separate question.
+        Assert.Equal(12, row.EffectiveSessionCapacity);
+        Assert.Equal(2, row.EffectiveTestSuiteCapacity);
+
+        var cleared = await service.SetTestSuiteCapacityOverrideAsync(created.Worker.Id, null);
+        Assert.True(cleared.Succeeded, cleared.Error);
+        Assert.Null(cleared.Worker!.TestSuiteCapacityOverride);
+        Assert.Equal(4, cleared.Worker.TestSuiteCapacity);
+    }
+
+    [Fact]
+    public async Task SetTestSuiteCapacityOverride_RejectsAValueBelowOneOrAboveTheBound()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        var low = await service.SetTestSuiteCapacityOverrideAsync(created.Worker!.Id, 0);
+        var high = await service.SetTestSuiteCapacityOverrideAsync(
+            created.Worker.Id,
+            WorkerTestSuiteCapacity.HardCeiling + 1);
+
+        Assert.False(low.Succeeded);
+        Assert.False(high.Succeeded);
+    }
+
     private WorkerRegistryService CreateService(
         TimeProvider time,
         IPlatformBuildIdentity? buildIdentity = null) =>

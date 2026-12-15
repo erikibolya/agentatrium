@@ -542,6 +542,24 @@ public sealed class WorkerNode
     /// <summary>The cap the scheduler enforces: the override when set, otherwise the recommendation.</summary>
     public int? EffectiveSessionCapacity { get; set; }
 
+    /// <summary>
+    /// The worker's reported full-test-suite lane width. Zero means an older worker that does not
+    /// report one; the separate conservative default is then enforced and displayed.
+    /// </summary>
+    public int? ReportedTestSuiteCapacity { get; set; }
+
+    /// <summary>
+    /// An operator-configured maximum for concurrent full test/verify suites. It is separate from
+    /// the agent-session cap so lowering suite concurrency never reduces coding parallelism.
+    /// </summary>
+    public int? TestSuiteCapacityOverride { get; set; }
+
+    /// <summary>
+    /// The full-suite cap the verify lane enforces: the operator override when set, otherwise the
+    /// worker's report, otherwise the conservative 2-4 range default.
+    /// </summary>
+    public int? EffectiveTestSuiteCapacity { get; set; }
+
     /// <summary>When the hardware profile was last refreshed.</summary>
     public DateTimeOffset? HardwareProbedAt { get; set; }
     public DateTimeOffset? LastSeenAt { get; set; }

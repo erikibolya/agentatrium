@@ -557,7 +557,7 @@ public sealed class GitWorktreeServiceTests
         var ensured = await service.EnsureWithResultAsync(project, task);
 
         Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
-        Assert.Equal(created.Path, ensured.Handle.Path);
+        AssertPathEqual(created.Path, ensured.Handle.Path);
         Assert.Equal(created.Branch, ensured.Handle.Branch);
         Assert.True(Directory.Exists(ensured.Handle.Path));
     }
@@ -581,7 +581,7 @@ public sealed class GitWorktreeServiceTests
         var ensured = await service.EnsureWithResultAsync(project, task);
 
         Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
-        Assert.Equal(created.Path, ensured.Handle.Path);
+        AssertPathEqual(created.Path, ensured.Handle.Path);
         Assert.Equal(created.Branch, ensured.Handle.Branch);
         Assert.True(Directory.Exists(ensured.Handle.Path));
 
@@ -607,7 +607,7 @@ public sealed class GitWorktreeServiceTests
         var ensured = await service.EnsureWithResultAsync(project, task);
 
         Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
-        Assert.Equal(created.Path, ensured.Handle.Path);
+        AssertPathEqual(created.Path, ensured.Handle.Path);
         Assert.Equal(created.Branch, ensured.Handle.Branch);
         var repaired = Git(repo, created.Path, "rev-parse", "--abbrev-ref", "HEAD");
         Assert.True(repaired.Succeeded, repaired.ToString());
@@ -739,7 +739,7 @@ public sealed class GitWorktreeServiceTests
 
         var ensured = await service.EnsureAsync(project, task);
 
-        Assert.Equal(created.Path, ensured.Path);
+        AssertPathEqual(created.Path, ensured.Path);
         Assert.True(Directory.Exists(ensured.Path));
         Assert.False(Directory.Exists(Path.Combine(repo.Path, "new-worktrees")));
     }
@@ -831,7 +831,7 @@ public sealed class GitWorktreeServiceTests
             var ensured = await service.EnsureWithResultAsync(project, task);
 
             Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
-            Assert.Equal(created.Path, ensured.Handle.Path);
+            AssertPathEqual(created.Path, ensured.Handle.Path);
             Assert.True(Directory.Exists(ensured.Handle.Path));
         }
         finally
@@ -1447,6 +1447,16 @@ public sealed class GitWorktreeServiceTests
 
     private static void AssertCommitSha(string sha) =>
         Assert.Matches("^([0-9a-f]{40}|[0-9a-f]{64})$", sha);
+
+    /// <summary>
+    /// A git worktree registration returns the on-disk casing while a path composed by the test
+    /// keeps the requested casing. Windows paths are case-insensitive, so compare them that way.
+    /// </summary>
+    private static void AssertPathEqual(string expected, string actual) =>
+        Assert.Equal(
+            Path.GetFullPath(expected),
+            Path.GetFullPath(actual),
+            ignoreCase: OperatingSystem.IsWindows());
 
     private static CommandResult Git(
         ToyRepoFixture repo,

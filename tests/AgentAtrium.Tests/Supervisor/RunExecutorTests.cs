@@ -1358,33 +1358,135 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
-    public async Task Execute_VerifyLockedWorktreeDll_IsInfrastructureInsteadOfATaskFailure()
+    public async Task Execute_StaleTestHostDllLock_IsInfrastructureAndTheLifecycleRequeuesWithoutAnAgentAttempt()
     {
         using var repo = new ToyRepoFixture();
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
         server.EditRelativePath = "agent-output.txt";
-        var seeded = await SeedAsync(repo);
-        var commands = new FixedCommandRunner(new CommandResult(
-            1,
-            "error MSB3026: Could not copy \"bin/AgentAtrium.dll\" to \"bin/AgentAtrium.dll\". The file is being used by another process.",
-            string.Empty,
-            TimeSpan.FromMilliseconds(25),
-            TimedOut: false,
-            Truncated: false));
+
+        // The exact failure an orphaned testhost produces when MSBuild tries to copy the worktree's
+        // build output. It says nothing about the builder's code.
+        var staleHostVerify = OperatingSystem.IsWindows()
+            ? "echo error MSB3026: Could not copy \"bin\\\\AgentAtrium.Tests.dll\" >&2 && exit /b 1"
+            : "echo 'error MSB3026: Could not copy \"bin/AgentAtrium.Tests.dll\"' >&2; exit 1";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = staleHostVerify);
 
         using var client = CreateClient(server);
         var executor = CreateExecutor(
-            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
-            commands: commands);
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
 
         using var timeout = new CancellationTokenSource(TestTimeout);
         var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
 
         Assert.Equal(RunStatus.Failed, outcome.Status);
         Assert.Equal(RunFailureReason.Infrastructure, outcome.FailureReason);
+        Assert.Contains("MSB3026", outcome.Feedback, StringComparison.Ordinal);
+        Assert.NotNull(outcome.RunId);
+
         var stored = await LoadRunAsync(outcome.RunId!.Value);
         Assert.Equal("Infrastructure", stored.Run.FailureReason);
-        Assert.Contains(VerifyFailureClassifier.Msb3026Marker, stored.Run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("MSB3026", stored.Run.VerifyStderr + stored.Run.VerifyStdout, StringComparison.Ordinal);
+        Assert.Contains("verify.failed", stored.Events);
+        Assert.Contains("run.failed", stored.Events);
+
+        // The lifecycle gives the agent attempt back and returns the task to Ready with the
+        // infrastructure counter advanced, so a healthy worker can retry it.
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, CancellationToken.None);
+
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+        Assert.Equal(WorkItemStatus.Ready, applied.ToStatus);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(0, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
+    }
+
+    [Fact]
+    public async Task Execute_RealVerifyFailure_StaysVerifyFailedAndReturnsTheFeedbackToTheBuilder()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+
+        // A genuine test failure, not a lock. The builder must receive the failing test text.
+        var failingTestVerify = OperatingSystem.IsWindows()
+            ? "echo Failed! - Failed: 1, Passed: 3 >&2 && echo Failed AgentAtrium.Tests.MyTest >&2 && exit /b 1"
+            : "echo 'Failed! - Failed: 1, Passed: 3' >&2; echo 'Failed AgentAtrium.Tests.MyTest' >&2; exit 1";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = failingTestVerify);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+        Assert.Contains("Failed AgentAtrium.Tests.MyTest", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("VerifyFailed", stored.Run.FailureReason);
+
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, CancellationToken.None);
+
+        // A real failure spends the agent attempt and keeps the verify feedback.
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(1, task.AgentAttempts);
+        Assert.Equal(0, task.InfrastructureAttempts);
+    }
+
+    [Fact]
+    public async Task Execute_RealFailingTestMentioningMsb3026_StaysVerifyFailedAndReturnsTheFeedbackToTheBuilder()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+
+        // A real failing test whose output includes an MSBuild copy-lock diagnostic line. The
+        // failing test must win: the lock text is test evidence, not infrastructure.
+        var failingTestMentionsLock = OperatingSystem.IsWindows()
+            ? "echo Failed! - Failed: 1, Passed: 3 >&2 && echo Failed AgentAtrium.Tests.MentionsMsb3026 >&2 && echo error MSB3026: Could not copy \"bin\\\\AgentAtrium.Tests.dll\" >&2 && exit /b 1"
+            : "echo 'Failed! - Failed: 1, Passed: 3' >&2; echo 'Failed AgentAtrium.Tests.MentionsMsb3026' >&2; echo 'error MSB3026: Could not copy \"bin/AgentAtrium.Tests.dll\"' >&2; exit 1";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = failingTestMentionsLock);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+        Assert.Contains("Failed AgentAtrium.Tests.MentionsMsb3026", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("VerifyFailed", stored.Run.FailureReason);
+        Assert.Contains("MentionsMsb3026", stored.Run.Feedback, StringComparison.Ordinal);
+
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, CancellationToken.None);
+
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(1, task.AgentAttempts);
+        Assert.Equal(0, task.InfrastructureAttempts);
     }
 
     [Fact]
@@ -2194,7 +2296,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
         Assert.Equal(RunStatus.Succeeded, outcome.Status);
         var stored = await LoadRunAsync(outcome.RunId!.Value);
-        Assert.Equal(handle.Path, stored.Run.WorktreePath);
+        AssertPathEqual(handle.Path, stored.Run.WorktreePath);
         Assert.Contains("worktree.reused", stored.Events);
         Assert.DoesNotContain("worktree.created", stored.Events);
     }
@@ -2239,7 +2341,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
         Assert.Equal(RunStatus.Succeeded, outcome.Status);
         var stored = await LoadRunAsync(outcome.RunId!.Value);
-        Assert.Equal(handle.Path, stored.Run.WorktreePath);
+        AssertPathEqual(handle.Path, stored.Run.WorktreePath);
         Assert.Contains("worktree.recreated", stored.Events);
         Assert.True(Directory.Exists(stored.Run.WorktreePath));
 
@@ -2405,7 +2507,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
         var stored = await LoadRunAsync(outcome.RunId!.Value);
 
-        Assert.Equal(handle.Path, stored.Run.WorktreePath);
+        AssertPathEqual(handle.Path, stored.Run.WorktreePath);
         Assert.Contains("Previous attempt", stored.Run.PromptText, StringComparison.Ordinal);
         Assert.Contains("VerifyFailed", stored.Run.PromptText, StringComparison.Ordinal);
         Assert.Contains("missing verified.marker", stored.Run.PromptText, StringComparison.Ordinal);
@@ -4373,6 +4475,16 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
                 $"git {string.Join(' ', arguments)} failed with {process.ExitCode}: {error}{output}");
         }
     }
+
+    /// <summary>
+    /// The worktree helper and git can report the same Windows path with different casing.
+    /// Compare case-insensitively on Windows instead of treating that as a different checkout.
+    /// </summary>
+    private static void AssertPathEqual(string expected, string actual) =>
+        Assert.Equal(
+            Path.GetFullPath(expected),
+            Path.GetFullPath(actual),
+            ignoreCase: OperatingSystem.IsWindows());
 
     private sealed class FixedCommandRunner(CommandResult result) : AgentAtrium.Core.Processes.ICommandRunner
     {
