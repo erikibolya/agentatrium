@@ -49,7 +49,7 @@ public sealed record KnowledgeEntryRejectRequest(string? Reason);
 
 public sealed record KnowledgeEntryPinRequest(bool Pinned);
 
-public sealed record KnowledgeEntrySupersedeRequest(Guid ReplacementEntryId);
+public sealed record KnowledgeEntrySupersedeRequest(Guid ReplacementEntryId, string? Reason = null);
 
 public sealed record KnowledgeEntryVersionResponse(
     int Version,
@@ -408,6 +408,7 @@ public static class KnowledgeCurationApi
                     entryId,
                     request.ReplacementEntryId,
                     actor,
+                    request.Reason,
                     cancellationToken);
                 return Results.Ok(ToResponse(entry));
             });

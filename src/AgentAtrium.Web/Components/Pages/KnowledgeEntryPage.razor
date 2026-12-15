@@ -1,0 +1,846 @@
+@page "/knowledge/{ProjectId:guid}/entries/{EntryId:guid}"
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Components.Knowledge
+@using AgentAtrium.Web.Localization
+@using AgentAtrium.Web.Models
+@inject KnowledgeQueryService QueryService
+@inject KnowledgeCurationUiService Curation
+@inject NavigationManager Navigation
+@inject ILogger<KnowledgeEntryPage> Logger
+
+<PageTitle>@UiText.Knowledge.EntryPageTitle</PageTitle>
+
+<div data-testid="knowledge-entry" class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+    <AppHeader Current="knowledge" ProjectId="@ProjectId" />
+
+    <main class="mx-auto w-full max-w-[1200px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
+        @if (_loading)
+        {
+            <section data-testid="knowledge-entry-loading" aria-busy="true" class="rounded-2xl border border-[#334155] bg-[#111827] p-5">
+                <p class="sr-only">@UiText.Knowledge.LoadingEntry</p>
+                <div aria-hidden="true" class="h-7 w-2/3 animate-pulse rounded-xl bg-[#1e293b]"></div>
+                <div aria-hidden="true" class="mt-3 h-4 w-1/3 animate-pulse rounded-xl bg-[#1e293b]"></div>
+                @for (var index = 0; index < 8; index++)
+                {
+                    <div aria-hidden="true" class="mt-2 h-3 animate-pulse rounded bg-[#1e293b]"></div>
+                }
+            </section>
+        }
+        else if (_notFound)
+        {
+            <section data-testid="knowledge-entry-not-found" class="rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-6">
+                <p class="text-[14px] text-[#fecaca]">@UiText.Knowledge.EntryNotFound</p>
+                <a href="@($"/knowledge/{ProjectId}")" class="mt-4 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] text-[#cbd5e1] hover:text-white">@UiText.Knowledge.BackToProject</a>
+                @if (Version is not null)
+                {
+                    <a data-testid="knowledge-entry-back-current" href="@($"/knowledge/{ProjectId}/entries/{EntryId}")" class="mt-4 ml-2 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] text-[#cbd5e1] hover:text-white">@UiText.Knowledge.BackToCurrent</a>
+                }
+            </section>
+        }
+        else if (_error is not null)
+        {
+            <section data-testid="knowledge-entry-error" role="alert" class="rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-6">
+                <p class="text-[14px] text-[#fecaca]">@_error</p>
+                <button type="button" data-testid="knowledge-retry" class="mt-3 rounded-xl border border-[#f87171]/40 px-3 py-1.5 text-[11px]" @onclick="ReloadAsync">@UiText.Knowledge.Retry</button>
+            </section>
+        }
+        else if (_detail is { } detail)
+        {
+            <nav aria-label="Breadcrumb" class="flex flex-wrap items-center gap-1 text-[11px] text-[#94a3b8]">
+                <a href="@($"/knowledge/{ProjectId}")" class="underline-offset-2 hover:text-white hover:underline">@UiText.Knowledge.NavProject</a>
+                <span aria-hidden="true" class="text-[#64748b]">/</span>
+                <a href="@(detail.Entry.Scope == KnowledgeScope.Role && detail.Entry.RoleId is { } roleId ? $"/knowledge/{ProjectId}/roles/{roleId}" : $"/knowledge/{ProjectId}")" class="underline-offset-2 hover:text-white hover:underline">
+                    @(detail.Entry.Scope == KnowledgeScope.Role ? UiText.Knowledge.NavRoles : UiText.Knowledge.NavProject)
+                </a>
+                <span aria-hidden="true" class="text-[#64748b]">/</span>
+                <span class="truncate text-[#cbd5e1]">@DisplayTitle</span>
+            </nav>
+
+            <p class="mt-4 font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.Knowledge.EntryEyebrow</p>
+            <h1 data-testid="knowledge-entry-title" tabindex="-1" class="mt-2 text-[26px] font-semibold tracking-tight text-white outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]/70 lg:text-[32px]">@DisplayTitle</h1>
+
+            <div class="mt-3 flex flex-wrap items-center gap-1" data-testid="knowledge-entry-status">
+                @if (detail.Entry.IsApproved)
+                {
+                    <KnowledgeStatusChip Kind="approved" />
+                    @if (detail.Entry.IsStale)
+                    {
+                        <KnowledgeStatusChip Kind="review-due" />
+                    }
+                }
+                else if (detail.Entry.IsArchived)
+                {
+                    <KnowledgeStatusChip Kind="archived" />
+                }
+                else if (detail.Entry.IsSuperseded)
+                {
+                    <KnowledgeStatusChip Kind="superseded" />
+                }
+                @if (detail.Entry.Pinned && detail.Entry.IsApproved)
+                {
+                    <KnowledgeStatusChip Kind="pinned" TestId="knowledge-entry-pinned" />
+                }
+                <span data-testid="knowledge-entry-scope" class="inline-flex items-center gap-1.5 rounded-full border border-[#334155] bg-[#0f172a] px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#cbd5e1]">
+                    <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full @(detail.Entry.Scope == KnowledgeScope.Role ? "bg-[#f472b6]" : "bg-[#38bdf8]")"></span>
+                    @(detail.Entry.Scope == KnowledgeScope.Role ? UiText.Knowledge.ScopeRole : UiText.Knowledge.ScopeProject)
+                </span>
+                @if (detail.Entry.Scope == KnowledgeScope.Role && !string.IsNullOrWhiteSpace(detail.Entry.RoleName))
+                {
+                    <span data-testid="knowledge-entry-role" class="text-[11px] text-[#cbd5e1]">@UiText.Roles.Display(detail.Entry.RoleName)</span>
+                }
+                <span data-testid="knowledge-entry-version" class="rounded-full border border-[#334155] bg-[#0f172a] px-2 py-0.5 font-mono text-[10px] text-[#94a3b8]">
+                    @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.CitationVersion, detail.Entry.Version)
+                </span>
+            </div>
+
+            <p class="mt-2 text-[11px] text-[#64748b]">
+                @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.UpdatedAt, KnowledgeDisplay.Timestamp(detail.Entry.UpdatedAt))
+                · @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.CreatedBy, detail.Entry.Author)
+                @if (!string.IsNullOrWhiteSpace(detail.Entry.ApprovedBy))
+                {
+                    <span> · @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.ApprovedBy, detail.Entry.ApprovedBy)</span>
+                }
+            </p>
+
+            @if (detail.Entry.IsArchived)
+            {
+                <section data-testid="knowledge-entry-archived-banner" class="mt-4 rounded-2xl border border-[#64748b]/40 bg-[#1e293b] p-4 text-[12px] leading-5 text-[#cbd5e1]">
+                    <p class="font-semibold">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.ArchivedBanner, KnowledgeDisplay.Timestamp(detail.Entry.UpdatedAt), detail.Entry.ApprovedBy ?? detail.Entry.Author)</p>
+                </section>
+            }
+            @if (detail.Entry.IsSuperseded)
+            {
+                <section data-testid="knowledge-entry-superseded-banner" class="mt-4 rounded-2xl border border-[#f472b6]/30 bg-[#f472b6]/10 p-4 text-[12px] leading-5 text-[#fbcfe8]">
+                    <p class="font-semibold">
+                        @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SupersededBanner, detail.Successor?.Title ?? UiText.Knowledge.VersionCurrentBadge, KnowledgeDisplay.Timestamp(detail.Entry.UpdatedAt))
+                    </p>
+                    @if (detail.Successor is { } successorBanner)
+                    {
+                        <a href="@($"/knowledge/{ProjectId}/entries/{successorBanner.Id}")" class="mt-1 inline-block underline underline-offset-2">@successorBanner.Title</a>
+                    }
+                </section>
+            }
+            @if (detail.Entry.IsApproved && detail.Entry.IsStale && !IsHistorical)
+            {
+                <section data-testid="knowledge-entry-stale-banner" class="mt-4 rounded-2xl border border-[#fbbf24]/30 bg-[#fbbf24]/[0.06] p-4 text-[12px] leading-5 text-[#fde68a]">
+                    <p class="font-semibold">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.ReviewDueBanner, KnowledgeDisplay.Date(detail.Entry.ReviewAfter))</p>
+                    <div class="mt-2 flex flex-wrap gap-2">
+                        @if (_access is { CanCurate: true })
+                        {
+                            <button type="button" data-testid="knowledge-entry-confirm-review" class="rounded-xl border border-[#fbbf24]/40 px-3 py-1.5 text-[11px] text-[#fde68a]" @onclick="OpenReview">@UiText.Knowledge.ConfirmReview</button>
+                        }
+                        @if (_access is { CanCreate: true })
+                        {
+                            <button type="button" data-testid="knowledge-entry-edit" class="rounded-xl border border-[#334155] px-3 py-1.5 text-[11px] text-[#cbd5e1]" @onclick="OpenEditorAsync">@UiText.Knowledge.ProposeEdit</button>
+                        }
+                    </div>
+                </section>
+            }
+            @if (IsHistorical)
+            {
+                <section data-testid="knowledge-entry-historical-banner" class="mt-4 rounded-2xl border border-[#38bdf8]/30 bg-[#38bdf8]/[0.06] p-4 text-[12px] leading-5 text-[#bae6fd]">
+                    <p class="font-semibold">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.ViewingVersion, detail.SelectedVersionNumber, detail.Entry.Version)</p>
+                    <a data-testid="knowledge-entry-back-current" href="@($"/knowledge/{ProjectId}/entries/{EntryId}")" class="mt-1 inline-block underline underline-offset-2">@UiText.Knowledge.BackToCurrent</a>
+                </section>
+            }
+            @if (_project?.IsArchived == true)
+            {
+                <section data-testid="knowledge-project-archived-banner" class="mt-4 rounded-2xl border border-[#fbbf24]/30 bg-[#fbbf24]/[0.06] p-4 text-[12px] leading-5 text-[#fde68a]">
+                    <p class="font-semibold">@UiText.Knowledge.ProjectArchived</p>
+                </section>
+            }
+
+            @if (_actionMessage is not null)
+            {
+                <p role="status" aria-live="polite" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_actionMessage</p>
+            }
+            @if (_actionError is not null)
+            {
+                <p role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_actionError</p>
+            }
+
+            @if (!IsHistorical && _project is { IsArchived: false } && (_access is { CanCreate: true } || _access is { CanCurate: true }))
+            {
+                <div class="mt-4 flex flex-wrap items-center gap-2">
+                    @if (detail.Entry.IsApproved && !detail.Entry.IsStale && _access is { CanCreate: true })
+                    {
+                        <button type="button" data-testid="knowledge-entry-edit" class="inline-flex min-h-11 items-center rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc]" @onclick="OpenEditorAsync">@UiText.Knowledge.ProposeEdit</button>
+                    }
+                    @if (detail.Entry.IsApproved && _access is { CanCurate: true })
+                    {
+                        @if (detail.Entry.Pinned)
+                        {
+                            <button type="button" data-testid="knowledge-entry-unpin" class="inline-flex min-h-11 items-center rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1]" @onclick="() => TogglePinAsync(false)">@UiText.Knowledge.Unpin</button>
+                        }
+                        else
+                        {
+                            <button type="button" data-testid="knowledge-entry-pin" class="inline-flex min-h-11 items-center rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1]" @onclick="() => TogglePinAsync(true)">@UiText.Knowledge.Pin</button>
+                        }
+                    }
+                    <a href="@($"/knowledge/{ProjectId}/proposals")" class="inline-flex min-h-11 items-center rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1] hover:text-white">@UiText.Knowledge.OpenInbox</a>
+                </div>
+            }
+
+            <div class="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+                <section data-testid="knowledge-entry-body" class="rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6">
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Knowledge.Body</h2>
+                    @if (string.IsNullOrWhiteSpace(DisplayBody))
+                    {
+                        <p class="mt-3 text-[13px] text-[#94a3b8]">@UiText.Knowledge.MissingBody</p>
+                    }
+                    else
+                    {
+                        <div class="atrium-prose mt-3">@((MarkupString)KnowledgeMarkdown.ToHtml(DisplayBody))</div>
+                    }
+                </section>
+
+                <aside class="space-y-3">
+                    <section data-testid="knowledge-entry-details" class="rounded-2xl border border-[#334155] bg-[#111827] p-4">
+                        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Knowledge.Scope</h2>
+                        <dl class="mt-2 space-y-1.5 text-[12px]">
+                            <div class="flex justify-between gap-2"><dt class="text-[#64748b]">@UiText.Knowledge.Scope</dt><dd class="text-[#cbd5e1]">@(detail.Entry.Scope == KnowledgeScope.Role ? UiText.Knowledge.ScopeRole : UiText.Knowledge.ScopeProject)</dd></div>
+                            <div class="flex justify-between gap-2"><dt class="text-[#64748b]">@UiText.Knowledge.Version</dt><dd class="font-mono text-[#cbd5e1]">@detail.Entry.Version</dd></div>
+                            <div class="flex justify-between gap-2"><dt class="text-[#64748b]">@UiText.Knowledge.CreatedLabel</dt><dd class="font-mono text-[#94a3b8]">@KnowledgeDisplay.Date(detail.Entry.CreatedAt)</dd></div>
+                            <div class="flex justify-between gap-2"><dt class="text-[#64748b]">@UiText.Knowledge.ApprovedLabel</dt><dd class="text-[#94a3b8]">@KnowledgeDisplay.Text(detail.Entry.ApprovedBy)</dd></div>
+                            @if (detail.Entry.Pinned)
+                            {
+                                <div class="flex justify-between gap-2"><dt class="text-[#64748b]">@UiText.Knowledge.StatusPinned</dt><dd class="text-[#7dd3fc]">@KnowledgeDisplay.Date(detail.Entry.UpdatedAt)</dd></div>
+                            }
+                        </dl>
+                        @if (detail.Predecessor is { } predecessor)
+                        {
+                            <p class="mt-2 text-[11px] text-[#94a3b8]">
+                                @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.Supersedes, string.Empty)
+                                <a href="@($"/knowledge/{ProjectId}/entries/{predecessor.Id}")" class="text-[#7dd3fc] underline underline-offset-2">@predecessor.Title</a>
+                            </p>
+                        }
+                        @if (detail.Successor is { } successorLink)
+                        {
+                            <p class="mt-2 text-[11px] text-[#cbd5e1]">
+                                @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SupersededBy, string.Empty)
+                                <a href="@($"/knowledge/{ProjectId}/entries/{successorLink.Id}")" class="text-[#7dd3fc] underline underline-offset-2">@successorLink.Title</a>
+                            </p>
+                        }
+                    </section>
+
+                    <section data-testid="knowledge-entry-source" class="rounded-2xl border border-[#334155] bg-[#111827] p-4">
+                        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Knowledge.Source</h2>
+                        <p class="mt-2 text-[12px] text-[#cbd5e1]">@SourceKindLabel</p>
+                        <div class="mt-2 space-y-1 text-[12px]">
+                            @if (detail.Entry.SourceTaskId is { } sourceTaskId)
+                            {
+                                <a data-testid="knowledge-entry-source-task" href="@($"/?project={ProjectId}&task={sourceTaskId}")" class="block text-[#7dd3fc] underline underline-offset-2">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SourceTaskLink, detail.Entry.SourceTaskTitle ?? sourceTaskId.ToString("N")[..8])</a>
+                            }
+                            else if (detail.Entry.SourceKind is KnowledgeSourceKind.Task or KnowledgeSourceKind.Run)
+                            {
+                                <p class="text-[#fbbf24]">@UiText.Knowledge.SourceTaskMissing</p>
+                            }
+
+                            @if (detail.Entry.SourceRunId is { } sourceRunId)
+                            {
+                                <a data-testid="knowledge-entry-source-run" href="@($"/runs/{sourceRunId}?project={ProjectId}")" class="block text-[#7dd3fc] underline underline-offset-2">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SourceRunLink, sourceRunId.ToString("N")[..8])</a>
+                            }
+                            else if (detail.Entry.SourceKind == KnowledgeSourceKind.Run)
+                            {
+                                <p class="text-[#fbbf24]">@UiText.Knowledge.SourceRunMissing</p>
+                            }
+
+                            @if (detail.Entry.SourceKind == KnowledgeSourceKind.Manual && detail.Entry.SourceTaskId is null)
+                            {
+                                <p class="text-[#64748b]">@UiText.Knowledge.EmptySource</p>
+                            }
+                        </div>
+                    </section>
+
+                    <section data-testid="knowledge-entry-tags" class="rounded-2xl border border-[#334155] bg-[#111827] p-4">
+                        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Knowledge.Tags</h2>
+                        @if (DisplayTags.Count == 0)
+                        {
+                            <p class="mt-2 text-[12px] text-[#64748b]">@UiText.Knowledge.NoTags</p>
+                        }
+                        else
+                        {
+                            <div class="mt-2 flex flex-wrap gap-1">
+                                @foreach (var tag in DisplayTags)
+                                {
+                                    <span class="rounded-full border border-[#334155] bg-[#172033] px-2 py-0.5 font-mono text-[10px] text-[#cbd5e1]">@tag</span>
+                                }
+                            </div>
+                        }
+                    </section>
+
+                    <section data-testid="knowledge-entry-review" class="rounded-2xl border border-[#334155] bg-[#111827] p-4">
+                        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Knowledge.ReviewAfter</h2>
+                        <p data-testid="knowledge-entry-review-after" class="mt-2 font-mono text-[12px] text-[#cbd5e1]">
+                            @(detail.Entry.ReviewAfter is { } due ? KnowledgeDisplay.Date(due) : UiText.Knowledge.ReviewNoDate)
+                        </p>
+                        @if (detail.Entry.IsStale)
+                        {
+                            <p data-testid="knowledge-entry-review-due" class="mt-1 text-[11px] text-[#fde68a]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.ReviewDueShort, KnowledgeDisplay.Date(detail.Entry.ReviewAfter))</p>
+                        }
+                        @if (detail.LastReviewedAt is { } reviewedAt)
+                        {
+                            <p class="mt-1 text-[11px] text-[#64748b]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.DecidedAt, KnowledgeDisplay.Timestamp(reviewedAt), detail.LastReviewedBy)</p>
+                        }
+                        @if (_access is { CanCurate: true } && detail.Entry.IsApproved && !detail.Entry.IsStale && !IsHistorical)
+                        {
+                            <button type="button" data-testid="knowledge-entry-confirm-review" class="mt-2 inline-flex rounded-xl border border-[#334155] px-3 py-1.5 text-[11px] text-[#cbd5e1]" @onclick="OpenReview">@UiText.Knowledge.ConfirmReview</button>
+                        }
+                    </section>
+
+                    @if (_access is { CanAdminister: true } && !IsHistorical)
+                    {
+                        <section data-testid="knowledge-entry-curation" class="rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.04] p-4">
+                            <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#fecaca]">@UiText.Knowledge.Curation</h2>
+                            <p class="mt-1 text-[10px] text-[#94a3b8]">@UiText.Knowledge.AdminOnly</p>
+                            <div class="mt-2 flex flex-wrap gap-2">
+                                @if (detail.Entry.IsApproved)
+                                {
+                                    <button type="button" data-testid="knowledge-entry-archive" class="rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3 py-1.5 text-[11px] text-[#fecaca]" @onclick="OpenArchive">@UiText.Knowledge.Archive</button>
+                                    <button type="button" data-testid="knowledge-entry-supersede" class="rounded-xl border border-[#f472b6]/40 bg-[#f472b6]/10 px-3 py-1.5 text-[11px] text-[#fbcfe8]" @onclick="OpenSupersedeAsync">@UiText.Knowledge.Supersede</button>
+                                }
+                                @if (detail.Entry.IsArchived)
+                                {
+                                    <button type="button" data-testid="knowledge-entry-restore" class="rounded-xl border border-[#334155] bg-[#172033] px-3 py-1.5 text-[11px] text-[#cbd5e1]" @onclick="OpenRestore">@UiText.Knowledge.Restore</button>
+                                }
+                            </div>
+                        </section>
+                    }
+
+                    <section data-testid="knowledge-entry-proposals" class="rounded-2xl border border-[#334155] bg-[#111827] p-4">
+                        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Knowledge.ProposalHistory</h2>
+                        @if (detail.Proposals.Count == 0)
+                        {
+                            <p class="mt-2 text-[12px] text-[#64748b]">@UiText.Knowledge.EmptyHistory</p>
+                        }
+                        else
+                        {
+                            <ul class="mt-2 space-y-2">
+                                @foreach (var proposal in detail.Proposals)
+                                {
+                                    <li class="rounded-xl border border-[#243044] bg-[#172033] p-2">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <a data-testid="knowledge-entry-proposal-open" data-proposal-id="@proposal.Id" href="@($"/knowledge/{ProjectId}/proposals/{proposal.Id}")" class="min-w-0 truncate text-[12px] text-[#e2e8f0] underline-offset-2 hover:text-[#7dd3fc] hover:underline">@proposal.Title</a>
+                                            <KnowledgeStatusChip Kind="@ProposalKind(proposal)" />
+                                        </div>
+                                        <p class="mt-1 text-[10px] text-[#64748b]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SubmittedAt, KnowledgeDisplay.Timestamp(proposal.SubmittedAt), proposal.Author)</p>
+                                        @if (proposal.DecisionNote is { Length: > 0 } note)
+                                        {
+                                            <p class="mt-1 text-[10px] text-[#94a3b8]">@UiText.Knowledge.DecisionNote: @note</p>
+                                        }
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </section>
+                </aside>
+            </div>
+
+            <KnowledgeVersionHistory ProjectId="@ProjectId"
+                                     EntryId="@EntryId"
+                                     CurrentVersion="@detail.Entry.Version"
+                                     Versions="@detail.Versions" />
+
+            <KnowledgeEditorDialog Open="@_editorOpen"
+                                   ProjectId="@ProjectId"
+                                   Mode="edit-entry"
+                                   InitialTitle="@detail.Entry.Title"
+                                   InitialBody="@detail.Entry.Body"
+                                   InitialTags="@detail.Entry.Tags"
+                                   InitialScope="@detail.Entry.Scope"
+                                   InitialRoleId="@detail.Entry.RoleId"
+                                   InitialSourceKind="@detail.Entry.SourceKind"
+                                   InitialSourceTaskId="@detail.Entry.SourceTaskId"
+                                   InitialSourceRunId="@detail.Entry.SourceRunId"
+                                   InitialReviewAfter="@detail.Entry.ReviewAfter"
+                                   Roles="@_roles"
+                                   Tasks="@_tasks"
+                                   Runs="@_runs"
+                                   ScopeLocked="true"
+                                   RoleLocked="true"
+                                   CanApprove="@(_access is { CanDecide: true })"
+                                   Busy="@_editorBusy"
+                                   Error="@_editorError"
+                                   OnSubmit="SubmitEditAsync"
+                                   OnSaveAndApprove="SaveEditAndApproveAsync"
+                                   OnClose="CloseEditor" />
+
+            @if (_dialog is not null)
+            {
+                <div class="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4 backdrop-blur-sm">
+                    <div data-testid="@DialogTestId"
+                         role="@(_dialog is "archive" or "supersede" ? "alertdialog" : "dialog")"
+                         aria-modal="true"
+                         aria-labelledby="knowledge-action-title"
+                         class="w-full max-w-lg rounded-2xl border border-[#334155] bg-[#111827] p-5">
+                        <h2 id="knowledge-action-title" data-testid="knowledge-dialog-title" class="text-[17px] font-semibold text-white">@DialogTitle</h2>
+                        <p data-testid="knowledge-dialog-body" class="mt-2 text-[12px] leading-5 text-[#94a3b8]">@DialogBody</p>
+
+                        @if (_dialog == "review")
+                        {
+                            <label class="mt-4 block">
+                                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.NextReviewDate</span>
+                                <input type="date" data-testid="knowledge-review-next-date" min="@Today" value="@_nextReview" class="@InputClass" @onchange="OnNextReviewChanged" />
+                            </label>
+                            <label class="mt-3 block">
+                                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.ReviewNote</span>
+                                <textarea rows="2" data-testid="knowledge-review-note" maxlength="500" class="@InputClass" value="@_reviewNote" @oninput="OnReviewNoteInput"></textarea>
+                            </label>
+                        }
+                        else if (_dialog == "archive")
+                        {
+                            <label class="mt-4 block">
+                                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.ArchiveConfirmLabel, detail.Entry.Title)</span>
+                                <input data-testid="knowledge-archive-name" value="@_typedTitle" class="@InputClass" @oninput="OnTypedTitleInput" />
+                            </label>
+                        }
+                        else if (_dialog == "supersede")
+                        {
+                            <label class="mt-4 block">
+                                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.Successor</span>
+                                <select data-testid="knowledge-supersede-successor" class="@InputClass" @onchange="OnSuccessorChanged">
+                                    <option value="">@UiText.Knowledge.SelectTask</option>
+                                    @foreach (var option in _successors)
+                                    {
+                                        <option value="@option.Id" selected="@(_successorId == option.Id)">@option.Title · @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.CitationVersion, option.Version)</option>
+                                    }
+                                </select>
+                                @if (_successors.Count == 0)
+                                {
+                                    <span class="mt-1 block text-[10px] text-[#fbbf24]">@UiText.Knowledge.NoSuccessor</span>
+                                }
+                            </label>
+                            <label class="mt-3 block">
+                                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.SupersedeReason</span>
+                                <textarea rows="2" data-testid="knowledge-supersede-reason" maxlength="500" class="@InputClass" value="@_reason" @oninput="OnReasonInput"></textarea>
+                            </label>
+                            <label class="mt-3 block">
+                                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SupersedeConfirmLabel, detail.Entry.Title)</span>
+                                <input data-testid="knowledge-supersede-name" value="@_typedTitle" class="@InputClass" @oninput="OnTypedTitleInput" />
+                            </label>
+                        }
+
+                        @if (_dialogError is not null)
+                        {
+                            <p data-testid="knowledge-dialog-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3 py-2 text-[11px] text-[#fecaca]">@_dialogError</p>
+                        }
+
+                        <div class="mt-4 flex justify-end gap-2">
+                            <button type="button" data-testid="knowledge-dialog-cancel" class="@NeutralButtonClass" disabled="@_dialogBusy" @onclick="CloseDialog">@UiText.Common.Cancel</button>
+                            <button type="button" data-testid="@ConfirmTestId" class="@ConfirmClass" disabled="@(!CanConfirm)" @onclick="ConfirmDialogAsync">@ConfirmLabel</button>
+                        </div>
+                    </div>
+                </div>
+            }
+        }
+    </main>
+</div>
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+    [Parameter] public Guid EntryId { get; set; }
+
+    [Parameter, SupplyParameterFromQuery(Name = "version")] public int? Version { get; set; }
+
+    private KnowledgeEntryDetail? _detail;
+    private KnowledgeProject? _project;
+    private KnowledgeAccess? _access;
+    private IReadOnlyList<KnowledgeRoleOption> _roles = [];
+    private IReadOnlyList<KnowledgeTaskOption> _tasks = [];
+    private IReadOnlyList<KnowledgeRunOption> _runs = [];
+    private IReadOnlyList<KnowledgeSuccessorOption> _successors = [];
+    private bool _loading = true;
+    private bool _notFound;
+    private string? _error;
+    private string? _actionMessage;
+    private string? _actionError;
+    private bool _editorOpen;
+    private bool _editorBusy;
+    private string? _editorError;
+    private string? _dialog;
+    private string _typedTitle = string.Empty;
+    private Guid? _successorId;
+    private string _reason = string.Empty;
+    private string _nextReview = string.Empty;
+    private string _reviewNote = string.Empty;
+    private string? _dialogError;
+    private bool _dialogBusy;
+
+    private const string InputClass =
+        "mt-1 w-full rounded-xl border border-[#334155] bg-[#0f172a] px-3 py-2 text-[13px] text-[#e2e8f0] focus:border-[#38bdf8]/60 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/40";
+
+    private const string NeutralButtonClass =
+        "inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white disabled:cursor-not-allowed disabled:opacity-40";
+
+    private const string DangerButtonClass =
+        "inline-flex items-center gap-2 rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3.5 py-2 text-[12px] font-semibold text-[#fecaca] transition hover:border-[#f87171]/70 hover:bg-[#f87171]/15 disabled:cursor-not-allowed disabled:opacity-40";
+
+    private static string Today => DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>The live entry, or the historical version's snapshot when ?version=N is shown.</summary>
+    private string DisplayTitle => _detail?.SelectedVersion?.Title ?? _detail?.Entry.Title ?? string.Empty;
+
+    private string DisplayBody => _detail?.SelectedVersion?.Body ?? _detail?.Entry.Body ?? string.Empty;
+
+    private IReadOnlyList<string> DisplayTags =>
+        _detail?.SelectedVersion?.Tags ?? _detail?.Entry.Tags ?? [];
+
+    private bool IsHistorical =>
+        _detail is { SelectedVersion: { } selected, Entry: { } entry } &&
+        selected.Version < entry.Version;
+
+    private string SourceKindLabel => _detail?.Entry.SourceKind switch
+    {
+        KnowledgeSourceKind.Task => UiText.Knowledge.SourceTask,
+        KnowledgeSourceKind.Run => UiText.Knowledge.SourceRun,
+        _ => UiText.Knowledge.SourceManual
+    };
+
+    private string DialogTestId => _dialog switch
+    {
+        _ => "knowledge-dialog"
+    };
+
+    private string DialogTitle => _dialog switch
+    {
+        "review" => UiText.Knowledge.ConfirmReviewTitle,
+        "archive" => UiText.Knowledge.ArchiveTitle,
+        "restore" => UiText.Knowledge.RestoreTitle,
+        "supersede" => UiText.Knowledge.SupersedeTitle,
+        _ => string.Empty
+    };
+
+    private string DialogBody => _dialog switch
+    {
+        "review" => UiText.Knowledge.ConfirmReviewBody,
+        "archive" => UiText.Knowledge.ArchiveBody,
+        "restore" => UiText.Knowledge.RestoreBody,
+        "supersede" => UiText.Knowledge.SupersedeBody,
+        _ => string.Empty
+    };
+
+    private string ConfirmTestId => _dialog switch
+    {
+        "review" => "knowledge-review-confirm",
+        "archive" => "knowledge-archive-confirm",
+        "restore" => "knowledge-restore-confirm",
+        "supersede" => "knowledge-supersede-confirm",
+        _ => "knowledge-dialog-confirm"
+    };
+
+    private string ConfirmLabel => _dialog switch
+    {
+        "review" => UiText.Knowledge.Confirm,
+        "archive" => UiText.Knowledge.ArchiveConfirm,
+        "restore" => UiText.Knowledge.RestoreConfirm,
+        "supersede" => UiText.Knowledge.SupersedeConfirm,
+        _ => UiText.Knowledge.Confirm
+    };
+
+    private string ConfirmClass => _dialog is "archive" or "supersede" ? DangerButtonClass : NeutralButtonClass;
+
+    private bool CanConfirm
+    {
+        get
+        {
+            if (_detail is null || _dialogBusy)
+            {
+                return false;
+            }
+
+            return _dialog switch
+            {
+                "archive" => _typedTitle == _detail.Entry.Title,
+                "supersede" => _successorId is not null && _typedTitle == _detail.Entry.Title,
+                _ => true
+            };
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await ReloadAsync();
+    }
+
+    public async Task ReloadAsync()
+    {
+        _loading = true;
+        _notFound = false;
+        _error = null;
+        try
+        {
+            _project = await QueryService.GetProjectAsync(ProjectId);
+            if (_project is null)
+            {
+                _notFound = true;
+                return;
+            }
+
+            _access = await Curation.GetAccessAsync(ProjectId);
+            if (!_access.CanRead)
+            {
+                _notFound = true;
+                return;
+            }
+
+            _roles = await QueryService.GetRolesAsync(ProjectId);
+            _detail = await QueryService.GetEntryDetailAsync(ProjectId, EntryId, Version);
+            _notFound = _detail is null || (Version is not null && _detail.SelectedVersion is null);
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "The knowledge entry could not be read.");
+            _error = UiText.Knowledge.LoadFailed;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task TogglePinAsync(bool pinned)
+    {
+        _actionError = null;
+        _actionMessage = null;
+        try
+        {
+            await Curation.PinAsync(ProjectId, EntryId, pinned);
+            _actionMessage = pinned ? UiText.Knowledge.EntryPinned : UiText.Knowledge.EntryUnpinned;
+            await ReloadAsync();
+        }
+        catch (Exception exception)
+        {
+            _actionError = KnowledgeErrorText(exception);
+        }
+    }
+
+    private void OpenReview()
+    {
+        _dialog = "review";
+        _dialogError = null;
+        _nextReview = DateTimeOffset.UtcNow.AddDays(90).UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        _reviewNote = string.Empty;
+    }
+
+    private void OpenArchive()
+    {
+        _dialog = "archive";
+        _dialogError = null;
+        _typedTitle = string.Empty;
+    }
+
+    private void OpenRestore()
+    {
+        _dialog = "restore";
+        _dialogError = null;
+    }
+
+    private async Task OpenSupersedeAsync()
+    {
+        _dialog = "supersede";
+        _dialogError = null;
+        _typedTitle = string.Empty;
+        _successorId = null;
+        _reason = string.Empty;
+        if (_detail is not null)
+        {
+            _successors = await QueryService.GetSuccessorsAsync(
+                ProjectId,
+                EntryId,
+                _detail.Entry.Scope,
+                _detail.Entry.RoleId);
+        }
+    }
+
+    private void CloseDialog()
+    {
+        if (_dialogBusy)
+        {
+            return;
+        }
+
+        _dialog = null;
+        _dialogError = null;
+    }
+
+    private void OnTypedTitleInput(ChangeEventArgs args) => _typedTitle = args.Value?.ToString() ?? string.Empty;
+
+    private void OnSuccessorChanged(ChangeEventArgs args) =>
+        _successorId = Guid.TryParse(args.Value?.ToString(), out var id) ? id : null;
+
+    private void OnReasonInput(ChangeEventArgs args) => _reason = args.Value?.ToString() ?? string.Empty;
+
+    private void OnNextReviewChanged(ChangeEventArgs args) => _nextReview = args.Value?.ToString() ?? string.Empty;
+
+    private void OnReviewNoteInput(ChangeEventArgs args) => _reviewNote = args.Value?.ToString() ?? string.Empty;
+
+    private async Task ConfirmDialogAsync()
+    {
+        if (!CanConfirm || _dialog is null)
+        {
+            return;
+        }
+
+        _dialogBusy = true;
+        _dialogError = null;
+        try
+        {
+            switch (_dialog)
+            {
+                case "review":
+                    var next = _nextReview.Length > 0 &&
+                               DateOnly.TryParseExact(_nextReview, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var due)
+                        ? new DateTimeOffset(due.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero)
+                        : (DateTimeOffset?)null;
+                    await Curation.ConfirmReviewAsync(ProjectId, EntryId, next, _reviewNote, CancellationToken.None);
+                    _dialog = null;
+                    _actionMessage = next is null
+                        ? UiText.Knowledge.ReviewConfirmedNoDate
+                        : string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.ReviewConfirmed, KnowledgeDisplay.Date(next));
+                    await ReloadAsync();
+                    break;
+                case "archive":
+                    await Curation.ArchiveAsync(ProjectId, EntryId);
+                    _dialog = null;
+                    _actionMessage = UiText.Knowledge.ArchiveDone;
+                    await ReloadAsync();
+                    break;
+                case "restore":
+                    await Curation.RestoreAsync(ProjectId, EntryId);
+                    _dialog = null;
+                    _actionMessage = UiText.Knowledge.RestoreDone;
+                    await ReloadAsync();
+                    break;
+                case "supersede":
+                    await Curation.SupersedeAsync(ProjectId, EntryId, _successorId!.Value, _reason);
+                    _dialog = null;
+                    _actionMessage = UiText.Knowledge.SupersedeDone;
+                    Navigation.NavigateTo($"/knowledge/{ProjectId}/entries/{_successorId}");
+                    break;
+            }
+        }
+        catch (Exception exception)
+        {
+            _dialogError = KnowledgeErrorText(exception);
+        }
+        finally
+        {
+            _dialogBusy = false;
+        }
+    }
+
+    private async Task OpenEditorAsync()
+    {
+        if (_detail is null)
+        {
+            return;
+        }
+
+        _editorError = null;
+        _tasks = await QueryService.GetTasksAsync(ProjectId);
+        _runs = [];
+        foreach (var task in _tasks)
+        {
+            _runs = _runs.Concat(await QueryService.GetRunsAsync(ProjectId, task.Id)).ToArray();
+        }
+
+        _editorOpen = true;
+    }
+
+    private void CloseEditor()
+    {
+        _editorOpen = false;
+        _editorBusy = false;
+        _editorError = null;
+    }
+
+    private async Task SubmitEditAsync(KnowledgeEditorRequest request)
+    {
+        if (_detail is null)
+        {
+            return;
+        }
+
+        _editorBusy = true;
+        _editorError = null;
+        try
+        {
+            var result = await Curation.ProposeAsync(
+                ProjectId,
+                _detail.Entry.Scope,
+                _detail.Entry.RoleId,
+                request.Title,
+                request.Body,
+                request.Tags,
+                request.SourceKind,
+                request.SourceTaskId,
+                request.SourceRunId,
+                request.ReviewAfter,
+                _detail.Entry.Id);
+            CloseEditor();
+            Navigation.NavigateTo($"/knowledge/{ProjectId}/proposals/{result.Entry.Id}");
+        }
+        catch (Exception exception)
+        {
+            _editorError = KnowledgeErrorText(exception);
+        }
+        finally
+        {
+            _editorBusy = false;
+        }
+    }
+
+    private async Task SaveEditAndApproveAsync(KnowledgeEditorRequest request)
+    {
+        if (_detail is null)
+        {
+            return;
+        }
+
+        _editorBusy = true;
+        _editorError = null;
+        try
+        {
+            var entry = await Curation.SaveAndApproveAsync(
+                ProjectId,
+                _detail.Entry.Scope,
+                _detail.Entry.RoleId,
+                request.Title,
+                request.Body,
+                request.Tags,
+                request.SourceKind,
+                request.SourceTaskId,
+                request.SourceRunId,
+                request.ReviewAfter,
+                _detail.Entry.Id);
+            CloseEditor();
+            Navigation.NavigateTo($"/knowledge/{ProjectId}/entries/{entry.Id}");
+        }
+        catch (Exception exception)
+        {
+            _editorError = KnowledgeErrorText(exception);
+        }
+        finally
+        {
+            _editorBusy = false;
+        }
+    }
+
+    private static string ProposalKind(KnowledgeProposalView proposal) => proposal.Status switch
+    {
+        KnowledgeStatus.Proposed => "pending",
+        KnowledgeStatus.Active => "approved",
+        KnowledgeStatus.Superseded => "superseded",
+        _ => proposal.IsRejected ? "rejected" : "archived"
+    };
+
+    private static string KnowledgeErrorText(Exception exception) => exception switch
+    {
+        AgentAtrium.Core.Knowledge.KnowledgeAccessDeniedException => UiText.Knowledge.Forbidden,
+        AgentAtrium.Core.Knowledge.KnowledgeConflictException => UiText.Knowledge.ConflictReload,
+        AgentAtrium.Core.Knowledge.KnowledgeNotFoundException => UiText.Knowledge.EntryNotFound,
+        AgentAtrium.Core.Knowledge.KnowledgeValidationException => UiText.Knowledge.ActionFailed,
+        _ => UiText.Knowledge.ActionFailed
+    };
+}

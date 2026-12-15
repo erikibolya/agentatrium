@@ -4,6 +4,7 @@ using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace AgentAtrium.Web.Services;
 
@@ -24,7 +25,8 @@ public sealed record RunListQuery(
 public sealed class RunQueryService(
     IDbContextFactory<AtriumDbContext> factory,
     IReviewEvidenceStore? evidence = null,
-    IProjectAccess? access = null) : IRunQueryService
+    IProjectAccess? access = null,
+    ILogger<RunQueryService>? logger = null) : IRunQueryService
 {
     public async Task<IReadOnlyList<RunListItem>> ListAsync(
         Guid? projectId,
@@ -471,18 +473,179 @@ public sealed class RunQueryService(
             }
         }
 
-        var knowledgeCitations = await db.KnowledgeCitations
-            .AsNoTracking()
-            .Where(citation => citation.RunId == runId)
-            .OrderBy(citation => citation.CreatedAt)
-            .ThenBy(citation => citation.Id)
-            .Select(citation => new KnowledgeCitationView(
-                citation.DocumentId,
-                citation.Scope,
-                citation.Title,
-                citation.Excerpt,
-                citation.CreatedAt))
-            .ToListAsync(cancellationToken);
+        IReadOnlyList<KnowledgeCitationView> knowledgeCitations = [];
+        var knowledgeCitationsFailed = false;
+        try
+        {
+            var citationRows = await db.KnowledgeCitations
+                .AsNoTracking()
+                .Where(citation => citation.RunId == runId)
+                .OrderBy(citation => citation.CreatedAt)
+                .ThenBy(citation => citation.Id)
+                .Select(citation => new CitationRow(
+                    citation.DocumentId,
+                    citation.EntryId,
+                    citation.Scope,
+                    citation.Title,
+                    citation.Excerpt,
+                    citation.Marker,
+                    citation.EntryVersion,
+                    citation.SourceTaskId,
+                    citation.SourceRunId,
+                    citation.CreatedAt))
+                .ToListAsync(cancellationToken);
+
+            var projectId = task?.ProjectId ?? Guid.Empty;
+            var entryIds = citationRows
+                .Select(row => row.EntryId ?? row.DocumentId)
+                .Distinct()
+                .ToArray();
+            var entriesById = new Dictionary<Guid, CitationEntryRow>();
+            if (entryIds.Length > 0 && projectId != Guid.Empty)
+            {
+                var entryRows = await db.KnowledgeEntries
+                    .AsNoTracking()
+                    .Where(entry => entry.ProjectId == projectId && entryIds.Contains(entry.Id))
+                    .Select(entry => new CitationEntryRow(
+                        entry.Id,
+                        entry.Status,
+                        entry.ReviewAfter,
+                        entry.SupersededById,
+                        entry.SupersededBy != null ? entry.SupersededBy.Title : null,
+                        entry.SourceTaskId,
+                        entry.SourceRunId,
+                        entry.Version,
+                        entry.UpdatedAt))
+                    .ToListAsync(cancellationToken);
+                foreach (var entry in entryRows)
+                {
+                    entriesById[entry.Id] = entry;
+                }
+
+                var successorIds = entryRows
+                    .Where(entry => entry.SupersededById is not null)
+                    .Select(entry => entry.SupersededById!.Value)
+                    .Where(id => !entriesById.ContainsKey(id))
+                    .Distinct()
+                    .ToArray();
+                if (successorIds.Length > 0)
+                {
+                    var successorRows = await db.KnowledgeEntries
+                        .AsNoTracking()
+                        .Where(entry => entry.ProjectId == projectId && successorIds.Contains(entry.Id))
+                        .Select(entry => new CitationEntryRow(
+                            entry.Id,
+                            entry.Status,
+                            entry.ReviewAfter,
+                            entry.SupersededById,
+                            entry.SupersededBy != null ? entry.SupersededBy.Title : null,
+                            entry.SourceTaskId,
+                            entry.SourceRunId,
+                            entry.Version,
+                            entry.UpdatedAt))
+                        .ToListAsync(cancellationToken);
+                    foreach (var successor in successorRows)
+                    {
+                        entriesById[successor.Id] = successor;
+                    }
+                }
+            }
+
+            var documentIds = citationRows
+                .Select(row => row.DocumentId)
+                .Distinct()
+                .ToArray();
+            var documentsById = new Dictionary<Guid, CitationDocumentRow>();
+            if (documentIds.Length > 0 && projectId != Guid.Empty)
+            {
+                var documentRows = await db.KnowledgeDocuments
+                    .AsNoTracking()
+                    .Where(document => document.ProjectId == projectId && documentIds.Contains(document.Id))
+                    .Select(document => new CitationDocumentRow(
+                        document.Id,
+                        document.Status,
+                        document.ReviewAfter,
+                        document.SupersededByDocumentId,
+                        document.SupersededBy != null ? document.SupersededBy.Title : null,
+                        document.UpdatedAt))
+                    .ToListAsync(cancellationToken);
+                foreach (var document in documentRows)
+                {
+                    documentsById[document.Id] = document;
+                }
+            }
+
+            var resolved = new List<KnowledgeCitationView>(citationRows.Count);
+            for (var index = 0; index < citationRows.Count; index++)
+            {
+                var row = citationRows[index];
+                CitationEntryRow? entry = null;
+                if (row.EntryId is { } explicitEntryId)
+                {
+                    entriesById.TryGetValue(explicitEntryId, out entry);
+                }
+                else if (entriesById.TryGetValue(row.DocumentId, out var matchedEntry))
+                {
+                    entry = matchedEntry;
+                }
+
+                documentsById.TryGetValue(row.DocumentId, out var document);
+                if (entry is not null)
+                {
+                    document = null;
+                }
+
+                var status = entry?.Status ?? document?.Status;
+                var reviewAfter = entry?.ReviewAfter ?? document?.ReviewAfter;
+                var supersededById = entry?.SupersededById ?? document?.SupersededByDocumentId;
+                var supersededByTitle = entry?.SupersededByTitle ?? document?.SupersededByTitle;
+                var sourceTaskId = row.SourceTaskId ?? entry?.SourceTaskId;
+                var sourceRunId = row.SourceRunId ?? entry?.SourceRunId;
+                var changed = entry is not null
+                    ? (row.EntryVersion > 0 ? row.EntryVersion : 1) < entry.Version
+                    : document is not null && document.UpdatedAt > row.CreatedAt;
+                Guid? supersededByEntryId = entry?.SupersededById is { } successorId &&
+                                            entriesById.ContainsKey(successorId)
+                    ? successorId
+                    : null;
+                var entryId = entry?.Id ?? row.DocumentId;
+                var version = row.EntryVersion > 0
+                    ? row.EntryVersion
+                    : entry?.Version ?? 1;
+                var marker = string.IsNullOrWhiteSpace(row.Marker)
+                    ? "K" + (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : row.Marker;
+
+                resolved.Add(new KnowledgeCitationView(
+                    entryId,
+                    row.Scope,
+                    row.Title,
+                    row.Excerpt,
+                    row.CreatedAt,
+                    status,
+                    reviewAfter,
+                    supersededById,
+                    sourceTaskId,
+                    sourceRunId,
+                    changed,
+                    supersededByTitle,
+                    marker,
+                    version,
+                    entry is not null,
+                    supersededByEntryId));
+            }
+
+            knowledgeCitations = resolved;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Citations are evidence, not a prerequisite: a failed read must not hide the run.
+            logger?.LogWarning(
+                exception,
+                "Knowledge citations for run {RunId} could not be read.",
+                runId);
+            knowledgeCitationsFailed = true;
+        }
 
         return new RunDetail(
             run.Id,
@@ -527,6 +690,39 @@ public sealed class RunQueryService(
             task?.ProjectId ?? Guid.Empty,
             task?.AutonomySessionId,
             canReview,
-            knowledgeCitations);
+            knowledgeCitations,
+            run.KnowledgeCitationsRecorded,
+            knowledgeCitationsFailed);
     }
+
+    private sealed record CitationRow(
+        Guid DocumentId,
+        Guid? EntryId,
+        KnowledgeScope Scope,
+        string Title,
+        string Excerpt,
+        string Marker,
+        int EntryVersion,
+        Guid? SourceTaskId,
+        Guid? SourceRunId,
+        DateTimeOffset CreatedAt);
+
+    private sealed record CitationEntryRow(
+        Guid Id,
+        KnowledgeStatus Status,
+        DateTimeOffset? ReviewAfter,
+        Guid? SupersededById,
+        string? SupersededByTitle,
+        Guid? SourceTaskId,
+        Guid? SourceRunId,
+        int Version,
+        DateTimeOffset UpdatedAt);
+
+    private sealed record CitationDocumentRow(
+        Guid Id,
+        KnowledgeStatus Status,
+        DateTimeOffset? ReviewAfter,
+        Guid? SupersededByDocumentId,
+        string? SupersededByTitle,
+        DateTimeOffset UpdatedAt);
 }

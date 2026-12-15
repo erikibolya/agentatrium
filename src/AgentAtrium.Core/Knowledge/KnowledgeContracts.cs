@@ -111,7 +111,12 @@ public sealed record KnowledgePromptCitation(
     Guid DocumentId,
     KnowledgeScope Scope,
     string Title,
-    string Excerpt);
+    string Excerpt,
+    Guid? EntryId = null,
+    int EntryVersion = 1,
+    string? Marker = null,
+    Guid? SourceTaskId = null,
+    Guid? SourceRunId = null);
 
 /// <summary>
 /// The bounded knowledge block for one prompt plus the exact documents that produced it. An empty
@@ -186,7 +191,25 @@ public sealed record KnowledgeCitationView(
     KnowledgeScope Scope,
     string Title,
     string Excerpt,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    KnowledgeStatus? DocumentStatus = null,
+    DateTimeOffset? ReviewAfter = null,
+    Guid? SupersededByDocumentId = null,
+    Guid? SourceTaskId = null,
+    Guid? SourceRunId = null,
+    bool Changed = false,
+    string? SupersededByTitle = null,
+    string Marker = "",
+    int EntryVersion = 1,
+    bool EntryAvailable = false,
+    Guid? SupersededByEntryId = null)
+{
+    public bool IsStale => ReviewAfter is { } due && due <= DateTimeOffset.UtcNow;
+
+    public bool IsSuperseded => DocumentStatus == KnowledgeStatus.Superseded;
+
+    public bool IsArchived => DocumentStatus == KnowledgeStatus.Archived;
+}
 
 /// <summary>A scored search hit. The mode names whether embeddings or full-text produced it.</summary>
 public sealed record KnowledgeSearchHit(Guid DocumentId, string Title, double Score);

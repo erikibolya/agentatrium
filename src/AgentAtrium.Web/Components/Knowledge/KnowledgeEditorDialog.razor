@@ -1,0 +1,625 @@
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Localization
+@using AgentAtrium.Web.Models
+@using AgentAtrium.Web.Services
+
+@* The editor is a modal dialog on desktop and a full-screen sheet below md. The page owns the
+   persistence call; this component owns validation, tags, preview and the unsaved check. *@
+@if (Open)
+{
+    <div class="fixed inset-0 z-50 flex items-stretch justify-center bg-black/70 p-0 backdrop-blur-sm md:items-center md:p-4"
+         @onkeydown="OnKeyDown">
+        <div data-testid="knowledge-editor"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="knowledge-editor-title"
+             aria-describedby="knowledge-editor-description"
+             class="flex h-full w-full flex-col overflow-hidden border border-[#334155] bg-[#111827] md:h-auto md:max-h-[90vh] md:max-w-3xl md:rounded-2xl">
+            <header class="flex shrink-0 items-start justify-between gap-3 border-b border-[#334155] p-4 lg:p-5">
+                <div class="min-w-0">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-[#38bdf8]">@UiText.Knowledge.Floor</p>
+                    <h2 id="knowledge-editor-title" data-testid="knowledge-editor-title" class="mt-1 text-[18px] font-semibold text-white">@DialogTitle</h2>
+                    <p id="knowledge-editor-description" class="mt-1 text-[11px] leading-5 text-[#94a3b8]">@UiText.Knowledge.ScopeHint</p>
+                </div>
+                <button type="button"
+                        data-testid="knowledge-editor-close"
+                        aria-label="@UiText.Common.Close"
+                        disabled="@Busy"
+                        class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#475569] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                        @onclick="RequestClose">×</button>
+            </header>
+
+            <div class="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-thin lg:p-5">
+                @if (Error is not null || _errors.Count > 0)
+                {
+                    <div data-testid="knowledge-editor-error" role="alert" class="mb-4 rounded-xl border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">
+                        @if (Error is not null)
+                        {
+                            <p>@Error</p>
+                        }
+                        @foreach (var error in _errors)
+                        {
+                            <p>@error</p>
+                        }
+                    </div>
+                }
+
+                <label class="block">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.TitleLabel</span>
+                    <input type="text"
+                           data-testid="knowledge-field-title"
+                           maxlength="120"
+                           autofocus
+                           value="@_title"
+                           placeholder="@UiText.Knowledge.TitlePlaceholder"
+                           aria-invalid="@(_fieldErrorTitle ? "true" : null)"
+                           class="@InputClass"
+                           @oninput="OnTitleInput" />
+                </label>
+
+                <div class="mt-4" role="tablist" aria-label="@UiText.Knowledge.BodyLabel">
+                    <div class="flex items-center gap-1">
+                        <button type="button" role="tab"
+                                data-testid="knowledge-editor-write"
+                                aria-selected="@(_preview ? "false" : "true")"
+                                class="@TabClass(!_preview)"
+                                @onclick="() => _preview = false">@UiText.Knowledge.WriteTab</button>
+                        <button type="button" role="tab"
+                                data-testid="knowledge-editor-preview"
+                                aria-selected="@(_preview ? "true" : "false")"
+                                class="@TabClass(_preview)"
+                                @onclick="() => _preview = true">@UiText.Knowledge.PreviewTab</button>
+                    </div>
+
+                    @if (_preview)
+                    {
+                        <div role="tabpanel" data-testid="knowledge-editor-preview-pane" class="atrium-prose mt-2 max-h-64 overflow-y-auto rounded-xl border border-[#334155] bg-[#0f172a] p-3">
+                            @if (string.IsNullOrWhiteSpace(_body))
+                            {
+                                <p class="text-[12px] text-[#64748b]">@UiText.Knowledge.PreviewEmpty</p>
+                            }
+                            else
+                            {
+                                @((MarkupString)KnowledgeMarkdown.ToHtml(_body))
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <textarea role="tabpanel"
+                                  data-testid="knowledge-field-body"
+                                  maxlength="20000"
+                                  rows="10"
+                                  value="@_body"
+                                  aria-invalid="@(_fieldErrorBody ? "true" : null)"
+                                  class="@($"{InputClass} mt-2 min-h-48 font-mono text-[12px]")"
+                                  @oninput="OnBodyInput"></textarea>
+                    }
+                    <p class="mt-1 text-[10px] text-[#64748b]">@UiText.Knowledge.BodyHint</p>
+                </div>
+
+                <div class="mt-4 grid gap-3 md:grid-cols-2">
+                    <label class="block">
+                        <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.FilterScope</span>
+                        <select data-testid="knowledge-field-scope"
+                                class="@InputClass"
+                                disabled="@(ScopeLocked || Busy)"
+                                @onchange="OnScopeChanged">
+                            <option value="Project" selected="@(_scope == KnowledgeScope.Project)">@UiText.Knowledge.ScopeProject</option>
+                            <option value="Role" selected="@(_scope == KnowledgeScope.Role)">@UiText.Knowledge.ScopeRole</option>
+                        </select>
+                    </label>
+                    <label class="block">
+                        <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.FilterRole</span>
+                        <select data-testid="knowledge-field-role"
+                                class="@InputClass"
+                                disabled="@(RoleLocked || ScopeLocked || _scope != KnowledgeScope.Role || Busy)"
+                                @onchange="OnRoleChanged">
+                            <option value="">@UiText.Knowledge.FilterAll</option>
+                            @foreach (var role in Roles)
+                            {
+                                <option value="@role.Id" selected="@(_roleId == role.Id)">@role.DisplayName</option>
+                            }
+                        </select>
+                    </label>
+                </div>
+                @if (ScopeLocked)
+                {
+                    <p class="mt-1 text-[10px] text-[#64748b]">@UiText.Knowledge.ScopeImmutable</p>
+                }
+
+                <fieldset data-testid="knowledge-field-tags" class="mt-4 rounded-xl border border-[#334155] bg-[#0f172a] p-3">
+                    <legend class="px-1 font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.Tags</legend>
+                    <div class="flex flex-wrap items-center gap-1">
+                        @foreach (var tag in _tags)
+                        {
+                            <span class="inline-flex items-center gap-1 rounded-full border border-[#334155] bg-[#172033] px-2 py-0.5 font-mono text-[10px] text-[#cbd5e1]">
+                                @tag
+                                <button type="button"
+                                        data-testid="knowledge-tag-remove"
+                                        aria-label="@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.RemoveTag, tag)"
+                                        class="text-[#94a3b8] transition hover:text-white"
+                                        @onclick="() => RemoveTag(tag)">×</button>
+                            </span>
+                        }
+                        <input data-testid="knowledge-tag-input"
+                               value="@_tagInput"
+                               maxlength="32"
+                               placeholder="@UiText.Knowledge.TagPlaceholder"
+                               class="min-w-32 flex-1 rounded-lg border border-transparent bg-transparent px-1 py-1 font-mono text-[11px] text-[#e2e8f0] placeholder:text-[#64748b] focus:border-[#38bdf8]/50 focus:outline-none"
+                               @oninput="OnTagInput"
+                               @onkeydown="OnTagKeyDown" />
+                        <button type="button"
+                                data-testid="knowledge-tag-add"
+                                class="rounded-lg border border-[#334155] px-2 py-1 text-[10px] text-[#cbd5e1] transition hover:border-[#475569] hover:text-white"
+                                @onclick="AddTagAsync">@UiText.Knowledge.AddTag</button>
+                    </div>
+                    <p class="mt-1 text-[10px] text-[#64748b]">@UiText.Knowledge.TagsHint</p>
+                </fieldset>
+
+                <div class="mt-4 grid gap-3 md:grid-cols-2">
+                    <label class="block">
+                        <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.SourceKind</span>
+                        <select data-testid="knowledge-field-source-kind" class="@InputClass" @onchange="OnSourceKindChanged">
+                            <option value="Manual" selected="@(_sourceKind == KnowledgeSourceKind.Manual)">@UiText.Knowledge.SourceManual</option>
+                            <option value="Task" selected="@(_sourceKind == KnowledgeSourceKind.Task)">@UiText.Knowledge.SourceTask</option>
+                            <option value="Run" selected="@(_sourceKind == KnowledgeSourceKind.Run)">@UiText.Knowledge.SourceRun</option>
+                        </select>
+                    </label>
+                    @if (_sourceKind != KnowledgeSourceKind.Manual)
+                    {
+                        <label class="block">
+                            <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.SourceTask</span>
+                            <input data-testid="knowledge-source-task-search"
+                                   value="@_taskSearch"
+                                   placeholder="@UiText.Knowledge.TaskFilterPlaceholder"
+                                   class="@InputClass"
+                                   @oninput="OnTaskSearch" />
+                            <select data-testid="knowledge-field-source-task"
+                                    class="@InputClass"
+                                    @onchange="OnTaskChanged">
+                                <option value="">@UiText.Knowledge.SelectTask</option>
+                                @foreach (var task in FilteredTasks)
+                                {
+                                    <option data-testid="knowledge-source-task-option"
+                                            value="@task.Id"
+                                            selected="@(_taskId == task.Id)">@task.Title · @task.Status</option>
+                                }
+                            </select>
+                            @if (Tasks.Count == 0)
+                            {
+                                <span class="mt-1 block text-[10px] text-[#fbbf24]">@UiText.Knowledge.NoTasks</span>
+                            }
+                            else if (FilteredTasks.Count == 0)
+                            {
+                                <span class="mt-1 block text-[10px] text-[#fbbf24]">@UiText.Knowledge.NoTaskMatches</span>
+                            }
+                        </label>
+                    }
+                    @if (_sourceKind == KnowledgeSourceKind.Run)
+                    {
+                        <label class="block">
+                            <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.SourceRun</span>
+                            <select data-testid="knowledge-field-source-run" class="@InputClass" @onchange="OnRunChanged">
+                                <option value="">@UiText.Knowledge.SelectRun</option>
+                                @foreach (var run in RunsForTask)
+                                {
+                                    <option value="@run.Id" selected="@(_runId == run.Id)">@run.Label</option>
+                                }
+                            </select>
+                            @if (RunsForTask.Count == 0)
+                            {
+                                <span class="mt-1 block text-[10px] text-[#fbbf24]">@UiText.Knowledge.NoRuns</span>
+                            }
+                        </label>
+                    }
+                </div>
+                <p class="mt-1 text-[10px] text-[#64748b]">@UiText.Knowledge.SourceHint</p>
+
+                <div class="mt-4 rounded-xl border border-[#334155] bg-[#0f172a] p-3">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.ReviewAfter</span>
+                    <div class="mt-2 flex flex-wrap items-center gap-2">
+                        <input type="date"
+                               data-testid="knowledge-field-review-after"
+                               value="@_reviewAfter"
+                               min="@Today"
+                               class="@InputClass"
+                               @onchange="OnReviewChanged" />
+                        <button type="button" data-testid="knowledge-review-90" class="@QuietButtonClass" @onclick="() => SetReview(90)">@UiText.Knowledge.Review90</button>
+                        <button type="button" data-testid="knowledge-review-year" class="@QuietButtonClass" @onclick="() => SetReview(365)">@UiText.Knowledge.ReviewYear</button>
+                        <button type="button" data-testid="knowledge-review-none" class="@QuietButtonClass" @onclick="() => SetReview(null)">@UiText.Knowledge.ReviewNone</button>
+                    </div>
+                    <p class="mt-1 text-[10px] text-[#64748b]">@UiText.Knowledge.ReviewAfterHint</p>
+                </div>
+            </div>
+
+            <footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#334155] bg-[#111827] p-4 lg:p-5">
+                <span data-testid="knowledge-editor-busy" aria-live="polite" class="text-[11px] text-[#94a3b8]">
+                    @(Busy ? UiText.Common.Loading : string.Empty)
+                </span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" data-testid="knowledge-editor-cancel" class="@NeutralButtonClass" disabled="@Busy" @onclick="RequestClose">@UiText.Common.Cancel</button>
+                    @if (CanApprove)
+                    {
+                        <button type="button" data-testid="knowledge-editor-save-approve" class="@PrimaryButtonClass" disabled="@Busy" @onclick="SaveAndApproveAsync">@UiText.Knowledge.SaveAndApprove</button>
+                    }
+                    <button type="button" data-testid="knowledge-editor-submit" class="@PrimaryButtonClass" disabled="@Busy" @onclick="SubmitAsync">@UiText.Knowledge.SubmitProposal</button>
+                </div>
+            </footer>
+        </div>
+
+        @if (_unsavedOpen)
+        {
+            <div class="fixed inset-0 z-[60] grid place-items-center bg-black/70 p-4">
+                <div data-testid="knowledge-unsaved-dialog" role="alertdialog" aria-modal="true" aria-labelledby="knowledge-unsaved-title"
+                     class="w-full max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-5">
+                    <h2 id="knowledge-unsaved-title" class="text-[16px] font-semibold text-white">@UiText.Knowledge.UnsavedTitle</h2>
+                    <p class="mt-2 text-[12px] leading-5 text-[#94a3b8]">@UiText.Knowledge.UnsavedBody</p>
+                    <div class="mt-4 flex justify-end gap-2">
+                        <button type="button" data-testid="knowledge-unsaved-keep" class="@NeutralButtonClass" autofocus @onclick="() => _unsavedOpen = false">@UiText.Knowledge.KeepEditing</button>
+                        <button type="button" data-testid="knowledge-unsaved-discard" class="@DangerButtonClass" @onclick="DiscardAsync">@UiText.Knowledge.Discard</button>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public bool Open { get; set; }
+
+    [Parameter] public Guid ProjectId { get; set; }
+
+    /// <summary>new, edit-entry or edit-proposal.</summary>
+    [Parameter] public string Mode { get; set; } = "new";
+
+    [Parameter] public string InitialTitle { get; set; } = string.Empty;
+    [Parameter] public string InitialBody { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<string> InitialTags { get; set; } = [];
+    [Parameter] public KnowledgeScope InitialScope { get; set; } = KnowledgeScope.Project;
+    [Parameter] public Guid? InitialRoleId { get; set; }
+    [Parameter] public KnowledgeSourceKind InitialSourceKind { get; set; } = KnowledgeSourceKind.Manual;
+    [Parameter] public Guid? InitialSourceTaskId { get; set; }
+    [Parameter] public Guid? InitialSourceRunId { get; set; }
+    [Parameter] public DateTimeOffset? InitialReviewAfter { get; set; }
+    [Parameter] public bool ScopeLocked { get; set; }
+    [Parameter] public bool RoleLocked { get; set; }
+    [Parameter] public bool CanApprove { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public IReadOnlyList<KnowledgeRoleOption> Roles { get; set; } = [];
+    [Parameter] public IReadOnlyList<KnowledgeTaskOption> Tasks { get; set; } = [];
+    [Parameter] public IReadOnlyList<KnowledgeRunOption> Runs { get; set; } = [];
+
+    [Parameter] public EventCallback<KnowledgeEditorRequest> OnSubmit { get; set; }
+    [Parameter] public EventCallback<KnowledgeEditorRequest> OnSaveAndApprove { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private string _title = string.Empty;
+    private string _body = string.Empty;
+    private List<string> _tags = [];
+    private string _tagInput = string.Empty;
+    private KnowledgeScope _scope = KnowledgeScope.Project;
+    private Guid? _roleId;
+    private KnowledgeSourceKind _sourceKind = KnowledgeSourceKind.Manual;
+    private string _taskSearch = string.Empty;
+    private Guid? _taskId;
+    private Guid? _runId;
+    private string _reviewAfter = string.Empty;
+    private bool _preview;
+    private bool _dirty;
+    private bool _unsavedOpen;
+    private bool _wasOpen;
+    private bool _fieldErrorTitle;
+    private bool _fieldErrorBody;
+    private readonly List<string> _errors = [];
+
+    private static string Today => DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private string DialogTitle => Mode switch
+    {
+        "edit-entry" => UiText.Knowledge.EditorEditTitle,
+        "edit-proposal" => UiText.Knowledge.EditorProposalTitle,
+        _ => UiText.Knowledge.EditorNewTitle
+    };
+
+    private IReadOnlyList<KnowledgeTaskOption> FilteredTasks => string.IsNullOrWhiteSpace(_taskSearch)
+        ? Tasks
+        : Tasks
+            .Where(task => task.Title.Contains(_taskSearch, StringComparison.OrdinalIgnoreCase))
+            .Take(20)
+            .ToArray();
+
+    private IReadOnlyList<KnowledgeRunOption> RunsForTask => _taskId is { } taskId
+        ? Runs.Where(run => run.TaskId == taskId).ToArray()
+        : [];
+
+    private const string InputClass =
+        "mt-1 w-full rounded-xl border border-[#334155] bg-[#0f172a] px-3 py-2 text-[13px] text-[#e2e8f0] placeholder:text-[#64748b] focus:border-[#38bdf8]/60 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/40 disabled:cursor-not-allowed disabled:opacity-60";
+
+    private const string PrimaryButtonClass =
+        "inline-flex items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15 disabled:cursor-not-allowed disabled:opacity-40";
+
+    private const string NeutralButtonClass =
+        "inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white disabled:cursor-not-allowed disabled:opacity-40";
+
+    private const string DangerButtonClass =
+        "inline-flex items-center gap-2 rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3.5 py-2 text-[12px] font-semibold text-[#fecaca] transition hover:border-[#f87171]/70 hover:bg-[#f87171]/15";
+
+    private const string QuietButtonClass =
+        "inline-flex items-center gap-1.5 rounded-lg border border-transparent px-2 py-1 text-[11px] font-medium text-[#94a3b8] transition hover:border-[#334155] hover:bg-[#1e293b] hover:text-white";
+
+    private static string TabClass(bool active) => active
+        ? "rounded-lg bg-[#38bdf8]/15 px-3 py-1.5 text-[11px] font-semibold text-[#7dd3fc]"
+        : "rounded-lg px-3 py-1.5 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white";
+
+    protected override void OnParametersSet()
+    {
+        if (Open && !_wasOpen)
+        {
+            Reset();
+        }
+
+        _wasOpen = Open;
+    }
+
+    private void Reset()
+    {
+        _title = InitialTitle;
+        _body = InitialBody;
+        _tags = InitialTags.ToList();
+        _tagInput = string.Empty;
+        _scope = InitialScope;
+        _roleId = InitialRoleId;
+        _sourceKind = InitialSourceKind;
+        _taskId = InitialSourceTaskId;
+        _runId = InitialSourceRunId;
+        _reviewAfter = (InitialReviewAfter ?? DateTimeOffset.UtcNow.AddDays(90))
+            .UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        _preview = false;
+        _dirty = false;
+        _unsavedOpen = false;
+        _errors.Clear();
+        _fieldErrorTitle = false;
+        _fieldErrorBody = false;
+    }
+
+    private void OnTitleInput(ChangeEventArgs args)
+    {
+        _title = args.Value?.ToString() ?? string.Empty;
+        _dirty = true;
+    }
+
+    private void OnBodyInput(ChangeEventArgs args)
+    {
+        _body = args.Value?.ToString() ?? string.Empty;
+        _dirty = true;
+    }
+
+    private void OnScopeChanged(ChangeEventArgs args)
+    {
+        _scope = Enum.TryParse<KnowledgeScope>(args.Value?.ToString(), ignoreCase: true, out var scope)
+            ? scope
+            : KnowledgeScope.Project;
+        _dirty = true;
+    }
+
+    private void OnRoleChanged(ChangeEventArgs args)
+    {
+        _roleId = Guid.TryParse(args.Value?.ToString(), out var roleId) ? roleId : null;
+        _dirty = true;
+    }
+
+    private void OnSourceKindChanged(ChangeEventArgs args)
+    {
+        _sourceKind = Enum.TryParse<KnowledgeSourceKind>(args.Value?.ToString(), ignoreCase: true, out var kind)
+            ? kind
+            : KnowledgeSourceKind.Manual;
+        if (_sourceKind == KnowledgeSourceKind.Manual)
+        {
+            _taskId = null;
+            _runId = null;
+        }
+        else if (_sourceKind == KnowledgeSourceKind.Task)
+        {
+            _runId = null;
+        }
+
+        _dirty = true;
+    }
+
+    private void OnTaskSearch(ChangeEventArgs args)
+    {
+        _taskSearch = args.Value?.ToString() ?? string.Empty;
+    }
+
+    private void OnTaskChanged(ChangeEventArgs args)
+    {
+        _taskId = Guid.TryParse(args.Value?.ToString(), out var taskId) ? taskId : null;
+        _runId = null;
+        _dirty = true;
+    }
+
+    private void OnRunChanged(ChangeEventArgs args)
+    {
+        _runId = Guid.TryParse(args.Value?.ToString(), out var runId) ? runId : null;
+        _dirty = true;
+    }
+
+    private void OnReviewChanged(ChangeEventArgs args)
+    {
+        _reviewAfter = args.Value?.ToString() ?? string.Empty;
+        _dirty = true;
+    }
+
+    private void SetReview(int? days)
+    {
+        _reviewAfter = days is { } value
+            ? DateTimeOffset.UtcNow.AddDays(value).UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : string.Empty;
+        _dirty = true;
+    }
+
+    private void OnTagInput(ChangeEventArgs args) => _tagInput = args.Value?.ToString() ?? string.Empty;
+
+    private async Task OnTagKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key is "Enter" or ",")
+        {
+            await AddTagAsync();
+        }
+        else if (args.Key == "Backspace" && string.IsNullOrEmpty(_tagInput) && _tags.Count > 0)
+        {
+            _tags.RemoveAt(_tags.Count - 1);
+            _dirty = true;
+        }
+    }
+
+    private Task AddTagAsync()
+    {
+        var normalized = NormalizeTag(_tagInput);
+        if (normalized.Length > 0 && _tags.Count < 10 && !_tags.Contains(normalized, StringComparer.Ordinal))
+        {
+            _tags.Add(normalized);
+            _dirty = true;
+        }
+
+        _tagInput = string.Empty;
+        return Task.CompletedTask;
+    }
+
+    private void RemoveTag(string tag)
+    {
+        _tags.Remove(tag);
+        _dirty = true;
+    }
+
+    private static string NormalizeTag(string? value)
+    {
+        var normalized = (value ?? string.Empty)
+            .Trim()
+            .ToLowerInvariant()
+            .Replace(' ', '-');
+        var cleaned = new string(normalized
+            .Where(character => char.IsAsciiLetterOrDigit(character) || character == '-')
+            .Take(32)
+            .ToArray());
+        return cleaned.Trim('-');
+    }
+
+    private void RequestClose()
+    {
+        if (Busy)
+        {
+            return;
+        }
+
+        if (_dirty)
+        {
+            _unsavedOpen = true;
+            return;
+        }
+
+        OnClose.InvokeAsync();
+    }
+
+    private async Task DiscardAsync()
+    {
+        _unsavedOpen = false;
+        _dirty = false;
+        await OnClose.InvokeAsync();
+    }
+
+    private void OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape" && !Busy)
+        {
+            if (_unsavedOpen)
+            {
+                _unsavedOpen = false;
+            }
+            else
+            {
+                RequestClose();
+            }
+        }
+    }
+
+    private bool Validate()
+    {
+        _errors.Clear();
+        _fieldErrorTitle = false;
+        _fieldErrorBody = false;
+
+        if (string.IsNullOrWhiteSpace(_title) || _title.Trim().Length > 120)
+        {
+            _errors.Add(UiText.Knowledge.ValidationTitle);
+            _fieldErrorTitle = true;
+        }
+
+        if (string.IsNullOrWhiteSpace(_body) || _body.Length > 20000)
+        {
+            _errors.Add(UiText.Knowledge.ValidationBody);
+            _fieldErrorBody = true;
+        }
+
+        if (_scope == KnowledgeScope.Role && _roleId is null)
+        {
+            _errors.Add(UiText.Knowledge.ValidationRole);
+        }
+
+        if (_sourceKind is KnowledgeSourceKind.Task or KnowledgeSourceKind.Run && _taskId is null)
+        {
+            _errors.Add(UiText.Knowledge.ValidationTask);
+        }
+
+        if (_sourceKind == KnowledgeSourceKind.Run && _runId is null)
+        {
+            _errors.Add(UiText.Knowledge.ValidationRun);
+        }
+
+        if (_reviewAfter.Length > 0 &&
+            DateOnly.TryParseExact(_reviewAfter, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var due) &&
+            due < DateOnly.FromDateTime(DateTime.UtcNow))
+        {
+            _errors.Add(UiText.Knowledge.ValidationReviewAfter);
+        }
+
+        return _errors.Count == 0;
+    }
+
+    private KnowledgeEditorRequest BuildRequest() => new(
+        _title.Trim(),
+        _body,
+        _tags.ToArray(),
+        _scope,
+        _scope == KnowledgeScope.Role ? _roleId : null,
+        _sourceKind,
+        _sourceKind is KnowledgeSourceKind.Task or KnowledgeSourceKind.Run ? _taskId : null,
+        _sourceKind == KnowledgeSourceKind.Run ? _runId : null,
+        _reviewAfter.Length > 0 &&
+        DateOnly.TryParseExact(_reviewAfter, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var due)
+            ? new DateTimeOffset(due.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero)
+            : null);
+
+    private async Task SubmitAsync()
+    {
+        if (Busy || !Validate())
+        {
+            return;
+        }
+
+        await OnSubmit.InvokeAsync(BuildRequest());
+    }
+
+    private async Task SaveAndApproveAsync()
+    {
+        if (Busy || !Validate())
+        {
+            return;
+        }
+
+        await OnSaveAndApprove.InvokeAsync(BuildRequest());
+    }
+}

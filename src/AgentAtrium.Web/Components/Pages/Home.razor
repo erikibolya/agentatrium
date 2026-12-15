@@ -130,6 +130,7 @@ else
                                     <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> @UiText.Board.Search
                                     <span class="hidden rounded border border-[#334155] px-1 py-0.5 font-mono text-[9px] text-[#64748b] sm:inline">Ctrl K</span>
                                 </button>
+                                <BoardKnowledgeButton ProjectId="@Snapshot.ProjectId" />
                                 @if (CanSubmitTask)
                                 {
                                     <button type="button"
@@ -467,6 +468,10 @@ else
                             </div>
                         }
                     </div>
+
+                    <TaskKnowledgeCard ProjectId="@(Snapshot.ProjectId ?? Guid.Empty)"
+                                       TaskId="@selectedTask.Id"
+                                       CanCreate="@(CanSubmitTask && Snapshot.ProjectId is not null)" />
 
                     <div class="p-5" data-testid="task-run-panel" data-run-id="@(_runDetail?.Id)">
                         <div class="flex items-center justify-between gap-2">

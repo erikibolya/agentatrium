@@ -1022,6 +1022,15 @@ public sealed class ProjectSettingsService(
             .GroupBy(agent => agent.RoleId)
             .ToDictionary(group => group.Key, group => group.Count());
 
+        // One grouped read supplies every role's knowledge counts; the settings page never runs a
+        // query per role card.
+        var knowledgeCounts = await db.KnowledgeEntries
+            .AsNoTracking()
+            .Where(entry => entry.ProjectId == project.Id && entry.RoleId != null)
+            .GroupBy(entry => new { entry.RoleId, entry.Status })
+            .Select(group => new { group.Key.RoleId, group.Key.Status, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+
         AgentSettingsView ToSettingsAgent(AgentInstance agent) => new(
             agent.Id,
             agent.DisplayName,
@@ -1098,7 +1107,13 @@ public sealed class ProjectSettingsService(
                 role.PermissionsJson,
                 agentCounts.GetValueOrDefault(role.Id),
                 role.TeamId,
-                role.Team?.Name)).ToArray(),
+                role.Team?.Name,
+                knowledgeCounts
+                    .Where(row => row.RoleId == role.Id && row.Status == KnowledgeStatus.Active)
+                    .Sum(row => row.Count),
+                knowledgeCounts
+                    .Where(row => row.RoleId == role.Id && row.Status == KnowledgeStatus.Proposed)
+                    .Sum(row => row.Count))).ToArray(),
             project.DefaultWorkerId,
             workerOptions,
             project.ArchivedAt,
