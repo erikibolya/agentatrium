@@ -89,6 +89,62 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
     }
 
     [Fact]
+    public async Task Execute_OrchestratorPromptCarriesProjectAndOrchestratorKnowledgeAndPersistsCitations()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.AssistantReply = """
+            {"disposition":"work","summary":"Delegate the deployment gate.","tasks":[{"role":"Programmer","title":"Implement the deployment gate","description":"Write verified.marker so the toy verify command passes.","acceptanceCriteria":"The verify command exits zero.","priority":1,"maxAttempts":3}]}
+            """;
+
+        var seeded = await SeedOrchestrationRunAsync(repo);
+        var knowledge = KnowledgeTestSupport.CreateService(Database.CreateFactory());
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            knowledge,
+            seeded.ProjectId,
+            KnowledgeScope.Role,
+            seeded.OrchestratorRoleId,
+            "Orchestrator role guideline",
+            "The orchestrator must delegate to one specialist role.");
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            knowledge,
+            seeded.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Orchestrator project knowledge",
+            "The project deploys only through the Holly gate.");
+
+        using var client = server.CreateClient();
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        var executor = CreateExecutor(client, knowledge);
+        var claim = await ClaimAsync(seeded.ProjectId);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunId);
+            Assert.Contains("You are the Orchestrator", run.PromptText, StringComparison.Ordinal);
+            Assert.Contains(KnowledgeCaps.Guard, run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("Orchestrator role guideline", run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("Orchestrator project knowledge", run.PromptText, StringComparison.Ordinal);
+
+            var citations = await db.KnowledgeCitations
+                .AsNoTracking()
+                .Where(citation => citation.RunId == outcome.RunId)
+                .ToListAsync();
+            Assert.Equal(2, citations.Count);
+            Assert.Contains(citations, citation => citation.Scope == KnowledgeScope.Role &&
+                citation.Title == "Orchestrator role guideline");
+            Assert.Contains(citations, citation => citation.Scope == KnowledgeScope.Project &&
+                citation.Title == "Orchestrator project knowledge");
+        }
+    }
+
+    [Fact]
     public async Task ReviewGate_PromptCarriesProjectKnowledgeAndReviewerRoleGuideline()
     {
         using var repo = new ToyRepoFixture();
@@ -317,6 +373,191 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
             }),
             NullLogger<KnowledgeAutoCurator>.Instance);
 
+    [Fact]
+    public async Task ReviewGate_CitationPersistenceFailure_KeepsKnowledgeInThePrompt()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+
+        var seeded = await SeedRunAsync(repo);
+
+        Guid reviewerRoleId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var reviewer = new Role
+            {
+                Name = "Reviewer",
+                AgentName = "review",
+                Model = "fake/fake-model",
+                SystemPrompt = "Review the change.",
+                PermissionsJson = "{}"
+            };
+            db.Roles.Add(reviewer);
+            await db.SaveChangesAsync();
+            reviewerRoleId = reviewer.Id;
+        }
+
+        var real = KnowledgeTestSupport.CreateService(Database.CreateFactory());
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            real,
+            seeded.ProjectId,
+            KnowledgeScope.Role,
+            reviewerRoleId,
+            "Reviewer role guideline",
+            "The reviewer checks the named acceptance criterion.");
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            real,
+            seeded.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Reviewer project knowledge",
+            "The reviewer reads the deployment runbook.");
+
+        using var client = server.CreateClient();
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        var executor = CreateExecutor(client, real);
+        var claim = await ClaimAsync(seeded.ProjectId);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim, timeout.Token);
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+
+        Run run;
+        await using (var db = Database.CreateDbContext())
+        {
+            run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunId);
+        }
+
+        server.AssistantReply = """
+            {"verdict":"approve","summary":"The change meets the criteria.","findings":[],"feedback":""}
+            """;
+
+        var gate = new ReviewGate(
+            Database.CreateFactory(),
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            new RunEventStore(Database.CreateFactory(), TimeProvider.System),
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(Database.CreateFactory()),
+            Options.Create(new SupervisorOptions
+            {
+                WorkerId = "test-worker",
+                ReviewerRoleName = "Reviewer",
+                ReviewTimeoutSeconds = 30
+            }),
+            TimeProvider.System,
+            NullLogger<ReviewGate>.Instance,
+            language: null,
+            knowledge: new CitationFailingKnowledgeService(real));
+
+        var review = await gate.ReviewAsync(RunOutcome.FromRun(run), seeded.TaskId, timeout.Token);
+        Assert.Equal(ReviewGateOutcome.Approved, review.Outcome);
+
+        var reviewPrompt = server.Requests
+            .Where(request => request.Path.EndsWith("/prompt", StringComparison.Ordinal))
+            .Select(request => request.Body ?? string.Empty)
+            .Last();
+        Assert.Contains("Reviewer role guideline", reviewPrompt, StringComparison.Ordinal);
+        Assert.Contains("Reviewer project knowledge", reviewPrompt, StringComparison.Ordinal);
+        Assert.Contains(KnowledgeCaps.Guard, reviewPrompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Execute_KnowledgeReadFailure_StillRunsWithThePromptIntact()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+
+        var seeded = await SeedRunAsync(repo);
+        using var client = server.CreateClient();
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        var executor = CreateExecutor(client, new ThrowingKnowledgeService());
+        var claim = await ClaimAsync(seeded.ProjectId);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+
+        await using var db = Database.CreateDbContext();
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunId);
+        Assert.DoesNotContain(KnowledgeCaps.Heading, run.PromptText, StringComparison.Ordinal);
+        Assert.DoesNotContain(KnowledgeCaps.Guard, run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("## Hard constraints", run.PromptText, StringComparison.Ordinal);
+    }
+
+    private async Task<OrchestrationSeededRun> SeedOrchestrationRunAsync(ToyRepoFixture repo)
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var orchestratorRole = new Role
+        {
+            Name = "Orchestrator",
+            AgentName = "orchestrator",
+            Model = "fake/fake-model",
+            SystemPrompt = "You plan the work.",
+            PermissionsJson = "{}"
+        };
+        var programmerRole = new Role
+        {
+            Name = "Programmer",
+            AgentName = "build",
+            Model = "fake/fake-model",
+            SystemPrompt = "You write code.",
+            PermissionsJson = "{}"
+        };
+        var project = new Project
+        {
+            Name = "knowledge-orchestration-" + suffix,
+            RepoPath = repo.Path,
+            DefaultBranch = ToyRepoFixture.BaseBranch,
+            VerifyCommand = repo.WorktreeVerifyCommandLine,
+            CreatedAt = now
+        };
+        var orchestratorAgent = new AgentInstance
+        {
+            Project = project,
+            Role = orchestratorRole,
+            DisplayName = "Knowledge Orchestrator",
+            Initials = "KO",
+            Color = "#ffffff",
+            DeskIndex = 0
+        };
+        var programmerAgent = new AgentInstance
+        {
+            Project = project,
+            Role = programmerRole,
+            DisplayName = "Knowledge Programmer",
+            Initials = "KP",
+            Color = "#eeeeee",
+            DeskIndex = 1
+        };
+        var task = new TaskItem
+        {
+            Project = project,
+            Role = orchestratorRole,
+            Title = "Plan the deployment gate",
+            Description = "Decompose the deployment gate into specialist work.",
+            AcceptanceCriteria = "The plan delegates to one specialist role.",
+            Status = WorkItemStatus.Ready,
+            Attempts = 0,
+            AgentAttempts = 0,
+            MaxAttempts = 3,
+            CreatedAt = now,
+            AvailableAt = now.AddMinutes(-1)
+        };
+
+        await using var db = Database.CreateDbContext();
+        db.AddRange(orchestratorRole, programmerRole, project, orchestratorAgent, programmerAgent, task);
+        await db.SaveChangesAsync();
+
+        return new OrchestrationSeededRun(project.Id, orchestratorRole.Id, task.Id);
+    }
+
     private async Task<SeededRun> SeedRunAsync(ToyRepoFixture repo)
     {
         var suffix = Guid.NewGuid().ToString("N");
@@ -380,7 +621,7 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
         return claim!;
     }
 
-    private RunExecutor CreateExecutor(HttpClient client, KnowledgeService knowledge)
+    private RunExecutor CreateExecutor(HttpClient client, IKnowledgeService? knowledge)
     {
         var factory = Database.CreateFactory();
         var time = TimeProvider.System;
@@ -411,7 +652,205 @@ public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture
             knowledge: knowledge);
     }
 
+
     private sealed record SeededRun(Guid ProjectId, Guid RoleId, Guid TaskId);
 
+    private sealed record OrchestrationSeededRun(Guid ProjectId, Guid OrchestratorRoleId, Guid TaskId);
+
+    /// <summary>Delegates reads to a real store but fails citation persistence, like a broken run evidence table.</summary>
+    private sealed class CitationFailingKnowledgeService(IKnowledgeService inner) : IKnowledgeService
+    {
+        public Task<KnowledgePromptContext> BuildPromptContextAsync(
+            Guid projectId,
+            Guid? roleId,
+            CancellationToken cancellationToken = default) =>
+            inner.BuildPromptContextAsync(projectId, roleId, cancellationToken);
+
+        public Task<KnowledgePromptContext> BuildPromptContextAsync(
+            KnowledgePromptRequest request,
+            CancellationToken cancellationToken = default) =>
+            inner.BuildPromptContextAsync(request, cancellationToken);
+
+        public Task<KnowledgeDocumentView?> GetAsync(
+            Guid projectId,
+            Guid documentId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetAsync(projectId, documentId, cancellationToken);
+
+        public Task<IReadOnlyList<KnowledgeDocumentView>> ListAsync(
+            Guid projectId,
+            KnowledgeStatus? status = null,
+            CancellationToken cancellationToken = default) =>
+            inner.ListAsync(projectId, status, cancellationToken);
+
+        public Task<IReadOnlyList<KnowledgeDocumentView>> ListProposalsAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            inner.ListProposalsAsync(projectId, cancellationToken);
+
+        public Task<IReadOnlyList<KnowledgeHistoryItem>> ListHistoryAsync(
+            Guid projectId,
+            string key,
+            CancellationToken cancellationToken = default) =>
+            inner.ListHistoryAsync(projectId, key, cancellationToken);
+
+        public Task<KnowledgeWriteResult> ProposeAsync(
+            Guid projectId,
+            KnowledgeProposalInput input,
+            CancellationToken cancellationToken = default) =>
+            inner.ProposeAsync(projectId, input, cancellationToken);
+
+        public Task<KnowledgeWriteResult> UpdateAsync(
+            Guid projectId,
+            Guid documentId,
+            KnowledgeUpdateInput input,
+            CancellationToken cancellationToken = default) =>
+            inner.UpdateAsync(projectId, documentId, input, cancellationToken);
+
+        public Task<KnowledgeWriteResult> ApproveAsync(
+            Guid projectId,
+            Guid documentId,
+            string actor,
+            CancellationToken cancellationToken = default) =>
+            inner.ApproveAsync(projectId, documentId, actor, cancellationToken);
+
+        public Task<KnowledgeWriteResult> RejectAsync(
+            Guid projectId,
+            Guid documentId,
+            string actor,
+            string reason,
+            CancellationToken cancellationToken = default) =>
+            inner.RejectAsync(projectId, documentId, actor, reason, cancellationToken);
+
+        public Task<KnowledgeWriteResult> DisableAsync(
+            Guid projectId,
+            Guid documentId,
+            string actor,
+            CancellationToken cancellationToken = default) =>
+            inner.DisableAsync(projectId, documentId, actor, cancellationToken);
+
+        public Task<IReadOnlyDictionary<Guid, int>> CountCitationsAsync(
+            Guid projectId,
+            IReadOnlyCollection<Guid> documentIds,
+            CancellationToken cancellationToken = default) =>
+            inner.CountCitationsAsync(projectId, documentIds, cancellationToken);
+
+        public Task<KnowledgeSearchResult> SearchAsync(
+            Guid projectId,
+            string query,
+            int limit = 5,
+            CancellationToken cancellationToken = default) =>
+            inner.SearchAsync(projectId, query, limit, cancellationToken);
+
+        public Task RecordCitationsAsync(
+            Guid runId,
+            Guid projectId,
+            KnowledgePromptContext context,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("The citation store is offline.");
+
+        public Task<IReadOnlyList<KnowledgeCitationView>> ListCitationsAsync(
+            Guid runId,
+            CancellationToken cancellationToken = default) =>
+            inner.ListCitationsAsync(runId, cancellationToken);
+    }
+
+    /// <summary>A store that is unreachable during prompt construction; the run must survive it.</summary>
+    private sealed class ThrowingKnowledgeService : IKnowledgeService
+    {
+        public Task<KnowledgePromptContext> BuildPromptContextAsync(
+            Guid projectId,
+            Guid? roleId,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("The knowledge store is offline.");
+
+        public Task<KnowledgePromptContext> BuildPromptContextAsync(
+            KnowledgePromptRequest request,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("The knowledge store is offline.");
+
+        public Task<KnowledgeDocumentView?> GetAsync(
+            Guid projectId,
+            Guid documentId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<KnowledgeDocumentView>> ListAsync(
+            Guid projectId,
+            KnowledgeStatus? status = null,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<KnowledgeDocumentView>> ListProposalsAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<KnowledgeHistoryItem>> ListHistoryAsync(
+            Guid projectId,
+            string key,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeWriteResult> ProposeAsync(
+            Guid projectId,
+            KnowledgeProposalInput input,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeWriteResult> UpdateAsync(
+            Guid projectId,
+            Guid documentId,
+            KnowledgeUpdateInput input,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeWriteResult> ApproveAsync(
+            Guid projectId,
+            Guid documentId,
+            string actor,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeWriteResult> RejectAsync(
+            Guid projectId,
+            Guid documentId,
+            string actor,
+            string reason,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeWriteResult> DisableAsync(
+            Guid projectId,
+            Guid documentId,
+            string actor,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyDictionary<Guid, int>> CountCitationsAsync(
+            Guid projectId,
+            IReadOnlyCollection<Guid> documentIds,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<KnowledgeSearchResult> SearchAsync(
+            Guid projectId,
+            string query,
+            int limit = 5,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task RecordCitationsAsync(
+            Guid runId,
+            Guid projectId,
+            KnowledgePromptContext context,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyList<KnowledgeCitationView>> ListCitationsAsync(
+            Guid runId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
 }
 

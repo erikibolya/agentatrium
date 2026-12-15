@@ -1,3 +1,4 @@
+using System.Text;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Prompts;
@@ -174,6 +175,9 @@ public sealed class KnowledgeServiceTests(PostgresFixture fixture) : DatabaseTes
             $"Project scope used {first.ProjectBytes} bytes, over the {KnowledgeCaps.PerScopeBytes} cap.");
         Assert.True(first.TotalBytes <= KnowledgeCaps.TotalBytes,
             $"Knowledge used {first.TotalBytes} bytes, over the {KnowledgeCaps.TotalBytes} cap.");
+        Assert.Equal(Encoding.UTF8.GetByteCount(first.Text), first.TotalBytes);
+        Assert.True(Encoding.UTF8.GetByteCount(first.Text) <= KnowledgeCaps.TotalBytes,
+            "The complete injected block, heading and guard included, must stay within the total cap.");
         Assert.True(first.Truncated, "The cap must be reported as truncated.");
         Assert.Contains(KnowledgeCaps.TruncationMarker, first.Text);
         Assert.Equal(2, CountOccurrences(first.Text, KnowledgeCaps.TruncationMarker));

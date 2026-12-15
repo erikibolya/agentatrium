@@ -58,17 +58,24 @@ public sealed class WorkerRuntimeLivenessTests
             PollInterval = TimeSpan.FromMilliseconds(10),
             PollFailureDelay = TimeSpan.FromMilliseconds(10)
         };
+        var withSourceConfig = new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = withSource.Path,
+            UpdateInstallDirectory = withSource.Path,
+            HeartbeatSeconds = 60
+        };
+
+        // Source resolution is platform-independent; a worker that can resolve its source advertises
+        // the update capability on every OS (Linux swaps synchronously and exits for systemd).
+        Assert.NotNull(WorkerUpdateSource.Resolve(
+            withSourceConfig.UpdateSourcePath,
+            withSourceConfig.ResolveInstallDirectory()));
 
         await using (var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options))
         {
-            await runtime.StartAsync(new WorkerConfig
-            {
-                ServerUrl = "https://atrium.test",
-                Token = "token",
-                RepoRoot = withSource.Path,
-                UpdateInstallDirectory = withSource.Path,
-                HeartbeatSeconds = 60
-            });
+            await runtime.StartAsync(withSourceConfig);
             await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.Contains(
