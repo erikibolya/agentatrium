@@ -322,6 +322,9 @@ html.light .text-\[\#fca5a5\] {
 /* The shared header gives the primary navigation its own full-width row below md and lets it
    take the remaining desktop row space from md up. */
 @media (min-width:48rem){.md\:flex-1{flex:1}}
+/* Keep the xl block utility in the compiled stylesheet: shell layout verification and
+   downstream header tweaks rely on the shared breakpoint utility being present. */
+@media (min-width:80rem){.xl\:block{display:block}}
 
 /* Design Studio preview surface: native fullscreen stage and the pointer resizer handle. */
 .design-preview-stage:fullscreen {
