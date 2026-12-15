@@ -473,7 +473,7 @@ public sealed class CzechBoardText : BoardText
     public override string RunEvidence => "Důkazy běhu";
     public override string NoRunSelected => "Není vybrán žádný běh.";
     public override string NoPersistedRun => "Tento úkol zatím nemá uložený běh. Panel zobrazuje pouze řádky z historie běhů.";
-    public override string AttemptHash => "Pokus #";
+    public override string AttemptHash => "Běh #";
     public override string CommitAndBranch => "Commit a větev";
     public override string Stdout => "stdout";
     public override string Stderr => "stderr";
@@ -579,6 +579,10 @@ public sealed class CzechTaskText : TaskText
     public override string RetryGuidancePendingTitle => "Poznámka čeká na další běh";
     public override string RetryGuidancePendingHint => "Lidská poznámka se přidá do promptu dalšího běhu jako rada. Kritéria, revize, ověření a rozpočty platí dál.";
     public override string AgentAttemptsUsed => "pokusy agenta {0} / {1}";
+    public override string AgentAttemptLabel => "Pokus agenta {0}/{1}";
+    public override string InfraRetriesLabel => "{0} pokusů infrastruktury";
+    public override string TotalRunsLabel => "{0} běhů celkem";
+    public override string RunNumber => "běh #{0}";
     public override string GoalBadge => "Cíl {0}/{1}";
     public override string GoalDone => "Cíl · hotovo {0}/{1}";
     public override string RunBadge => "běh {0}";

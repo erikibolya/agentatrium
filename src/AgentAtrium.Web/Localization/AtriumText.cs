@@ -229,7 +229,7 @@ public class BoardText
     public virtual string RunEvidence => "Run evidence";
     public virtual string NoRunSelected => "No run selected.";
     public virtual string NoPersistedRun => "This task has no persisted run yet. The panel only shows rows from the run history.";
-    public virtual string AttemptHash => "Attempt #";
+    public virtual string AttemptHash => "Run #";
     public virtual string CommitAndBranch => "Commit and branch";
     public virtual string Stdout => "stdout";
     public virtual string Stderr => "stderr";
@@ -335,6 +335,10 @@ public class TaskText
     public virtual string RetryGuidancePendingTitle => "Guidance pending for the next run";
     public virtual string RetryGuidancePendingHint => "A human note will be added to the next run prompt as advice. Acceptance, review, verify and budgets still apply.";
     public virtual string AgentAttemptsUsed => "agent attempts {0} / {1}";
+    public virtual string AgentAttemptLabel => "Agent attempt {0}/{1}";
+    public virtual string InfraRetriesLabel => "{0} infra retries";
+    public virtual string TotalRunsLabel => "{0} total runs";
+    public virtual string RunNumber => "run #{0}";
     public virtual string GoalBadge => "Goal {0}/{1}";
     public virtual string GoalDone => "Goal · {0}/{1} done";
     public virtual string RunBadge => "run {0}";
