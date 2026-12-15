@@ -9,7 +9,7 @@ using Npgsql;
 
 namespace AgentAtrium.Tests.Database;
 
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly (string Table, string Column)[] AddedColumns =

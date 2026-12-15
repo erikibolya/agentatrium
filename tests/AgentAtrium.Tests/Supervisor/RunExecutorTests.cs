@@ -30,7 +30,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// worktree, the real OpenCode HTTP adapter against the scripted fake server, and the real
 /// command runner for the verify step.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionA.Name)]
 public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(90);

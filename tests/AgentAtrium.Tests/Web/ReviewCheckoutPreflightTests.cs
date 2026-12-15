@@ -20,7 +20,7 @@ namespace AgentAtrium.Tests.Web;
 /// project checkout is a typed refusal, and an automatic retry of the exact same stale merge is
 /// blocked until the default branch is repaired.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class ReviewCheckoutPreflightTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly DateTimeOffset ClockNow =

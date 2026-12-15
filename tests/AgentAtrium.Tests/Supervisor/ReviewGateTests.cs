@@ -30,7 +30,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// real queue, executor, lifecycle, reviewer gate, git worktree service and a scripted OpenCode
 /// server against PostgreSQL.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string WorkerId = "review-gate-worker";

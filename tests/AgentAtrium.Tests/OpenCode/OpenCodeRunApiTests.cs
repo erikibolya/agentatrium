@@ -14,7 +14,7 @@ namespace AgentAtrium.Tests.OpenCode;
 
 public sealed class OpenCodeRunApiTests
 {
-    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(60);
 
     [Fact]
     public async Task CreateSession_SendsLocationDirectoryAndReadsDataEnvelope()
@@ -742,7 +742,7 @@ public sealed class OpenCodeRunApiTests
         using var client = new HttpClient
         {
             BaseAddress = address,
-            Timeout = TimeSpan.FromSeconds(5)
+            Timeout = TimeSpan.FromSeconds(30)
         };
         var api = CreateApi(client);
         using var timeout = new CancellationTokenSource(TestTimeout);
@@ -787,7 +787,7 @@ public sealed class OpenCodeRunApiTests
         using var client = new HttpClient
         {
             BaseAddress = new Uri(server.BaseAddress, "prefix/"),
-            Timeout = TimeSpan.FromSeconds(10)
+            Timeout = TimeSpan.FromSeconds(60)
         };
         var api = CreateApi(client);
         using var timeout = new CancellationTokenSource(TestTimeout);

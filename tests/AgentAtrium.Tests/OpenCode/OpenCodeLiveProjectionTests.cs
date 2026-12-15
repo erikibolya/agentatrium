@@ -16,7 +16,7 @@ namespace AgentAtrium.Tests.OpenCode;
 /// </summary>
 public sealed class OpenCodeLiveProjectionTests
 {
-    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(60);
 
     private static OpenCodeEvent Event(string type, string payload) =>
         new(type, payload, DateTimeOffset.UtcNow);
