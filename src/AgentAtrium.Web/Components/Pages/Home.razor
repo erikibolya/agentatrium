@@ -199,10 +199,10 @@ else
                         </div>
                     }
 
-                    @* A retry with a note moves the task out of Blocked, so the needs-attention
-                       panel disappears. This banner is the pending state's real home: it follows
-                       the task while it is Ready (or running) and clears only when the next claim
-                       has rendered the note into the prompt. *@
+                    @* A retry with a note moves the task out of Blocked (off the Failed tab and out
+                       of the needs-attention panel), so the banner becomes the pending state's real
+                       home: it follows the task while it is Ready (or running) and clears only when
+                       the next claim has rendered the note into the prompt. *@
                     @if (PendingGuidanceTasks.Count > 0)
                     {
                         <section data-testid="retry-guidance-pending"
@@ -242,7 +242,7 @@ else
 
                     <section class="mt-4 space-y-2" data-testid="board">
                         <div class="flex flex-wrap items-end justify-between gap-3 px-1">
-                            <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" data-testid="board-tabs" class="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
+                            <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" data-testid="board-tabs" class="flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
                                 <button type="button"
                                         role="tab"
                                         id="board-tab-queued"
@@ -270,6 +270,20 @@ else
                                     <span>@UiText.Board.ProgressTab</span>
                                     <span data-testid="board-tab-progress-count"
                                           class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("progress") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@ProgressTasks.Count</span>
+                                </button>
+                                <button type="button"
+                                        role="tab"
+                                        id="board-tab-failed"
+                                        data-testid="board-tab-failed"
+                                        data-board-tab="failed"
+                                        aria-selected="@(IsBoardTab("failed") ? "true" : "false")"
+                                        aria-controls="board-panel"
+                                        class="@BoardTabClass("failed")"
+                                        @onclick='() => SelectBoardTab("failed")'>
+                                    <span aria-hidden="true" class="h-2 w-2 rounded-full bg-[#f87171]"></span>
+                                    <span>@UiText.Board.FailedTab</span>
+                                    <span data-testid="board-tab-failed-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("failed") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@FailedTasks.Count</span>
                                 </button>
                                 <button type="button"
                                         role="tab"
@@ -1540,11 +1554,19 @@ else
         BoardOrdering.Sort(TopLevelTasks("queued"), _ => 0);
 
     /// <summary>
-    /// Live work: Review and Blocked first, then Running. A goal's own status is already the
-    /// reconciled projection of its children, so the goal needs no special band.
+    /// Live work: Review first, then Running. Blocked work belongs to the Failed tab; a goal's own
+    /// status is already the reconciled projection of its children, so the goal needs no special
+    /// band.
     /// </summary>
     private IReadOnlyList<TaskCard> ProgressTasks =>
         BoardOrdering.Sort(TopLevelTasks("progress"), ProgressRank);
+
+    /// <summary>
+    /// Blocked top-level work: the persisted state of a task that attempted a run and got stuck.
+    /// Ordered like the queue by priority, creation time and id; the row pill stays Blocked.
+    /// </summary>
+    private IReadOnlyList<TaskCard> FailedTasks =>
+        BoardOrdering.Sort(TopLevelTasks("failed"), _ => 0);
 
     /// <summary>Finished work, newest first by the run end time, then creation and id.</summary>
     private IReadOnlyList<TaskCard> DoneTasks =>
@@ -1559,6 +1581,7 @@ else
     {
         "queued" => QueuedTasks,
         "progress" => ProgressTasks,
+        "failed" => FailedTasks,
         _ => DoneTasks
     };
 
@@ -1596,6 +1619,7 @@ else
     {
         "queued" => UiText.Board.EmptyQueued,
         "progress" => UiText.Board.EmptyProgress,
+        "failed" => UiText.Board.EmptyFailed,
         _ => UiText.Board.EmptyDone
     };
 
@@ -1603,6 +1627,7 @@ else
     {
         "queued" => UiText.Board.QueuedHint,
         "progress" => UiText.Board.ProgressHint,
+        "failed" => UiText.Board.FailedHint,
         _ => UiText.Board.DoneHint
     };
 
@@ -1623,7 +1648,8 @@ else
         return task.Status switch
         {
             WorkItemStatus.Backlog or WorkItemStatus.Ready => "queued",
-            WorkItemStatus.Running or WorkItemStatus.Review or WorkItemStatus.Blocked => "progress",
+            WorkItemStatus.Running or WorkItemStatus.Review => "progress",
+            WorkItemStatus.Blocked => "failed",
             _ => "done"
         };
     }
@@ -1636,9 +1662,9 @@ else
                     string.Equals(TabOf(task), tab, StringComparison.Ordinal))
                 .ToArray();
 
-    /// <summary>Band 0 is human-attention work; band 1 is a plain Running row.</summary>
+    /// <summary>Band 0 is the open review gate; band 1 is a plain Running row.</summary>
     private static int ProgressRank(TaskCard task) =>
-        task.Status is WorkItemStatus.Review or WorkItemStatus.Blocked ? 0 : 1;
+        task.Status == WorkItemStatus.Review ? 0 : 1;
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 
@@ -2083,8 +2109,9 @@ else
 
     /// <summary>
     /// Applies a search selection: switches back to the board, opens the owning top-level task's
-    /// tab, expands the goal that owns the step, selects the task and asks the browser to scroll
-    /// its row into view. A stale dialog result leaves the board untouched.
+    /// tab (Queued, In progress or Failed), expands the goal that owns the step, selects the task
+    /// and asks the browser to scroll its row into view. A stale dialog result leaves the board
+    /// untouched.
     /// </summary>
     public async Task SelectTaskFromSearchAsync(TaskCard task)
     {
@@ -2885,8 +2912,8 @@ else
 
     /// <summary>
     /// The approval desk's one navigation action. It opens the board on In progress, where Review
-    /// and Blocked tasks sort first, and deliberately does not select a task: with zero or several
-    /// review tasks any choice would be invented.
+    /// tasks sort first, and deliberately does not select a task: with zero or several review tasks
+    /// any choice would be invented.
     /// </summary>
     public async Task OpenBoardReviewAsync()
     {
@@ -2896,13 +2923,16 @@ else
     }
 
     /// <summary>
-    /// Switches the board panel between Queued, In progress and Done. Selection, run evidence and
-    /// expanded goals are component state, so they survive the switch; only the drawn list changes.
+    /// Switches the board panel between Queued, In progress, Failed and Done. Selection, run
+    /// evidence and expanded goals are component state, so they survive the switch; only the drawn
+    /// list changes. Values outside the four canonical tabs, including the legacy active/blocked
+    /// aliases, are ignored.
     /// </summary>
     public void SelectBoardTab(string tab)
     {
         if (!string.Equals(tab, "queued", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(tab, "progress", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(tab, "failed", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(tab, "done", StringComparison.OrdinalIgnoreCase))
         {
             return;

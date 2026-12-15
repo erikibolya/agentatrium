@@ -1,53 +1,60 @@
-# Board priority editing and live queued/in-progress task search
+# Board priority editing and live queued/in-progress/failed task search
 
-Status: **design contract for implementation**. This document is docs-only; the task that added it
-makes no runtime or test changes. It specifies two board features that must be built together
-because they share the same row markup and the same snapshot:
+Status: **implemented contract**. It specifies two board features that share the same row markup
+and the same snapshot:
 
-1. a compact **P1–P5 priority control** on queued and in-progress rows, goal steps and the detail sidebar, and
-2. a **live search modal** for queued and in-progress tasks, opened from the board header or with `Ctrl/Cmd+K`.
+1. a compact **P1–P5 priority control** on open top-level rows (Queued, In progress and Failed),
+   goal steps and the detail sidebar, and
+2. a **live search modal** for queued, in-progress and failed tasks, opened from the board header
+   or with `Ctrl/Cmd+K`.
 
-> **Board tabs:** `docs/BOARD_TABS.md` is authoritative for the three-tab board (Queued,
-> In progress, Done), its order, counts, empty states, ARIA contract and search copy. This document
-> keeps the priority and search mechanics; where the two disagree about tabs, `BOARD_TABS.md` wins.
+> **Board tabs:** `docs/BOARD_TABS.md` is authoritative for the four-tab board (Queued,
+> In progress, Failed, Done), its order, counts, empty states, ARIA contract and search copy. This
+> document keeps the priority and search mechanics; where the two disagree about tabs,
+> `BOARD_TABS.md` wins.
 
 No schema change is needed. `TaskItems.Priority` is already an `int` with a default of 3, the queue
 already reads it, and `TaskService` already validates new tasks at 1–5. No new dependency is
 needed. The search runs over the snapshot already in memory; the only new browser code is a small
 vanilla JavaScript module for the shortcut, focus trap and scrolling.
 
-The contract is written against the board on `dev` as of commit `e61f064`:
-`Home.razor` (Queued/In progress/Done tabs, `new-task-modal`), `TaskRowView.razor`, `GoalRowView.razor`,
-`DashboardSnapshot.cs`, `BoardOrdering.cs` and `web/src/app.css`. `TaskCardView.razor` is no longer
-rendered by `Home`; it is kept for its rendering tests and must follow the same no-nested-buttons
-rule if it is ever reused.
+The contract is written against the four-tab board:
+`Home.razor` (Queued/In progress/Failed/Done tabs, `new-task-modal`), `TaskRowView.razor`,
+`GoalRowView.razor`, `DashboardSnapshot.cs`, `BoardOrdering.cs` and `web/src/app.css`.
+`TaskCardView.razor` is no longer rendered by `Home`; it is kept for its rendering tests and must
+follow the same no-nested-buttons rule if it is ever reused.
 
 ## 0. Decisions at a glance
 
 | Question | Decision |
 | --- | --- |
 | Priority scale | Persisted `int` 1–5. P1 is highest; lower number runs first. No fractional or new column. |
-| Where it is editable | Queued and In progress top-level rows, expanded goal steps, sidebar feature children, and the selected non-terminal task in the detail sidebar. Done and Cancelled tasks stay read-only. |
+| Where it is editable | Queued, In progress and Failed top-level rows (Blocked is non-terminal), expanded goal steps, sidebar feature children, and the selected non-terminal task in the detail sidebar. Done and Cancelled tasks stay read-only. |
 | Control shape | One compact `P#` chip that opens a non-modal priority panel with **Move up**, **Move down**, P1–P5. The chip replaces the old read-only badge. |
 | Move semantics | Move up/down changes `Priority` by exactly ±1, clamped 1–5. It never changes `Status` or `CreatedAt`. |
 | Equal priorities | Keep `CreatedAt` order (oldest first). The arrows jump the whole equal-priority band; they never reorder two rows inside one band. |
-| Fixed groups | Queued is priority-first (`Priority`, `CreatedAt`, `Id`); In progress is Review/Blocked/terminal incomplete goals first, then Running. A priority change can never cross the In progress bands. |
+| Fixed groups | Queued and Failed are priority-first (`Priority`, `CreatedAt`, `Id`); In progress is Review first, then Running. A priority change can never cross the In progress bands. Done is newest-first by run end. |
 | Queue | Claims eligible `Ready` tasks by `Priority ASC, CreatedAt ASC`; the Queued tab uses the same keys. |
-| Search scope | The union of Queued and In progress: their top-level rows plus non-terminal child steps. No Done results and no archived project data. |
+| Search scope | The open-work union of Queued, In progress and Failed: their top-level rows plus non-terminal child steps (so Blocked/Failed rows remain searchable). No Done results and no archived project data. |
 | Search input | One text input, live results, case- and diacritics-insensitive, multi-term AND across six fields. |
 | Shortcut | `Ctrl+K` on Windows/Linux, `Cmd+K` on macOS; board view only; toggles the modal. |
 | New dependency | None. No schema change, no migration, no server search endpoint. |
 
 ## 1. Current board facts the implementation must preserve
 
-- `Home` draws **Queued**, **In progress** and **Done** tabs. Only the selected tab's rows are in the DOM.
+- `Home` draws **Queued**, **In progress**, **Failed** and **Done** tabs. Only the selected tab's
+  rows are in the DOM; counts are top-level only and always visible, including `0`.
 - Queued order is `Priority`, `CreatedAt`, `Id`; status never ranks there (a P1 Backlog row sorts
   above a P3 Ready row).
-- In progress order is band 0 (`Review`, `Blocked`, a terminal incomplete goal) then band 1
-  (`Running`), then `Priority`, `CreatedAt`, `Id`.
-- Incomplete goals read **Delegated**; a goal whose own status is terminal but whose children are
-  unfinished stays in In progress, never Done.
-- Done is newest first by `LatestRun.EndedAt ?? CreatedAt`, then priority, then id.
+- In progress order is band 0 (`Review`) then band 1 (`Running`), then `Priority`, `CreatedAt`,
+  `Id`. Review is an open approval gate, not a failure.
+- Failed contains only `Blocked` top-level rows, ordered by `Priority`, `CreatedAt`, `Id`; the
+  row pill stays `Blocked`. Membership comes from the persisted status, never from attempts/runs.
+- Goals keep their persisted reconciled status: an open goal is `Backlog` on Queued, a blocked
+  top-level goal lands on Failed, and an incomplete goal is never projected as a separate
+  `Delegated` status.
+- Done is newest first by `LatestRun.EndedAt ?? CreatedAt`, then priority, then id; it includes
+  `Cancelled`.
 - A goal is one top-level row. Its children are hidden until `goal-toggle` expands
   `goal-steps`; children are ordered by priority then `CreatedAt` and are not duplicated as
   top-level rows.
@@ -158,12 +165,11 @@ The trigger is one native button. It replaces the read-only `P#` in all editable
   click accepted. Keep it focusable and show a small pulse dot, not a spinner that shifts layout.
 - Error: `data-priority-state="error"` and the error text in the row/sidebar region described in
   section 3.5.
-- Read-only surfaces (Done-tab rows, a detail sidebar whose selected task is not in Queued or In progress, and
-  terminal child steps) render a plain span instead:
-  `span[data-testid="priority-readonly"][data-priority]` with the old badge styling. A terminal
-  status wins: a goal whose own status is Done or Cancelled stays read-only even when unfinished
-  children keep it on the Queued or In progress tab as Delegated, because `UpdatePriorityAsync` rejects exactly
-  that status. Never render a disabled chip where there is no action.
+- Read-only surfaces (Done-tab rows, a detail sidebar whose selected task is Done or Cancelled,
+  and terminal child steps) render a plain span instead:
+  `span[data-testid="priority-readonly"][data-priority]` with the old badge styling. The persisted
+  terminal status wins because `UpdatePriorityAsync` rejects exactly that status. Never render a
+  disabled chip where there is no action.
 - Only one priority panel is open at a time. Opening another closes the first without a change.
 - `aria-controls` on the trigger is present while the panel is open and omitted while it is
   closed; the panel id is `priority-popover-{taskId:N}`.
@@ -206,8 +212,8 @@ The panel is a non-modal dialog anchored to the trigger.
   env(safe-area-inset-bottom)`. A `bg-black/60` scrim covers the board; tap the scrim to close.
   All panel controls are at least 44 px tall.
 - `z-40`, below the search/new-task modal (`z-50`). Opening search closes the panel.
-- If the task disappears from the queued and in-progress set while the panel is open, close it without an error
-  and let the normal refresh/render remove the control.
+- If the task disappears from the open-work set (Queued, In progress and Failed) while the panel
+  is open, close it without an error and let the normal refresh/render remove the control.
 
 ### 3.4 Opening, closing and focus
 
@@ -273,8 +279,9 @@ public interface ITaskPriorityService
   directly under the row (or under the sidebar header). One error at a time is enough; a new
   attempt or a successful change clears it. Do not use a toast that can be missed.
 - The row/sidebar surface is the only gate for editability. The service does not need a status
-  guard: the UI decides whether the task is in the queued and in-progress set, and an API caller outside the
-  board cannot create a queue problem because the queue only reads Ready rows.
+  guard: the UI decides whether the task is non-terminal (Queued, In progress or Failed), and an
+  API caller outside the board cannot create a queue problem because the queue only reads Ready
+  rows.
 
 ## 4. Ordering and move semantics
 
@@ -282,21 +289,19 @@ public interface ITaskPriorityService
 
 The board order is fixed by group, then priority, then age:
 
-| Rank | Group | How it is recognised |
+| Tab | Group/band | How it is recognised |
 | --- | --- | --- |
-| −1 | Delegated | Top-level goal with `ChildTaskCount > 0` and `ChildTasksDone < ChildTaskCount` |
-| 0 | Review/Blocked | `Review` or `Blocked` |
-| 1 | Running | `Running` |
-| 2 | Ready | `Ready` |
-| 3 | Backlog | `Backlog` |
-| 4 | Other | Any remaining unfinished status |
+| Queued | Priority-first | `Backlog` or `Ready` |
+| In progress | Band 0 | `Review` (the open approval gate) |
+| In progress | Band 1 | `Running` |
+| Failed | Priority-first | `Blocked` |
+| Done | Newest run end first | `Done` or `Cancelled`, ordered by `LatestRun.EndedAt ?? CreatedAt` descending |
 
-Within a group: `Priority ASC`, then `CreatedAt ASC`. Done is separate (newest first). The groups
-never move relative to each other. The current `StatusRank` in `Home` already expresses this; the
-priority control must not edit `Status`, so it cannot leave its group.
-
-The only exception is the Delegated band: an incomplete goal is above every status group no matter
-what its own status is. Its priority only reorders it against other incomplete goals.
+Within Queued, Failed and each In progress band: `Priority ASC`, then `CreatedAt ASC`, then `Id`
+ascending. Done is separate (newest first). The groups never move relative to each other; a
+priority change never edits `Status`, so it cannot leave its tab or In progress band. Goals keep
+their persisted reconciled status, so an open goal is Queued and a blocked top-level goal is
+Failed.
 
 ### 4.2 What Move up / Move down means
 
@@ -321,7 +326,7 @@ what its own status is. Its priority only reorders it against other incomplete g
 
 ### 4.3 Goals and child steps
 
-- A goal's priority moves the goal row in the Delegated band or in its status group. Children are
+- A goal's priority moves the goal row within its persisted-status tab/band. Children are
   unaffected.
 - A child step's priority reorders it inside its parent's expanded `goal-steps` list (priority,
   then `CreatedAt`). The child stays under the same parent; moves cannot promote it to a top-level
@@ -337,13 +342,14 @@ what its own status is. Its priority only reorders it against other incomplete g
 
 - The queue claims only `Ready` tasks whose `AvailableAt <= now` and `AgentAttempts < MaxAttempts`, in
   `Priority ASC, CreatedAt ASC` order. Re-prioritising a Ready task therefore changes the next
-  claim; re-prioritising Running, Review or Blocked changes the board position (and any future
+  claim; re-prioritising Running, Review or Blocked changes its board position (and any future
   requeue) but cannot pre-empt the run already in flight.
 - A backed-off Ready task remains on the board in its priority position even though it is not
   claimable until `AvailableAt`. The UI must not promise that the first card in Ready is always
   claimable at that instant.
-- Within the Ready group, the board's priority/CreatedAt order matches the queue's ordering. Across
-  groups it does not, because the board surfaces Review/Blocked and Running first. This is expected.
+- Within the Queued tab, the board's priority/CreatedAt order matches the queue's ordering. Across
+  tabs it does not, because In progress surfaces Review before Running and Failed surfaces Blocked
+  work separately. This is expected.
 
 ## 5. Search entry point and shortcut
 
@@ -356,7 +362,7 @@ Replace the single right-hand New task button in the board header with an action
   <button type="button"
           data-testid="board-search-button"
           aria-keyshortcuts="Control+K Meta+K"
-          aria-label="Search queued and in-progress tasks (Ctrl+K)"
+          aria-label="Search queued, in-progress and failed tasks (Ctrl+K)"
           class="... secondary ...">
     <span aria-hidden="true">⌕</span>
     <span>Search</span>
@@ -408,7 +414,7 @@ Model the shell on `new-task-modal`, but keep the search list as the main body.
        class="flex max-h-[min(680px,85vh)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#334155] bg-[#111827] shadow-2xl">
     <header>...</header>
     <div class="border-b ...">
-      <label for="task-search-input" class="sr-only">Search queued and in-progress tasks</label>
+      <label for="task-search-input" class="sr-only">Search queued, in-progress and failed tasks</label>
       <input id="task-search-input" data-testid="task-search-input" role="combobox" ... />
       <button data-testid="task-search-clear">Clear</button>
       <button data-testid="task-search-close" aria-label="Close search">Close</button>
@@ -419,12 +425,15 @@ Model the shell on `new-task-modal`, but keep the search list as the main body.
 </div>
 ```
 
-- Header: cyan mono label `Search`, title `Search queued and in-progress tasks` (`id="task-search-title"`), one
-  muted line (`id="task-search-description"`): "Titles, descriptions, acceptance criteria, role,
-  agent and parent goal. Only queued or in-progress tasks." Close button in the top-right, same style as the new
-  task modal's Close.
+- Header: cyan mono label `Search`, title `Search queued, in-progress and failed tasks`
+  (`id="task-search-title"`), one muted line (`id="task-search-description"`): "Titles,
+  descriptions, acceptance criteria, role, agent and parent goal. Only queued, in-progress or
+  failed open work; done and cancelled work stays out." Close button in the top-right, same style
+  as the new task modal's Close.
 - Input: `type="text"`, `autocomplete="off"`, `spellcheck="false"`, `maxlength="200"`,
-  `placeholder="Search queued and in-progress tasks…"`, bound on `oninput` (no debounce; the snapshot is local).
+  `placeholder="Search queued, in-progress and failed tasks…"`, bound on `oninput` (no debounce;
+  the snapshot is local). The Czech strings mirror the same pool: `Hledat úkoly ve frontě,
+  v průběhu a selhané` / `…`, with hints naming `selhané`/`selhaný` tasks.
 - A `Clear` button appears only when the query is not empty; it clears the query, returns focus to
   the input and shows the empty-query hint.
 - Footer: left, count (`3 matches` / `1 match` / `50 of 61 matches`); right, key hints
@@ -454,28 +463,24 @@ Model the shell on `new-task-modal`, but keep the search list as the main body.
 
 ### 7.1 Searchable set
 
-A task is searchable when it can appear on the Queued or In progress tab:
+A task is searchable when it is open work, i.e. it can appear on the Queued, In progress or Failed
+tab:
 
 - **Top-level task** (`ParentTaskId is null`): searchable when
-  `Status is not Done and not Cancelled`, **or** it is an incomplete goal
-  (`ChildTaskCount > 0 && ChildTasksDone < ChildTaskCount`).
+  `Status is not Done and not Cancelled` — this includes `Blocked`/Failed rows.
 - **Child step** (`ParentTaskId is not null`): searchable when its parent is one of those
   searchable top-level rows and the child's own status is not Done and not Cancelled.
 
-This mirrors the union of the Queued and In progress tabs. The order of the rules matters for the
-odd persisted case where a goal's own status is already terminal but its children are not.
-Consequences:
+This mirrors the union of the Queued, In progress and Failed tabs. Consequences:
 
-- A Done or Cancelled child of an incomplete goal is not searchable; child steps still need a
+- A Done or Cancelled child of an open goal is not searchable; child steps still need a
   non-terminal status to appear.
-- A child whose parent is no longer in Queued or In progress is not searchable, even if the child's
-  own status is Ready.
-- A Done top-level task with no unfinished children is not searchable, even though the Done tab
-  shows it.
-- A top-level task with status Cancelled is not searchable unless it is an incomplete goal that
-  the In progress tab also keeps visible as Delegated.
-- A goal that is Done (or, in that same edge case, Cancelled) but still has unfinished children is
-  searchable as a Delegated goal.
+- A child whose parent is Done or Cancelled is not searchable, even if the child's own status is
+  Ready.
+- A Done or Cancelled top-level task is not searchable, even though the Done tab shows it.
+- A Blocked top-level task (shown on Failed) is searchable; selecting it opens the Failed tab.
+- Goals keep their persisted reconciled status, so an open goal is searchable because it is open
+  work, not because of a UI projection.
 - Child results are included even when their parent goal is collapsed; selecting one expands the
   parent (section 9).
 
@@ -533,34 +538,29 @@ characters, including a single `ß` highlighted for `s`. Merge overlapping range
   may match different fields. There is no phrase search, OR, negation, wildcard or field prefix.
 - One-character terms are allowed. A whitespace-only query is the empty-query state, not a match
   for everything.
-- A term can match multiple fields; scoring counts the best field only.
-- Matching is substring matching on the normalised field, not whole-word matching. Whole-word
-  prefix is used only for ranking.
+- A term can match multiple fields. Once a task matches, only its match kind (title prefix, title
+  contains or other field) and the tie-break keys decide its position; a matched field does not
+  add points.
+- Matching is substring matching on the normalised field, not whole-word matching.
 
 ### 7.5 Ranking
 
-Score each matching task; higher first:
+`TaskSearch.Search` ranks each matching task by match kind first:
 
-| Component | Points |
-| --- | --- |
-| Normalised title equals the whole normalised query | +200 |
-| Title starts with the whole normalised query | +120 |
-| Every term appears in the title | +80 |
-| A term's best field is Title | +100 per term |
-| … Role | +60 per term |
-| … Agent | +50 per term |
-| … Parent goal | +40 per term |
-| … Description | +20 per term |
-| … Acceptance criteria | +10 per term |
+1. `TitlePrefix` — the normalised title starts with the normalised query.
+2. `Title` — every term appears in the normalised title, but the title does not start with the
+   whole query.
+3. `Other` — the terms matched at least one of the other searchable fields.
 
-For each term, use only its **highest** field weight. Sum across terms. Then tie-break by:
+Within the same match kind, tie-break by:
 
-1. Display group rank: Delegated = −1, Review/Blocked = 0, Running = 1, Ready = 2, Backlog = 3,
-   other = 4.
-2. `Priority` ascending.
-3. `CreatedAt` ascending (oldest first).
-4. Title ordinal, case-insensitive.
-5. `Id` ascending.
+1. `Priority` ascending.
+2. `CreatedAt` ascending (oldest first).
+3. `Id` ascending.
+
+Status, tab and display group are never ranking keys in search: a Blocked/Failed row, a Review row
+and a Ready row with the same match kind and priority sort only by creation time and id. Search
+returns the same ordered list for the open-work pool of Queued, In progress and Failed.
 
 Render at most **50** results. If more match, the footer says `50 of N matches`; the list scrolls.
 The ranking is deterministic and stable across refreshes for an unchanged snapshot.
@@ -592,7 +592,8 @@ Each option is a flat result row inside the listbox:
 </div>
 ```
 
-- Status pill uses the existing row tones and label (`Delegated` for an incomplete goal).
+- Status pill uses the existing row tones and label (`Blocked` for Failed work; never `Failed` as
+  a row status).
 - The meta line always shows `P#`, role and the resolved agent name from section 7.2; the parent is
   appended for child steps.
 - Snippet: if a term matches `Description`, show at most 120 characters around the first match,
@@ -640,7 +641,7 @@ Each option is a flat result row inside the listbox:
 When a result is chosen (Enter, click or tap):
 
 1. Close the modal and clear the query.
-2. If the board is on the Done tab, switch to the tab that owns the result; the search only returns queued or in-progress tasks.
+2. Switch to the tab that owns the result (`TabOf`): Queued, In progress or Failed; the search never returns Done/Cancelled work.
 3. If the chosen task is a child step, add its `ParentTaskId` to `_expandedGoalIds` so its row
    exists. If it is a top-level row, no expansion is needed.
 4. Select the task through the same `SelectTaskAsync` path used by a row (loads the sidebar and
@@ -650,8 +651,8 @@ When a result is chosen (Enter, click or tap):
    `focus({ preventScroll: true })` after the scroll.
 6. If the row cannot be rendered (the task disappeared or became terminal between the click and
    the render), keep the modal closed, refresh, focus the Search button and show a polite
-   `data-testid="task-search-error"` message: "That task is no longer in Queued or In progress." Do not leave focus
-   on a removed element.
+   `data-testid="task-search-error"` message: "That task is no longer in Queued, In progress or
+   Failed." Do not leave focus on a removed element.
 
 On close without a selection (`Esc`, backdrop, Close, `Ctrl/Cmd+K`), focus returns to
 `board-search-button`; if the board is now empty and that button no longer exists, focus the board
@@ -663,23 +664,23 @@ main region instead.
 
 - Input is focused, the listbox is not rendered, `aria-expanded="false"`, no
   `aria-activedescendant`.
-- Show `data-testid="task-search-hint"` with: "Type to search queued or in-progress tasks. Titles, descriptions,
-  acceptance criteria, role, agent and parent goal."
+- Show `data-testid="task-search-hint"` with: "Type to search queued, in-progress and failed tasks.
+  Titles, descriptions, acceptance criteria, role, agent and parent goal."
 - Footer count is omitted or says `Type to search`; it does not claim `0 matches`.
 - `↑/↓/Enter` do nothing. `Esc` closes.
 
 ### 10.2 No results
 
 - Show `data-testid="task-search-empty"`:
-  "No queued or in-progress tasks match “{query}”." plus the muted line "Search covers queued and in-progress tasks only; done
-  work is on the Done tab."
+  "No queued, in-progress or failed task matches “{query}”." plus the muted line "Search covers
+  queued, in-progress and failed tasks only; done work is on the Done tab."
 - No listbox is rendered; `aria-expanded="false"`. The input still has focus.
 - Footer says `0 matches`. `↑/↓/Enter` do nothing. `Esc` closes. The Clear button is visible.
 
 ### 10.3 Results
 
 - Listbox rendered with `data-testid="task-search-results"`, `role="listbox"`,
-  `aria-label="Matching queued and in-progress tasks"`, `aria-multiselectable="false"`.
+  `aria-label="Matching queued, in-progress and failed tasks"`, `aria-multiselectable="false"`.
 - The first result is active on the first non-empty query; subsequent keystrokes keep the active
   task id if it is still a result, otherwise select the result at the previous index (clamped),
   otherwise none.
@@ -694,8 +695,8 @@ The 3 s snapshot refresh must not disturb the modal:
 - Preserve the current result by task id. If it vanished, choose the result at the previous index
   (clamped), else none; scroll the new current result into view.
 - Update visible priority, status, assigned agent, parent goal and run-independent metadata in
-  place. A task that leaves the queued and in-progress set (for example a normal task becoming Done) disappears
-  from the results; a newly queued or in-progress task can appear.
+  place. A task that leaves the open-work set (for example a normal task becoming Done) disappears
+  from the results; a newly queued, in-progress or failed task can appear.
 - If a query is active and the new snapshot has no matches, switch to the no-results state without
   closing.
 - The board's existing `live-indicator`/`live-error` stays behind the modal. Inside the dialog,
@@ -719,7 +720,7 @@ The 3 s snapshot refresh must not disturb the modal:
 
 Search trigger:
 
-- `aria-label="Search queued and in-progress tasks (Ctrl+K)"` (macOS may say `⌘K`),
+- `aria-label="Search queued, in-progress and failed tasks (Ctrl+K)"` (macOS may say `⌘K`),
   `aria-keyshortcuts="Control+K Meta+K"`.
 
 Dialog:
@@ -736,12 +737,12 @@ Input:
   `aria-controls="task-search-results"` only while the listbox exists,
   `aria-activedescendant="task-search-option-{id}"` only while an option is active,
   `aria-describedby` the hint/description id.
-- A real `<label for="task-search-input" class="sr-only">Search queued and in-progress tasks</label>`; the
-  placeholder is not the label.
+- A real `<label for="task-search-input" class="sr-only">Search queued, in-progress and failed tasks</label>`;
+  the placeholder is not the label.
 
 Results:
 
-- `role="listbox"` with `aria-label="Matching queued and in-progress tasks"`.
+- `role="listbox"` with `aria-label="Matching queued, in-progress and failed tasks"`.
 - Each result `role="option"` with a stable `id`, `aria-selected`, and `data-task-id`.
 - Active option has `aria-selected="true"`; the others `false`. The input's
   `aria-activedescendant` points at the current option.
@@ -750,7 +751,7 @@ Results:
 Status announcements:
 
 - One visually hidden `div[data-testid="task-search-status"][role="status"][aria-live="polite"]
-  [aria-atomic="true"]` announces `N matching queued or in-progress tasks` / `No matching queued or in-progress tasks`. Do not
+  [aria-atomic="true"]` announces `N matching queued, in-progress and failed tasks` / `No matching queued, in-progress and failed tasks`. Do not
   announce on every render, only when the query or result count changes. The visible no-results
   block is plain text; this live region is its single announcement.
 - `task-search-stale` has its own `role="status"` and is not repeated in the hidden count region,
@@ -786,7 +787,7 @@ Use these names verbatim. Where an id repeats per task, scope the assertion by
 | `task-row` | Row wrapper (`div`) with `data-task-id`, `data-status`, `data-priority`; replaces the old button root. |
 | `task-row-select` | The row's native selection button. |
 | `task-priority-button` | Editable priority chip (`P#`), with `data-task-id`, `data-priority`, `data-priority-state`. |
-| `priority-readonly` | Non-editable P# badge on surfaces outside the queued and in-progress set; `data-priority`. |
+| `priority-readonly` | Non-editable P# badge on terminal/Done surfaces outside the open-work set; `data-priority`. |
 | `priority-popover` | Open priority panel; `data-task-id`; `role="dialog"`. |
 | `priority-option-1` … `priority-option-5` | P1–P5 option buttons; `data-priority`, `aria-pressed`. |
 | `priority-move-up` / `priority-move-down` | Arrow buttons; `disabled` at bounds. |
@@ -827,9 +828,9 @@ path and assert persisted state, not only that a handler ran.
 
 ### Priority
 
-1. A queued or in-progress top-level row, an expanded goal step and the detail sidebar each render
-   `task-priority-button` with the persisted P value; the old read-only `P#` text is gone from
-   those surfaces.
+1. A queued, in-progress or failed top-level row, an expanded goal step and the detail sidebar
+   each render `task-priority-button` with the persisted P value; the old read-only `P#` text is
+   gone from those surfaces.
 2. The rendered row contains no `<button>` inside another `<button>` (goals, standalone rows,
    expanded steps and sidebar children).
 3. Opening the chip and choosing P2 persists `Priority = 2` through `ITaskPriorityService` and the
@@ -837,12 +838,12 @@ path and assert persisted state, not only that a handler ran.
 4. Move up/down persists ±1, is disabled at P1/P5, and never changes `Status` or `CreatedAt`.
 5. Equal-priority tasks keep `CreatedAt` order; a move from P3 to P2 lands above the whole P3 band,
    and the queue order for Ready tasks is priority then `CreatedAt`.
-6. A priority change cannot cross the fixed groups: a P1 Backlog row stays below a P5 Ready row; an
-   incomplete goal stays in the Delegated band.
+6. A priority change cannot cross tabs or the In progress bands: a priority change never moves a
+   Review row below a Running row, and a Blocked row stays on Failed regardless of priority.
 7. A child step's priority reorders it within its parent's expanded list and changes its
    project-wide queue position without moving it out of the goal.
-8. A task outside the queued and in-progress set (a Done-tab row, a terminal child, a finished task in the detail
-   sidebar) shows `priority-readonly`, not a control; an incomplete Done goal on In progress stays
+8. A terminal task outside the open-work set (a Done-tab row, a terminal child, a Done task in the
+   detail sidebar) shows `priority-readonly`, not a control; open goals and Blocked rows remain
    editable.
 9. A concurrent change returns `Conflict`, reverts the optimistic value, keeps the last good
    snapshot and shows `priority-error`.
@@ -861,18 +862,18 @@ path and assert persisted state, not only that a handler ran.
 15. `Kuchyň` matches `kuchyn`, `Příliš` matches `prilis`, and a multi-term query only matches tasks
     where every term occurs somewhere across title, description, acceptance criteria, role, agent
     or parent goal.
-16. Done and Cancelled tasks do not appear, except an incomplete goal that the Queued or In progress tab itself
-    shows as Delegated; a Done child of an incomplete goal does not appear; a child whose parent is
-    not in Queued or In progress does not appear.
-17. Ranking is deterministic: a title match beats a role/agent match, a higher group (Review) beats
-    a lower one on equal score, then priority then `CreatedAt`.
+16. Done and Cancelled tasks do not appear, but Blocked/Failed rows and open goals do; a Done child
+    of an open goal does not appear; a child whose parent is Done or Cancelled does not appear.
+17. Ranking is deterministic: title-prefix hits beat title hits beat other-field hits, then
+    priority ascending, `CreatedAt` ascending and `Id`; status or tab is never a ranking key.
 18. Matches are wrapped in `task-search-highlight` in the title/meta/snippet; overlapping matches
     are merged; rendered task text cannot inject HTML.
 19. `ArrowDown`/`ArrowUp` wrap, `Enter` opens the current result, `Tab` cycles inside the dialog and
     never reaches the board.
-20. Selecting a child result switches to the owning tab, expands its parent goal, scrolls the row into view
-    and focuses `task-row-select`; selecting a top-level result does the same without expansion.
-21. Refresh while open preserves the query and queued or in-progress task id, updates status/priority/agent in
+20. Selecting a child result switches to the owning tab (Queued, In progress or Failed), expands its
+    parent goal, scrolls the row into view and focuses `task-row-select`; selecting a top-level result
+    does the same without expansion, and a Failed/Blocked result opens the Failed tab.
+21. Refresh while open preserves the query and open-work task id, updates status/priority/agent in
     place, removes a task that became Done and keeps the modal open; a failed refresh shows
     `task-search-stale` and keeps the last good results.
 22. No results shows `task-search-empty`, `aria-expanded="false"`, zero arrows/Enter action and an

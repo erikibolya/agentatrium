@@ -1082,6 +1082,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
 
+                    b.Property<bool>("Pinned")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<Guid>("ProjectId")
                         .HasColumnType("uuid");
 
@@ -1110,6 +1115,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.Property<Guid?>("SupersedesDocumentId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("Tags")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
 
                     b.Property<string>("Title")
                         .IsRequired()
