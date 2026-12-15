@@ -1,4 +1,4 @@
-﻿# AgentAtrium — testing
+# AgentAtrium — testing
 
 ## 1. Policy
 
