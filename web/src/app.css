@@ -92,6 +92,141 @@
     border-color: color-mix(in srgb, var(--color-atrium-cyan) 55%, var(--color-atrium-line));
     color: #ffffff;
   }
+
+  /* Sanitized Markdown body for the knowledge pages. Rendered server-side only; raw HTML is
+     escaped before it ever reaches this class. */
+  .atrium-prose {
+    color: var(--color-atrium-text);
+    font-size: 14px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+
+  .atrium-prose h1,
+  .atrium-prose h2 {
+    margin-top: 1.25rem;
+    margin-bottom: 0.5rem;
+    font-size: 21px;
+    font-weight: 600;
+    color: #ffffff;
+  }
+
+  .atrium-prose h3,
+  .atrium-prose h4 {
+    margin-top: 1rem;
+    margin-bottom: 0.35rem;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--color-atrium-text);
+  }
+
+  .atrium-prose p,
+  .atrium-prose li {
+    font-size: 14px;
+    line-height: 1.7;
+    color: #cbd5e1;
+  }
+
+  .atrium-prose p + p {
+    margin-top: 0.6rem;
+  }
+
+  .atrium-prose ul {
+    margin-top: 0.4rem;
+    padding-left: 1.25rem;
+    list-style: disc;
+  }
+
+  .atrium-prose ol {
+    margin-top: 0.4rem;
+    padding-left: 1.25rem;
+    list-style: decimal;
+  }
+
+  .atrium-prose li + li {
+    margin-top: 0.35rem;
+  }
+
+  .atrium-prose a {
+    color: #7dd3fc;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .atrium-prose a:hover {
+    color: #ffffff;
+  }
+
+  .atrium-prose a:focus-visible {
+    border-radius: 2px;
+    outline: none;
+    box-shadow: 0 0 0 2px var(--color-atrium-cyan);
+  }
+
+  .atrium-prose code {
+    border: 1px solid var(--color-atrium-line);
+    border-radius: 6px;
+    background: rgb(0 0 0 / 0.3);
+    padding: 0.1rem 0.3rem;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--color-atrium-text);
+  }
+
+  .atrium-prose pre {
+    margin-top: 0.6rem;
+    overflow-x: auto;
+    border: 1px solid var(--color-atrium-line);
+    border-radius: 12px;
+    background: rgb(0 0 0 / 0.3);
+    padding: 0.75rem;
+  }
+
+  .atrium-prose pre code {
+    border: 0;
+    background: transparent;
+    padding: 0;
+  }
+
+  .atrium-prose blockquote {
+    margin-top: 0.6rem;
+    border-left: 2px solid var(--color-atrium-cyan);
+    padding-left: 0.75rem;
+    color: var(--color-atrium-muted);
+  }
+
+  .atrium-prose table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 0.6rem;
+  }
+
+  .atrium-prose th,
+  .atrium-prose td {
+    border: 1px solid var(--color-atrium-line);
+    padding: 0.35rem 0.5rem;
+    text-align: left;
+  }
+
+  .atrium-prose th {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--color-atrium-muted);
+  }
+
+  .atrium-prose hr {
+    margin: 1rem 0;
+    border: 0;
+    border-top: 1px solid var(--color-atrium-line-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse {
+    animation: none !important;
+  }
 }
 
 @layer utilities {

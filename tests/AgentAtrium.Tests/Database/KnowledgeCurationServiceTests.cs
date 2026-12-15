@@ -290,14 +290,16 @@ public sealed class KnowledgeCurationServiceTests(PostgresFixture fixture) : Dat
     }
 
     [Fact]
-    public async Task ProjectApproval_RequiresAdminOrOwner_AndRefusesAuthorSelfApproval()
+    public async Task ProjectApproval_RequiresReviewerOrAdmin_AndAllowsHumanSelfApproval()
     {
         var admin = await NewAccountAsync(AccountRole.Admin, "project-admin");
         var owner = await NewAccountAsync(AccountRole.User, "project-owner");
+        var reviewer = await NewAccountAsync(AccountRole.User, "project-reviewer");
         var member = await NewAccountAsync(AccountRole.User, "project-member");
         var project = await NewProjectAsync(owner: owner);
         await AddMembershipAsync(project, owner, canReview: true);
-        await AddMembershipAsync(project, member, canReview: true);
+        await AddMembershipAsync(project, reviewer, canReview: true);
+        await AddMembershipAsync(project, member, canReview: false);
 
         var service = NewService();
 
@@ -310,19 +312,18 @@ public sealed class KnowledgeCurationServiceTests(PostgresFixture fixture) : Dat
             Actor = ActorFor(owner)
         });
 
-        // A review-capable member is not enough for a project-scope entry.
+        // A member without CanReview is not a reviewer, even for their own project entry.
         await Assert.ThrowsAsync<KnowledgeAccessDeniedException>(
             () => service.ApproveAsync(project.Id, owned.Entry.Id, ActorFor(member)));
 
-        // The author cannot approve their own project entry, even with owner rights.
-        await Assert.ThrowsAsync<KnowledgeAccessDeniedException>(
-            () => service.ApproveAsync(project.Id, owned.Entry.Id, ActorFor(owner)));
+        // A human reviewer may approve their own project-scope proposal; four-eyes is not required.
+        var selfApproved = await service.ApproveAsync(project.Id, owned.Entry.Id, ActorFor(owner));
+        Assert.Equal(KnowledgeStatus.Active, selfApproved.Status);
+        Assert.Equal("project-owner", selfApproved.ApprovedBy);
+        Assert.Contains(selfApproved.Audits, audit =>
+            audit.Action == KnowledgeAuditAction.Approved && audit.Actor == "project-owner");
 
-        // An administrator can approve somebody else's project entry.
-        var approvedByAdmin = await service.ApproveAsync(project.Id, owned.Entry.Id, ActorFor(admin));
-        Assert.Equal(KnowledgeStatus.Active, approvedByAdmin.Status);
-        Assert.Equal("project-admin", approvedByAdmin.ApprovedBy);
-
+        // A project reviewer can approve a proposal written by somebody else.
         var authoredByAdmin = await service.ProposeAsync(new KnowledgeProposeRequest
         {
             ProjectId = project.Id,
@@ -332,17 +333,29 @@ public sealed class KnowledgeCurationServiceTests(PostgresFixture fixture) : Dat
             Actor = ActorFor(admin)
         });
 
-        // The administrator is the author, so they cannot self-approve either.
-        await Assert.ThrowsAsync<KnowledgeAccessDeniedException>(
-            () => service.ApproveAsync(project.Id, authoredByAdmin.Entry.Id, ActorFor(admin)));
-
-        // The project owner is not the author of this one, so owner rights suffice.
-        var approvedByOwner = await service.ApproveAsync(
+        var approvedByReviewer = await service.ApproveAsync(
             project.Id,
             authoredByAdmin.Entry.Id,
-            ActorFor(owner));
-        Assert.Equal(KnowledgeStatus.Active, approvedByOwner.Status);
-        Assert.Equal("project-owner", approvedByOwner.ApprovedBy);
+            ActorFor(reviewer));
+        Assert.Equal(KnowledgeStatus.Active, approvedByReviewer.Status);
+        Assert.Equal("project-reviewer", approvedByReviewer.ApprovedBy);
+
+        // An administrator may approve their own proposal too.
+        var authoredByAdminToo = await service.ProposeAsync(new KnowledgeProposeRequest
+        {
+            ProjectId = project.Id,
+            Scope = KnowledgeScope.Project,
+            Title = "Admin deployment runbook",
+            Body = "How the administrator deploys this project.",
+            Actor = ActorFor(admin)
+        });
+
+        var approvedByAdmin = await service.ApproveAsync(
+            project.Id,
+            authoredByAdminToo.Entry.Id,
+            ActorFor(admin));
+        Assert.Equal(KnowledgeStatus.Active, approvedByAdmin.Status);
+        Assert.Equal("project-admin", approvedByAdmin.ApprovedBy);
     }
 
     [Fact]

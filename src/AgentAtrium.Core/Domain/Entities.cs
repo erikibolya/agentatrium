@@ -476,6 +476,14 @@ public sealed class Run
 
     public long Tokens { get; set; }
     public string? Summary { get; set; }
+
+    /// <summary>
+    /// True when citation recording was active when this run started. New runs always record, even
+    /// when no knowledge was injected, so the run detail can distinguish "recorded, none" from a
+    /// run that predates citation recording. The database migration backfills existing rows to false.
+    /// </summary>
+    public bool KnowledgeCitationsRecorded { get; set; } = true;
+
     public List<RunEvent> Events { get; set; } = [];
     public List<Approval> Approvals { get; set; } = [];
     public List<KnowledgeCitation> KnowledgeCitations { get; set; } = [];

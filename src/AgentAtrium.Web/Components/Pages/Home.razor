@@ -110,7 +110,7 @@ else
 
             @if (_view == "board")
             {
-                <main class="flex-1 overflow-y-auto scrollbar-thin">
+                <main data-testid="board-main" class="min-w-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-thin">
                 <div class="mx-auto max-w-[1700px] p-4 lg:p-6">
                     <section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
                         <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
@@ -130,6 +130,7 @@ else
                                     <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> @UiText.Board.Search
                                     <span class="hidden rounded border border-[#334155] px-1 py-0.5 font-mono text-[9px] text-[#64748b] sm:inline">Ctrl K</span>
                                 </button>
+                                <BoardKnowledgeButton ProjectId="@Snapshot.ProjectId" />
                                 @if (CanSubmitTask)
                                 {
                                     <button type="button"
@@ -467,6 +468,10 @@ else
                             </div>
                         }
                     </div>
+
+                    <TaskKnowledgeCard ProjectId="@(Snapshot.ProjectId ?? Guid.Empty)"
+                                       TaskId="@selectedTask.Id"
+                                       CanCreate="@(CanSubmitTask && Snapshot.ProjectId is not null)" />
 
                     <div class="p-5" data-testid="task-run-panel" data-run-id="@(_runDetail?.Id)">
                         <div class="flex items-center justify-between gap-2">

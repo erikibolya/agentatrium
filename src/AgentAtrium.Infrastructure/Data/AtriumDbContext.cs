@@ -658,6 +658,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.CostUsd).HasPrecision(18, 4);
             entity.Property(x => x.ReviewCostUsd).HasPrecision(18, 4);
             entity.Property(x => x.Summary);
+            entity.Property(x => x.KnowledgeCitationsRecorded).HasDefaultValue(false);
             entity.HasIndex(x => new { x.TaskId, x.StartedAt });
             entity.HasIndex(x => x.OpenCodeSessionId);
             entity.HasIndex(x => x.WorkerId);
@@ -1223,6 +1224,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Scope).HasConversion<string>().HasMaxLength(16).IsRequired();
             entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
             entity.Property(x => x.Excerpt).IsRequired();
+            entity.Property(x => x.Marker).HasMaxLength(32).IsRequired().HasDefaultValue(string.Empty);
+            entity.Property(x => x.EntryVersion).HasDefaultValue(1);
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.HasIndex(x => new { x.RunId, x.DocumentId })
                 .IsUnique()
@@ -1239,6 +1242,11 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Citations)
                 .HasForeignKey(x => x.DocumentId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Entry)
+                .WithMany()
+                .HasForeignKey(x => x.EntryId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<KnowledgeEntry>(entity =>

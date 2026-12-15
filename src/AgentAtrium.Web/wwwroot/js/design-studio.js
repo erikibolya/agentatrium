@@ -174,6 +174,28 @@ function presetElement(doc, presetIds, preset) {
   return id && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
 }
 
+function setLiveText(element, text) {
+  if (!element) {
+    return;
+  }
+
+  // Blazor keeps a reference to the rendered text node. Assigning textContent replaces that
+  // node, so a later Blazor render updates a detached node and leaves stale text visible.
+  const child = element.firstChild;
+  if (child && child.nodeType === 3 && element.childNodes?.length === 1) {
+    child.nodeValue = text;
+  } else {
+    element.textContent = text;
+  }
+}
+
+function restoreIframePointerEvents(state) {
+  if (state?.iframe?.style) {
+    state.iframe.style.pointerEvents = state.previousIframePointerEvents ?? '';
+    state.iframe = null;
+  }
+}
+
 function applyResizerWidth(state, width) {
   const doc = globalThis.document;
   const viewport = presetForWidth(width);
@@ -187,7 +209,7 @@ function applyResizerWidth(state, width) {
   }
 
   if (state.readout) {
-    state.readout.textContent = `${width} px`;
+    setLiveText(state.readout, `${width} px`);
     state.readout.setAttribute?.('data-width', String(width));
   }
 
@@ -259,6 +281,7 @@ function cancelDrag(state) {
 
   state.dragging = false;
   state.handle?.classList?.remove?.('is-dragging');
+  restoreIframePointerEvents(state);
   releaseCapture(state);
 }
 
@@ -291,6 +314,7 @@ function finishDrag(state, commit) {
   const finalWidth = state.width;
   state.dragging = false;
   state.handle?.classList?.remove?.('is-dragging');
+  restoreIframePointerEvents(state);
   releaseCapture(state);
 
   if (commit) {
@@ -328,6 +352,15 @@ function attachHandle(state) {
     state.startX = Number(event.clientX) || 0;
     state.startWidth = state.width;
     state.lastWidth = state.width;
+
+    // The pointer can cross the sandboxed preview iframe while dragging; keep move events flowing
+    // to the handle by disabling hit-testing on the iframe until the drag ends.
+    const iframe = state.frame?.querySelector?.('iframe') ?? null;
+    state.iframe = iframe;
+    state.previousIframePointerEvents = iframe?.style?.pointerEvents ?? '';
+    if (iframe?.style) {
+      iframe.style.pointerEvents = 'none';
+    }
 
     try {
       handle.setPointerCapture?.(event.pointerId);

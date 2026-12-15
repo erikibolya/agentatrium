@@ -1,9 +1,17 @@
+using System.Text.RegularExpressions;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Web;
+using AgentAtrium.Web.Components.Dashboard;
+using AgentAtrium.Web.Components.Office;
+using AgentAtrium.Web.Localization;
+using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -109,11 +117,245 @@ public sealed class DashboardTeamProjectionTests(PostgresFixture fixture) : Data
         Assert.Equal(0, snapshot.Teams!.Single(team => team.Id == seed.BetaTeam.Id).AgentCount);
     }
 
+    [Fact]
+    public async Task PersistedTeams_RenderBoardAndOfficeOnlyFromTheStoredRows()
+    {
+        var seed = await SeedAsync();
+        var snapshot = await CreateService().GetSnapshotAsync(seed.Project.Id);
+        Assert.NotNull(snapshot);
+
+        IReadOnlyList<Guid> persistedTeamIds;
+        IReadOnlyList<Guid> persistedAgentIds;
+        await using (var db = Database.CreateDbContext())
+        {
+            persistedTeamIds = await db.Teams.AsNoTracking()
+                .Where(team => team.ProjectId == seed.Project.Id)
+                .Select(team => team.Id)
+                .ToListAsync();
+            persistedAgentIds = await db.Agents.AsNoTracking()
+                .Where(agent => agent.ProjectId == seed.Project.Id)
+                .Select(agent => agent.Id)
+                .ToListAsync();
+        }
+
+        Assert.Equal(4, persistedTeamIds.Count);
+        Assert.Equal(3, persistedAgentIds.Count);
+
+        await using (var board = await RenderBoardAsync(snapshot!))
+        {
+            var groups = BoardTeamGroupBlocks(board.Html);
+            Assert.Equal(
+                new[] { "Zeta", "Alpha", "Beta", "Archive" },
+                groups.Select(BoardBlockTeamName));
+            Assert.Equal(
+                snapshot!.Teams!.Select(team => team.Id),
+                groups.Select(BoardBlockTeamId));
+            Assert.Equal(
+                persistedTeamIds.OrderBy(id => id),
+                groups.Select(BoardBlockTeamId).OrderBy(id => id));
+            Assert.Equal(new[] { "false", "false", "false", "true" }, groups.Select(BoardBlockArchived));
+
+            Assert.Contains(UiText.Team.Capacity(1, 2), BoardBlockText(groups[0]));
+            Assert.Contains(UiText.Team.RoleCount(0), BoardBlockText(groups[0]));
+            Assert.Contains(UiText.Team.Capacity(0, 1), BoardBlockText(groups[1]));
+            Assert.Contains(UiText.Team.RoleCount(1), BoardBlockText(groups[1]));
+            Assert.Contains(UiText.Team.TaskCount(1), BoardBlockText(groups[1]));
+            Assert.Contains("data-testid=\"project-panel-team-agents-empty\"", groups[2]);
+            Assert.Contains("data-testid=\"project-panel-team-archived-badge\"", groups[3]);
+            Assert.Contains("data-testid=\"project-panel-team-agents-empty\"", groups[3]);
+
+            var renderedAgents = groups.SelectMany(BoardAgentIds).ToList();
+            Assert.Equal(3, renderedAgents.Count);
+            Assert.Equal(persistedAgentIds.OrderBy(id => id), renderedAgents.OrderBy(id => id));
+        }
+
+        await using (var office = await OfficeVerificationHost.StartAsync(
+                         snapshot!,
+                         "live",
+                         OfficeTestSupport.Now))
+        {
+            await office.WaitForInitAsync();
+            var groups = TeamGroupBlocks(office.Html);
+            Assert.Equal(
+                snapshot!.Teams!.Select(team => team.Id),
+                groups.Select(BlockTeamId));
+            Assert.Equal(
+                persistedTeamIds.OrderBy(id => id),
+                groups.Select(BlockTeamId).OrderBy(id => id));
+            Assert.Equal(new[] { "false", "false", "false", "true" }, groups.Select(BlockArchived));
+            Assert.Contains(OfficeDisplay.TeamCount(1, 2), BlockText(groups[0]));
+            Assert.Contains(OfficeDisplay.TeamCount(0, 1), BlockText(groups[1]));
+            Assert.Contains(OfficeDisplay.TeamCount(0, 0), BlockText(groups[2]));
+            Assert.Contains("data-testid=\"office-team-agents-empty\"", groups[2]);
+            Assert.Contains("data-testid=\"office-team-archived-badge\"", groups[3]);
+            Assert.Contains("data-testid=\"office-team-agents-empty\"", groups[3]);
+
+            // Every desk and canvas agent comes from the persisted rows; no invented team or
+            // agent appears in the office roster or its canvas payload.
+            Assert.Equal(3, OfficeDeskAgentIds(office.Html).Count);
+            Assert.Equal(
+                persistedAgentIds.OrderBy(id => id),
+                OfficeDeskAgentIds(office.Html).OrderBy(id => id));
+            var payload = office.InitPayload();
+            Assert.Equal(3, payload.GetProperty("desks").GetArrayLength());
+            Assert.Equal(3, payload.GetProperty("agents").GetArrayLength());
+            Assert.Equal(
+                persistedAgentIds.OrderBy(id => id),
+                payload.GetProperty("agents").EnumerateArray()
+                    .Select(agent => Guid.Parse(agent.GetProperty("id").GetString()!))
+                    .OrderBy(id => id));
+            var payloadTeamIds = payload.GetProperty("agents").EnumerateArray()
+                .Select(agent => Guid.Parse(agent.GetProperty("teamId").GetString()!))
+                .Distinct()
+                .OrderBy(id => id)
+                .ToList();
+            Assert.Equal(
+                snapshot.Agents.Select(agent => agent.TeamId!.Value).Distinct().OrderBy(id => id),
+                payloadTeamIds);
+            Assert.All(payloadTeamIds, id => Assert.Contains(id, persistedTeamIds));
+        }
+    }
+
     private DashboardService CreateService() =>
         new(
             Database.CreateFactory(),
             new OfflineOpenCodeClient(),
             new SupervisorState(TimeProvider.System));
+
+    private static async Task<RenderedBoard> RenderBoardAsync(DashboardSnapshot snapshot)
+    {
+        var services = new ServiceCollection();
+        OfficeTestSupport.AddLoopServices(services);
+        var js = new FakeJSRuntime();
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(js);
+        var provider = services.BuildServiceProvider();
+        var renderer = new ComponentTestRenderer(provider);
+        var view = await renderer.RenderAsync<ProjectPanel>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Snapshot"] = snapshot,
+                ["ProjectId"] = snapshot.ProjectId,
+                ["LiveState"] = "live",
+                ["LiveText"] = "Live"
+            }));
+        return new RenderedBoard(renderer, provider, view.ComponentId);
+    }
+
+    private static IReadOnlyList<string> BoardTeamGroupBlocks(string html)
+    {
+        const string marker = "data-testid=\"project-panel-team-group\"";
+        var blocks = new List<string>();
+        var index = 0;
+        while ((index = html.IndexOf(marker, index, StringComparison.Ordinal)) >= 0)
+        {
+            var start = html.LastIndexOf("<div", index, StringComparison.Ordinal);
+            if (start < 0)
+            {
+                break;
+            }
+
+            var end = FindElementEnd(html, start, "div");
+            blocks.Add(html[start..end]);
+            index = end;
+        }
+
+        return blocks;
+    }
+
+    private static Guid BoardBlockTeamId(string block) =>
+        Guid.Parse(Regex.Match(block, "data-team-id=\"([^\"]+)\"").Groups[1].Value);
+
+    private static string BoardBlockTeamName(string block) =>
+        Regex.Match(
+                block,
+                "data-testid=\"project-panel-team-title\"[^>]*>([^<]*)</span>")
+            .Groups[1].Value.Trim();
+
+    private static string BoardBlockArchived(string block) =>
+        Regex.Match(block, "data-archived=\"([^\"]+)\"").Groups[1].Value;
+
+    private static IReadOnlyList<Guid> BoardAgentIds(string block) =>
+        Regex.Matches(block, "data-testid=\"project-panel-agent\"[^>]*data-agent-id=\"([^\"]+)\"")
+            .Select(match => Guid.Parse(match.Groups[1].Value))
+            .ToList();
+
+    private static string BoardBlockText(string block) => Normalize(StripTags(block));
+
+    private static IReadOnlyList<string> TeamGroupBlocks(string html)
+    {
+        var blocks = new List<string>();
+        var index = 0;
+        while ((index = html.IndexOf("<li data-testid=\"office-team-group\"", index, StringComparison.Ordinal)) >= 0)
+        {
+            var end = FindElementEnd(html, index, "li");
+            blocks.Add(html[index..end]);
+            index = end;
+        }
+
+        return blocks;
+    }
+
+    private static int FindElementEnd(string html, int start, string tag)
+    {
+        var depth = 0;
+        var index = start;
+        while (index < html.Length)
+        {
+            var nextOpen = html.IndexOf("<" + tag, index, StringComparison.Ordinal);
+            var nextClose = html.IndexOf("</" + tag + ">", index, StringComparison.Ordinal);
+            if (nextClose < 0)
+            {
+                return html.Length;
+            }
+
+            if (nextOpen >= 0 && nextOpen < nextClose)
+            {
+                depth++;
+                index = nextOpen + tag.Length + 1;
+                continue;
+            }
+
+            depth--;
+            index = nextClose + tag.Length + 3;
+            if (depth == 0)
+            {
+                return index;
+            }
+        }
+
+        return html.Length;
+    }
+
+    private static Guid BlockTeamId(string block) =>
+        Guid.Parse(Regex.Match(block, "data-team-id=\"([^\"]+)\"").Groups[1].Value);
+
+    private static string BlockArchived(string block) =>
+        Regex.Match(block, "data-archived=\"([^\"]+)\"").Groups[1].Value;
+
+    private static IReadOnlyList<Guid> OfficeDeskAgentIds(string html) =>
+        Regex.Matches(html, "data-testid=\"office-desk\"[\\s\\S]*?data-agent-id=\"([^\"]+)\"")
+            .Select(match => Guid.Parse(match.Groups[1].Value))
+            .ToList();
+
+    private static string BlockText(string block) => Normalize(StripTags(block));
+
+    private static string StripTags(string value) => Regex.Replace(value, "<[^>]+>", " ");
+
+    private static string Normalize(string value) => Regex.Replace(value, @"\s+", " ").Trim();
+
+    private sealed class RenderedBoard(
+        ComponentTestRenderer renderer,
+        ServiceProvider provider,
+        int componentId) : IAsyncDisposable
+    {
+        public string Html => renderer.GetHtml(componentId);
+
+        public async ValueTask DisposeAsync()
+        {
+            await renderer.DisposeAsync();
+            await provider.DisposeAsync();
+        }
+    }
 
     private async Task<TeamProjectionSeed> SeedAsync()
     {

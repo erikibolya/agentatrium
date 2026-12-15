@@ -1992,6 +1992,7 @@ every row; do not leave an English string in the Czech catalog.
 | Key | EN | CS |
 | --- | --- | --- |
 | `Knowledge.EntryEyebrow` | Knowledge entry | Záznam znalostí |
+| `Knowledge.Curation` | Curation | Kurátorství |
 | `Knowledge.Scope` | Scope | Rozsah |
 | `Knowledge.ScopeProject` | Project | Projekt |
 | `Knowledge.ScopeRole` | Role | Role |

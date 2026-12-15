@@ -97,6 +97,7 @@ public sealed class DesignStudioUiTests
         Assert.Contains("data-preset=\"desktop\"", html);
         Assert.Contains("aria-pressed=\"true\"", html);
         Assert.Contains("title=\"390 px\"", html);
+        Assert.Contains("id=\"design-preview-width\"", html);
         Assert.Contains("data-testid=\"design-preview-width\"", html);
         Assert.Contains("data-width=\"1280\"", html);
         Assert.Contains(">1280 px<", html);
@@ -860,6 +861,9 @@ public sealed class DesignStudioUiTests
 
         var html = renderer.GetHtml(page.ComponentId);
         Assert.Contains("data-testid=\"design-variant-preview\"", html);
+        // The fallback shell must never stay wider than the stage viewport on narrow screens;
+        // otherwise its centered title, body and Rebuild action are clipped off-screen.
+        Assert.Contains("width:1280px;max-width:100%;height:100%;min-height:100%", html);
         Assert.Contains("data-testid=\"design-variant-preview-missing\"", html);
         Assert.Contains("data-missing-reason=\"missing_artifact\"", html);
         Assert.Contains("role=\"status\"", html);
@@ -957,6 +961,7 @@ public sealed class DesignStudioUiTests
         var page = await renderer.RenderAsync<DesignStudioPage>(StudioParameters());
 
         var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("width:1280px;max-width:100%;height:100%;min-height:100%", html);
         Assert.Contains("data-missing-reason=\"not_rendered\"", html);
         Assert.Contains("data-testid=\"design-preview-missing-title\"", html);
         Assert.Contains("This variant has not been rendered yet.", html);
@@ -1142,6 +1147,37 @@ public sealed class DesignStudioUiTests
         Assert.Contains("lg:top-16", html);
         Assert.Contains("lg:w-[380px]", html);
         Assert.Contains("lg:border-l", html);
+    }
+
+    [Fact]
+    public async Task DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight()
+    {
+        var service = new FakeDesignService(Studio(DesignStudyStatus.Review));
+        await using var renderer = CreateStudioRenderer(service, canManage: true);
+        var page = await renderer.RenderAsync<DesignStudioPage>(StudioParameters());
+        var html = renderer.GetHtml(page.ComponentId);
+
+        // From md up the root is a fixed viewport column, so the flex-1 stage has a definite
+        // height and the frame shell's height:100% resolves to the stage instead of collapsing
+        // the iframe to its intrinsic 150 px at tablet widths (768-1023 px). Below md the stage
+        // keeps the fixed clamp height and must not shrink (flex-none), so phone widths also get
+        // a full-height preview instead of a flex-squashed 150 px iframe.
+        Assert.Contains("md:h-dvh md:overflow-hidden", html);
+        Assert.Contains("h-[clamp(420px,68dvh,640px)]", html);
+        Assert.Contains("flex-none", html);
+        Assert.Contains("md:h-auto md:min-h-[320px] md:flex-1 lg:min-h-0", html);
+        Assert.Contains("width:1280px;height:100%;min-height:100%", html);
+        // Available previews keep the requested preset width (the stage scrolls horizontally)
+        // and never get the fallback's viewport clamp.
+        Assert.DoesNotContain("max-width:100%", html);
+
+        // The JS resizer, live readout, preset buttons and pending-focus targets are found by id.
+        Assert.Contains("id=\"design-preview-width\"", html);
+        Assert.Contains("id=\"design-viewport-phone\"", html);
+        Assert.Contains("id=\"design-viewport-tablet\"", html);
+        Assert.Contains("id=\"design-viewport-desktop\"", html);
+        Assert.Contains("id=\"design-preview-fullscreen\"", html);
+        Assert.Contains("id=\"design-inspector-toggle\"", html);
     }
 
     [Fact]

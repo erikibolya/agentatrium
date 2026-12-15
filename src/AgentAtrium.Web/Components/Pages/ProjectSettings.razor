@@ -132,7 +132,7 @@
                     <label class="block">
                         <span class="@LabelClass">@UiText.Settings.ReviewerRole</span>
                         <select data-testid="settings-reviewer-role" class="@InputClass" @bind="_project.ReviewerRoleName">
-                            @foreach (var role in _settings.Roles)
+                            @foreach (var role in ReviewerRoleOptions)
                             {
                                 <option value="@role.Name">@UiText.Roles.Display(role.Name)</option>
                             }
@@ -939,6 +939,17 @@
                                 <span class="flex shrink-0 items-center gap-2">
                                     <span data-testid="shared-role-badge" class="rounded-full border border-amber-300/25 bg-amber-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-amber-200">@UiText.Team.ScopeShared</span>
                                     <span class="font-mono text-[10px] text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentsInProject, role.View.AgentsInProject)</span>
+                                    <a href="@($"/knowledge/{_settings.ProjectId}/roles/{role.View.Id}")"
+                                       data-testid="settings-role-knowledge"
+                                       data-role-id="@role.View.Id"
+                                       aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Knowledge.SettingsRoleLinkAria, UiText.Roles.Display(role.View.Name))"
+                                       class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
+                                       @onclick:stopPropagation="true">
+                                        @UiText.Knowledge.SettingsRoleLink
+                                        <span data-testid="settings-role-knowledge-count" class="ml-1 text-[#64748b]">
+                                            @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Knowledge.SettingsRoleCount, role.View.KnowledgeApprovedCount)
+                                        </span>
+                                    </a>
                                     <span class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8] group-open:border-[#38bdf8]/40 group-open:text-[#7dd3fc]">@UiText.Common.Edit</span>
                                 </span>
                             </summary>
@@ -1478,6 +1489,14 @@
     private IReadOnlyList<RoleDraft> SharedRoles =>
         _roles.Where(draft => draft.View.TeamId is null).ToList();
 
+    /// <summary>
+    /// The project reviewer is always a shared role. Team roles stay assignable to agents in the
+    /// agent pickers, but the reviewer picker never offers one, so a team Reviewer can never be
+    /// selected here.
+    /// </summary>
+    private IReadOnlyList<RoleSettingsView> ReviewerRoleOptions =>
+        _settings?.Roles.Where(role => role.TeamId is null).ToList() ?? [];
+
     private int AgentsForRole(Guid roleId) =>
         _settings?.Agents.Count(agent => agent.RoleId == roleId) ?? 0;
 
@@ -1724,9 +1743,12 @@
         var deskOccupants = settings.Agents.Concat(settings.TemporaryAgents ?? []);
         var nextDesk = deskOccupants.Any() ? deskOccupants.Max(agent => agent.DeskIndex) + 1 : 0;
         var requestedRole = HireRole ?? HireRoleQuery;
+        var sharedRoles = settings.Roles.Where(role => role.TeamId is null).ToList();
         var preselectedRole = requestedRole is { } hireRole && settings.Roles.Any(role => role.Id == hireRole)
             ? hireRole
-            : settings.Roles.FirstOrDefault()?.Id ?? Guid.Empty;
+            // The add-agent form starts on a shared role; a team role is only chosen explicitly
+            // from the picker, which lists the shared library plus this project's own team roles.
+            : sharedRoles.FirstOrDefault()?.Id ?? Guid.Empty;
         _hirePanelOpen = requestedRole is { } requested &&
                          settings.Roles.Any(role => role.Id == requested);
         var preselectedTeam = settings.Roles.FirstOrDefault(role => role.Id == preselectedRole)?.TeamId

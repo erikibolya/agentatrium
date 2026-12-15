@@ -374,6 +374,28 @@ public sealed class TaskRecoveryCoordinatorTests(PostgresFixture fixture) : Data
     }
 
     [Fact]
+    public async Task Remediation_WithATeamProgrammerPresent_ResolvesTheSharedProgrammer()
+    {
+        var graph = await SeedRecoveryGraphAsync();
+        var foreignProgrammerId = await SeedForeignTeamRolesAsync();
+        var coordinator = CreateCoordinator(out _);
+        var created = await coordinator.CreateRecoveryAsync(graph.BlockedTask.Id);
+
+        var applied = await coordinator.ApplyPlanAsync(created.RecoveryId!.Value, RemediationPlanJson);
+
+        Assert.True(applied.Succeeded, applied.Error);
+        Assert.Equal(TaskRecoveryStatus.Applied, applied.Status);
+        var recovery = await ReadRecoveryAsync(created.RecoveryId!.Value);
+        var remediation = await ReadTaskAsync(Assert.Single(recovery.RemediationTaskIds));
+        Assert.Equal(graph.ProgrammerRole.Id, remediation.RoleId);
+        Assert.NotEqual(foreignProgrammerId, remediation.RoleId);
+
+        await using var db = Database.CreateDbContext();
+        var role = await db.Roles.AsNoTracking().SingleAsync(row => row.Id == remediation.RoleId);
+        Assert.Null(role.TeamId);
+    }
+
+    [Fact]
     public async Task FailedRemediation_EscalatesWithoutRetryingTheOriginal()
     {
         var graph = await SeedRecoveryGraphAsync();
@@ -558,6 +580,48 @@ public sealed class TaskRecoveryCoordinatorTests(PostgresFixture fixture) : Data
             CreatedAt = createdAt ?? Now.AddMinutes(-5),
             UpdatedAt = createdAt ?? Now.AddMinutes(-5)
         };
+
+    /// <summary>
+    /// Creates another project with its own team and the Reviewer, Programmer and Designer team
+    /// roles. The rows prove that a shared-only lookup cannot become ambiguous or borrow one.
+    /// </summary>
+    private async Task<Guid> SeedForeignTeamRolesAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var project = new Project
+        {
+            Name = $"foreign-recovery-{Guid.NewGuid():N}",
+            RepoPath = "/tmp/agentatrium-tests",
+            DefaultBranch = "dev",
+            CreatedAt = Now
+        };
+        var team = new Team
+        {
+            Project = project,
+            Name = "Delivery",
+            Slug = "delivery",
+            Color = "#f472b6",
+            IsDefault = true,
+            CreatedAt = Now,
+            UpdatedAt = Now
+        };
+        var roles = new[] { "Reviewer", "Programmer", "Designer" }
+            .Select(name => new Role
+            {
+                Name = name,
+                AgentName = $"foreign-{name.ToLowerInvariant()}",
+                SystemPrompt = "A foreign team role.",
+                PermissionsJson = "{}",
+                Team = team
+            })
+            .ToList();
+
+        db.Projects.Add(project);
+        db.Teams.Add(team);
+        db.Roles.AddRange(roles);
+        await db.SaveChangesAsync();
+        return roles.Single(role => role.Name == "Programmer").Id;
+    }
 
     private async Task<TaskItem> ReadTaskAsync(Guid taskId)
     {

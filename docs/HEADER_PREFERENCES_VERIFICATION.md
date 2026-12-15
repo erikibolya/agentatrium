@@ -39,15 +39,20 @@ saved under `.agentatrium/evidence/` with `manifest.json`.
   `aria-expanded="false"`, and initial focus was `supervisor-modal-close`).
 - Narrow layouts at **390×844** and **360×640** had no horizontal page overflow
   (`document.documentElement.scrollWidth === clientWidth` on Board, Office, Designs, Audits, Metrics,
-  Runs, Knowledge, and Account). Below `md` the primary navigation wraps onto its own full-width second
-  header row (`order-3 w-full`, header height 91 px), so all five destinations stay fully visible
-  without clipping or horizontal scrolling at both widths: at 390 px the slot is 358 px client / 358 px
-  scroll width and every link is inside the slot; at 360 px the slot is 328 px client / 328 px scroll
-  width and every link is inside the slot (`nav-board` 29–96, `nav-office` 100–162, `nav-designs`
-  166–226, `nav-audits` 230–282, `nav-metrics` 286–344). The desktop 1440 px header remains one 64 px
-  row with the five links between the brand and the project/account controls. The fixed Project trigger
-  (`project-panel-toggle`) and fixed Supervisor trigger (`supervisor-modal-trigger`) stay within the
-  viewport and do not overlap at 360 px.
+  Runs, Knowledge, and Account). The board main area (`data-testid="board-main"`) is shrinkable
+  (`min-w-0`) and clips stray horizontal paint (`overflow-x-hidden`), and the board tablist wraps inside
+  the narrow content width (`max-w-full flex-wrap`, height 84 px, buttons on two rows); the measured
+  board-main `clientWidth` equals `scrollWidth` at both widths (390 px: 390 = 390; 360 px: 360 = 360),
+  with no child overflowing the main rect (360 px tablist client/scroll width 318 = 318; 390 px 348 =
+  348). At 360 px the old 17 px horizontal scrollbar across the bottom of `<main>` is gone. Below `md`
+  the primary navigation wraps onto its own full-width second header row (`order-3 w-full`, header
+  height 91 px), so all five destinations stay fully visible without clipping or horizontal scrolling
+  at both widths: at 390 px the slot is 358 px client / 358 px scroll width and every link is inside the
+  slot; at 360 px the slot is 328 px client / 328 px scroll width and every link is inside the slot
+  (`nav-board` 29–85, `nav-office` 89–140, `nav-designs` 144–208, `nav-audits` 212–265, `nav-metrics`
+  269–329). The desktop 1440 px header remains one 64 px row with the five links between the brand and
+  the project/account controls. The fixed Project trigger (`project-panel-toggle`) and fixed Supervisor
+  trigger (`supervisor-modal-trigger`) stay within the viewport and do not overlap at 360 px.
   The Project panel open drawer is fixed, 320 px wide, inside the 390 px viewport, and its boost/autonomy
   triggers and close control are visible. The Supervisor/OpenCode modal fits within the 390×844
   viewport, scrolls internally, and renders both sections and live values. The account popover and
@@ -67,16 +72,17 @@ saved under `.agentatrium/evidence/` with `manifest.json`.
 | Supervisor/OpenCode modal on Board | 1440×900 | Opened from fixed bottom-left `supervisor-modal-trigger`; dialog rendered `supervisor-modal-supervisor` with `loop-panel`, `loop-worker-status` (`Stav workera: waiting`), `loop-concurrency` (`3 / 6 aktivní`), live loop status `Běží` and `2 připravených` (after the audit task was created); `supervisor-modal-opencode` with `opencode-card`, `data-connected="false"`, offline message and `0 aktivních relací`. Initial focus `supervisor-modal-close`. Escape closed (`aria-expanded="false"`, focus returned to `supervisor-modal-trigger`); close button closed with same result; backdrop closed and returned focus to trigger. |
 | Supervisor/OpenCode modal on Office | 1440×900 / 390×844 | `/office` rendered the Office canvas, shared left panel, fixed trigger at left 16 px/bottom 16 px; modal rendered both sections and the same live values; Escape closed it. |
 | Audits launch | 1440×900 / 390×844 | `/audits?project=…` had no run-audit control in the header and did have `run-audit-button` in the page. Clicking opened the modal (`audit-scope`, `audit-mode`, `audit-submit`); submitting navigated to `/audits/01a277fa-…` (`Report auditu`). No overflow at 390 px. |
-| Narrow Board / Office | 390×844, 360×640 | `overflow:false`; navigation on its own full-width second header row with all five links fully visible (`allVisible:true`, slot 358 px at 390 / 328 px at 360, `navScrollWidth === slotClientWidth`); header switcher/account controls inside viewport; fixed Supervisor trigger and Project toggle both visible and non-overlapping at 360 px; Project drawer opened (`data-narrow-open="true"`, `project-panel-drawer-open`, backdrop), boost/autonomy/close visible inside viewport; supervisor modal opened within viewport and closed by backdrop/Escape; account popover stays inside viewport. |
+| Narrow Board / Office | 390×844, 360×640 | `overflow:false`; board main has no horizontal scrollbar (`mainScrollWidth === mainClientWidth`: 390/390 at 390 px, 360/360 at 360 px), no child extends past the main rect, and the board tabs wrap on two rows inside the content width; navigation on its own full-width second header row with all five links fully visible (`allVisible:true`, slot 358 px at 390 / 328 px at 360, `navScrollWidth === slotClientWidth`); header switcher/account controls inside viewport; fixed Supervisor trigger and Project toggle both visible and non-overlapping at 360 px; Project drawer opened (`data-narrow-open="true"`, `project-panel-drawer-open`, backdrop), boost/autonomy/close visible inside viewport; supervisor modal opened within viewport and closed by backdrop/Escape; account popover stays inside viewport (profile, Runs, Knowledge, admin and sign-out entries inside the 360 px screen). |
 | Narrow other routes | 390×844, 360×640 | `/designs`, `/audits`, `/metrics`, `/runs`, `/knowledge` all reported `overflow:false` (`scrollWidth === clientWidth`), kept the shared header with all five navigation links fully visible, and `/account` kept Preferences/Profile without overflow. |
 
 ## Automated regression coverage added/adjusted
 
 - `tests/AgentAtrium.Tests/Web/SimplifiedUiRegressionTests.cs` — browser/rendering regression fence for
   the five-destination header inventory and removed header controls, the narrow wrapped full-width
-  navigation row with compact link padding and generated `.md\:flex-1` rule, `/account` Preferences
-  language forced load and theme JS/localStorage persistence, and Supervisor/OpenCode modal trigger,
-  live values, Escape/close/backdrop behavior.
+  navigation row with compact link padding and generated `.md\:flex-1` rule, the board main
+  `min-w-0 overflow-x-hidden overflow-y-auto` shrink/clip contract with `max-w-full flex-wrap` board
+  tabs and their compiled CSS, `/account` Preferences language forced load and theme JS/localStorage
+  persistence, and Supervisor/OpenCode modal trigger, live values, Escape/close/backdrop behavior.
 - `tests/AgentAtrium.Tests/Web/ShellLayoutRenderingTests.cs` — desktop 64 px `min-h-16` header row,
   wrapped narrow navigation slot classes, generated `.md\:flex-1` CSS, and the same DOM across Board,
   Office, Runs and run detail.

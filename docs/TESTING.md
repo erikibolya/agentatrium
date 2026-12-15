@@ -504,6 +504,7 @@ clearing the override falls back to the worker default instead of feeding the wi
 | Home renders the fixed Supervisor/OpenCode trigger for the persisted project without rendering a closed modal | `RunPageRenderingTests.Home_RendersTheSupervisorModalTriggerForThePersistedProject` | ✅ |
 | Run pages declare the documented routes, including `/office` | `RunPageRenderingTests.RunPages_DeclareTheDocumentedRoutes` / `UiPolishContractTests.OfficeRoute_ExistsForTheSharedNavigation` | ✅ |
 | The one fixed header keeps the same brand, five-destination navigation, project switcher and desktop 64 px geometry on Board, Office, Runs and run detail; below md the navigation wraps onto its own full-width row with compact link padding so all five destinations are visible without clipping at 360 px; GitHub, Temporary boost, Run audit, Autonomous development, theme, language and the old action slot are absent from the header | `ShellLayoutRenderingTests.Header_HasTheSameDomAndGeometryOnBoardOfficeRunsAndRunDetail` / `SimplifiedUiRegressionTests.PrimaryNavigation_ContainsOnlyBoardOfficeDesignsAuditsMetrics_AndNoRemovedHeaderControls` / `SimplifiedUiRegressionTests.NarrowHeader_GivesThePrimaryNavigationItsOwnFullWidthRow_WithoutClippingTheFiveDestinations` | ✅ |
+| The board main area stays shrinkable inside the flex shell (`min-w-0`), clips stray horizontal overflow (`overflow-x-hidden`) and the three board tabs wrap inside the narrow content width so a 360 px viewport has no board-main horizontal scrollbar | `SimplifiedUiRegressionTests.BoardMain_ClipsHorizontalOverflow_AndTabsWrapInsideNarrowViewports` | ✅ |
 | Board and Office render the identical 320 px left project/team panel with Temporary boost and Autonomous development adjacent in the panel actions; Supervisor/OpenCode live in one fixed bottom-left modal; the office has no right project panel; switching views does not move the header or project controls | `ShellLayoutRenderingTests.BoardAndOffice_RenderTheSameLeftPanel_AndTheOfficeHasNoRightProjectPanel` / `SwitchingBoardAndOffice_DoesNotMoveTheHeaderOrTheProjectControls` | ✅ |
 | The left panel's fixed top is one Compact rail (project mark, name, live state, agents, tasks, branch); the path and repository sync strip live in the scroll flow, the mark is derived from the real project name and the tooltip keeps the live read plus the refresh hint | `ProjectPanelCompactRailRenderingTests.Rail_CarriesTheRealSnapshot_andLeavesPathAndSyncInTheScrollFlow` / `ProjectMark_IsDerivedFromTheRealProjectName` / `Rail_Tooltip_KeepsTheLiveReadAndTheRefreshHint` | ✅ |
 | `/runs` and `/runs/{id}` keep the five primary destinations (Board, Office, Designs, Audits, Metrics); Runs and Knowledge are account-menu entries | `RunPageRenderingTests.RunsHeader_KeepsBoardOfficeAndRunsVisibleOnBothRunPages` / `AccountMenuTests.AccountMenu_DestinationsKeepTheSelectedProject_AndUseTheAccountMenuTestIds` | ✅ |
@@ -647,7 +648,7 @@ clearing the override falls back to the worker default instead of feeding the wi
 | The canvas toolbar takes the effective live state; a disconnected update shows offline; dispose during init releases one canvas | `PixelOfficeViewRenderingTests.StaticRender_PassesTheLiveStateToTheCanvasToolbar` / `DisconnectedUpdate_MarksTheCanvasOfflineAndStopsFurtherInterop` / `DisposeDuringInit_DestroysTheCanvasAfterInitReturns` | ✅ |
 | The shared left panel renders the real project and team with boost/autonomy triggers; Supervisor/OpenCode open from the fixed bottom-left modal and render the real persisted loop and live OpenCode state; the office has no right-hand panel; the status-ring legend is no longer a permanent panel block | `ShellLayoutRenderingTests.BoardAndOffice_RenderTheSameLeftPanel_AndTheOfficeHasNoRightProjectPanel` / `ShellLayoutRenderingTests.HeaderAndPanel_HaveFixedStylesheetGeometry` / `OfficeRingLegendDialogTests.OfficePage_LeftPanel_HasNoStatusRingLegend` / `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndRosterCapacity` / `SimplifiedUiRegressionTests.SupervisorModal_OpensFromFixedBottomLeftTrigger_ShowsLiveOpenCode_AndClosesFromEscapeBackdropAndButton` | ✅ |
 | The board renders two same-role active runs with both task cards and agents | `HomeLiveRenderingTests.Home_TwoSameRoleActiveRuns_RenderBothTasksWithTheirAgents` | ✅ |
-| The one header keeps the same DOM and resolved geometry on Board, Office, Runs and run detail; at 1440 x 900 the computed rects are header (0, 0) 1440 x 64, left panel (0, 64) 320 x 836 and board detail sidebar (1040, 64) 400 x 836; below md the wrapped navigation row is fully visible at 390 and 360 px with no horizontal page overflow | `ShellLayoutRenderingTests.Header_HasTheSameDomAndGeometryOnBoardOfficeRunsAndRunDetail` / `ShellLayoutRenderingTests.HeaderAndPanel_HaveFixedStylesheetGeometry` / `SimplifiedUiRegressionTests.NarrowHeader_GivesThePrimaryNavigationItsOwnFullWidthRow_WithoutClippingTheFiveDestinations` | ✅ |
+| The one header keeps the same DOM and resolved geometry on Board, Office, Runs and run detail; at 1440 x 900 the computed rects are header (0, 0) 1440 x 64, left panel (0, 64) 320 x 836 and board detail sidebar (1040, 64) 400 x 836; below md the wrapped navigation row is fully visible at 390 and 360 px with no horizontal page overflow | `ShellLayoutRenderingTests.Header_HasTheSameDomAndGeometryOnBoardOfficeRunsAndRunDetail` / `ShellLayoutRenderingTests.HeaderAndPanel_HaveFixedStylesheetGeometry` / `SimplifiedUiRegressionTests.NarrowHeader_GivesThePrimaryNavigationItsOwnFullWidthRow_WithoutClippingTheFiveDestinations` / `SimplifiedUiRegressionTests.BoardMain_ClipsHorizontalOverflow_AndTabsWrapInsideNarrowViewports` | ✅ |
 | The selected project travels in the shared navigation (Board, Office, Designs, Audits) and in the account menu Runs/Knowledge links, and the switcher keeps its selection across views | `ShellLayoutRenderingTests.NavigationCarriesTheSelectedProjectAcrossBoardOfficeAndRuns` / `ShellLayoutRenderingTests.RunsAndRunDetail_KeepTheSelectedProjectInTheHeaderAndTheRunLinks` / `AccountMenuTests.AccountMenu_DestinationsKeepTheSelectedProject_AndUseTheAccountMenuTestIds` | ✅ |
 | Switching Board and Office does not move the header or the project controls | `ShellLayoutRenderingTests.SwitchingBoardAndOffice_DoesNotMoveTheHeaderOrTheProjectControls` | ✅ |
 | The shared left team list also opens the desk for a working agent on Office | `ShellLayoutRenderingTests.OfficeTeamPanel_SelectingAWorkingAgentOpensItsDesk` | ✅ |
@@ -1066,6 +1067,7 @@ clearing the override falls back to the worker default instead of feeding the wi
 | Autonomy repeat decisions are idempotent and stale/conflicting actions are typed conflicts | `AutonomySessionReviewServiceTests.Approve_MergesIntoTheProjectDefaultBranchAndRecordsTheHumanDecision` / `Reject_BlocksTheTaskPersistsTheNoteAndKeepsTheBranchAndWorktree` / `RequestChanges_RequeuesTheSameTaskWithTheNoteAndKeepsTheBranch` / `Decide_WhenANewerRunExists_IsAConflictAndNeverMergesTheStaleRun` / `Decide_WhenTheReviewerDidNotApprove_IsNotEligible` / `AutonomySessionReviewRenderingTests.Card_StaleDecisionIsATypedConflictAndThePageReReadKeepsThePersistedState` / `AutonomySessionReviewApiTests.ApproveThenReject_ReturnsOkThenATypedConflict` | ✅ |
 | The run review surface refuses autonomy features and links to the session page | `AutonomySessionReviewServiceTests.RunReviewSurface_RefusesAnAutonomyFeatureAndPointsToTheSessionPage` / `AutonomySessionReviewRenderingTests.RunReviewPanel_HidesTheControlsAndLinksToTheAutonomySessionPage` | ✅ |
 | Project settings read/write, validation and the real settings page | `ProjectSettingsServiceTests.GetAsync_ReturnsTheProjectRolesAndAgents` / `UpdateProjectAsync_PersistsEveryEditableField` / `AddUpdateAndRemoveAgent_PersistsTheProjectRosterAndModelOverride` / `Validation_RejectsDuplicateDeskInvalidModelAndAnUnknownReviewerRole` / `UpdateRoleAsync_ChangesTheFallbackModelAndValidatesThePermissionsJson` / `RemoveAgentAsync_RefusesAnAgentWithRunHistory` / `SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` | ✅ |
+| Role scope stays inside the shared library and the project's own teams: a new project is staffed only from shared roles on its default team, the reviewer setting resolves and persists only a shared role, the settings view and pickers exclude another project's team roles, the add/hire/edit/save writes reject a foreign team role, the reviewer picker offers no team role, the new-agent default role is shared, the remediation chat never borrows a team-scoped reviewer agent, and the recovery programmer is the shared role | `ProjectServiceTests.CreateAsync_WithAnotherProjectsTeamRoles_StaffsOnlySharedRoles` / `ProjectSettingsServiceTests.UpdateProjectAsync_WithSharedAndTeamReviewerRoles_PersistsTheSharedReviewer` / `GetAsync_ListsSharedAndOwnTeamRoles_ButNoForeignTeamRole` / `SettingsPage_OffersOwnTeamRolesOnly_AndDefaultsTheNewAgentRoleToShared` / `AddUpdateAgentAndSaveRole_CannotUseAnotherProjectsTeamRole` / `TaskRecoveryCoordinatorTests.Remediation_WithATeamProgrammerPresent_ResolvesTheSharedProgrammer` / `RemediationChatServiceTests.Send_WithAReviewerNameThatOnlyATeamRoleHas_NeverBorrowsTheTeamReviewer` | ✅ |
 | AI role assistant draft, typed failures and human confirmation | Open the role library, draft a role from a brief, then create it | A valid answer returns the display name, OpenCode agent name, model, full system prompt and strict permissions JSON; the draft itself writes no role row, and only `CreateRoleAsync` from the human-confirmed form persists it. A timeout, malformed answer, empty answer and oversized brief return their typed code with no role row; an oversized brief never creates a session. A second concurrent draft is `Busy` without queueing. The configured shared `RoleName` must exist, be deny-only, have a parsable model and not collide with any role `AgentName`, and a failure returns `RoleMissing`, `RoleUnsafe` or `ModelInvalid` with no session. The session directory is `<project.RepoPath>/.atrium/role-assistant/<uuid>`, not the app temp directory, and it is removed after the draft. Secrets in the brief, built prompt, draft prompt and logs are redacted (`RolePromptAssistantServiceTests.DraftAsync_SuccessfulDraft_ReturnsEveryFieldAndPersistsNothing` / `DraftAsync_AfterApply_SavesOnlyThroughTheOrdinaryCreateRolePath` / `DraftAsync_MissingOrUnsafeSharedRoleFailsBeforeAnySession` / `DraftAsync_InvalidModelOrCollidingAgentNameFailsBeforeAnySession` / `DraftAsync_Timeout_ReturnsTypedFailureAndWritesNoRole` / `DraftAsync_MalformedOutput_ReturnsTypedInvalidOutputAndWritesNoRole` / `DraftAsync_EmptyOutput_ReturnsTypedEmptyOutputAndWritesNoRole` / `DraftAsync_OversizedBrief_ReturnsTypedFailureBeforeAnySession` / `DraftAsync_SecondConcurrentDraft_IsBusyAndNeverQueues` / `DraftAsync_RedactsSecretsFromBriefPromptAndDraft` / `DraftAsync_ConfirmedDraft_PersistsOnlyRedactedFieldsAndNoSecret` / `RolePromptBuilder_RedactsAndBoundsThePrompt`) | ✅ |
 | AI role assistant read-only seam and answer parser | Inspect the seam, the production adapter and parse assistant answers | The seam exposes only create-session, ask and stop, with no edit or shell operation. The production adapter creates only a `RoleAssistant` session, selects the configured neutral agent with the shared role's model, returns the published assistant summary, and maps a timeout, a protocol failure and an unknown agent to the typed `Timeout`, `ProtocolError` and `RoleMissing` codes without a raw transport sentence. An expired session is a protocol error, not an unavailable assistant (`RolePromptAssistantServiceTests.RolePromptAssistantSeam_ExposesOnlyCreatePromptAndStop` / `RolePromptAssistantAgentTests.CreateSessionAsync_UsesTheRoleAssistantLaneAndTheConfiguredNeutralAgent` / `AskAsync_ReturnsThePublishedSummaryAndNeverLeaksThePromptAsAnAnswer` / `AskAsync_TimeoutBecomesATypedTimeoutWithoutARawMessage` / `AskAsync_ProtocolFailureBecomesATypedProtocolError` / `AskAsync_ExpiredSessionIsAProtocolErrorNotAnUnavailableAssistant` / `CreateSessionAsync_UnknownAgentBecomesRoleMissingWithoutASession`). The parser accepts a raw object or exactly one fenced block and rejects unknown/missing keys, non-JSON prose, an invalid agent name, bad permission values, an invalid model reference and an over-long prompt; a prompt between the redaction default and the configured cap is preserved intact and an over-cap prompt is rejected rather than shortened (`RolePromptDraftParser_ToleratesOneFenceAndRejectsInvalidRoles` / `RolePromptDraftParser_PreservesAValidLongPromptAndRejectsOneOverTheCap`) | ✅ |
 | AI role assistant dialog in English and Czech | Open the New role form and Draft with AI | The rendered dialog exposes the stable hooks `role-ai-dialog`, `role-ai-brief`, `role-ai-context`, `role-ai-idle`, `role-ai-generate`, `role-ai-preview`, `role-ai-apply` and `role-ai-discard`; reopening clears the previous brief, and the brief maximum comes from the configured options. A draft prefills every preview field, Apply copies all five values into the New role form, and Create role is the only persisted write. A timeout, invalid answer and oversized brief render `role-ai-error` with their `data-reason` and leave no role row. Czech renders the full Czech copy while every data-testid stays English (`RolePromptAssistantRenderingTests.Dialog_English_DraftsPrefillsEveryFieldAndPersistsNothingBeforeConfirm` / `Dialog_Failure_RendersTypedErrorAndWritesNoRole` / `Dialog_Czech_RendersCzechCopyAndStableTestIds` / `Dialog_UsesTheConfiguredBriefCapInsteadOfAHardcodedOne` / `Dialog_ReopeningClearsThePreviousBrief`) | ✅ |
@@ -2054,7 +2056,7 @@ Test layers used by the knowledge slice:
 | The real review gate loads project knowledge and the reviewer role guideline into the reviewer prompt and persists the reviewer citation | `RunExecutorKnowledgeIntegrationTests.ReviewGate_PromptCarriesProjectKnowledgeAndReviewerRoleGuideline` | ✅ |
 | A citation persistence failure does not remove the reviewer knowledge already loaded into the prompt | `RunExecutorKnowledgeIntegrationTests.ReviewGate_CitationPersistenceFailure_KeepsKnowledgeInThePrompt` | ✅ |
 | Caps hold at 4 KB per scope and 8 KB total, ordering is stable across builds, and an explicit truncation marker is present | `KnowledgeServiceTests.Caps_AreEnforcedPerScopeAndTotal_WithStableOrderingAndExplicitMarker` | ✅ |
-| Citations are persisted once per run, read back with title/excerpt, and therefore visible as evidence on the run detail page | `KnowledgeServiceTests.Citations_ArePersistedOnceAndReadBackInOrder` and `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations` | ✅ |
+| Citations are persisted once per run, read back with title/excerpt, and therefore visible as evidence on the run detail page | `KnowledgeServiceTests.Citations_ArePersistedOnceAndReadBackInOrder` and `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedLegacyCitationsWithoutDeadEntryLinks` | ✅ |
 | Cross-project reads and writes are refused, API ids from another project return 404, and an instruction-shaped foreign body never enters a prompt | `KnowledgeServiceTests.CrossProject_ReadsWritesAndPromptInjection_AreRefused` and `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | ✅ |
 | A proposal stays inactive until a human approves it; an agent actor cannot approve, reject or edit active knowledge and the row stays unchanged | `KnowledgeServiceTests.ProposedKnowledge_IsInactiveUntilHumanApproval_AndAgentsCannotActivateIt` | ✅ |
 | A past `ReviewAfter` marks a guideline stale; a superseding revision keeps both rows in history and only the active one reaches the prompt | `KnowledgeServiceTests.StaleReviewAfter_SupersedeAndHistory_AreTracked` | ✅ |
@@ -2062,7 +2064,7 @@ Test layers used by the knowledge slice:
 | The proposal inbox lists, approves and rejects through the real HTTP API; history, search and document reads reflect the decision | `KnowledgeApiTests.ProposalInbox_ListsApprovesAndRejectsThroughTheRealApi` | ✅ |
 | Activation and an active edit both call the embedding provider and update the content hash; a disabled or unreachable provider records `Unavailable` and search falls back to full-text | `KnowledgeServiceTests.ActiveEditAndActivation_Reembed_AndProviderFailureFallsBackToFullText` | ✅ |
 | A brand-new database applies the `AddKnowledge` migration and persists knowledge documents and citations with every column | `KnowledgeMigrationTests.FreshDatabase_AppliesTheKnowledgeMigrationAndPersistsBothTables` | ✅ |
-| A run without citations renders no knowledge section | `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | ✅ |
+| Every run renders the citations block: a recorded run with none shows the recorded-none copy, and a legacy run shows the not-recorded copy | `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_RendersTheRecordedNoneState` and `RunDetail_LegacyRunWithoutCitationRecording_RendersTheNotRecordedState` | ✅ |
 | An anonymous knowledge API caller returns 401; a member without `CanReview` cannot approve | `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | ✅ |
 | Project knowledge reaches builder, reviewer and orchestrator prompts as structured per-scope sections, always after the acceptance criteria and before the next hard contract | `KnowledgePromptInjectionTests.ProjectKnowledge_ReachesBuilderReviewerAndOrchestratorPromptsInStructuredSections` | ✅ |
 | Two agents of the same role receive a byte-identical role block with two or more active guidelines, disjoint task terms and the over-cap case, because role order is pinned then id only | `KnowledgePromptInjectionTests.TwoAgentsOfTheSameRole_ReceiveTheIdenticalRoleBlock` and `KnowledgePromptInjectionTests.RoleBlock_OverTheCap_IsByteIdenticalForTasksWithDisjointTerms` | ✅ |
@@ -2077,7 +2079,7 @@ Test layers used by the knowledge slice:
 | A malicious knowledge body cannot change the acceptance criteria or hard constraints text | `KnowledgePromptInjectionTests.MaliciousKnowledge_CannotChangeAcceptanceCriteriaOrHardConstraints` | ✅ |
 | Empty structured knowledge renders the same bytes as no knowledge for all three prompts | `KnowledgePromptInjectionTests.EmptyStructuredKnowledge_RendersTheSameBytesAsNoKnowledge` and the existing exact prompt tests | ✅ |
 | A knowledge read failure leaves the run successful and the prompt without a knowledge section | `RunExecutorKnowledgeIntegrationTests.Execute_KnowledgeReadFailure_StillRunsWithThePromptIntact` | ✅ |
-| Injected entry ids, scopes and titles are persisted and exposed by the run read model, and the run detail page renders the scope badge, title, short document id and excerpt | `KnowledgePromptInjectionTests.RunReadModel_ExposesInjectedEntryIdsScopesAndTitles` and `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations` | ✅ |
+| Injected entry ids, scopes, titles, markers and versions are persisted and exposed by the run read model, and the run detail page renders the scope badge, marker, version, title snapshot, excerpt and a non-interactive title when no curated entry resolves | `KnowledgePromptInjectionTests.RunReadModel_ExposesInjectedEntryIdsScopesAndTitles` and `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedLegacyCitationsWithoutDeadEntryLinks` | ✅ |
 | A human can disable an active guideline through the real HTTP route; the row becomes `Archived` and an anonymous caller is refused | `KnowledgeApiTests.HumanCanDisableAnActiveGuideline_AndAnonymousCallsAreRefused` | ✅ |
 | The trusted auto-curator publishes active project and role guidelines on task completion, merges a later reviewer rejection into the same stable-key documents, and supersedes the previous active row with both links | `KnowledgeAutoCuratorTests.Curate_CompletesAndRejects_WritesScopedGuidelinesAndSupersedesHistory` | ✅ |
 | The auto-curator never copies a model-authored title, summary, feedback or finding message into the active injection spine, and a legacy freeform body is reset instead of carried forward | `KnowledgeAutoCuratorTests.Curate_NeverCopiesModelAuthoredTextOrLegacyBodiesIntoActiveKnowledge` / `RunExecutorKnowledgeIntegrationTests.ReviewGate_RejectedVerdict_PublishesActiveOrchestratorGuidelines` | ✅ |
@@ -2093,6 +2095,41 @@ Test layers used by the knowledge slice:
 | A task that reaches Done after an approved review triggers the trusted auto-curator through the real review decision coordinator | `ReviewDecisionServiceTests.Approve_MovesTaskToDone_AndPublishesOrchestratorAutoGuidelines` | ✅ |
 | The knowledge page renders project/programmer/reviewer/orchestrator tabs, filters role documents, shows author/time/source/citation count/history, and hides a foreign project's guideline | `KnowledgePageRenderingTests.Page_RendersProjectAndRoleGuidelines_WithRoleFilteringAndCitations`, `KnowledgePageRenderingTests.Page_IsProjectIsolated_AndDoesNotRenderTheForeignGuideline` | ✅ |
 | A human edit through the page persists and changes the next prompt; disabling through the page persists `Archived` and removes the guideline from the next prompt | `KnowledgePageRenderingTests.Page_HumanEditAndDisable_PersistAndChangeTheNextPrompt` | ✅ |
+
+## 9a. Knowledge curation UI
+
+The curation pages are rendered through `HtmlRenderer` from persisted rows and the server-side
+access decision. Every visible mutation is re-checked in `KnowledgeCurationUiService`; the tests
+below assert both the rendered controls and the persisted state after the real service path.
+
+| Behaviour | Test(s) | Status |
+|---|---|---|
+| The project knowledge page renders the header, section nav, stats, filters, cards, default `approved` filter and card test ids | `KnowledgePageRenderingTests.ProjectKnowledge_RendersHeaderStatsFiltersCardsAndDefaultApprovedFilter` | ✅ |
+| Stale approved entries carry the `Review due` chip and `data-review-due="true"`; role entries show the role chip and `+N` tags | `KnowledgePageRenderingTests.ProjectKnowledge_RendersStaleAndRoleScopeMarkers` | ✅ |
+| An empty project renders the empty state with the first-entry action | `KnowledgePageRenderingTests.ProjectKnowledge_EmptyProjectRendersTheEmptyState` | ✅ |
+| An archived project renders the read-only banner and hides the create action | `KnowledgePageRenderingTests.ProjectKnowledge_ArchivedProjectHidesWritesAndShowsTheBanner` | ✅ |
+| The role page renders the role selector, role summary and only that role's entries; an unknown role renders the not-found panel | `KnowledgePageRenderingTests.RoleKnowledge_RendersTheSelectorAndOnlyThatRolesEntries` and `RoleKnowledge_UnknownRoleRendersTheNotFoundPanel` | ✅ |
+| The inbox renders pending cards with kind, proposer, status and stats; a reviewer sees Approve/Reject and a normal member sees Open only | `KnowledgePageRenderingTests.Inbox_RendersProposalCardAndReviewerActions` and `Inbox_MemberWithoutReviewSeesOpenOnly` | ✅ |
+| The entry detail renders sanitized Markdown, source links, metadata, proposal and version history; raw HTML is escaped and images are never rendered | `KnowledgePageRenderingTests.EntryDetail_RendersSanitizedMarkdownSourceVersionsAndReviewState` | ✅ |
+| Archive and supersede controls exist only for an administrator; a reviewer never sees the curation card, and the admin card has its own Curation heading rather than the denial copy | `KnowledgePageRenderingTests.EntryDetail_AdminSeesDestructiveCurationControls` and `EntryDetail_RendersSanitizedMarkdownSourceVersionsAndReviewState` | ✅ |
+| A stale entry renders Propose edit and Confirm review exactly once (in the review-due banner, not duplicated in the action bar and review rail) | `KnowledgePageRenderingTests.EntryDetail_StaleEntryRendersEachMutationControlOnce` | ✅ |
+| A normal member sees Propose edit but no pin, review, curation, archive, restore or supersede control | `KnowledgePageRenderingTests.EntryDetail_MemberWithoutReviewSeesNoDestructiveOrCuratorControls` | ✅ |
+| A historical `?version=N` view is read-only with a banner and a back-to-current link | `KnowledgePageRenderingTests.EntryDetail_HistoricalVersionIsReadOnly` | ✅ |
+| Archived and superseded entries render their banners; only an archived entry offers Restore | `KnowledgePageRenderingTests.EntryDetail_ArchivedAndSupersededBannersRender` | ✅ |
+| The proposal detail renders current/proposed panes, metadata changes, decision rail and the edit-proposal title | `KnowledgePageRenderingTests.ProposalPage_RendersEditPanesAndDecisionRail` | ✅ |
+| A normal member keeps the full proposal readable but the approve/reject triggers are absent and the reviewer-only note replaces them | `KnowledgePageRenderingTests.ProposalPage_MemberWithoutReviewCannotDecide` | ✅ |
+| Every page renders the spec's slate recipes (page frame, stat/card, chip, primary action, entry body and 340 px rail) and an entry card is a single anchor with no nested button or link | `KnowledgePageRenderingTests.KnowledgePages_RenderTheDesignClassesAndKeepCardsSingleAnchors` | ✅ |
+| The ProjectSettings role row links to role knowledge and the rendered href opens the role page | `KnowledgePageRenderingTests.ProjectSettings_RoleRowLinksToRoleKnowledge` | ✅ |
+| EN and CS render every new page from the catalog while the data-testids stay stable, including the role page and the stale-entry state | `KnowledgePageRenderingTests.KnowledgePages_RenderEnglishCopyForEveryNewPage`, `KnowledgePages_RenderCzechCopyAndKeepTheTestIds`, `KnowledgeCatalogTests` | ✅ |
+| The run detail renders persisted legacy document citations in marker order with the `run-knowledge` section, section/row/marker classes, `data-entry-id`, `data-version`, `data-marker`, `[K1]`/`v1` and a non-interactive title snapshot instead of a dead `/entries/{documentId}` link | `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedLegacyCitationsWithoutDeadEntryLinks` | ✅ |
+| A citation that resolves a curated `KnowledgeEntry` renders a real entry link, the derived task/run source link and the changed marker; following the rendered href opens that entry page (and a historical `?version=N` shows the read-only banner) | `KnowledgeRunDetailRenderingTests.RunDetail_ResolvedEntryCitationLinksToEntryAndFollowingHrefRendersThatEntry` | ✅ |
+| A superseded resolved citation names the successor, links to the readable successor entry and follows a persisted source run snapshot; a superseded legacy citation names its successor without a dead entry link or literal `{0}` | `KnowledgeRunDetailRenderingTests.RunDetail_SupersededResolvedCitationNamesSuccessorAndLinksToReadableEntry`, `KnowledgeRunDetailRenderingTests.RunDetail_SupersededLegacyCitationNamesTheSuccessorWithoutDeadEntryLink` | ✅ |
+| The citations section renders loading, error, recorded-none, not-recorded, stale, archived, changed, superseded, task-source, run-source and successor-link states with the documented test ids and classes | `KnowledgeRunDetailRenderingTests.CitationsSection_RendersLoadingAndErrorStatesWithClasses`, `CitationsSection_RendersEmptyAndNotRecordedStatesWithClasses`, `CitationsSection_RendersEveryStateMarkerAndSourceLinkWithClasses` | ✅ |
+| Creating a proposal, approving it, pinning, confirming a review, proposing and approving an edit, archiving and restoring all persist and append audit rows | `KnowledgeCurationUiServiceTests.CreateEditApprovePinReviewArchiveAndRestore_PersistAndAreAudited_AndMemberCannotDecideOrArchive` | ✅ |
+| A reviewer author is offered Save and approve by the server decision and the intended save-and-approve path persists the active version and the reviewer's audit row; a plain member is not offered the control | `KnowledgePageRenderingTests.ProjectKnowledge_ReviewerAuthorIsOfferedSaveAndApprove_AndMemberIsNot` and `KnowledgeCurationUiServiceTests.ReviewerAuthor_SaveAndApproveProjectEntry_PersistsTheVersionAndAuditsTheReviewer` | ✅ |
+| A supersede reason entered in the UI path reaches the persisted audit row with the acting human | `KnowledgeCurationUiServiceTests.SupersedeWithReason_PersistsTheReasonOnTheAuditedSupersedeRow` | ✅ |
+| A member without `CanReview` is refused a decision; a reviewer can decide role knowledge but still cannot archive | `KnowledgeCurationUiServiceTests.MemberWithoutReviewCannotSeeProposalsAsDecidable_AndReviewerCanDecideRoleKnowledge` | ✅ |
+| Runs and Knowledge live in the account menu and keep the selected project while the primary navigation remains the five destinations | `ShellLayoutRenderingTests.Header_HasTheSameDomAndGeometryOnBoardOfficeRunsAndRunDetail` and `AccountMenu` tests | ✅ |
 
 ## 10. Knowledge domain and curation
 
@@ -2112,7 +2149,7 @@ it before returning or mutating anything.
 | Search finds active entries by query and honours scope/role filters while excluding proposed, superseded and archived rows | `KnowledgeCurationServiceTests.Search_ReturnsOnlyMatchingActiveEntries_AndAppliesScopeAndRoleFilters` | ✅ |
 | Editing an active project entry appends an immutable version row, increments the version and writes the edited audit fields | `KnowledgeCurationServiceTests.EditActiveEntry_AppendsVersionAndUpdatesAuditFields` | ✅ |
 | A review-capable project member can approve a role entry; a non-reviewer cannot | `KnowledgeCurationServiceTests.RoleApproval_ReviewerCapableMemberSucceeds_NonReviewerIsRefused` | ✅ |
-| Project entries require an administrator or project owner, and the author cannot approve their own entry even as owner or admin | `KnowledgeCurationServiceTests.ProjectApproval_RequiresAdminOrOwner_AndRefusesAuthorSelfApproval` | ✅ |
+| Project entries require a review-capable member or an administrator, and a human reviewer may approve their own entry (agents and members without `CanReview` are still refused) | `KnowledgeCurationServiceTests.ProjectApproval_RequiresReviewerOrAdmin_AndAllowsHumanSelfApproval` | ✅ |
 | Archive and supersede retain rows, history and `SupersededById`, and remove the entry from active lookups | `KnowledgeCurationServiceTests.ArchiveAndSupersede_RetainRowsHistoryAndSupersededById` | ✅ |
 | Supersede refuses a replacement that is not active, leaving the current entry unchanged | `KnowledgeCurationServiceTests.Supersede_RequiresAnActiveReplacement` | ✅ |
 | A near-duplicate title in the same project/scope becomes a revision proposal; approving it supersedes the original without a second active entry | `KnowledgeCurationServiceTests.NearDuplicateTitle_ReturnsRevisionProposal_AndApprovalSupersedesTheOriginal` | ✅ |
@@ -2155,7 +2192,7 @@ would fail if the decision regressed.
 | Dedupe and revision proposals | `KnowledgeCurationServiceTests.NearDuplicateTitle_ReturnsRevisionProposal_AndApprovalSupersedesTheOriginal`, `KnowledgeCurationServiceTests.IdenticalProposal_IsIdempotent_ButChangedContentCreatesRevisionProposal`, `KnowledgeCurationServiceTests.RoleEntry_RequiresRoleId_AndIsUniquePerProjectAndRole` | Service + database fences |
 | Hybrid approval matrix; agents never activate | `KnowledgeCurationServiceTests.RoleApproval_ReviewerCapableMemberSucceeds_NonReviewerIsRefused`, `KnowledgeCurationServiceTests.ProjectApproval_RequiresAdminOrOwner_AndRefusesAuthorSelfApproval`, `KnowledgeServiceTests.ProposedKnowledge_IsInactiveUntilHumanApproval_AndAgentsCannotActivateIt`, `KnowledgeApiTests.CrossProjectDocumentIdsAndAnonymousCalls_AreRefused` | Service; HTTP |
 | 4 KiB/8 KiB caps, ordering and explicit truncation marker | `KnowledgeServiceTests.Caps_AreEnforcedPerScopeAndTotal_WithStableOrderingAndExplicitMarker` | Service |
-| Citations are copied evidence and render on the run detail | `KnowledgeServiceTests.Citations_ArePersistedOnceAndReadBackInOrder`, `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedKnowledgeCitations`, `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_DoesNotRenderKnowledgeSection` | Service + Razor rendering |
+| Citations are copied evidence and render on the run detail | `KnowledgeServiceTests.Citations_ArePersistedOnceAndReadBackInOrder`, `KnowledgeRunDetailRenderingTests.RunDetail_RendersPersistedLegacyCitationsWithoutDeadEntryLinks`, `KnowledgeRunDetailRenderingTests.RunDetail_WithoutCitations_RendersTheRecordedNoneState` | Service + Razor rendering |
 | Embeddings are optional; disabled/unreachable degrades to full-text | `KnowledgeServiceTests.ActiveEditAndActivation_Reembed_AndProviderFailureFallsBackToFullText` | Service + fake HTTP provider |
 | Extraction is deterministic, bounded, source-linked and never activates | `KnowledgeProposalExtractorTests.SuccessfulRunAndReviewFindings_ProduceOneDedupedProposalPerFinding_WithSourceLinks_AndNoActivation`, `KnowledgeProposalExtractorTests.Extraction_ClassifiesProposalsOnlyIntoTheRunsOwnProject`, `KnowledgeProposalExtractorTests.DisabledExtractor_WritesNothing` | Real extractor + service |
 | Project isolation on reads, writes and prompts | `KnowledgeServiceTests.CrossProject_ReadsWritesAndPromptInjection_AreRefused`, `KnowledgeCurationServiceTests.ProjectA_CannotReadWriteOrListProjectBEntries`, `KnowledgeCurationApiTests.MemberOfProjectA_GetsNoRowOrAuthorizationErrorForProjectBOnEveryEndpoint` | Service; HTTP |
@@ -2241,15 +2278,201 @@ real `DesignService`, so a reload reads persisted rows instead of component stat
 | DS-13 — fullscreen falls back to an in-page dialog with the same sandboxed iframe, title, close control and preserved width; Escape/close exit; native mode uses the stage dialog and the `OnNativeFullscreenChangedAsync` invokable returns to the studio | `DesignStudioUiTests.DS13_FullscreenFallsBackToOverlayPreservesWidthAndClosesWithEscapeOrButton` / `DesignStudioUiTests.DS13_FullscreenNativeModeUsesStageDialogAndNativeExitInvokableReturnsToStudio` | ✅ |
 | DS-13 — the inspector drawer is closed by default and opens with Brief/Comments/Decision/Live-preview tabs, roving tab state, hidden inactive panels, Escape close and an overlay layout; members have no Decision tab or controls | `DesignStudioUiTests.DS13_InspectorDrawerHasBriefCommentsDecisionAndLivePreviewTabsWithRovingState` / `DesignStudioUiTests.DS13_MemberHasNoDecisionPanelAndNoSelectOrDecisionControls` | ✅ |
 | DS-13 — responsive preview-first markup uses the viewport-height flex root, no max-width container, horizontally scrollable tab strip, stage scroll and an overlay bottom-sheet/right-drawer inspector | `DesignStudioUiTests.DS13_StudioUsesResponsivePreviewFirstClassesAndOverlayDrawerMarkup` | ✅ |
-| DS-13 — the JS module clamps widths, classifies presets, updates the DOM (`data-preview-width`, readout, slider ARIA, preset pressed state) live during pointer drag, cancels on Escape, commits once, prevents default only for handled resizer/tablist keys and bridges native fullscreen/overlay fallback | `web/test/design-studio.test.mjs` (`clampWidth clamps to bounds and presetForWidth/widthForPreset map exact presets` / `resizer drag updates width/readout live, clamps and commits once on pointerup` / `Escape cancels an active drag, restores the start width and does not commit` / `keyboard default prevention covers only handled resizer and tablist keys` / `enterFullscreen resolves native, listens for fullscreenchange exit once, and falls back to overlay`) | ✅ |
+| DS-23 — responsive height chain: from `md` up the root is a fixed viewport column (`md:h-dvh md:overflow-hidden`), the stage keeps `md:h-auto md:min-h-[320px] md:flex-1 lg:min-h-0`, and below `md` it keeps `h-[clamp(420px,68dvh,640px)] flex-none`; the frame shell carries inline `height:100%;min-height:100%` and available previews keep their exact preset width without the fallback `max-width:100%` clamp, and `design-preview-width`, the three viewport preset buttons, `design-preview-fullscreen` and `design-inspector-toggle` carry the ids the JS module and focus return look up | `DesignStudioUiTests.DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight` | ✅ |
+| DS-13 — the JS module clamps widths, classifies presets, updates the DOM (`data-preview-width`, readout, slider ARIA, preset pressed state) live during pointer drag, preserves the Blazor readout text node, disables iframe hit-testing while dragging, cancels on Escape, commits once, prevents default only for handled resizer/tablist keys and bridges native fullscreen/overlay fallback | `web/test/design-studio.test.mjs` (`clampWidth clamps to bounds and presetForWidth/widthForPreset map exact presets` / `resizer drag updates width/readout live, clamps and commits once on pointerup` / `Escape cancels an active drag, restores the start width and does not commit` / `keyboard default prevention covers only handled resizer and tablist keys` / `live drag preserves the Blazor text node and disables iframe hit-testing until pointerup` / `enterFullscreen resolves native, listens for fullscreenchange exit once, and falls back to overlay`) | ✅ |
 | DS-13 — the project Design list shows status, round, variant count, owner, update time and the next action, and links each row into the studio; the list and studio projections translate against PostgreSQL | `DesignStudioUiTests.DS13_DesignListShowsStatusRoundVariantCountOwnerAndNextAction` / `DesignStudioPagePersistenceTests.DS13_ListAndStudioProjectionsTranslateAgainstPostgres` | ✅ |
 | DS-14 — study and variant comments are stored with author, round and scope; the comments inspector panel preserves per-variant drafts, switches scope with one visible body, validates blank input and reappears after a reload | `DesignStudioUiTests.DS14_CommentsPersistPerVariantAndStudyScopeWithDraftsAndValidation` / `DesignStudioPagePersistenceTests.DS14_CommentPersistsAcrossAReloadWithAuthorAndRound` / `DesignStudioPagePersistenceTests.DS14_VariantCommentPersistsWithItsVariantId` | ✅ |
 | DS-14 — an empty revision note never reaches the service and shows the required-note error; a note starts the next round; at round 3 the revision action is disabled and the studio explains the limit; reject confirm/cancel works | `DesignStudioUiTests.DS14_RevisionRequiresANoteAndTheNoteStartsTheNextRound` / `DesignStudioUiTests.DS14_RoundLimitDisablesRevisionAndExplainsWhy` / `DesignStudioUiTests.DS14_RejectConfirmAndCancel` | ✅ |
 | DS-15 — a non-admin sees the studio and both comment composers but no decision tab/section, approve, reject, revision or variant-selection control | `DesignStudioUiTests.DS15_MemberSeesTheStudioAndCommentsButNoDecisionControls` | ✅ |
 | DS-16 — a board design task links to its studio and an implementation task links back to the approved study, with the Design review / From design badges | `DesignStudioUiTests.DS16_BoardRowsLinkDesignTasksToTheStudioAndImplementationTasksBack` | ✅ |
 | DS-17 — the brief panel is editable in Draft and read-only after approval inside the inspector | `DesignStudioUiTests.DS17_BriefIsEditableInDraftAndReadOnlyAfterApprovalInTheInspector` / `DesignBriefPanelTests` | ✅ |
-| DS-22 — a missing artifact shows the `missing_artifact` fallback with title/body, no iframe/fullscreen/open-window, a manager-only rebuild action with busy state and success/failure messages, and a member notice; a `not_rendered` variant shows the unavailable fallback without rebuild | `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice` / `DesignStudioUiTests.DS22_NotRenderedVariantShowsUnavailableFallbackWithoutIframeOrRebuild` | ✅ |
+| DS-22 — a missing artifact shows the `missing_artifact` fallback with title/body, no iframe/fullscreen/open-window, a manager-only rebuild action with busy state and success/failure messages, and a member notice; a `not_rendered` variant shows the unavailable fallback without rebuild; both fallback shells clamp to `max-width:100%` of the stage content box so the title/body/action are never broader than a narrow stage | `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice` / `DesignStudioUiTests.DS22_NotRenderedVariantShowsUnavailableFallbackWithoutIframeOrRebuild` | ✅ |
 | The studio labels are in the EN/CS catalog, and the Czech catalog overrides every new layout key | `DesignStudioUiTests.DS13_LocalizationCatalogHasEnglishAndCzechStudioLayoutKeys` / `LocalizationCatalogTests` / `LocalizationRenderingTests` | ✅ |
+
+### Preview-first Design Studio and preview-recovery browser verification (2026-12-15)
+
+Independent browser verification of the preview-recovery path and the tabbed preview-first Design
+Studio at desktop, tablet and phone widths. The base branch carried the recovery backend and the
+layout contract ([`DESIGN_STUDIO_LAYOUT.md`](DESIGN_STUDIO_LAYOUT.md)); this pass checked the
+preview-first page, JS module, CSS, EN/CS copy and tests in a real browser, fixed the tablet/phone
+height collapse and the missing-artifact fallback clipping on narrow stages, and re-captured the
+evidence on the merged head.
+
+Setup used a real ASP.NET Core host, headless Chromium through `playwright-core` 1.56.1 and a fresh
+PostgreSQL 17 database in the local `agentatrium-db` container:
+
+- connection string database `atrium_browser_verify` on `localhost:5433`;
+- `DesignStudio:ArtifactRoot` = `.agentatrium/browser-artifacts`;
+- bootstrap administrator `admin@browser.test` in a development host on `http://127.0.0.1:5099`;
+- three seeded `Review` studies with three variants each (`Compact rail`, `Editorial grid`,
+  `Soft cards`) and a retained git design source commit (`3bb2e197bbb367806d11ab6229c9bbd3afb7b3a3`):
+  - desktop `55555551-5555-4555-8555-555555555551` (1440×900),
+  - tablet `55555552-5555-4555-8555-555555555552` (900×1000),
+  - phone `55555553-5555-4555-8555-555555555553` (390×844).
+
+Commands run (working directory = this worktree):
+
+```bash
+# Web CSS/JS assets are rebuilt from the Razor class changes
+npm run build --prefix web
+
+# Build the web host for the changed files
+dotnet build src/AgentAtrium.Web/AgentAtrium.Web.csproj --nologo -v:m
+
+# Start the local host on the browser-verify database and artifact root
+ASPNETCORE_ENVIRONMENT=Development \
+ConnectionStrings__Atrium='Host=localhost;Port=5433;Database=atrium_browser_verify;Username=agentatrium;Password=agentatrium;Timeout=3' \
+DesignStudio__ArtifactRoot="$PWD/.agentatrium/browser-artifacts" \
+ProjectSync__Enabled=false \
+dotnet run --project src/AgentAtrium.Web --no-build --urls http://127.0.0.1:5099
+
+# Targeted design/localization suites
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj --no-build --nologo -v:m \
+  --filter "FullyQualifiedName~DesignStudioUiTests|FullyQualifiedName~DesignPreviewRecoveryTests|FullyQualifiedName~DesignPreviewApiTests|FullyQualifiedName~DesignStudioPagePersistenceTests|FullyQualifiedName~LocalizationCatalogTests|FullyQualifiedName~LocalizationRenderingTests"
+
+# Shipped design-studio JS module tests
+node --test web/test/design-studio.test.mjs
+
+# Seed three studies (PostgreSQL + retained source worktrees + artifacts) and run the browser pass
+node .agentatrium/seed.mjs
+LD_LIBRARY_PATH="$PWD/.agentatrium/sysroot/root/usr/lib/x86_64-linux-gnu" \
+PLAYWRIGHT_BROWSERS_PATH="$PWD/.agentatrium/ms-playwright" \
+node .agentatrium/browser-tools/verify.mjs
+```
+
+The browser harness opens `/designs/{studyId}` for each seeded study, asserts the active tab/panel/
+iframe state, drives the real preset buttons and pointer resizer, enters and exits fullscreen with
+Escape and the close button, clicks the open-in-new-window link into a new tab, exercises the
+inspector comments and admin decision controls, deletes `Editorial grid`'s stored `index.html` to
+trigger the fallback and rebuilds it through the manager action, then reloads to confirm persisted
+state. For the missing-artifact fallback it checks all three presets (`390`, `820`, `1280`) at every
+viewport and measures the fallback shell, title, body and Rebuild button against the stage content
+box (horizontal and vertical containment, horizontal centering, and no horizontal stage overflow).
+
+Browser result: **1101 checks passed, 0 failed**, no browser console or page errors. Per-viewport
+checks: desktop 376, tablet 376, phone 349.
+
+```json
+{"totalChecks":1101,"failedChecks":0,"perViewport":{"desktop":376,"tablet":376,"phone":349},"consoleIssues":[]}
+```
+
+Full machine-readable output (including every geometry sample and screenshot caption) is committed
+at `docs/evidence/design-studio-verification.json`.
+
+Measured stage and preview geometry (CSS px, from `getBoundingClientRect` in the real browser):
+
+| Viewport | Stage | Stage content | Frame shell | Preview iframe |
+|---|---|---|---|---|
+| Desktop 1440×900 (initial 1280 px) | 570.5 high | 554.5 high | 1280×554.5 | 1278×552.5 |
+| Tablet 900×1000 (initial 1280 px) | 684.5 high | 668.5 high | 1280×668.5 | 1278×666.5 |
+| Phone 390×844 (initial 390 px) | 573.9 high | 557.9 high | 390×557.9 | 388×555.9 |
+
+The browser assertions measure the actual `design-variant-preview` shell and `design-preview-frame`
+iframe against the stage content box, not just the stage container: shell height must equal the
+stage content height (within 2 px), iframe height must fill the shell's inner box (within 2 px) and
+be at least half the viewport height, and iframe width must equal the preset width minus the 2 px
+shell border. The same checks run for `390`/`820`/`1280` presets, the custom 490 px drag, the 320 px
+clamp and the missing-artifact fallback at every viewport.
+
+| Area | Verified in the real browser at each viewport |
+|---|---|
+| Tabs and single preview | 3 tabs (`design-variant-tab-0/1/2`), 1 `design-variant-panel`, 1 iframe; click switches panel/variant src and rendered preview content; `ArrowRight`/`ArrowLeft`/`Home`/`End` switch tabs and move focus to the active tab; rationale follows the active variant. |
+| Maximal stage and responsive layout | No document horizontal overflow; stage fills workspace width and ≥ 50% viewport height; frame shell and iframe fill the stage content height at 1440×900, 900×1000 and 390×844 (the tablet/phone 150 px iframe collapse is gone). |
+| Presets, readout, resizer | Phone 390 / Tablet 820 / Desktop 1280 update `design-preview-width` readout (`N px`), frame shell inline width, iframe width, `data-preview-width`, `data-viewport`, resizer `data-preview-width`/`data-preset`/`aria-valuenow`/`aria-valuetext` and preset `aria-pressed`. Free-range drag updates width and readout live during pointer movement (`490 px`), clears preset pressed state at custom widths, disables iframe hit-testing while captured and restores it on commit, snaps to Phone 390 and Tablet 820 when crossing those exact widths, and clamps at 320 px. |
+| Fullscreen | Toggle enters native or overlay fullscreen, hides tabs/toolbar/resizer, shows the 44 px bar with variant title, preserved 820 px width and focused close button, keeps one sandboxed iframe; Escape and the close button both exit, restore the studio and preserve width; focus returns to `design-preview-fullscreen`. |
+| Open in new window | Link has the exact static preview href, `target="_blank"` and `rel="noopener noreferrer"`; clicking opens a new tab rendering the same preview document; the endpoint returns 200 HTML with `default-src 'none'`, `style-src 'unsafe-inline'` and no `allow-scripts`. |
+| Comments and decision controls | Inspector overlays without changing stage geometry (380 px right drawer on desktop, bottom sheet on tablet/phone); blank variant comment shows validation error and adds no row; variant and study comment scopes save, render and persist across reload; selection stays on its variant across tab switches; blank revision note shows required error without advancing the round; reject cancel keeps `Review`; approve persists `Approved`, selected-variant badge and notice across reload and hides select controls. |
+| Missing artifact and rebuild | Deleting Editorial grid's stored `index.html` and reloading shows `design-variant-preview-missing[data-missing-reason="missing_artifact"]`, friendly title/body, no iframe/fullscreen/open-window/select, retained resizer and manager `design-variant-rebuild`; the fallback fills the stage content height and its shell, title, body and Rebuild button stay contained and horizontally centered inside the stage content box with no horizontal stage overflow at the Phone 390, Tablet 820 and Desktop 1280 presets at desktop, tablet and phone viewports. Clicking rebuild restores `index.html`, renders the iframe with Editorial grid again, shows the rebuilt message and passes the stage/frame geometry checks. |
+
+Evidence screenshots are committed under `docs/evidence/`:
+
+- `design-studio-{desktop,tablet,phone}.png`
+- `design-studio-{desktop,tablet,phone}-{comments,fullscreen,missing,rebuilt}.png`
+- `design-studio-approved-{desktop,tablet,phone}.png`
+- `design-studio-popout.png`
+- machine-readable run result `docs/evidence/design-studio-verification.json`
+
+The visible-review evidence copies and captions are also written to the ignored
+`.agentatrium/evidence/` folder with `manifest.json` (19 images).
+
+Defects found during this browser pass and fixed with regression coverage:
+
+1. **Responsive height collapse** — at tablet widths (`md`, 768–1023 px) the non-fullscreen stage
+   switched to `md:h-auto md:flex-1` while the root only had `min-h-dvh`/`lg:h-dvh`, so the frame
+   shell's `height:100%` did not resolve and the iframe collapsed to ~150 px inside a ~650 px stage;
+   at phone width the stage also needed `flex-none` alongside the clamp height so it could not be
+   flex-shrunk. Fixed in `DesignStudioPage.razor` (root `md:h-dvh md:overflow-hidden`, stage
+   `flex-none ... md:h-auto md:min-h-[320px] md:flex-1 lg:min-h-0`, frame shell inline
+   `height:100%;min-height:100%`) and regenerated `wwwroot/app.css` with
+   `npm run build --prefix web`; `DesignStudioUiTests.DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight`
+   pins the class chain. Re-measured tablet 900×1000 shell 668.5 px / iframe 666.5 px and phone
+   390×844 shell 557.9 px / iframe 555.9 px.
+2. **Resizer/readout/preset/focus ids** — the JS resizer looks up `design-preview-width`, the three
+   viewport buttons, `design-preview-fullscreen` and `design-inspector-toggle` by id, but the
+   markup had only `data-testid` attributes. The live readout stayed at the old width during a drag
+   until Blazor committed, preset pressed state did not update live, and focus return targets were
+   missing. Fixed by adding those ids; the browser pass now observes `490 px` live during drag and
+   focus returning to the toggles.
+3. **Live drag DOM and iframe hit-testing** — the live drag assigned `readout.textContent`, which
+   replaces the text node Blazor references, and left iframe hit-testing enabled while the pointer
+   crossed the sandboxed preview. Fixed in `design-studio.js` (`setLiveText` mutates the existing
+   text node; the iframe gets `pointer-events: none` during capture and is restored on commit,
+   cancel and detach) with new `web/test/design-studio.test.mjs` coverage.
+4. **Evidence assertions** — the browser harness measures the `design-variant-preview` shell and
+   `design-preview-frame` iframe geometry against the stage content box instead of reporting only
+   the stage container height.
+5. **Missing-artifact fallback clipped on narrow stages** — the fallback shell kept the selected
+   preset's fixed inline `width`, so at a 390 px phone viewport with the Tablet 820 px preset
+   selected the centered title, body and Rebuild button were laid out inside an 820 px shell and
+   pushed off-screen (measured after the fix: shell 358 px and stage content 358 px at x=16..374;
+   title x=106.9..283.1, body x=41..349 and Rebuild x=126.3..263.7 all centered at x=195; stage
+   `scrollWidth === clientWidth === 374`). The fix adds `max-width:100%` to the frame shell inline
+   style only when the active variant is unavailable (missing or not rendered), leaving available
+   previews on their requested preset width with horizontal stage scrolling. Reproduces with the
+   phone study (`55555553-5555-4555-8555-555555555553`), Editorial grid, Tablet preset, deleting
+   the stored `index.html` and reloading; covered by
+   `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice`,
+   `DS22_NotRenderedVariantShowsUnavailableFallbackWithoutIframeOrRebuild` (fallback shell carries
+   `max-width:100%`) and `DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight` (available
+   preview shell keeps `width:1280px;height:100%;min-height:100%` without the clamp). The browser
+   harness now asserts containment and centering of the fallback title, body and Rebuild button
+   within the stage content box at all three presets and all three viewports, and
+   `design-studio-phone-missing.png` was recaptured with the fully visible fallback.
+
+Targeted test output:
+
+```
+dotnet build src/AgentAtrium.Web/AgentAtrium.Web.csproj --nologo -v:m
+Build succeeded. 19 Warning(s) 0 Error(s)
+
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj --no-build --nologo -v:m --filter "FullyQualifiedName~DesignStudioUiTests|FullyQualifiedName~DesignPreviewRecoveryTests|FullyQualifiedName~DesignPreviewApiTests|FullyQualifiedName~DesignStudioPagePersistenceTests|FullyQualifiedName~LocalizationCatalogTests|FullyQualifiedName~LocalizationRenderingTests"
+Passed!  - Failed:     0, Passed:    84, Skipped:     0, Total:    84, Duration: 12 s - AgentAtrium.Tests.dll (net10.0)
+
+node --test web/test/design-studio.test.mjs
+# tests 6
+# pass 6
+# fail 0
+```
+
+### Full-suite verification evidence (2026-12-15)
+
+The supervisor's official verify command ran on the merged task head:
+
+```text
+dotnet build AgentAtrium.slnx
+BUILD_EXIT:0
+
+dotnet test AgentAtrium.slnx --no-build
+Passed: 3336, Failed: 0, Skipped: 0, Total: 3336
+TEST_EXIT:0
+```
+
+The fallback-containment follow-up changes existing assertions inside the design suites, so the
+full test count is unchanged at 3336. Per the builder contract this session ran the targeted design
+and localization suites (84 passed, 0 failed) and `web/test/design-studio.test.mjs` (6 passed, 0
+failed) above; the supervisor owns and runs the official full build and test command on the final
+head.
+
 
 ## 14. Design Studio approval and implementation handoff (D4)
 
@@ -2318,17 +2541,24 @@ No migration was added; the worker path reuses the existing design tables and ar
 
 ## 15. Project teams and team-scoped roles
 
-Teams are a project-scoped grouping of agents, tasks and roles. The schema, service, claim and
-reviewer paths are covered by `TeamSchemaMigrationTests`, `TeamSettingsServiceTests`,
-`TeamRoleQueueTests` and `ReviewerRoleResolverTests`.
+Teams are a project-scoped grouping of agents, tasks and roles. The schema, service, role-scope,
+claim, recovery and reviewer paths are covered by `TeamSchemaMigrationTests`,
+`TeamSettingsServiceTests`, `TeamRoleQueueTests`, `ReviewerRoleResolverTests`,
+`ProjectServiceTests`, `ProjectSettingsServiceTests`, `TaskRecoveryCoordinatorTests` and
+`RemediationChatServiceTests`.
 
 | Feature | Test | Status |
 |---|---|---|
-| A design task prompt names the one writable Design Lab folder, the manifest contract and the renderer, and forbids running the verify command | `TaskPromptRendererTests.Render_DesignTaskNamesTheDesignLabAndReplacesTheVerifyInstruction` / `DesignRunExecutorTests.DS05_DesignRunUsesTheAdapterNotVerifyAndNeverMergesOrReviews` | ✅ |
-| A normal implementation prompt is unchanged (the design block is rendered only when `TaskPromptInput.DesignLab` is set) | `TaskPromptRendererTests` (byte-identical normal prompt cases) | ✅ |
 | The teams migration creates one default team per existing project, keeps every existing role shared and moves every existing agent into its project's default team | `TeamSchemaMigrationTests.Migration_OnAPreTeamsDatabase_CreatesOneDefaultTeamPerProjectAndMovesAgentsIntoIt` | ✅ |
 | The teams migration replaces the global role-name index with scoped partial indexes and adds the team foreign keys | `TeamSchemaMigrationTests.Migration_ReplacesTheGlobalRoleNameIndexWithScopedIndexes` | ✅ |
 | A project cannot have a second default team, even through direct SQL/EF writes | `TeamSchemaMigrationTests.DefaultTeamIndex_RejectsASecondDefaultTeamForTheSameProject` | ✅ |
+| Project creation staffs only shared roles in the new project's default team when another project has same-named team roles | `ProjectServiceTests.CreateAsync_WithAnotherProjectsTeamRoles_StaffsOnlySharedRoles` | ✅ |
+| Saving project settings accepts a reviewer name that exists in both the shared library and a team role | `ProjectSettingsServiceTests.UpdateProjectAsync_WithSharedAndTeamReviewerRoles_PersistsTheSharedReviewer` | ✅ |
+| The settings read lists shared roles plus the current project's own team roles and excludes another project's team roles | `ProjectSettingsServiceTests.GetAsync_ListsSharedAndOwnTeamRoles_ButNoForeignTeamRole` | ✅ |
+| The settings page offers only the current project's team roles, defaults the new-agent role to a shared role, and offers no team role in the reviewer picker | `ProjectSettingsServiceTests.SettingsPage_OffersOwnTeamRolesOnly_AndDefaultsTheNewAgentRoleToShared` | ✅ |
+| Add, hire, edit and role-save writes reject a role id scoped to another project's team | `ProjectSettingsServiceTests.AddUpdateAgentAndSaveRole_CannotUseAnotherProjectsTeamRole` | ✅ |
+| Task recovery resolves the shared `Programmer` when a team role reuses the name, and staffs the remediation task with the shared role | `TaskRecoveryCoordinatorTests.Remediation_WithATeamProgrammerPresent_ResolvesTheSharedProgrammer` | ✅ |
+| The remediation chat never borrows a team-scoped reviewer agent when no shared role exists and falls back to the configured read-only agent | `RemediationChatServiceTests.Send_WithAReviewerNameThatOnlyATeamRoleHas_NeverBorrowsTheTeamReviewer` | ✅ |
 | Team create validates required/length/character rules and refuses a case-insensitive duplicate name | `TeamSettingsServiceTests.CreateTeam_ValidatesTheNameAndRefusesADuplicate` | ✅ |
 | A derived team slug is suffixed until free, and an explicit duplicate or reserved slug is rejected | `TeamSettingsServiceTests.CreateTeam_DerivesAFreeSlugAndRefusesAnExplicitDuplicateSlug` | ✅ |
 | Creating teams never creates a second default team | `TeamSettingsServiceTests.CreateTeam_NeverCreatesASecondDefaultTeam` | ✅ |
@@ -2355,7 +2585,7 @@ PostgreSQL rows; the board and office tests render the real components from a sn
 
 | Feature | Test | Status |
 |---|---|---|
-| The settings Teams section renders every persisted team with its agent, role and task counts, creates a custom team through the real dialog handler, and re-reads the card from the database | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
+| The settings Teams section renders every persisted team with its agent, role and task counts, creates a custom team through the real dialog handler, reads the persisted rows through a fresh service and database context, and re-reads the card | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
 | A team role is created through the rendered team-role form, is persisted with its team scope and rendered as a `team-role` row | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
 | The rendered per-agent team picker moves an idle agent and the persisted `Agents.TeamId` changes while the role and desk stay | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
 | Archiving a non-default team persists `ArchivedAt` and the card shows the archived badge and restore action | `SettingsTeamsUiTests.RenderedSettings_CreateCustomTeamAndRole_MoveAgent_ArchiveTeam_AndPersistEveryRow` | ✅ |
@@ -2365,14 +2595,18 @@ PostgreSQL rows; the board and office tests render the real components from a sn
 | A hire through the rendered add-agent form leaves every dirty draft untouched, persists the agent into the selected team and updates that team card's agent count | `SettingsTeamsUiTests.RenderedSettings_HireKeepsEveryDirtyDraftAndRefreshesTeamCounts` | ✅ |
 | Team-role save/delete and team edit/archive/restore/delete leave every dirty project, agent and shared-role draft untouched | `SettingsTeamsUiTests.RenderedSettings_TeamRoleAndLifecycleWritesKeepEveryDirtyDraft` | ✅ |
 | The Czech settings render uses the team catalog for the headers, counts and typed errors, with no English team chrome left | `SettingsTeamsUiTests.RenderedSettings_InCzech_RendersEveryTeamLabelFromTheCatalog` | ✅ |
+| The English settings render uses the English team catalog for the headers, counts, badges and typed errors, with no Czech team chrome left | `SettingsTeamsUiTests.RenderedSettings_InEnglish_UsesTheEnglishCatalogForTeamChrome` | ✅ |
 | The board panel renders the snapshot teams in server order with counts, default/archived badges, the empty team and every agent once | `BoardTeamPanelTests.RendersTeamsInServerOrderWithCountsBadgesAndEmptyTeam` | ✅ |
 | The board team toggle collapses one group, keeps unique `aria-controls`/`aria-labelledby` ids, persists to localStorage and never changes the snapshot | `BoardTeamPanelTests.CollapsePersistsInLocalStorageAndDoesNotChangeTheSnapshot` | ✅ |
 | A single-agent role keeps the shipped plain row inside a team and a repeated role keeps its heading with a team-suffixed id | `BoardTeamPanelTests.SingleAgentRoleStillRendersTheOriginalPlainRowAndRoleHeadingsStayUnique` | ✅ |
 | A snapshot without teams keeps the shipped flat role list; an empty team list renders `project-panel-team-empty` instead of an invented group | `BoardTeamPanelTests.NullTeamsKeepsTheShippedFlatRoleListAndAnEmptyListShowsTheReadFailure` | ✅ |
-| The board team headings and counts follow the Czech catalog | `BoardTeamPanelTests.CzechMode_RendersTheTeamHeadingsAndCountsFromTheCatalog` | ✅ |
+| The board team headings, counts, badges and empty/archived copy follow the Czech catalog with no English chrome left | `BoardTeamPanelTests.CzechMode_RendersTheTeamHeadingsAndCountsFromTheCatalog` | ✅ |
+| The board team headings, counts, badges and empty/archived copy follow the English catalog with no Czech chrome left | `BoardTeamPanelTests.EnglishMode_RendersTheTeamHeadingsAndCountsFromTheCatalog` | ✅ |
 | The office roster groups the desks by snapshot team with counts, an empty team and a per-desk `office-desk-team` marker, while the canvas payload keeps every desk in DeskIndex order with team identity | `OfficeTeamGroupingTests.RosterGroupsByTeamWithCountsAndKeepsEveryDesk` | ✅ |
 | The office team toggle hides that group's list rows only and the canvas still owns every desk | `OfficeTeamGroupingTests.CollapseHidesTheGroupsDeskRowsOnlyAndKeepsTheCanvasDesks` | ✅ |
-| The office team chrome follows the Czech catalog | `OfficeTeamGroupingTests.CzechMode_RendersTheOfficeTeamChromeFromTheCatalog` | ✅ |
+| The office team chrome, badges and empty/archived copy follow the Czech catalog with no English chrome left | `OfficeTeamGroupingTests.CzechMode_RendersTheOfficeTeamChromeFromTheCatalog` | ✅ |
+| The office team chrome, badges and empty/archived copy follow the English catalog with no Czech chrome left | `OfficeTeamGroupingTests.EnglishMode_RendersTheOfficeTeamChromeFromTheCatalog` | ✅ |
+| Persisted teams (default, active, empty and archived) render in both the board panel and office with snapshot headings, counts, grouping, badges and only the persisted agents and teams | `DashboardTeamProjectionTests.PersistedTeams_RenderBoardAndOfficeOnlyFromTheStoredRows` | ✅ |
 | The dashboard team projection carries every team (default, active by name, archived by name) with agent, busy, role and non-terminal task counts and per-agent/team task identity | `DashboardTeamProjectionTests.Snapshot_CarriesEveryTeamWithCountsOrderAndZeroAgentTeams` | ✅ |
 | An agent without a persisted team keeps a null team and is never given the default team by the read model | `DashboardTeamProjectionTests.AgentWithoutATeam_KeepsANullTeamAndIsNeverGivenTheDefaultTeam` | ✅ |
 | A manual boost persists its chosen team and every externalist carries that team id on a fresh read; the preview plans only that team's roster | `TemporaryBoostTeamTests.ManualBoost_PersistsTheTeamOnTheBoostAndEveryExternalist` | ✅ |
