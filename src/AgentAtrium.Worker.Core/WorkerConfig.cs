@@ -119,27 +119,60 @@ public sealed class WorkerConfigStore
     public void Save(WorkerConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
-        var directory = System.IO.Path.GetDirectoryName(Path);
-        if (!string.IsNullOrWhiteSpace(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
+        EnsurePrivateDirectory();
         File.WriteAllText(Path, JsonSerializer.Serialize(config, JsonOptions));
+        RestrictToCurrentUser();
     }
 
     public async Task SaveAsync(WorkerConfig config, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
-        var directory = System.IO.Path.GetDirectoryName(Path);
-        if (!string.IsNullOrWhiteSpace(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
+        EnsurePrivateDirectory();
         await File.WriteAllTextAsync(
             Path,
             JsonSerializer.Serialize(config, JsonOptions),
             cancellationToken);
+        RestrictToCurrentUser();
+    }
+
+    private void EnsurePrivateDirectory()
+    {
+        var directory = System.IO.Path.GetDirectoryName(Path);
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(directory);
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                File.SetUnixFileMode(
+                    directory,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                // The config still works on filesystems without POSIX modes; never fail saving a worker.
+            }
+        }
+    }
+
+    private void RestrictToCurrentUser()
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists(Path))
+        {
+            return;
+        }
+
+        try
+        {
+            File.SetUnixFileMode(Path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            // A config file on a filesystem without POSIX modes keeps the platform defaults.
+        }
     }
 }
