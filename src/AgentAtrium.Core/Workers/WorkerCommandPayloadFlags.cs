@@ -15,6 +15,13 @@ public static class WorkerCommandPayloadFlags
     /// <summary>Marks every command of a remediation chat session.</summary>
     public const string Chat = "chat";
 
+    /// <summary>
+    /// Marks a <c>command.run</c> request as a full project test/verify suite. The worker routes it
+    /// to the separate suite lane, so the hardware session cap does not widen the number of full
+    /// suites running at once.
+    /// </summary>
+    public const string FullTestSuite = "fullTestSuite";
+
     public static bool HasTrueFlag(string? payloadJson, string flagName)
     {
         if (string.IsNullOrWhiteSpace(payloadJson))

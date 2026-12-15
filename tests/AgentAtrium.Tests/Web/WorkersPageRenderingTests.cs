@@ -97,6 +97,14 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("recommended 12", html);
         Assert.Contains("effective 12", html);
 
+        // The page shows two separate limits. The suite cap defaults to the recommended 2-4
+        // range and is never derived from the 12-session hardware maximum.
+        Assert.Contains("data-testid=\"worker-test-suite-capacity\"", html);
+        Assert.Contains(
+            $"data-suite-capacity=\"{WorkerTestSuiteCapacity.Default}\"",
+            html);
+        Assert.Contains("recommended 2-4", html);
+
         // The operator can lower the cap from the page; the rendered value must follow the
         // persisted effective capacity, not just the button handler.
         await renderer.Dispatcher.InvokeAsync(async () =>
@@ -108,6 +116,26 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         var afterOverride = renderer.GetHtml(component.ComponentId);
         Assert.Contains("effective 2", afterOverride);
         Assert.Contains("override 2", afterOverride);
+
+        // The suite cap is a different limit: raising it to 4 must leave the two-session coding
+        // cap untouched, and the page must follow the persisted value.
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            component.Component.SetTestSuiteCapacityDraft(existing.Worker!.Id, "4");
+            await component.Component.SaveTestSuiteOverrideAsync(existing.Worker.Id);
+            await component.Component.SetParametersAsync(ParameterView.Empty);
+        });
+        var afterSuiteOverride = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-suite-capacity=\"4\"", afterSuiteOverride);
+        Assert.Contains("effective 2", afterSuiteOverride);
+        await using (var suiteDb = Database.CreateDbContext())
+        {
+            var persisted = await suiteDb.Workers.AsNoTracking()
+                .SingleAsync(row => row.Id == existing.Worker.Id);
+            Assert.Equal(2, persisted.EffectiveSessionCapacity);
+            Assert.Equal(4, persisted.TestSuiteCapacityOverride);
+            Assert.Equal(4, persisted.EffectiveTestSuiteCapacity);
+        }
 
         // The platform queues the update from the page; the worker itself restarts and reports the
         // new commit on the next heartbeat.

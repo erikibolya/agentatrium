@@ -26,6 +26,14 @@ public enum WorkerCommandLane
 
     Git,
     CommandRun,
+
+    /// <summary>
+    /// The full test/verify suite lane. It is separate from <see cref="CommandRun"/> so a suite can
+    /// wait under the worker's suite cap without occupying a coding slot or the lightweight command
+    /// lane. Its width defaults to the recommended 2-4 range, never the hardware session maximum.
+    /// </summary>
+    TestSuite,
+
     FileWrite,
 
     /// <summary>
@@ -77,7 +85,9 @@ public static class WorkerCommandLanes
 
         return kind switch
         {
-            WorkerCommandKinds.CommandRun => WorkerCommandLane.CommandRun,
+            WorkerCommandKinds.CommandRun => IsFullTestSuitePayload(payloadJson)
+                ? WorkerCommandLane.TestSuite
+                : WorkerCommandLane.CommandRun,
             WorkerCommandKinds.FileWrite => WorkerCommandLane.FileWrite,
             WorkerCommandKinds.FilePrepareEvidence => WorkerCommandLane.FileWrite,
             WorkerCommandKinds.FileCaptureEvidence => WorkerCommandLane.FileWrite,
@@ -94,4 +104,8 @@ public static class WorkerCommandLanes
     /// <summary>True when the server marked the command as belonging to a remediation chat session.</summary>
     public static bool IsChatPayload(string? payloadJson) =>
         WorkerCommandPayloadFlags.HasTrueFlag(payloadJson, ChatPayloadFlag);
+
+    /// <summary>True when the command is a full project test/verify suite.</summary>
+    public static bool IsFullTestSuitePayload(string? payloadJson) =>
+        WorkerCommandPayloadFlags.HasTrueFlag(payloadJson, WorkerCommandPayloadFlags.FullTestSuite);
 }
