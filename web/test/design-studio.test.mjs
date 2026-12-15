@@ -329,6 +329,47 @@ test('Escape cancels an active drag, restores the start width and does not commi
   studio.detachResizer();
 });
 
+test('live drag preserves the Blazor text node and disables iframe hit-testing until pointerup', () => {
+  const dom = createResizerDom();
+  const textNode = { nodeType: 3, nodeValue: '1280 px' };
+  dom.readout.firstChild = textNode;
+  dom.readout.childNodes = [textNode];
+  dom.readout.textContent = 'stale detached node';
+
+  const iframe = new FakeElement('iframe');
+  dom.frame.querySelector = (selector) => (selector === 'iframe' ? iframe : null);
+
+  studio.attachResizer({
+    handleId: 'handle',
+    frameId: 'frame',
+    stageId: 'stage',
+    readoutId: 'readout',
+    presetIds: { phone: 'phone', tablet: 'tablet', desktop: 'desktop' },
+    min: 320,
+    max: 1920,
+    initialWidth: 1280
+  });
+
+  dom.handle.dispatch('pointerdown', { button: 0, pointerId: 9, clientX: 100 });
+  assert.equal(iframe.style.pointerEvents, 'none');
+  dom.handle.dispatch('pointermove', { pointerId: 9, clientX: 40 });
+  assert.equal(textNode.nodeValue, '1220 px');
+  assert.equal(dom.readout.textContent, 'stale detached node');
+  assert.equal(dom.readout.firstChild, textNode);
+
+  dom.handle.dispatch('pointerup', { pointerId: 9 });
+  assert.equal(iframe.style.pointerEvents, '');
+
+  dom.handle.dispatch('pointerdown', { button: 0, pointerId: 10, clientX: 100 });
+  dom.handle.dispatch('pointermove', { pointerId: 10, clientX: 200 });
+  assert.equal(iframe.style.pointerEvents, 'none');
+  dom.dispatchDocument('keydown', { key: 'Escape' });
+  assert.equal(iframe.style.pointerEvents, '');
+  assert.equal(textNode.nodeValue, '1220 px');
+
+  studio.detachResizer();
+});
+
 test('keyboard default prevention covers only handled resizer and tablist keys', () => {
   const dom = createResizerDom();
   studio.attachResizer({
