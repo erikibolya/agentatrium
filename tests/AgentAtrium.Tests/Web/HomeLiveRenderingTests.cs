@@ -1685,12 +1685,119 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_BoardTabs_GoalUsesItsPersistedReconciledStatus()
+    public async Task Home_BoardTabs_GoalWithRunningChildStepLandsInProgressAndKeepsChildExpandable()
     {
-        var goal = SearchTask(Guid.NewGuid(), "Still open", status: WorkItemStatus.Backlog, childCount: 2, childDone: 1)
+        var goalId = Guid.NewGuid();
+        var runningChildId = Guid.NewGuid();
+        var goal = SearchTask(goalId, "Active goal", status: WorkItemStatus.Backlog, childCount: 2, childDone: 1)
             with { ChildTasksRunning = 1 };
-        var shipped = SearchTask(Guid.NewGuid(), "Shipped normal", status: WorkItemStatus.Done);
-        var snapshot = BuildSearchSnapshot(goal, shipped);
+        var runningChild = SearchTask(
+            runningChildId,
+            "Step running now",
+            status: WorkItemStatus.Running,
+            parentId: goalId,
+            parentTitle: "Active goal");
+        var doneChild = SearchTask(
+            Guid.NewGuid(),
+            "Step already done",
+            status: WorkItemStatus.Done,
+            parentId: goalId,
+            parentTitle: "Active goal");
+        var snapshot = BuildSearchSnapshot(goal, runningChild, doneChild);
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-queued-count\""));
+        Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-failed-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
+
+        var queuedBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+        Assert.DoesNotContain("Active goal", queuedBoard);
+        Assert.DoesNotContain("Step running now", queuedBoard);
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+        var progressBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+        Assert.Contains($"data-testid=\"goal-row\" data-goal-id=\"{goalId}\"", progressBoard);
+        Assert.Contains("Active goal", progressBoard);
+        // The goal row keeps its persisted Backlog pill; the projection neither edits nor invents a status.
+        Assert.Contains("data-display-status=\"Backlog\"", progressBoard);
+        Assert.DoesNotContain("Delegated", progressBoard);
+        Assert.DoesNotContain("Step running now", progressBoard);
+
+        await host.InvokeAsync(() => { host.Page.ToggleGoal(goal); return Task.CompletedTask; });
+        var expandedHtml = host.Html;
+        var expandedBoard = WebUtility.HtmlDecode(ExtractBoardSection(expandedHtml));
+        Assert.Contains("aria-expanded=\"true\"", ExtractGoalToggle(expandedHtml, goalId));
+        Assert.Contains("data-testid=\"goal-steps\"", expandedBoard);
+        Assert.Contains($"data-task-id=\"{runningChildId}\"", expandedBoard);
+        Assert.Contains("Step running now", expandedBoard);
+        // Child rows stay inside the goal expansion and never change the top-level tab counts.
+        Assert.Equal("0", TextOf(expandedHtml, "data-testid=\"board-tab-queued-count\""));
+        Assert.Equal("1", TextOf(expandedHtml, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("0", TextOf(expandedHtml, "data-testid=\"board-tab-failed-count\""));
+        Assert.Equal("0", TextOf(expandedHtml, "data-testid=\"board-tab-done-count\""));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_GoalWithReviewChildStepLandsInProgressInTheReviewBand()
+    {
+        var goalId = Guid.NewGuid();
+        var goal = SearchTask(
+            goalId, "Goal awaiting review", status: WorkItemStatus.Backlog, priority: 5, childCount: 1, childDone: 0);
+        var reviewChild = SearchTask(
+            Guid.NewGuid(),
+            "Step in review",
+            status: WorkItemStatus.Review,
+            priority: 5,
+            parentId: goalId,
+            parentTitle: "Goal awaiting review");
+        var runningRoot = SearchTask(
+            Guid.NewGuid(), "Independent running root", status: WorkItemStatus.Running, priority: 1);
+        var snapshot = BuildSearchSnapshot(goal, reviewChild, runningRoot);
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-queued-count\""));
+        Assert.Equal("2", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-failed-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+        var progressBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+        Assert.Contains($"data-testid=\"goal-row\" data-goal-id=\"{goalId}\"", progressBoard);
+        Assert.Contains("Goal awaiting review", progressBoard);
+        // A goal with a Review child joins the open approval-gate band ahead of plain Running work.
+        AssertBoardOrder(host.Html, "Goal awaiting review", "Independent running root");
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("queued"); return Task.CompletedTask; });
+        Assert.DoesNotContain(
+            "Goal awaiting review",
+            WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_GoalWithOnlyBacklogOrReadyChildrenStaysInQueued()
+    {
+        var goalId = Guid.NewGuid();
+        var goal = SearchTask(goalId, "Waiting on waiters", status: WorkItemStatus.Backlog, childCount: 2, childDone: 0);
+        var backlogChild = SearchTask(
+            Guid.NewGuid(),
+            "Backlog step",
+            status: WorkItemStatus.Backlog,
+            parentId: goalId,
+            parentTitle: "Waiting on waiters");
+        var readyChild = SearchTask(
+            Guid.NewGuid(),
+            "Ready step",
+            status: WorkItemStatus.Ready,
+            parentId: goalId,
+            parentTitle: "Waiting on waiters");
+        var snapshot = BuildSearchSnapshot(goal, backlogChild, readyChild);
         await using var host = await HomeHost.StartAsync(
             new SequenceDashboardService(snapshot),
             new FakeRunQueryService(),
@@ -1699,31 +1806,89 @@ public sealed class HomeLiveRenderingTests
         Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-queued-count\""));
         Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
         Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-failed-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
+
+        var queuedBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+        Assert.Contains("Waiting on waiters", queuedBoard);
+        Assert.Contains("data-display-status=\"Backlog\"", queuedBoard);
+        Assert.DoesNotContain("Backlog step", queuedBoard);
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+        Assert.DoesNotContain(
+            "Waiting on waiters",
+            WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_GoalWithAllDoneOrCancelledChildrenStaysInDone()
+    {
+        var goalId = Guid.NewGuid();
+        var goal = SearchTask(goalId, "Finished goal", status: WorkItemStatus.Done, childCount: 1, childDone: 1);
+        var doneChild = SearchTask(
+            Guid.NewGuid(),
+            "Shipped step",
+            status: WorkItemStatus.Done,
+            parentId: goalId,
+            parentTitle: "Finished goal");
+        var cancelledChild = SearchTask(
+            Guid.NewGuid(),
+            "Cancelled step",
+            status: WorkItemStatus.Cancelled,
+            parentId: goalId,
+            parentTitle: "Finished goal");
+        var snapshot = BuildSearchSnapshot(goal, doneChild, cancelledChild);
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-queued-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-failed-count\""));
         Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
 
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("done"); return Task.CompletedTask; });
         var doneBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
-        Assert.Contains("Shipped normal", doneBoard);
-        Assert.DoesNotContain("Still open", doneBoard);
+        Assert.Contains($"data-testid=\"goal-row\" data-goal-id=\"{goalId}\"", doneBoard);
+        Assert.Contains("Finished goal", doneBoard);
+        Assert.Contains("data-display-status=\"Done\"", doneBoard);
 
-        await host.InvokeAsync(() => { host.Page.SelectBoardTab("queued"); return Task.CompletedTask; });
-        var queuedBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
-        Assert.Contains("Still open", queuedBoard);
-        // The row shows the persisted Backlog status; the UI never invents a Delegated status.
-        Assert.Contains("Backlog", queuedBoard);
-        Assert.DoesNotContain("Delegated", queuedBoard);
-        Assert.DoesNotContain("Shipped normal", queuedBoard);
+        await host.InvokeAsync(() => { host.Page.ToggleGoal(goal); return Task.CompletedTask; });
+        var expandedBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+        Assert.Contains("Shipped step", expandedBoard);
+        Assert.DoesNotContain("Cancelled step", expandedBoard);
+
+        foreach (var other in new[] { "queued", "progress", "failed" })
+        {
+            await host.InvokeAsync(() => { host.Page.SelectBoardTab(other); return Task.CompletedTask; });
+            Assert.DoesNotContain(
+                "Finished goal",
+                WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+        }
     }
 
     [Fact]
-    public async Task Home_BoardTabs_BlockedGoalLandsOnFailedWhileOpenGoalStaysQueued()
+    public async Task Home_BoardTabs_BlockedGoalLandsOnFailedWhileBacklogChildGoalStaysQueued()
     {
+        var openGoalId = Guid.NewGuid();
         var openGoal = SearchTask(
-            Guid.NewGuid(), "Open goal", status: WorkItemStatus.Backlog, childCount: 2, childDone: 1);
+            openGoalId, "Open goal", status: WorkItemStatus.Backlog, childCount: 1, childDone: 0);
+        var openGoalChild = SearchTask(
+            Guid.NewGuid(),
+            "Queued step",
+            status: WorkItemStatus.Ready,
+            parentId: openGoalId,
+            parentTitle: "Open goal");
         var blockedGoal = SearchTask(
             Guid.NewGuid(), "Blocked goal", status: WorkItemStatus.Blocked, priority: 2, childCount: 2, childDone: 1);
+        var blockedRunningChild = SearchTask(
+            Guid.NewGuid(),
+            "Blocked goal active step",
+            status: WorkItemStatus.Running,
+            parentId: blockedGoal.Id,
+            parentTitle: "Blocked goal");
         await using var host = await HomeHost.StartAsync(
-            new SequenceDashboardService(BuildSearchSnapshot(openGoal, blockedGoal)),
+            new SequenceDashboardService(BuildSearchSnapshot(openGoal, openGoalChild, blockedGoal, blockedRunningChild)),
             new FakeRunQueryService(),
             TimeSpan.Zero);
 
@@ -1741,6 +1906,44 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Blocked goal", failedBoard);
         Assert.Contains("data-display-status=\"Blocked\"", failedBoard);
         Assert.DoesNotContain("Open goal", failedBoard);
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_IndependentRootTasksKeepCurrentPlacement()
+    {
+        var backlog = SearchTask(Guid.NewGuid(), "Root backlog", status: WorkItemStatus.Backlog);
+        var ready = SearchTask(Guid.NewGuid(), "Root ready", status: WorkItemStatus.Ready);
+        var running = SearchTask(Guid.NewGuid(), "Root running", status: WorkItemStatus.Running);
+        var review = SearchTask(Guid.NewGuid(), "Root review", status: WorkItemStatus.Review);
+        var blocked = SearchTask(Guid.NewGuid(), "Root blocked", status: WorkItemStatus.Blocked);
+        var done = SearchTask(Guid.NewGuid(), "Root done", status: WorkItemStatus.Done);
+        var cancelled = SearchTask(Guid.NewGuid(), "Root cancelled", status: WorkItemStatus.Cancelled);
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(
+                BuildSearchSnapshot(backlog, ready, running, review, blocked, done, cancelled)),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        Assert.Equal("2", TextOf(host.Html, "data-testid=\"board-tab-queued-count\""));
+        Assert.Equal("2", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-failed-count\""));
+        Assert.Equal("2", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
+
+        foreach (var (tab, expected) in new[]
+                 {
+                     ("queued", new[] { "Root backlog", "Root ready" }),
+                     ("progress", new[] { "Root running", "Root review" }),
+                     ("failed", new[] { "Root blocked" }),
+                     ("done", new[] { "Root done", "Root cancelled" })
+                 })
+        {
+            await host.InvokeAsync(() => { host.Page.SelectBoardTab(tab); return Task.CompletedTask; });
+            var board = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+            foreach (var title in expected)
+            {
+                Assert.Contains(title, board);
+            }
+        }
     }
 
     [Fact]
