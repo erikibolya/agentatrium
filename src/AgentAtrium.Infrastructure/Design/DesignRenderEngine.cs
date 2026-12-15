@@ -148,10 +148,26 @@ public sealed class DesignRenderEngine(
                 DesignEngineFailureKind.Render,
                 "The design variant failed to render: " + render.Describe(),
                 adapter.Key,
-                render.Issues);
+                render.Issues,
+                infrastructure: IsRendererInfrastructureFailure(render.Issues));
         }
 
-        // The adapter has already validated and rendered. Re-read the manifest only to return the
+        // The adapter has already validated and rendered. Refuse placeholder/reconstructed output
+        // before it can be returned to the worker or saved into the artifact store.
+        var outputIssues = render.Variants
+            .SelectMany(variant => DesignRenderOutputGuard.Validate(variant))
+            .ToArray();
+        if (outputIssues.Length > 0)
+        {
+            var describe = string.Join(" ", outputIssues.Select(issue => issue.Message));
+            return DesignEngineResult.Failed(
+                DesignEngineFailureKind.Render,
+                "The design variant failed to render: " + describe,
+                adapter.Key,
+                outputIssues);
+        }
+
+        // Re-read the manifest only to return the
         // parsed shape in the worker result; a successful render cannot depend on this second read
         // and a race must not turn it into a failure.
         DesignManifest? manifest = null;
@@ -187,6 +203,9 @@ public sealed class DesignRenderEngine(
             [],
             render.Variants);
     }
+
+    private static bool IsRendererInfrastructureFailure(IReadOnlyList<DesignValidationIssue> issues) =>
+        issues.Any(issue => issue.Code is "renderer_unavailable" or "renderer_timeout");
 
     private static void TryDelete(string path)
     {
