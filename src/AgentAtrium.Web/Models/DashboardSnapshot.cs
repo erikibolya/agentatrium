@@ -127,7 +127,8 @@ public sealed record TaskCard(
     string? TeamName = null,
     string? TeamColor = null,
     Guid? AuditId = null,
-    ProjectAuditStatus? AuditStatus = null)
+    ProjectAuditStatus? AuditStatus = null,
+    int InfrastructureAttempts = 0)
 {
     /// <summary>A design task belongs to the Design Studio, not the implementation lane.</summary>
     public bool IsDesignTask => Kind == TaskKind.DesignStudy;

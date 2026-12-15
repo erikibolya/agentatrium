@@ -80,7 +80,7 @@
                 <span>@(Task.AgentName ?? UiText.Task.Unassigned)</span>
                 @if (Task.LatestRun is { } run)
                 {
-                    <span data-testid="task-run-evidence" data-run-id="@run.Id" data-verify="@VerifyState">#@run.Attempt · @UiText.Status.RunLabel(run.Status) · @string.Format(CultureInfo.CurrentCulture, UiText.Runs.ExitInline, run.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? "—") · @RunDisplay.Cost(run.CostUsd)</span>
+                    <span data-testid="task-run-evidence" data-run-id="@run.Id" data-verify="@VerifyState">@string.Format(CultureInfo.CurrentCulture, UiText.Task.RunNumber, run.Attempt) · @UiText.Status.RunLabel(run.Status) · @string.Format(CultureInfo.CurrentCulture, UiText.Runs.ExitInline, run.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? "—") · @RunDisplay.Cost(run.CostUsd)</span>
                     @if (run.Decision is { } decision)
                     {
                         <span>@decision.DecisionLabel</span>
@@ -99,6 +99,7 @@
                     <span>@UiText.Task.NoRunYet</span>
                 }
             </span>
+            <TaskAttemptsView Task="Task" Class="mt-1" />
             @if (Task.LatestRun is { } evidenceRun)
             {
                 <span class="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[9px] text-[#64748b]">

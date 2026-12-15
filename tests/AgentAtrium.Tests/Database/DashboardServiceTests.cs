@@ -269,6 +269,48 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task GetSnapshot_ProjectAgentInfraAndTotalRunCountersSeparatelyWithoutMutatingTheRow()
+    {
+        var graph = await SeedGraphAsync();
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Attempts = 15;
+            task.AgentAttempts = 2;
+            task.MaxAttempts = 5;
+            task.InfrastructureAttempts = 3;
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var card = Assert.Single(snapshot.Tasks);
+        Assert.Equal(15, card.Attempts);
+        Assert.Equal(2, card.AgentAttempts);
+        Assert.Equal(5, card.MaxAttempts);
+        Assert.Equal(3, card.InfrastructureAttempts);
+
+        var detail = await new TaskQueryService(Database.CreateFactory()).GetAsync(graph.Task.Id);
+        Assert.Equal(15, detail.Attempts);
+        Assert.Equal(2, detail.AgentAttempts);
+        Assert.Equal(5, detail.MaxAttempts);
+        Assert.Equal(3, detail.InfrastructureAttempts);
+
+        // A read model projects the counters; display/read logic never rewrites the persisted row.
+        await using (var db = Database.CreateDbContext())
+        {
+            var stored = await db.TaskItems.AsNoTracking()
+                .SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            Assert.Equal(15, stored.Attempts);
+            Assert.Equal(2, stored.AgentAttempts);
+            Assert.Equal(5, stored.MaxAttempts);
+            Assert.Equal(3, stored.InfrastructureAttempts);
+        }
+    }
+
+    [Fact]
     public async Task GetSnapshot_ProjectsTheLastPlatformSyncResultOntoTheBoard()
     {
         var project = TestData.NewProject($"dashboard-sync-{Guid.NewGuid():N}");

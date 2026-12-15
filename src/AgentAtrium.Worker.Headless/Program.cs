@@ -51,6 +51,7 @@ public static class Program
         };
 
         using var shutdown = new CancellationTokenSource();
+        runtime.RestartRequested += shutdown.Cancel;
         Console.CancelKeyPress += (_, eventArgs) =>
         {
             eventArgs.Cancel = true;

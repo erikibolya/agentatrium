@@ -33,7 +33,7 @@ public sealed class WorkerForgeAutoSyncTests
                     : throw new InvalidOperationException("Unexpected gh command: " + command));
 
         var executor = new WorkerGitExecutor(
-            new WorkerConfig { PathMappings = [] },
+            new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] },
             commands);
 
         var result = await PublishAsync(executor, repo, "chore/auto-sync-publish", head);
@@ -66,7 +66,7 @@ public sealed class WorkerForgeAutoSyncTests
                 : throw new InvalidOperationException("gh pr create must not run: " + command));
 
         var executor = new WorkerGitExecutor(
-            new WorkerConfig { PathMappings = [] },
+            new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] },
             commands);
 
         var result = await PublishAsync(executor, repo, "chore/auto-sync-reuse", head);
@@ -94,7 +94,7 @@ public sealed class WorkerForgeAutoSyncTests
                     : throw new InvalidOperationException("Unexpected gh command: " + command));
 
         var executor = new WorkerGitExecutor(
-            new WorkerConfig { PathMappings = [] },
+            new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] },
             commands);
 
         var result = await SupersedeAsync(executor, repo, ["origin/" + stale]);
@@ -134,7 +134,7 @@ public sealed class WorkerForgeAutoSyncTests
                     : throw new InvalidOperationException("Unexpected gh command: " + command));
 
         var executor = new WorkerGitExecutor(
-            new WorkerConfig { PathMappings = [] },
+            new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] },
             commands);
 
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(

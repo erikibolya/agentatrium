@@ -233,5 +233,40 @@ public sealed class WorkerDesignExecutorTests
             {
                 RepoRoot = Path.GetDirectoryName(localWorktree) ?? localWorktree,
                 PathMappings = [new WorkerPathMapping(serverWorktree, localWorktree)]
+            },
+            designOptions: new DesignStudioOptions
+            {
+                Isolation = "process",
+                AllowUnsandboxedRenderer = true
             });
+
+    [Fact]
+    public void CreateDefaultOptions_KeepsTheRendererSandboxedUnlessTheWorkerExplicitlyOptsOut()
+    {
+        var safe = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
+        {
+            RepoRoot = "/home/worker/AgentAtrium"
+        });
+        Assert.NotEqual("process", safe.Isolation);
+        Assert.False(safe.AllowUnsandboxedRenderer);
+        Assert.Equal("bubblewrap", safe.Isolation);
+
+        var configured = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
+        {
+            RepoRoot = "/home/worker/AgentAtrium",
+            DesignIsolation = "docker",
+            DesignRendererDllPath = "/opt/renderer/AgentAtrium.DesignRenderer.dll",
+            DesignRendererImage = "agentatrium-design-renderer:test",
+            DesignTailwindRoot = "/opt/tailwind",
+            DesignTailwindCliPath = "/opt/tailwind/node_modules/.bin/tailwindcss",
+            DesignNuGetCachePath = "/opt/nuget"
+        });
+        Assert.Equal("docker", configured.Isolation);
+        Assert.False(configured.AllowUnsandboxedRenderer);
+        Assert.Equal("/opt/renderer/AgentAtrium.DesignRenderer.dll", configured.RendererDllPath);
+        Assert.Equal("agentatrium-design-renderer:test", configured.RendererImage);
+        Assert.Equal("/opt/tailwind", configured.TailwindRoot);
+        Assert.Equal("/opt/tailwind/node_modules/.bin/tailwindcss", configured.TailwindCliPath);
+        Assert.Equal("/opt/nuget", configured.NuGetCachePath);
+    }
 }

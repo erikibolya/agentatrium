@@ -310,6 +310,7 @@ public sealed class DashboardService(
                 t.Attempts,
                 t.AgentAttempts,
                 t.MaxAttempts,
+                t.InfrastructureAttempts,
                 t.Kind,
                 t.SourceDesignStudyId,
                 DesignStudyId = t.Kind == TaskKind.DesignStudy
@@ -547,7 +548,8 @@ public sealed class DashboardService(
                 TeamNameOf(TeamIdOfTask(t.RoleId)),
                 TeamColorOf(TeamIdOfTask(t.RoleId)),
                 t.AuditId,
-                t.AuditStatus)));
+                t.AuditStatus,
+                t.InfrastructureAttempts)));
 
         var activeWorkers = tasks
             .Where(t => t.LatestRun is { } run &&
