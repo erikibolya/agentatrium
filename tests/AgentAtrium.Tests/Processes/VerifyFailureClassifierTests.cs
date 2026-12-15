@@ -57,6 +57,95 @@ public sealed class VerifyFailureClassifierTests
     }
 
     [Fact]
+    public void RealCzechMsBuildCopyLockShape_IsInfrastructure()
+    {
+        // The real output on this cs-CZ Windows host (dotnet 10 SDK): MSBuild keeps the
+        // warning/error severity and code but localizes the copy-lock message.
+        var output =
+            "C:\\Program Files\\dotnet\\sdk\\10.0.405\\Microsoft.Common.CurrentVersion.targets(4919,5): " +
+            "warning MSB3026: Soubor obj\\Debug\\net10.0\\AgentAtrium.Tests.dll nelze zkopírovat do umístění " +
+            "bin\\Debug\\net10.0\\AgentAtrium.Tests.dll. Za 1000 ms bude zahájeno opakování 1. " +
+            "The process cannot access the file because it is being used by another process. " +
+            "Soubor uzamkl(a): testhost (12345). [C:\\repo\\tests\\AgentAtrium.Tests\\AgentAtrium.Tests.csproj]\n" +
+            "C:\\Program Files\\dotnet\\sdk\\10.0.405\\Microsoft.Common.CurrentVersion.targets(4919,5): " +
+            "error MSB3027: Soubor obj\\Debug\\net10.0\\AgentAtrium.Tests.dll nelze zkopírovat do umístění " +
+            "bin\\Debug\\net10.0\\AgentAtrium.Tests.dll. Byl překročen počet opakování 10. Nezdařilo se. " +
+            "Soubor uzamkl(a): testhost (12345). [C:\\repo\\tests\\AgentAtrium.Tests\\AgentAtrium.Tests.csproj]";
+
+        Assert.True(VerifyFailureClassifier.IsStaleTestHostLock(output, null));
+        Assert.Equal(
+            VerifyFailureClass.Infrastructure,
+            VerifyFailureClassifier.Classify(Result(1, stdout: output)));
+        Assert.Equal(
+            VerifyFailureClass.Infrastructure,
+            VerifyFailureClassifier.Classify(Result(1, stderr: output)));
+    }
+
+    [Fact]
+    public void RealCzechFailingTestMentioningMsb3026_StaysVerifyFailed()
+    {
+        // Real cs-CZ dotnet test output whose assertion prints a genuine-looking copy-lock line.
+        var output =
+            "[xUnit.net 00:00:13.33]     AgentAtrium.Tests.LockMentionTests.AssertionMentionsMsb3026 [FAIL]\n" +
+            "  Neúspěšné AgentAtrium.Tests.LockMentionTests.AssertionMentionsMsb3026 [4 ms]\n" +
+            "  Chybová zpráva:\n" +
+            "   error MSB3026: Soubor obj\\Debug\\net10.0\\AgentAtrium.Tests.dll nelze zkopírovat do umístění " +
+            "bin\\Debug\\net10.0\\AgentAtrium.Tests.dll. Za 1000 ms bude zahájeno opakování 1.\n" +
+            "  Trasování zásobníku:\n" +
+            "     at AgentAtrium.Tests.LockMentionTests.AssertionMentionsMsb3026() in C:\\repo\\LockMentionTests.cs:line 8\n" +
+            "Neúspěšné!  - Neúspěšné:     1, Úspěšné:     0, Přeskočeno:     0, Celkem:     1, " +
+            "Doba trvání: 26 ms - AgentAtrium.Tests.dll (net10.0)";
+
+        var result = Result(1, stdout: output);
+
+        Assert.False(VerifyFailureClassifier.IsStaleTestHostLock(output, null));
+        Assert.Equal(VerifyFailureClass.VerifyFailed, VerifyFailureClassifier.Classify(result));
+        Assert.Equal(
+            RunFailureReason.VerifyFailed,
+            VerifyFailureClassifier.FailureReason(VerifyFailureClassifier.Classify(result)));
+    }
+
+    [Fact]
+    public void CzechLockWarningFollowedByCzechFailingTest_StaysVerifyFailed()
+    {
+        var output =
+            "  C:\\Program Files\\dotnet\\sdk\\10.0.405\\Microsoft.Common.CurrentVersion.targets(4919,5): " +
+            "warning MSB3026: Soubor obj\\Debug\\net10.0\\AgentAtrium.Tests.dll nelze zkopírovat do umístění " +
+            "bin\\Debug\\net10.0\\AgentAtrium.Tests.dll. Za 1000 ms bude zahájeno opakování 1.\n" +
+            "  Neúspěšné AgentAtrium.Tests.RealFailureTests.BrokenTest [7 ms]\n" +
+            "  Chybová zpráva:\n" +
+            "   Assert.Equal() Failure: Values differ\n" +
+            "Neúspěšné!  - Neúspěšné:     1, Úspěšné:     9, Přeskočeno:     0, Celkem:    10, " +
+            "Doba trvání: 41 ms - AgentAtrium.Tests.dll (net10.0)";
+
+        Assert.False(VerifyFailureClassifier.IsStaleTestHostLock(output, null));
+        Assert.Equal(
+            VerifyFailureClass.VerifyFailed,
+            VerifyFailureClassifier.Classify(Result(1, stdout: output)));
+    }
+
+    [Fact]
+    public void CzechFailingTestAfterEnglishLockWarning_StaysVerifyFailed()
+    {
+        // Localized failing-test output must still count as real failure evidence next to a
+        // recognized copy-lock diagnostic, so the English-only regex cannot hide it.
+        var output =
+            "C:\\Program Files\\dotnet\\sdk\\10.0.100\\Microsoft.Common.CurrentVersion.targets(4908,5): " +
+            "warning MSB3026: Could not copy \"C:\\repo\\obj\\Debug\\net10.0\\AgentAtrium.Tests.dll\" " +
+            "to \"C:\\repo\\bin\\Debug\\net10.0\\AgentAtrium.Tests.dll\". Beginning retry 1 in 1000ms.\n" +
+            "  Neúspěšné AgentAtrium.Tests.RealFailureTests.BrokenTest [7 ms]\n" +
+            "  Chybová zpráva:\n" +
+            "   Assert.Equal() Failure: Values differ\n" +
+            "Neúspěšné!  - Neúspěšné:     1, Úspěšné:     9, Přeskočeno:     0, Celkem:    10, " +
+            "Doba trvání: 41 ms - AgentAtrium.Tests.dll (net10.0)";
+
+        Assert.False(VerifyFailureClassifier.IsStaleTestHostLock(output, null));
+        Assert.Equal(
+            VerifyFailureClass.VerifyFailed,
+            VerifyFailureClassifier.Classify(Result(1, stdout: output)));
+    }
+
+    [Fact]
     public void FailingTestThatMentionsLockCodes_StaysVerifyFailed()
     {
         var output =

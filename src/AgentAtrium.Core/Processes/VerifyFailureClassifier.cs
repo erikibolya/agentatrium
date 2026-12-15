@@ -49,10 +49,11 @@ public static class VerifyFailureClassifier
 
     /// <summary>
     /// True when either stream carries an actual MSBuild copy-lock diagnostic (an
-    /// <c>error</c>/<c>warning MSB3026</c> or <c>MSB3027</c> line saying it could not copy a
-    /// quoted build output file) and no genuine compile or test failure is present. A mere
-    /// mention of the codes inside test output, assertion text or theory data is not a lock, and
-    /// a failing test wins over a lock warning/error that accompanies it.
+    /// <c>error</c>/<c>warning MSB3026</c> or <c>MSB3027</c> line in the English or Czech MSBuild
+    /// locale saying it could not copy a build output file) and no genuine compile or test
+    /// failure is present. A mere mention of the codes inside test output, assertion text or
+    /// theory data is not a lock, and a failing test (English or Czech vstest output) wins over a
+    /// lock warning/error that accompanies it.
     /// </summary>
     public static bool IsStaleTestHostLock(string? stdout, string? stderr) =>
         (ContainsLockDiagnostic(stdout) || ContainsLockDiagnostic(stderr)) &&
@@ -92,15 +93,19 @@ public static class VerifyFailureClassifier
     };
 
     // An MSBuild diagnostic line, optionally prefixed by its origin (path(line,col):), whose
-    // severity/code is MSB3026/MSB3027 and whose message is the copy failure with a quoted file
-    // path. Arbitrary text that just names a code never matches.
+    // severity/code is MSB3026/MSB3027 and whose message is the copy failure. MSBuild localizes
+    // the message (this host runs cs-CZ), while the severity and code stay English:
+    //   error MSB3027: Could not copy "obj\x.dll" to "bin\x.dll". ...
+    //   error MSB3027: Soubor obj\x.dll nelze zkopírovat do umístění bin\x.dll. ...
+    // Arbitrary text that just names a code never matches.
     private static readonly Regex LockDiagnostic = new(
-        @"^[ \t]*(?:[^\r\n]*\(\d+,\d+\):[ \t]*)?(?:error|warning)[ \t]+(?:MSB3026|MSB3027)[ \t]*:[ \t]*Could not copy[ \t]+""[^""\r\n]+""(?:[ \t]+to[ \t]+""[^""\r\n]+"")?",
+        @"^[ \t]*(?:[^\r\n]*\(\d+,\d+\):[ \t]*)?(?:error|warning)[ \t]+(?:MSB3026|MSB3027)[ \t]*:[ \t]*(?:Could not copy[ \t]+""[^""\r\n]+""(?:[ \t]+to[ \t]+""[^""\r\n]+"")?|Soubor[ \t]+\S[^\r\n]*?[ \t]+nelze zkopírovat do umístění[ \t]+\S)",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    // A real test-suite failure summary or failing test line from vstest/dotnet test/xUnit.
+    // A real test-suite failure summary or failing test line from vstest/dotnet test/xUnit in
+    // English or Czech (the host prints "Neúspěšné! - Neúspěšné: N" and "Neúspěšné <test>").
     private static readonly Regex TestFailure = new(
-        @"^[ \t]*(?:Failed![ \t]*-?[ \t]*Failed:[ \t]*\d+|Failed[ \t]+\S+\.\S+|\[FAIL\]|Test Run Failed\.)",
+        @"^[ \t]*(?:Failed![ \t]*-?[ \t]*Failed:[ \t]*\d+|Failed[ \t]+\S+\.\S+|Neúspěšné![ \t]*-?[ \t]*Neúspěšné:[ \t]*\d+|Neúspěšné[ \t]+\S+\.\S+|\[FAIL\]|Test Run Failed\.)",
         RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // A compiler error from a real source failure (never an MSBuild copy-lock code).
