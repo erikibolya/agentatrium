@@ -34,7 +34,7 @@ namespace AgentAtrium.Tests.Web;
 /// failures are typed and visible; a second decision is idempotent or a conflict, never a double
 /// merge or double transition.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionB.Name)]
 public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly DateTimeOffset ClockNow =

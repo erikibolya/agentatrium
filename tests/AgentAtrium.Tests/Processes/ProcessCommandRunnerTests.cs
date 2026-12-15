@@ -40,6 +40,9 @@ public sealed class ProcessCommandRunnerTests
         Assert.True(options.KillBackgroundChildrenOnExit);
         Assert.Null(options.UnixSetSidPath);
         Assert.Contains("PATH", options.InheritedEnvironmentVariables);
+        Assert.Contains("DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER", options.InheritedEnvironmentVariables);
+        Assert.Contains("MSBUILDDISABLENODEREUSE", options.InheritedEnvironmentVariables);
+        Assert.Contains("UseSharedCompilation", options.InheritedEnvironmentVariables);
 
         if (OperatingSystem.IsWindows())
         {

@@ -21,7 +21,7 @@ namespace AgentAtrium.Tests.Database;
 /// no-op, the implementation starts from the design commit as a sibling of the design task, and the
 /// retained design branch is released only after the implementation is terminal.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class DesignDecisionServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string WorkerId = "design-decision-worker";

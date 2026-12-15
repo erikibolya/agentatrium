@@ -26,7 +26,7 @@ namespace AgentAtrium.Tests.Knowledge;
 /// OpenCode server against the migrated database, so a regression that stops wiring knowledge into
 /// the run fails here even if the renderer unit path still passes.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionA.Name)]
 public sealed class RunExecutorKnowledgeIntegrationTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(90);

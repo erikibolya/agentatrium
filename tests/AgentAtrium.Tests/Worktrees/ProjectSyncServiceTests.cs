@@ -17,7 +17,7 @@ namespace AgentAtrium.Tests.Worktrees;
 /// decisions: behind/diverged/ahead, no remote, a stale auto-sync pull request that is superseded,
 /// a publish failure that is surfaced, idempotent ticks and a project without a worker.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class ProjectSyncServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string Head = "1111111111111111111111111111111111111111";

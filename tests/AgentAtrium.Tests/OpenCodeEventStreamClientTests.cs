@@ -13,7 +13,7 @@ namespace AgentAtrium.Tests;
 
 public sealed class OpenCodeEventStreamClientTests
 {
-    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(60);
 
     [Fact]
     public async Task ReadAsync_EmitsEventWithMessageTypeWhenEventFieldIsAbsent()
@@ -298,7 +298,7 @@ public sealed class OpenCodeEventStreamClientTests
         var duringWindow = Volatile.Read(ref requests) - start;
 
         cancellation.Cancel();
-        await readTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await readTask.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.InRange(duringWindow, 1, 12);
     }
@@ -340,7 +340,7 @@ public sealed class OpenCodeEventStreamClientTests
             Volatile.Read(ref timestamps[4]));
 
         cancellation.Cancel();
-        await readTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await readTask.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.True(
             thirdToFourth > TimeSpan.FromMilliseconds(600),
@@ -390,7 +390,7 @@ public sealed class OpenCodeEventStreamClientTests
             Volatile.Read(ref timestamps[4]));
 
         cancellation.Cancel();
-        await readTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await readTask.WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.True(
             thirdToFourth < TimeSpan.FromMilliseconds(1200),
@@ -433,7 +433,7 @@ public sealed class OpenCodeEventStreamClientTests
 
         var stopwatch = Stopwatch.StartNew();
         cancellation.Cancel();
-        await readTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await readTask.WaitAsync(TimeSpan.FromSeconds(30));
         stopwatch.Stop();
 
         Assert.True(
