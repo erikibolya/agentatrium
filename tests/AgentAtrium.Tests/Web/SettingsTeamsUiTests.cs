@@ -562,7 +562,6 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         var roleInput = page.Component.SharedRoleInputFor(seed.DeveloperRole.Id);
         Assert.NotNull(roleInput);
         roleInput!.SystemPrompt = "Draft shared prompt";
-        page.Component.MetricsDraft.MinCompletedTasks = 37;
     }
 
     private static void AssertDirtyDrafts(string html)
@@ -570,8 +569,6 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         Assert.Contains("value=\"Draft project name\"", html);
         Assert.Contains("value=\"Draft Milo\"", html);
         Assert.Contains("Draft shared prompt", html);
-        Assert.Contains("data-testid=\"settings-metrics-sample\"", html);
-        Assert.Contains("value=\"37\"", html);
     }
 
     /// <summary>The rendered markup of one team card, so counts are asserted on that card only.</summary>

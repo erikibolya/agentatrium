@@ -13,10 +13,14 @@
                 <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Admin.Heading</p>
             </div>
         </a>
-        <div class="order-3 w-full md:order-none md:w-auto">
-            <AppNavigation Current="admin" />
+        <div class="order-3 w-full min-w-0 overflow-x-auto scrollbar-hide md:order-none md:w-auto">
+            <AppNavigation Current="" />
         </div>
-        <a href="/" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">@UiText.Admin.BackToBoard</a>
+        <div class="flex shrink-0 items-center gap-2">
+            <a href="/admin/settings" data-testid="admin-users-back-settings" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">@UiText.InstanceAdmin.Heading</a>
+            <a href="/" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">@UiText.Admin.BackToBoard</a>
+            <AccountMenu />
+        </div>
     </header>
 
     <main class="mx-auto max-w-6xl p-4 lg:p-6">

@@ -46,6 +46,8 @@ public abstract class AtriumText
     public abstract RemediationChatText RemediationChat { get; }
     public abstract RoleAssistantText RoleAssistant { get; }
     public abstract AdminText Admin { get; }
+    public abstract AccountText Account { get; }
+    public abstract InstanceAdminText InstanceAdmin { get; }
 
     /// <summary>The catalog for a culture; anything unknown falls back to English.</summary>
     public static AtriumText For(CultureInfo? culture) =>
@@ -93,6 +95,8 @@ public static class UiText
     public static RemediationChatText RemediationChat => Current.RemediationChat;
     public static RoleAssistantText RoleAssistant => Current.RoleAssistant;
     public static AdminText Admin => Current.Admin;
+    public static AccountText Account => Current.Account;
+    public static InstanceAdminText InstanceAdmin => Current.InstanceAdmin;
 }
 
 public class CommonText
@@ -2593,4 +2597,45 @@ public class AdminText
     public virtual string UserListReadFailed => "The user list could not be read from the database.";
     public virtual string RoleChangeFailed => "The role change failed. Reload and try again.";
     public virtual string AccountChangeFailed => "The account change failed. Reload and try again.";
+}
+
+/// <summary>The top-right account menu and profile identity copy.</summary>
+public class AccountText
+{
+    public virtual string MenuAria => "Account menu";
+    public virtual string TriggerTitle => "Account";
+    public virtual string IdentityLabel => "Signed in as";
+    public virtual string Profile => "Profile";
+    public virtual string Administration => "Administration";
+    public virtual string AdministrationHint => "Atrium settings";
+    public virtual string SignOut => "Sign out";
+    public virtual string RoleAdmin => "Administrator";
+    public virtual string RoleUser => "User";
+}
+
+/// <summary>The instance-wide administration and Atrium settings surface.</summary>
+public class InstanceAdminText
+{
+    public virtual string PageTitle => "AgentAtrium — Administration";
+    public virtual string Kicker => "Administration";
+    public virtual string Heading => "Atrium settings";
+    public virtual string Subtitle => "Instance-wide controls for workers, the hiring mechanism and the whole Atrium instance.";
+    public virtual string BackToBoard => "Back to board";
+    public virtual string Forbidden => "This page is available to administrators only.";
+    public virtual string JumpWorkers => "Workers";
+    public virtual string JumpHiring => "Hiring mechanism";
+    public virtual string JumpUsers => "User accounts";
+    public virtual string WorkersSection => "Worker management and worker settings";
+    public virtual string WorkersHint => "Register computers, manage worker tokens, capacity caps and self-updates.";
+    public virtual string HiringKicker => "Metrics & hiring";
+    public virtual string HiringHeading => "Hiring mechanism";
+    public virtual string HiringSubtitle => "The metrics page recommends a hire only when a role clears the sample, the sustained window and the utilization or at-capacity-wait threshold. Retry backoff is never counted as capacity evidence. A missing evidence case says No hire needed or Not enough data; these values never create work.";
+    public virtual string OpenMetrics => "Open metrics";
+    public virtual string UsersHeading => "User accounts";
+    public virtual string UsersHint => "Manage global roles, account status and project access.";
+    public virtual string UsersLink => "Open users and access";
+    public virtual string CouldNotRead => "Instance settings could not be read from the database.";
+    public virtual string HiringSaved => "Hiring thresholds saved.";
+    public virtual string HiringSaveFailed => "The hiring thresholds could not be saved. Reload and try again.";
+    public virtual string HiringNotSaved => "The thresholds were not saved.";
 }

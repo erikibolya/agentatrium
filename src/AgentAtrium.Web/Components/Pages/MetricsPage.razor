@@ -6,6 +6,7 @@
 @inject IMetricsService Metrics
 @inject IJSRuntime JS
 @inject ILogger<MetricsPage> Logger
+@inject IServiceProvider Services
 
 <PageTitle>AgentAtrium — Metrics</PageTitle>
 
@@ -22,10 +23,16 @@
                 <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Operations metrics</p>
             </div>
         </a>
-        <div class="order-3 w-full md:order-none md:w-auto">
+        <div class="order-3 w-full min-w-0 overflow-x-auto scrollbar-hide md:order-none md:w-auto">
             <AppNavigation Current="metrics" />
         </div>
-        <a href="/settings#metrics-thresholds" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Hiring thresholds</a>
+        <div class="flex shrink-0 items-center gap-2">
+            @if (_isAdmin)
+            {
+                <a href="/admin/settings#metrics-thresholds" data-testid="metrics-hiring-thresholds-link" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">Hiring thresholds</a>
+            }
+            <AccountMenu />
+        </div>
     </header>
 
     <main class="mx-auto max-w-[1500px] px-4 py-6 lg:px-6">
@@ -248,7 +255,10 @@
                             on at least @dashboard.Thresholds.EffectiveSustainedDays of @dashboard.Thresholds.LookbackDays days. Retry backoff is never counted as capacity evidence.
                         </p>
                     </div>
-                    <a href="/settings#metrics-thresholds" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Edit thresholds</a>
+                    @if (_isAdmin)
+                    {
+                        <a href="/admin/settings#metrics-thresholds" data-testid="metrics-edit-thresholds-link" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Edit thresholds</a>
+                    }
                 </div>
 
                 @if (dashboard.Hiring.Count == 0)
@@ -299,9 +309,22 @@
     private string? _tz;
     private string? _error;
     private bool _loading;
+    private bool _isAdmin;
 
     protected override async Task OnInitializedAsync()
     {
+        if (Services.GetService(typeof(IProjectAccess)) is IProjectAccess access)
+        {
+            try
+            {
+                _isAdmin = await access.IsAdminAsync();
+            }
+            catch (Exception)
+            {
+                _isAdmin = false;
+            }
+        }
+
         _preset = Enum.TryParse<MetricsPeriodPreset>(QueryPreset, ignoreCase: true, out var preset)
             ? preset
             : MetricsPeriodPreset.Today;

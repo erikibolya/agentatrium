@@ -1,3 +1,4 @@
+using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Services;
 
 namespace AgentAtrium.Web.Api;
@@ -29,8 +30,10 @@ public static class ProjectMembershipApi
 {
     public static IEndpointRouteBuilder MapProjectMembershipApi(this IEndpointRouteBuilder app)
     {
-        var projects = app.MapGroup("/api/projects");
-        var accounts = app.MapGroup("/api/accounts");
+        var projects = app.MapGroup("/api/projects")
+            .RequireAuthorization(AtriumPolicies.InstanceAdmin);
+        var accounts = app.MapGroup("/api/accounts")
+            .RequireAuthorization(AtriumPolicies.InstanceAdmin);
 
         projects.MapGet("/{projectId:guid}/members", async (
             Guid projectId,
