@@ -1,34 +1,34 @@
 {
-  "startedAt": "2026-12-15T18:17:29.993Z",
+  "startedAt": "2026-12-15T18:39:35.499Z",
   "baseUrl": "http://127.0.0.1:5199",
-  "database": "atrium_preview_verify_3",
-  "projectId": "ec35144e-b182-403b-a5a1-d1490e4aa032",
-  "projectName": "Preview verification 17152a4f",
+  "database": "atrium_preview_verify_5",
+  "projectId": "eae9f90f-5909-4fa8-90fc-fdce0641d054",
+  "projectName": "Preview verification 66a7dbd4",
   "artifactRoot": ".agentatrium/browser-artifacts",
   "adminEmail": "admin@preview-verify.test",
   "seededFixtures": {
     "render": {
       "repoPath": ".agentatrium/fixtures/render",
-      "commit": "8d3b2b6910e347df21cce708e7583fcd91aacf45"
+      "commit": "4f8a9590f13b8f05948ae253f0223a9aff23da56"
     },
     "rebuild": {
       "repoPath": ".agentatrium/fixtures/rebuild",
-      "commit": "254d322047547e93986ac48f65ca46a4046ff5ed"
+      "commit": "871fd63349e8862e4fa7d1b51d758ce8f2d4500c"
     },
     "failure": {
       "repoPath": ".agentatrium/fixtures/failure",
-      "commit": "77f0d1a6a7dfef62750d8da17bc8a7cfeaa94bf1"
+      "commit": "17dd7df5c927bb2f8ff6fdabb837da338b830ab8"
     }
   },
   "seededStudies": {
     "render": {
-      "studyId": "5be629b9-504a-4dc9-8d2a-25955aa770fe",
+      "studyId": "eb123e33-a545-44e3-b4b6-ecc51113ace2",
       "title": "Real rendered previews",
       "repoPath": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/fixtures/render",
-      "commit": "8d3b2b6910e347df21cce708e7583fcd91aacf45",
+      "commit": "4f8a9590f13b8f05948ae253f0223a9aff23da56",
       "variants": [
         {
-          "Id": "05b98db8-0de2-4f35-ac7d-bf807244387c",
+          "Id": "17b7f8a4-6da6-4bb0-ab38-d9d2ad6a4009",
           "Index": 0,
           "ManifestId": "a",
           "Name": "Compact rail",
@@ -38,12 +38,12 @@
           "ExpectedBackgroundColor": "oklch(0.208 0.042 265.755)",
           "ExpectedFontPx": "36px",
           "Status": 1,
-          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/05b98db80de24f35ac7dbf807244387c/index.html",
-          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/05b98db80de24f35ac7dbf807244387c/app.css",
+          "RenderPath": "eae9f90f59094fa890fcfdce0641d054/eb123e33a54544e3b4b6ecc51113ace2/1/17b7f8a46da64bb0ab38d9d2ad6a4009/index.html",
+          "CssPath": "eae9f90f59094fa890fcfdce0641d054/eb123e33a54544e3b4b6ecc51113ace2/1/17b7f8a46da64bb0ab38d9d2ad6a4009/app.css",
           "ContentHash": "a7dfdc7503bc860ae47c97485abf1ace3d8a2f7ee4cc8d2c8734ad35eda044c6"
         },
         {
-          "Id": "88354c1c-e180-403a-91e0-2441d5c96f9c",
+          "Id": "67a8f9cf-88b1-44a0-852e-8b8bd677a4b7",
           "Index": 1,
           "ManifestId": "b",
           "Name": "Editorial grid",
@@ -53,12 +53,12 @@
           "ExpectedBackgroundColor": "oklch(0.257 0.09 281.288)",
           "ExpectedFontPx": "30px",
           "Status": 1,
-          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/88354c1ce180403a91e02441d5c96f9c/index.html",
-          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/88354c1ce180403a91e02441d5c96f9c/app.css",
+          "RenderPath": "eae9f90f59094fa890fcfdce0641d054/eb123e33a54544e3b4b6ecc51113ace2/1/67a8f9cf88b144a0852e8b8bd677a4b7/index.html",
+          "CssPath": "eae9f90f59094fa890fcfdce0641d054/eb123e33a54544e3b4b6ecc51113ace2/1/67a8f9cf88b144a0852e8b8bd677a4b7/app.css",
           "ContentHash": "9549240057f0f80d8165c51bd511cf84829314ab6ff0ba98b80e93cf8d13109f"
         },
         {
-          "Id": "c953ca43-0bec-46dc-8603-8e6d78525f0f",
+          "Id": "721fbead-41ad-479b-b113-3b64a440ef34",
           "Index": 2,
           "ManifestId": "c",
           "Name": "Soft cards",
@@ -68,20 +68,20 @@
           "ExpectedBackgroundColor": "oklch(0.271 0.105 12.094)",
           "ExpectedFontPx": "24px",
           "Status": 1,
-          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/c953ca430bec46dc86038e6d78525f0f/index.html",
-          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/c953ca430bec46dc86038e6d78525f0f/app.css",
+          "RenderPath": "eae9f90f59094fa890fcfdce0641d054/eb123e33a54544e3b4b6ecc51113ace2/1/721fbead41ad479bb1133b64a440ef34/index.html",
+          "CssPath": "eae9f90f59094fa890fcfdce0641d054/eb123e33a54544e3b4b6ecc51113ace2/1/721fbead41ad479bb1133b64a440ef34/app.css",
           "ContentHash": "de248dedd8b228fd23051ee0d4930270f1500d12e90c3714ff0a1f03bdb94237"
         }
       ]
     },
     "rebuild": {
-      "studyId": "3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56",
+      "studyId": "72d10070-13ec-49a7-b1a4-065b87463298",
       "title": "Rebuild recovery study",
       "repoPath": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/fixtures/rebuild",
-      "commit": "254d322047547e93986ac48f65ca46a4046ff5ed",
+      "commit": "871fd63349e8862e4fa7d1b51d758ce8f2d4500c",
       "variants": [
         {
-          "Id": "9be34376-1129-438e-a7d0-205672f4d4b1",
+          "Id": "63297377-710c-4898-8786-418b5f3f6e08",
           "Index": 0,
           "ManifestId": "a",
           "Name": "Compact rail",
@@ -91,12 +91,12 @@
           "ExpectedBackgroundColor": "oklch(0.208 0.042 265.755)",
           "ExpectedFontPx": "36px",
           "Status": 1,
-          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/9be343761129438ea7d0205672f4d4b1/index.html",
-          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/9be343761129438ea7d0205672f4d4b1/app.css",
+          "RenderPath": "eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/63297377710c48988786418b5f3f6e08/index.html",
+          "CssPath": "eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/63297377710c48988786418b5f3f6e08/app.css",
           "ContentHash": "0e1e1245c8821412b87247ca9c993d6ae1b2d01db5e473a24f042863eec9955b"
         },
         {
-          "Id": "335aa549-2ace-47bf-b89b-a8acf52fb85d",
+          "Id": "473e5069-60d5-4afc-a1fb-654fd44d9b76",
           "Index": 1,
           "ManifestId": "b",
           "Name": "Editorial grid",
@@ -106,20 +106,20 @@
           "ExpectedBackgroundColor": "oklch(0.257 0.09 281.288)",
           "ExpectedFontPx": "30px",
           "Status": 1,
-          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html",
-          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/app.css",
+          "RenderPath": "eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/473e506960d54afca1fb654fd44d9b76/index.html",
+          "CssPath": "eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/473e506960d54afca1fb654fd44d9b76/app.css",
           "ContentHash": "a9640d86f3f41ea3c3e1febf0f6b3419e066aee7bfb41d7582cf106435a01308"
         }
       ]
     },
     "failure": {
-      "studyId": "4f2acbeb-3337-439b-b3b4-435a7e85d59e",
+      "studyId": "18a86f07-49fe-4cb8-b1ef-359d4da5ae0f",
       "title": "Render failure study",
       "repoPath": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/fixtures/failure",
-      "commit": "77f0d1a6a7dfef62750d8da17bc8a7cfeaa94bf1",
+      "commit": "17dd7df5c927bb2f8ff6fdabb837da338b830ab8",
       "variants": [
         {
-          "Id": "0be227bc-c1d0-41bc-8e5d-1bc676438d77",
+          "Id": "a045fda6-6f32-44f8-9e4c-adddbd52c95e",
           "Index": 0,
           "ManifestId": "a",
           "Name": "Broken variant",
@@ -129,12 +129,12 @@
           "ExpectedBackgroundColor": "rgba(0, 0, 0, 0)",
           "ExpectedFontPx": "16px",
           "Status": 1,
-          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/0be227bcc1d041bc8e5d1bc676438d77/index.html",
-          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/0be227bcc1d041bc8e5d1bc676438d77/app.css",
+          "RenderPath": "eae9f90f59094fa890fcfdce0641d054/18a86f0749fe4cb8b1ef359d4da5ae0f/1/a045fda66f3244f89e4cadddbd52c95e/index.html",
+          "CssPath": "eae9f90f59094fa890fcfdce0641d054/18a86f0749fe4cb8b1ef359d4da5ae0f/1/a045fda66f3244f89e4cadddbd52c95e/app.css",
           "ContentHash": null
         },
         {
-          "Id": "22a3c6f5-2120-489a-afa7-192f568d2e97",
+          "Id": "847d6bf4-e630-4b3e-998e-920b8f27379a",
           "Index": 1,
           "ManifestId": "b",
           "Name": "Unavailable variant",
@@ -144,8 +144,8 @@
           "ExpectedBackgroundColor": "rgba(0, 0, 0, 0)",
           "ExpectedFontPx": "16px",
           "Status": 0,
-          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/22a3c6f52120489aafa7192f568d2e97/index.html",
-          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/22a3c6f52120489aafa7192f568d2e97/app.css",
+          "RenderPath": "eae9f90f59094fa890fcfdce0641d054/18a86f0749fe4cb8b1ef359d4da5ae0f/1/847d6bf4e6304b3e998e920b8f27379a/index.html",
+          "CssPath": "eae9f90f59094fa890fcfdce0641d054/18a86f0749fe4cb8b1ef359d4da5ae0f/1/847d6bf4e6304b3e998e920b8f27379a/app.css",
           "ContentHash": null
         }
       ]
@@ -170,12 +170,12 @@
     {
       "name": "list.render.present",
       "passed": true,
-      "detail": "[\"3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56\",\"4f2acbeb-3337-439b-b3b4-435a7e85d59e\",\"5be629b9-504a-4dc9-8d2a-25955aa770fe\"]"
+      "detail": "[\"18a86f07-49fe-4cb8-b1ef-359d4da5ae0f\",\"72d10070-13ec-49a7-b1a4-065b87463298\",\"eb123e33-a545-44e3-b4b6-ecc51113ace2\"]"
     },
     {
       "name": "list.render.title",
       "passed": true,
-      "detail": "Real rendered previews\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n3/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 18:42\n\nNEXT"
+      "detail": "Real rendered previews\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n3/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 19:39\n\nNEXT"
     },
     {
       "name": "list.render.reviewStatus",
@@ -190,12 +190,12 @@
     {
       "name": "list.rebuild.present",
       "passed": true,
-      "detail": "[\"3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56\",\"4f2acbeb-3337-439b-b3b4-435a7e85d59e\",\"5be629b9-504a-4dc9-8d2a-25955aa770fe\"]"
+      "detail": "[\"18a86f07-49fe-4cb8-b1ef-359d4da5ae0f\",\"72d10070-13ec-49a7-b1a4-065b87463298\",\"eb123e33-a545-44e3-b4b6-ecc51113ace2\"]"
     },
     {
       "name": "list.rebuild.title",
       "passed": true,
-      "detail": "Rebuild recovery study\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n2/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 18:43\n\nNEXT"
+      "detail": "Rebuild recovery study\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n2/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 19:39\n\nNEXT"
     },
     {
       "name": "list.rebuild.reviewStatus",
@@ -210,12 +210,12 @@
     {
       "name": "list.failure.present",
       "passed": true,
-      "detail": "[\"3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56\",\"4f2acbeb-3337-439b-b3b4-435a7e85d59e\",\"5be629b9-504a-4dc9-8d2a-25955aa770fe\"]"
+      "detail": "[\"18a86f07-49fe-4cb8-b1ef-359d4da5ae0f\",\"72d10070-13ec-49a7-b1a4-065b87463298\",\"eb123e33-a545-44e3-b4b6-ecc51113ace2\"]"
     },
     {
       "name": "list.failure.title",
       "passed": true,
-      "detail": "Render failure study\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n2/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 18:42\n\nNEXT A"
+      "detail": "Render failure study\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n2/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 19:39\n\nNEXT A"
     },
     {
       "name": "list.failure.reviewStatus",
@@ -230,7 +230,7 @@
     {
       "name": "render.studio.openedFromList",
       "passed": true,
-      "detail": "http://127.0.0.1:5199/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe"
+      "detail": "http://127.0.0.1:5199/designs/eb123e33-a545-44e3-b4b6-ecc51113ace2"
     },
     {
       "name": "render.studio.threeTabs",
@@ -800,7 +800,7 @@
     {
       "name": "rebuild.initialArtifactExists",
       "passed": true,
-      "detail": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/browser-artifacts/ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html"
+      "detail": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/browser-artifacts/eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/473e506960d54afca1fb654fd44d9b76/index.html"
     },
     {
       "name": "rebuild.initialPreview200",
@@ -810,7 +810,7 @@
     {
       "name": "rebuild.artifactDeleted",
       "passed": true,
-      "detail": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/browser-artifacts/ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html"
+      "detail": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/browser-artifacts/eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/473e506960d54afca1fb654fd44d9b76/index.html"
     },
     {
       "name": "rebuild.deletedPreview404",
@@ -895,10 +895,70 @@
     {
       "name": "rebuild.restored.fileExists",
       "passed": true,
-      "detail": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/browser-artifacts/ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html size=667"
+      "detail": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/browser-artifacts/eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/473e506960d54afca1fb654fd44d9b76/index.html size=667"
     },
     {
       "name": "rebuild.restored.preview200",
+      "passed": true,
+      "detail": "200"
+    },
+    {
+      "name": "placeholder.api.404",
+      "passed": true,
+      "detail": "404"
+    },
+    {
+      "name": "placeholder.api.typedError",
+      "passed": true,
+      "detail": "{\"error\":\"preview_placeholder\",\"message\":\"The stored preview is a reconstructed placeholder, not rendered variant markup. Rebuild the preview from the retained design source.\"}"
+    },
+    {
+      "name": "placeholder.api.notServedAsPreview",
+      "passed": true,
+      "detail": "{\"error\":\"preview_placeholder\",\"message\":\"The stored preview is a reconstructed placeholder, not rendered variant markup. Rebuild the preview from the retained design source.\"}"
+    },
+    {
+      "name": "placeholder.studio.noIframe",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "placeholder.studio.missingFallback",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "placeholder.studio.noStoredPlaceholderText",
+      "passed": true,
+      "detail": "AA\n\nAGENTATRIUM\n\nAI OPERATIONS FLOOR\n\nBoard\nOffice\nDesigns\nAudits\nMetrics\nPROJECT\nPreview verification 66a7dbd4\n▾\nPV\nPreview Verifier\n← ALL DESIGNS\nBACK TO BOARD\n\nDESIGN REVIEW\n\nRebuild recovery study"
+    },
+    {
+      "name": "placeholder.studio.rebuildButton",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "placeholder.rebuild.realMarker",
+      "passed": true,
+      "detail": "{\"found\":true,\"marker\":\"b\"}"
+    },
+    {
+      "name": "placeholder.rebuild.realComponentMarkup",
+      "passed": true,
+      "detail": "variant-b bg-indigo-950 text-white p-6 / Editorial grid"
+    },
+    {
+      "name": "placeholder.rebuild.nonEmptyStyles",
+      "passed": true,
+      "detail": "{\"styleTags\":1,\"rules\":13,\"length\":6611}"
+    },
+    {
+      "name": "placeholder.rebuild.noPlaceholderText",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "placeholder.rebuild.preview200",
       "passed": true,
       "detail": "200"
     },
@@ -994,10 +1054,10 @@
     }
   ],
   "rebuild": {
-    "studyId": "3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56",
-    "variantId": "335aa549-2ace-47bf-b89b-a8acf52fb85d",
+    "studyId": "72d10070-13ec-49a7-b1a4-065b87463298",
+    "variantId": "473e5069-60d5-4afc-a1fb-654fd44d9b76",
     "variantName": "Editorial grid",
-    "deletedArtifact": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html",
+    "deletedArtifact": "eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/473e506960d54afca1fb654fd44d9b76/index.html",
     "deletedPreviewResponse": {
       "status": 404,
       "body": "{\"error\":\"variant_not_rendered\",\"message\":\"The rendered preview file is unavailable.\"}"
@@ -1008,10 +1068,10 @@
       "body": "The rendered preview is not in the artifact store. The variant data is still available.",
       "iframeCount": 0
     },
-    "rebuildElapsedMs": 18418,
+    "rebuildElapsedMs": 5838,
     "restoredFrame": {
       "found": true,
-      "url": "http://127.0.0.1:5199/api/designs/3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56/variants/335aa549-2ace-47bf-b89b-a8acf52fb85d/preview",
+      "url": "http://127.0.0.1:5199/api/designs/72d10070-13ec-49a7-b1a4-065b87463298/variants/473e5069-60d5-4afc-a1fb-654fd44d9b76/preview",
       "title": "Design variant b",
       "variantMarker": "b",
       "h1Text": "Editorial grid",
@@ -1038,20 +1098,61 @@
     "restoredIndexBytes": 667,
     "restoredPreviewStatus": 200
   },
+  "placeholder": {
+    "studyId": "72d10070-13ec-49a7-b1a4-065b87463298",
+    "variantId": "473e5069-60d5-4afc-a1fb-654fd44d9b76",
+    "storedDocument": "<!doctype html><html><body><div data-design-variant=\"b\"><p>Reconstructed placeholder: renderer unavailable.</p></div></body></html>",
+    "previewResponse": {
+      "status": 404,
+      "body": "{\"error\":\"preview_placeholder\",\"message\":\"The stored preview is a reconstructed placeholder, not rendered variant markup. Rebuild the preview from the retained design source.\"}"
+    },
+    "fallback": {
+      "reason": "missing_artifact",
+      "iframeCount": 0
+    },
+    "rebuildElapsedMs": 5336,
+    "restoredFrame": {
+      "found": true,
+      "url": "http://127.0.0.1:5199/api/designs/72d10070-13ec-49a7-b1a4-065b87463298/variants/473e5069-60d5-4afc-a1fb-654fd44d9b76/preview",
+      "title": "Design variant b",
+      "variantMarker": "b",
+      "h1Text": "Editorial grid",
+      "rootClass": "variant-b bg-indigo-950 text-white p-6",
+      "rootTag": "section",
+      "bodyText": "Editorial grid\n\nMore canvas for the office with a narrow queue column.\n\nStory column\nOffice pane",
+      "innerHtmlLength": 429,
+      "htmlElementCount": 7,
+      "styleTagCount": 1,
+      "cssTextLength": 6611,
+      "cssRuleCount": 13,
+      "cssContainsTailwindUtility": true,
+      "cssContainsDesignCss": true,
+      "cssContainsStaleStylesheet": false,
+      "borderTopColor": "rgb(99, 102, 241)",
+      "backgroundColor": "oklch(0.257 0.09 281.288)",
+      "paddingTop": "24px",
+      "h1FontSize": "30px",
+      "h1FontWeight": "700",
+      "bodyFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", \"Noto Sans\", Arial, sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+      "hasPlaceholderText": false,
+      "scriptTagCount": 0
+    },
+    "restoredPreviewStatus": 200
+  },
   "failure": {
-    "studyId": "4f2acbeb-3337-439b-b3b4-435a7e85d59e",
+    "studyId": "18a86f07-49fe-4cb8-b1ef-359d4da5ae0f",
     "brokenVariant": {
-      "id": "0be227bc-c1d0-41bc-8e5d-1bc676438d77",
+      "id": "a045fda6-6f32-44f8-9e4c-adddbd52c95e",
       "name": "Broken variant",
       "errorText": "The design variant failed to render: Variant 'a' was rejected: InvalidOperationException: Intentional preview generation failure in verification fixture One or more variants failed: a: InvalidOperationException: Intentional preview generation failure in verification fixture",
-      "elapsedMs": 25847,
+      "elapsedMs": 5577,
       "iframeCount": 0,
       "artifactExists": false,
       "previewStatus": 404,
       "previewBody": "{\"error\":\"variant_not_rendered\",\"message\":\"The rendered preview file is unavailable.\"}"
     },
     "unavailableVariant": {
-      "id": "22a3c6f5-2120-489a-afa7-192f568d2e97",
+      "id": "847d6bf4-e630-4b3e-998e-920b8f27379a",
       "name": "Unavailable variant",
       "title": "This variant has not been rendered yet.",
       "iframeCount": 0,
@@ -1060,7 +1161,7 @@
       "previewBody": "{\"error\":\"variant_not_rendered\",\"message\":\"The design variant has not been rendered.\"}"
     }
   },
-  "totalChecks": 168,
+  "totalChecks": 180,
   "failedChecks": 0,
   "failures": [],
   "preAuthLoginIssues": {
@@ -1110,6 +1211,11 @@
       "caption": "After clicking Rebuild preview, Editorial grid returns with its real component markup and Tailwind-rebuilt styles."
     },
     {
+      "file": "design-preview-placeholder-rejected.png",
+      "title": "Legacy placeholder artifact rejected",
+      "caption": "A stored reconstructed/placeholder document is never shown as a generated preview: the studio shows the missing-artifact card and the preview endpoint returns preview_placeholder."
+    },
+    {
       "file": "design-preview-failure-error.png",
       "title": "Truthful render failure state",
       "caption": "Rebuild of a variant whose retained source throws shows the error message and keeps the missing-artifact card with no iframe."
@@ -1122,16 +1228,16 @@
   ],
   "previews": {
     "render.a": {
-      "variantId": "05b98db8-0de2-4f35-ac7d-bf807244387c",
+      "variantId": "17b7f8a4-6da6-4bb0-ab38-d9d2ad6a4009",
       "manifestId": "a",
       "name": "Compact rail",
-      "url": "/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/05b98db8-0de2-4f35-ac7d-bf807244387c/preview",
+      "url": "/api/designs/eb123e33-a545-44e3-b4b6-ecc51113ace2/variants/17b7f8a4-6da6-4bb0-ab38-d9d2ad6a4009/preview",
       "httpStatus": 200,
       "contentType": "text/html; charset=utf-8",
       "contentSecurityPolicy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
       "frame": {
         "found": true,
-        "url": "http://127.0.0.1:5199/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/05b98db8-0de2-4f35-ac7d-bf807244387c/preview",
+        "url": "http://127.0.0.1:5199/api/designs/eb123e33-a545-44e3-b4b6-ecc51113ace2/variants/17b7f8a4-6da6-4bb0-ab38-d9d2ad6a4009/preview",
         "title": "Design variant a",
         "variantMarker": "a",
         "h1Text": "Compact rail",
@@ -1166,16 +1272,16 @@
       }
     },
     "render.b": {
-      "variantId": "88354c1c-e180-403a-91e0-2441d5c96f9c",
+      "variantId": "67a8f9cf-88b1-44a0-852e-8b8bd677a4b7",
       "manifestId": "b",
       "name": "Editorial grid",
-      "url": "/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/88354c1c-e180-403a-91e0-2441d5c96f9c/preview",
+      "url": "/api/designs/eb123e33-a545-44e3-b4b6-ecc51113ace2/variants/67a8f9cf-88b1-44a0-852e-8b8bd677a4b7/preview",
       "httpStatus": 200,
       "contentType": "text/html; charset=utf-8",
       "contentSecurityPolicy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
       "frame": {
         "found": true,
-        "url": "http://127.0.0.1:5199/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/88354c1c-e180-403a-91e0-2441d5c96f9c/preview",
+        "url": "http://127.0.0.1:5199/api/designs/eb123e33-a545-44e3-b4b6-ecc51113ace2/variants/67a8f9cf-88b1-44a0-852e-8b8bd677a4b7/preview",
         "title": "Design variant b",
         "variantMarker": "b",
         "h1Text": "Editorial grid",
@@ -1210,16 +1316,16 @@
       }
     },
     "render.c": {
-      "variantId": "c953ca43-0bec-46dc-8603-8e6d78525f0f",
+      "variantId": "721fbead-41ad-479b-b113-3b64a440ef34",
       "manifestId": "c",
       "name": "Soft cards",
-      "url": "/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/c953ca43-0bec-46dc-8603-8e6d78525f0f/preview",
+      "url": "/api/designs/eb123e33-a545-44e3-b4b6-ecc51113ace2/variants/721fbead-41ad-479b-b113-3b64a440ef34/preview",
       "httpStatus": 200,
       "contentType": "text/html; charset=utf-8",
       "contentSecurityPolicy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
       "frame": {
         "found": true,
-        "url": "http://127.0.0.1:5199/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/c953ca43-0bec-46dc-8603-8e6d78525f0f/preview",
+        "url": "http://127.0.0.1:5199/api/designs/eb123e33-a545-44e3-b4b6-ecc51113ace2/variants/721fbead-41ad-479b-b113-3b64a440ef34/preview",
         "title": "Design variant c",
         "variantMarker": "c",
         "h1Text": "Soft cards",
@@ -1254,16 +1360,16 @@
       }
     }
   },
-  "finishedAt": "2026-12-15T18:18:25.089Z",
+  "finishedAt": "2026-12-15T18:40:01.484Z",
   "persistedState": {
     "rebuildVariant": [
-      "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html|ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/app.css|a9640d86f3f41ea3c3e1febf0f6b3419e066aee7bfb41d7582cf106435a01308"
+      "eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/473e506960d54afca1fb654fd44d9b76/index.html|eae9f90f59094fa890fcfdce0641d054/72d1007013ec49a7b1a4065b87463298/1/473e506960d54afca1fb654fd44d9b76/app.css|a9640d86f3f41ea3c3e1febf0f6b3419e066aee7bfb41d7582cf106435a01308"
     ],
     "brokenVariant": [
-      "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/0be227bcc1d041bc8e5d1bc676438d77/index.html|ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/0be227bcc1d041bc8e5d1bc676438d77/app.css|"
+      "eae9f90f59094fa890fcfdce0641d054/18a86f0749fe4cb8b1ef359d4da5ae0f/1/a045fda66f3244f89e4cadddbd52c95e/index.html|eae9f90f59094fa890fcfdce0641d054/18a86f0749fe4cb8b1ef359d4da5ae0f/1/a045fda66f3244f89e4cadddbd52c95e/app.css|"
     ],
     "unavailableVariant": [
-      "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/22a3c6f52120489aafa7192f568d2e97/index.html|ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/22a3c6f52120489aafa7192f568d2e97/app.css|"
+      "eae9f90f59094fa890fcfdce0641d054/18a86f0749fe4cb8b1ef359d4da5ae0f/1/847d6bf4e6304b3e998e920b8f27379a/index.html|eae9f90f59094fa890fcfdce0641d054/18a86f0749fe4cb8b1ef359d4da5ae0f/1/847d6bf4e6304b3e998e920b8f27379a/app.css|"
     ]
   }
 }
