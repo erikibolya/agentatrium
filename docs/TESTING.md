@@ -1519,6 +1519,12 @@ dotnet run --project src/AgentAtrium.Web
 
 The integration tests start their own `postgres:17` container through Testcontainers; the local Compose database is not used and its data is not touched.
 
+On Windows the test assembly ensures a discovered Git installation's `cmd` and `bin` directories
+(including one on a secondary drive) are on the test process's `PATH` when the host starts with a
+reduced `PATH` that omits Git. Git-backed fixtures, worktree tests and the deploy-script tests then
+start the real `git` and `bash` executables instead of failing with `Win32Exception` or a missing
+shell, regardless of which shell launched the test host.
+
 ## 5. CI
 
 `.github/workflows/ci.yml` runs on `dev` and `main` with a 20-minute job timeout:
