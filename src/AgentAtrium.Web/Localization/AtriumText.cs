@@ -385,6 +385,18 @@ public class TaskText
     public virtual string RunNowWaitingForEarlier => "This task is waiting for a dependency or an earlier task in its work scope.";
     public virtual string RunNowExhausted => "This task has no agent attempts left; resolve it instead.";
     public virtual string RunNowError => "Run now could not start this task.";
+    public virtual string Delete => "Delete";
+    public virtual string DeleteAria => "Delete task {0} permanently";
+    public virtual string DeleteTitle => "Delete \"{0}\" permanently?";
+    public virtual string DeleteWarning => "This cannot be undone. Deleting this task permanently removes its run history, events, review verdicts and attempts, approvals, retry guidance, recovery and remediation records, its evidence and intake folders, its recorded worktree and its local atrium/<taskId> branch. Other tasks, other projects and the repository checkout are kept.";
+    public virtual string DeleteNameLabel => "Type the exact task title to confirm";
+    public virtual string DeleteNameCaseSensitive => "The task title is case-sensitive. Leading and trailing spaces are trimmed.";
+    public virtual string DeleteNameMismatch => "The task title does not match. Nothing was deleted.";
+    public virtual string DeleteConfirm => "Delete task permanently";
+    public virtual string DeleteBusy => "Deleting \"{0}\"…";
+    public virtual string DeleteError => "The task could not be deleted.";
+    public virtual string Deleted => "Task \"{0}\" was permanently deleted.";
+    public virtual string DeleteRequestFailed => "The task could not be deleted: {0}";
 }
 
 public class DesignText

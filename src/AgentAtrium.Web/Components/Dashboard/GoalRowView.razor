@@ -10,7 +10,9 @@
                          OnSelect="OnSelect"
                          PriorityEditable="@PriorityEditableFor(Goal)"
                          PriorityBusy="@(Goal.Id == PriorityBusyTaskId)"
-                         OnPriorityRequested="OnPriorityRequested" />
+                         OnPriorityRequested="OnPriorityRequested"
+                         CanDelete="CanDelete"
+                         OnDeleteRequested="OnDeleteRequested" />
         </div>
         <button type="button"
                 data-testid="goal-toggle"
@@ -34,7 +36,9 @@
                              ShowParentBadge="false"
                              PriorityEditable="@PriorityEditableFor(child)"
                              PriorityBusy="@(child.Id == PriorityBusyTaskId)"
-                             OnPriorityRequested="OnPriorityRequested" />
+                             OnPriorityRequested="OnPriorityRequested"
+                             CanDelete="CanDelete"
+                             OnDeleteRequested="OnDeleteRequested" />
             }
         </div>
     }
@@ -57,4 +61,8 @@
     [Parameter] public EventCallback<TaskCard> OnSelect { get; set; }
     [Parameter] public EventCallback<TaskCard> OnSelectChild { get; set; }
     [Parameter] public EventCallback<TaskPriorityRequest> OnPriorityRequested { get; set; }
+
+    [Parameter] public bool CanDelete { get; set; }
+
+    [Parameter] public EventCallback<TaskCard> OnDeleteRequested { get; set; }
 }

@@ -73,13 +73,17 @@ public sealed class DesignArtifactStore(
                 $"The variant id '{variant.Id}' is not a safe path segment.");
         }
 
+        var outputIssues = DesignRenderOutputGuard.Validate(variant);
         var htmlIssues = DesignSecurityValidator.ValidateHtml(variant.Html, _options.MaxHtmlBytes);
         var cssIssues = DesignSecurityValidator.ValidateCss(variant.Css, _options.MaxCssBytes);
-        var issues = htmlIssues.Concat(cssIssues).ToArray();
+        var issues = outputIssues.Concat(htmlIssues).Concat(cssIssues).ToArray();
         if (issues.Length > 0)
         {
+            var prefix = outputIssues.Count > 0
+                ? "The rendered variant is not usable: "
+                : "The rendered variant is not safe to store: ";
             throw new DesignArtifactStoreException(
-                "The rendered variant is not safe to store: " + string.Join(" ", issues.Select(issue => issue.Message)),
+                prefix + string.Join(" ", issues.Select(issue => issue.Message)),
                 issues);
         }
 
