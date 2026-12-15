@@ -123,6 +123,9 @@ TARGETED_TEST_EXIT=0
 
 The four-tab Web rendering/search/localization coverage is green (168 passed, 0 failed, 0 skipped).
 
+Re-confirmed on the unchanged tree before final verification: `dotnet build AgentAtrium.slnx` exited 0
+with 0 errors, and the same targeted four-tab filter exited 0 with 168 passed, 0 failed, 0 skipped.
+
 ### Full suite
 
 The builder session did not run the full `dotnet test AgentAtrium.slnx` command because the
