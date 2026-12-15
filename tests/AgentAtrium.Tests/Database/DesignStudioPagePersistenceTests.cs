@@ -1,4 +1,6 @@
+using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Infrastructure.Design;
 using AgentAtrium.Tests.Web;
 using AgentAtrium.Web.Components.Pages;
 using AgentAtrium.Web.Services;
@@ -6,6 +8,8 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -23,7 +27,48 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
     public async Task DS13_ListAndStudioProjectionsTranslateAgainstPostgres()
     {
         var (projectId, studyId, accountId) = await SeedReviewStudyAsync();
-        var service = new DesignService(Database.CreateFactory(), TimeProvider.System, new AllowAccess(accountId));
+        var artifactRoot = Path.Combine(
+            Path.GetTempPath(),
+            "atrium-design-page-artifacts",
+            Guid.NewGuid().ToString("N"));
+        var store = new DesignArtifactStore(
+            Options.Create(new DesignStudioOptions { ArtifactRoot = artifactRoot }),
+            NullLogger<DesignArtifactStore>.Instance);
+        await using (var db = Database.CreateDbContext())
+        {
+            var variants = await db.DesignVariants
+                .Where(variant => variant.StudyId == studyId)
+                .OrderBy(variant => variant.Index)
+                .ToArrayAsync();
+            foreach (var variant in variants)
+            {
+                var stored = await store.SaveAsync(
+                    projectId,
+                    studyId,
+                    variant.Round,
+                    variant.Id,
+                    new DesignRenderedVariant(
+                        "v" + variant.Index,
+                        variant.Name,
+                        variant.Rationale,
+                        null,
+                        $"<div data-design-variant=\"v{variant.Index}\">{variant.Name}</div>",
+                        ".variant { color: rgb(17 24 39); }",
+                        "<div></div>",
+                        []));
+                variant.RenderPath = stored.RenderPath;
+                variant.CssPath = stored.CssPath;
+                variant.ContentHash = stored.ContentHash;
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var service = new DesignService(
+            Database.CreateFactory(),
+            TimeProvider.System,
+            new AllowAccess(accountId),
+            artifacts: store);
 
         var list = await service.ListAsync(projectId);
         var item = Assert.Single(list);
@@ -42,6 +87,15 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
         Assert.True(studio.CurrentRoundVariants[0].IsPreviewable);
         Assert.False(studio.RoundLimitReached);
         Assert.True(studio.CanRequestRevision);
+
+        try
+        {
+            Directory.Delete(artifactRoot, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best-effort cleanup.
+        }
     }
 
     [Fact]
@@ -138,6 +192,7 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
         services.AddLogging();
         services.AddSingleton(service);
         services.AddSingleton<IDesignPreviewService>(new DisabledPreviewService());
+        services.AddSingleton<IDesignVariantRecoveryService>(new DisabledRecoveryService());
         services.AddSingleton<IProjectAccess>(new AllowAccess(accountId));
         services.AddSingleton<IProjectDirectory>(new StubDirectory(projectId));
         services.AddSingleton<NavigationManager>(new StubNavigationManager());
@@ -307,6 +362,19 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
             Guid sessionId,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(DesignPreviewAccessResult.NotFound());
+    }
+
+    private sealed class DisabledRecoveryService : IDesignVariantRecoveryService
+    {
+        public Task<DesignVariantRecoveryResult> RebuildVariantAsync(
+            Guid projectId,
+            Guid studyId,
+            Guid variantId,
+            Guid? actorAccountId = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignVariantRecoveryResult.Failed(
+                DesignError.VariantRebuildFailed,
+                "disabled"));
     }
 
     private sealed class StubDirectory(Guid projectId) : IProjectDirectory

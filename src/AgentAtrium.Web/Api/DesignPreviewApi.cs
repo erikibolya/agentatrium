@@ -39,8 +39,62 @@ public static class DesignPreviewApi
 
         group.MapGet("/preview", PreviewAsync);
         group.MapGet("/assets/{**path}", AssetAsync);
+        group.MapPost("/rebuild", RebuildAsync);
 
         return app;
+    }
+
+    /// <summary>
+    /// Manager-only recovery for a variant whose stored preview files disappeared. Re-renders the
+    /// retained design source through the render engine and rewrites the artifact store; a source
+    /// that genuinely cannot be rebuilt returns a typed conflict instead of a fake preview.
+    /// </summary>
+    private static async Task<IResult> RebuildAsync(
+        Guid studyId,
+        Guid variantId,
+        HttpContext context,
+        IDbContextFactory<AtriumDbContext> factory,
+        IDesignVariantRecoveryService recoveries,
+        CancellationToken cancellationToken)
+    {
+        var study = await LoadStudyAsync(factory, studyId, cancellationToken);
+        if (study is null)
+        {
+            return Results.NotFound(new DesignPreviewErrorResponse(
+                "design_not_found",
+                "The design study does not exist."));
+        }
+
+        if (await context.AuthorizeProjectAsync(
+                study.ProjectId,
+                ProjectCapability.ManageProject,
+                cancellationToken) is { } denied)
+        {
+            return denied;
+        }
+
+        var result = await recoveries.RebuildVariantAsync(
+            study.ProjectId,
+            studyId,
+            variantId,
+            cancellationToken: cancellationToken);
+        if (result.Succeeded && result.Variant is not null)
+        {
+            return Results.Ok(result.Variant);
+        }
+
+        var status = result.Error switch
+        {
+            DesignError.DesignNotFound or DesignError.VariantNotFound => StatusCodes.Status404NotFound,
+            DesignError.VariantNotRendered or DesignError.DesignBranchMissing
+                or DesignError.VariantRebuildFailed => StatusCodes.Status409Conflict,
+            _ => StatusCodes.Status400BadRequest
+        };
+        return Results.Json(
+            new DesignPreviewErrorResponse(
+                result.Error.Code(),
+                result.Message ?? "The design variant could not be rebuilt."),
+            statusCode: status);
     }
 
     private static async Task<IResult> PreviewAsync(
