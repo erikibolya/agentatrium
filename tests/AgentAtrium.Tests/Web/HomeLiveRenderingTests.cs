@@ -1,4 +1,4 @@
-﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
@@ -142,7 +142,7 @@ public sealed class HomeLiveRenderingTests
             OpenCodeStreamConnected = true
         };
 
-        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var html = await RenderSupervisorModalAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-session\"", html);
@@ -184,7 +184,7 @@ public sealed class HomeLiveRenderingTests
             OpenCodeStreamConnected = false
         };
 
-        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var html = await RenderSupervisorModalAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-offline\"", html);
@@ -230,7 +230,7 @@ public sealed class HomeLiveRenderingTests
             OpenCodeStreamConnected = false
         };
 
-        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var html = await RenderSupervisorModalAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-stream-state\"", html);
@@ -285,7 +285,7 @@ public sealed class HomeLiveRenderingTests
             OpenCodeWorkerName = "erik-pc"
         };
 
-        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var html = await RenderSupervisorModalAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-worker\"", html);
@@ -339,7 +339,7 @@ public sealed class HomeLiveRenderingTests
             OpenCodeWorkerStale = true
         };
 
-        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var html = await RenderSupervisorModalAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-last-seen\"", html);
@@ -371,7 +371,7 @@ public sealed class HomeLiveRenderingTests
             OpenCodeWorkerName = "erik-pc"
         };
 
-        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var html = await RenderSupervisorModalAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-worker\"", html);
@@ -2098,7 +2098,10 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-testid=\"pixel-office\"", html);
         Assert.DoesNotContain("data-testid=\"board\"", html);
         Assert.Contains("data-testid=\"nav-office\" aria-current=\"page\"", html);
-        Assert.Contains("data-testid=\"nav-runs\"", html);
+        Assert.Contains("data-testid=\"nav-designs\"", html);
+        Assert.Contains("data-testid=\"nav-audits\"", html);
+        Assert.Contains("data-testid=\"nav-metrics\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-runs\"", html);
     }
 
     [Fact]
@@ -2357,11 +2360,17 @@ public sealed class HomeLiveRenderingTests
             () => host.Js.Module.CallsFor("init").Count > 0,
             "the office canvas init");
 
+        await host.ClickAsync("supervisor-modal-trigger");
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"opencode-worker\""),
+            "the supervisor modal to show the worker OpenCode card");
+
         var officeHtml = host.Html;
         var rendered = WebUtility.HtmlDecode(officeHtml);
 
         Assert.Contains("data-testid=\"office\"", officeHtml);
         Assert.Contains("data-testid=\"project-panel\"", officeHtml);
+        Assert.Contains("data-testid=\"supervisor-modal\"", officeHtml);
         Assert.Contains("data-testid=\"opencode-worker\"", officeHtml);
         Assert.Contains("data-worker=\"erik-pc\"", officeHtml);
         Assert.Contains("worker erik-pc", rendered);
@@ -3065,6 +3074,33 @@ public sealed class HomeLiveRenderingTests
             branch,
             [],
             Now);
+    }
+
+    private static async Task<string> RenderSupervisorModalAsync(DashboardSnapshot snapshot)
+    {
+        var js = new FakeJSRuntime();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddSingleton<IJSRuntime>(js);
+        services.AddSingleton<NavigationManager>(new TestNavigationManager());
+        AddBoardServices(services);
+        services.AddRazorComponents();
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = await renderer.RenderComponentAsync<AgentAtrium.Web.Components.Dashboard.SupervisorModal>(
+                ParameterView.FromDictionary(new Dictionary<string, object?>
+                {
+                    ["Snapshot"] = snapshot,
+                    ["ProjectId"] = snapshot.ProjectId,
+                    ["InitiallyOpen"] = true
+                }));
+            return output.ToHtmlString();
+        });
     }
 
     private static async Task<string> RenderHtmlAsync(

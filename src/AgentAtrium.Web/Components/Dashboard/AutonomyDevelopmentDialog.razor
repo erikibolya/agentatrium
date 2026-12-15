@@ -1,6 +1,7 @@
 ﻿@using Microsoft.Extensions.Logging
+@using Microsoft.Extensions.DependencyInjection
 @using AgentAtrium.Core.Prompts
-@inject IAutonomySessionService Autonomy
+@inject IServiceProvider Services
 @inject TimeProvider Clock
 @inject ILogger<AutonomyDevelopmentDialog> Logger
 
@@ -237,6 +238,10 @@
     private const string LabelClass = "mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500";
     private const string InputClass = "w-full rounded-xl border border-white/10 bg-black/30 px-2.5 py-2 text-[11px] text-slate-100 outline-none transition focus:border-violet-300/40";
     private const string ErrorClass = "border-red-300/50";
+
+    private IAutonomySessionService Autonomy =>
+        Services.GetService<IAutonomySessionService>()
+        ?? throw new InvalidOperationException("Autonomy is not registered.");
 
     private static readonly string[] TimeZones =
     [

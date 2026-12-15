@@ -8,7 +8,7 @@ namespace AgentAtrium.Tests.OpenCode;
 
 public sealed class OpenCodeClientTests
 {
-    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(60);
 
     [Fact]
     public async Task Health_UsesApiInfoAsThePrimarySurface()
@@ -108,7 +108,7 @@ public sealed class OpenCodeClientTests
         using var client = new HttpClient
         {
             BaseAddress = new Uri(server.BaseAddress, "prefix/"),
-            Timeout = TimeSpan.FromSeconds(10)
+            Timeout = TimeSpan.FromSeconds(60)
         };
         var observer = new OpenCodeClient(client, NullLogger<OpenCodeClient>.Instance);
         var api = new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance);

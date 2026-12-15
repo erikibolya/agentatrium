@@ -682,6 +682,67 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Ensure_RecoversAnOrphanDirectoryAndKeepsTheTaskBranchCommits()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(
+            Path.Combine(created.Path, "branch-work.txt"),
+            "commits that must survive recovery\n");
+        var commit = await service.CommitAllAsync(created, "feat: preserve branch commits");
+
+        // Break the linked worktree's git metadata while leaving the directory, its files and
+        // the task branch (with the commit above) in the repository. Every retry used to fail
+        // with InvalidRepository on this existing directory.
+        var adminRoot = Path.Combine(repo.Path, ".git", "worktrees");
+        if (Directory.Exists(adminRoot))
+        {
+            Directory.Delete(adminRoot, recursive: true);
+        }
+
+        Assert.True(File.Exists(Path.Combine(created.Path, ".git")), "The broken .git link should remain.");
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "orphan-leftover.txt"), "orphan\n");
+
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
+        Assert.Equal(created.Path, ensured.Handle.Path);
+        Assert.Equal(created.Branch, ensured.Handle.Branch);
+        Assert.True(Directory.Exists(ensured.Handle.Path));
+
+        var topLevel = Git(repo, ensured.Handle.Path, "rev-parse", "--show-toplevel");
+        Assert.True(topLevel.Succeeded, topLevel.ToString());
+        Assert.True(
+            WorktreePathComparer.AreEquivalent(topLevel.StandardOutput.Trim(), ensured.Handle.Path),
+            $"Expected a linked worktree rooted at '{ensured.Handle.Path}', got '{topLevel.StandardOutput.Trim()}'.");
+
+        var branch = Git(repo, ensured.Handle.Path, "rev-parse", "--abbrev-ref", "HEAD");
+        Assert.True(branch.Succeeded, branch.ToString());
+        Assert.Equal(created.Branch, branch.StandardOutput.Trim());
+
+        var head = Git(repo, ensured.Handle.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(commit, head.StandardOutput.Trim());
+
+        var branchTip = repo.RunGit("rev-parse", $"refs/heads/{created.Branch}");
+        Assert.True(branchTip.Succeeded, branchTip.ToString());
+        Assert.Equal(commit, branchTip.StandardOutput.Trim());
+
+        var preserved = repo.RunGit("show", $"{created.Branch}:branch-work.txt");
+        Assert.True(preserved.Succeeded, preserved.ToString());
+        Assert.Equal("commits that must survive recovery\n", preserved.StandardOutput);
+
+        var status = Git(repo, ensured.Handle.Path, "status", "--porcelain");
+        Assert.True(status.Succeeded, status.ToString());
+        Assert.Equal(string.Empty, status.StandardOutput.Trim());
+        Assert.False(File.Exists(Path.Combine(ensured.Handle.Path, "orphan-leftover.txt")));
+    }
+
+    [Fact]
     public async Task Ensure_RepairsACleanWorktreeLeftOnAnotherBranch()
     {
         using var repo = new ToyRepoFixture();

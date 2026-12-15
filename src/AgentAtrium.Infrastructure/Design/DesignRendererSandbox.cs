@@ -575,6 +575,12 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             ["DOTNET_NOLOGO"] = "1",
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1",
+            // The process-isolated renderer runs `dotnet run` for the renderer project and then
+            // builds the fixture project. Concurrent suites must not share MSBuild server nodes.
+            ["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1",
+            ["MSBUILDDISABLENODEREUSE"] = "1",
+            ["MSBUILDTERMINALLOGGER"] = "off",
+            ["UseSharedCompilation"] = "false",
             ["TEMP"] = temp,
             ["TMP"] = temp,
             ["TMPDIR"] = temp

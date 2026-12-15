@@ -19,7 +19,7 @@ namespace AgentAtrium.Tests.Web;
 /// the same signature blocks after the configured limit, a new signature repairs again, and
 /// preflight/configuration/protected-branch failures never auto-repair.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class ReviewAutoRepairTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly DateTimeOffset ClockNow =

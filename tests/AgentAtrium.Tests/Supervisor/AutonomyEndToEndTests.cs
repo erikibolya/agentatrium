@@ -29,7 +29,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// integration branch (never main) and the durable report is generated at the window end and on
 /// demand. PostgreSQL, git and a scripted OpenCode server are real; the clock is injected.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class AutonomyEndToEndTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string WorkerId = "autonomy-e2e";

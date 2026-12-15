@@ -1,4 +1,4 @@
-﻿using System.Reflection;
+using System.Reflection;
 using Microsoft.AspNetCore.Components;
 
 namespace AgentAtrium.Tests.Web;
@@ -51,33 +51,44 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
-    public void NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar()
+    public void NarrowScreens_ExposeTheProjectPanelDrawerAndSupervisorModalWithoutChangingTheDesktopSidebar()
     {
         var home = ReadRepoFile("src/AgentAtrium.Web/Components/Pages/Home.razor");
         var panelFile = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/ProjectPanel.razor");
-        var drawer = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanelDrawer.razor");
+        var modal = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/SupervisorModal.razor");
+        var openCode = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/OpenCodePanel.razor");
         var panel = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanel.razor");
 
         Assert.Contains("<ProjectPanel Snapshot=\"Snapshot\"", home);
+        Assert.Contains("<SupervisorModal Snapshot=\"Snapshot\"", home);
+        Assert.Contains("data-testid=\"project-panel-toggle\"", home);
+        Assert.Contains("data-testid=\"project-panel-backdrop\"", home);
+        Assert.DoesNotContain("<LoopPanelDrawer", home);
         Assert.Contains("hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex", panelFile);
-        Assert.Contains("<LoopPanelDrawer ProjectId=\"Snapshot.ProjectId\" CanManage=\"CanManage\" />", home);
+        Assert.Contains("data-testid=\"boost-button-sidebar\"", panelFile);
+        Assert.Contains("AutonomyDevelopmentDialog", panelFile);
+        Assert.DoesNotContain("LoopPanel", panelFile);
+        Assert.DoesNotContain("OpenCodePanel", panelFile);
 
-        Assert.Contains("lg:hidden", drawer);
-        Assert.Contains("data-testid=\"loop-drawer-toggle\"", drawer);
-        // Keyboard entry and exit: focus moves into the dialog, Escape closes it.
-        Assert.Contains("tabindex=\"-1\"", drawer);
-        Assert.Contains("autofocus", drawer);
-        Assert.Contains("@onkeydown=\"OnKeyDown\"", drawer);
-        Assert.Contains("UiText.Loop.LoopControlsHint", drawer);
-        Assert.Contains("<LoopPanel @ref=\"_panel\"", drawer);
-        Assert.Contains("TestId=\"loop-panel-narrow\"", drawer);
-        Assert.DoesNotContain("InputId=", drawer);
-        Assert.DoesNotContain("loop-limit-input", drawer);
-        Assert.Contains("IdPrefix=\"narrow-\"", drawer);
-        Assert.Contains("ActionPrefix=\"narrow-\"", drawer);
+        Assert.Contains("fixed bottom-4 left-4", modal);
+        Assert.Contains("data-testid=\"supervisor-modal-trigger\"", modal);
+        Assert.Contains("data-testid=\"supervisor-modal\"", modal);
+        Assert.Contains("aria-modal=\"true\"", modal);
+        Assert.Contains("@onkeydown=\"OnKeyDown\"", modal);
+        Assert.Contains("Escape", modal);
+        Assert.Contains("<LoopPanel", modal);
+        Assert.Contains("<OpenCodePanel", modal);
+        Assert.Contains("data-testid=\"supervisor-modal-opencode\"", openCode);
 
-        // The desktop stays unprefixed while the narrow surface prefixes every inner selector, so
-        // a page with both surfaces in the DOM never renders an ambiguous test id or action.
+        // Keyboard entry and exit: focus moves into the dialog and back to the trigger; Escape
+        // closes it, as it does for every other modal surface.
+        Assert.Contains("tabindex=\"-1\"", modal);
+        Assert.Contains("autofocus", modal);
+        Assert.Contains("UiText.ProjectPanel.SupervisorOpenHint", modal);
+        Assert.Contains("FocusAsync(_closeButton)", modal);
+        Assert.Contains("FocusAsync(_triggerButton)", modal);
+
+        // The loop panel keeps the unprefixed desktop ids while supporting the narrow prefix.
         Assert.Contains("public string IdPrefix { get; set; } = string.Empty;", panel);
         Assert.Contains("public string ActionPrefix { get; set; } = string.Empty;", panel);
         Assert.Contains("data-testid=\"@($\"{IdPrefix}loop-concurrency\")\"", panel);
@@ -159,16 +170,19 @@ public sealed class UiPolishContractTests
     public void SharedProjectPanel_UsesTheSharedCardLanguageAndReadableType()
     {
         var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/ProjectPanel.razor");
+        var modal = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/SupervisorModal.razor");
 
         Assert.Contains("rounded-2xl", razor);
         Assert.Contains("border-[#334155]", razor);
         Assert.Contains("bg-[#0f172a]", razor);
         Assert.Contains("bg-[#172033]", razor);
         Assert.Contains("text-[13px]", razor);
-        Assert.Contains("UiText.ProjectPanel.Supervisor", razor);
+        Assert.Contains("AutonomyDevelopmentDialog", razor);
         Assert.Contains("UiText.ProjectPanel.Team", razor);
-        Assert.Contains("LoopPanel", razor);
         Assert.Contains("data-testid=\"project-panel\"", razor);
+        Assert.Contains("UiText.ProjectPanel.SupervisorOpen", modal);
+        Assert.Contains("LoopPanel", modal);
+        Assert.Contains("OpenCodePanel", modal);
     }
 
     [Fact]
@@ -215,10 +229,19 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
-    public void LightMode_HasAToggleAndAPaletteOverride()
+    public void LightMode_LivesInAccountPreferencesAndKeepsItsPaletteOverride()
     {
         var navigation = ReadRepoFile("src/AgentAtrium.Web/Components/Layout/AppNavigation.razor");
-        Assert.Contains("ThemeToggle", navigation);
+        var preferences = ReadRepoFile("src/AgentAtrium.Web/Components/Layout/AccountPreferences.razor");
+        var account = ReadRepoFile("src/AgentAtrium.Web/Components/Pages/AccountPage.razor");
+        Assert.DoesNotContain("ThemeToggle", navigation);
+        Assert.DoesNotContain("language-switcher", navigation);
+        Assert.Contains("data-testid=\"preferences-theme-dark\"", preferences);
+        Assert.Contains("data-testid=\"preferences-theme-light\"", preferences);
+        Assert.Contains("data-testid=\"preferences-language-en\"", preferences);
+        Assert.Contains("data-testid=\"preferences-language-cs\"", preferences);
+        Assert.Contains("atriumSetTheme", preferences);
+        Assert.Contains("<AccountPreferences />", account);
 
         var css = ReadRepoFile("web/src/app.css");
         Assert.Contains("html.light", css);
@@ -227,6 +250,8 @@ public sealed class UiPolishContractTests
 
         var script = ReadRepoFile("src/AgentAtrium.Web/wwwroot/js/theme.js");
         Assert.Contains("atriumToggleTheme", script);
+        Assert.Contains("atriumSetTheme", script);
+        Assert.Contains("atriumGetTheme", script);
     }
 
     [Fact]

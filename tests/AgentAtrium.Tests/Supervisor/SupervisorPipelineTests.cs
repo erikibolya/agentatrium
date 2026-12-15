@@ -22,7 +22,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// service, command runner, executor, lifecycle and supervisor loop against PostgreSQL and a
 /// scripted OpenCode server, and stops itself with <c>QueueEmpty</c>.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string WorkerId = "pipeline-worker";

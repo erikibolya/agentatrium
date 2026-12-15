@@ -18,7 +18,7 @@ using Microsoft.Extensions.Options;
 namespace AgentAtrium.Tests.Worker;
 
 /// <summary>The server routes git worktree operations to a worker that owns the local checkout.</summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]

@@ -41,5 +41,6 @@ public class EnglishText : AtriumText
     public override RoleAssistantText RoleAssistant { get; } = new();
     public override AdminText Admin { get; } = new();
     public override AccountText Account { get; } = new();
+    public override PreferencesText Preferences { get; } = new();
     public override InstanceAdminText InstanceAdmin { get; } = new();
 }

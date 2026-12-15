@@ -15,7 +15,7 @@ namespace AgentAtrium.Tests.Web;
 /// email, toggle CanReview and revoke. The rendered page is checked through the same host so the
 /// navigation and the management rows are real markup, not a service shortcut.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class AdminUserApiTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private const string Password = "Atrium-Admin-Password-1!";

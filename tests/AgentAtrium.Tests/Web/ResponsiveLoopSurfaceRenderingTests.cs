@@ -167,12 +167,17 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
 
         await using var home = await HomeHost.StartAsync(Database, graph.Project.Id, view);
 
-        // Below lg the one shared project panel (and its LoopPanel) is display:none in both
-        // views, so the drawer is the reachable surface for Board and Office alike.
+        // Below lg the one shared project panel is display:none in both views; the fixed Project
+        // trigger opens it as a drawer, and the fixed bottom-left trigger opens Supervisor/OpenCode.
         Assert.Contains("data-testid=\"project-panel\"", home.Html);
         Assert.Contains(
             "hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex",
             home.Html);
+        Assert.Contains("data-testid=\"project-panel-toggle\"", home.Html);
+        Assert.DoesNotContain("data-narrow-open=\"true\"", home.Html);
+        Assert.Contains("data-testid=\"supervisor-modal-trigger\"", home.Html);
+        Assert.DoesNotContain("data-testid=\"loop-drawer\"", home.Html);
+        Assert.DoesNotContain("data-testid=\"loop-panel\"", home.Html);
         if (view == "office")
         {
             Assert.Contains("data-testid=\"office\"", home.Html);
@@ -187,34 +192,41 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
             await home.KeyDownAsync("ring-legend-dialog", "Escape");
             await home.WaitForGoneAsync("data-testid=\"ring-legend-dialog\"");
         }
-        Assert.Contains("data-testid=\"loop-drawer\"", home.Html);
-        Assert.Contains("data-responsive=\"narrow\"", home.Html);
-        Assert.Contains("data-testid=\"loop-drawer-toggle\"", home.Html);
-        Assert.Contains("aria-expanded=\"false\"", home.Html);
-        Assert.DoesNotContain("data-testid=\"loop-panel-narrow\"", home.Html);
 
-        await home.ClickTestIdAsync("loop-drawer-toggle");
-        await home.WaitForAsync("data-loop-action=\"narrow-pause\"");
+        // The narrow Project trigger opens the same shared panel in a fixed drawer and closes it.
+        await home.ClickTestIdAsync("project-panel-toggle");
+        Assert.Contains("data-narrow-open=\"true\"", home.Html);
+        Assert.Contains("project-panel-drawer-open", home.Html);
+        Assert.Contains("data-testid=\"project-panel-backdrop\"", home.Html);
+        Assert.Contains("data-testid=\"project-panel-close\"", home.Html);
+        Assert.Contains("aria-expanded=\"true\"", home.Html);
+        await home.ClickTestIdAsync("project-panel-close");
+        Assert.Contains("data-narrow-open=\"false\"", home.Html);
+        Assert.DoesNotContain("data-testid=\"project-panel-backdrop\"", home.Html);
 
-        Assert.Contains("data-testid=\"loop-panel-narrow\"", home.Html);
+        // The fixed bottom-left Supervisor/OpenCode trigger opens the live modal on both views.
+        await home.ClickTestIdAsync("supervisor-modal-trigger");
+        await home.WaitForAsync("data-testid=\"supervisor-modal\"");
+        await home.WaitForAsync("data-loop-action=\"pause\"");
+
         Assert.Contains("role=\"dialog\"", home.Html);
-        Assert.Contains("data-loop-action=\"narrow-pause\"", home.Html);
-        Assert.Contains("data-loop-action=\"narrow-stop\"", home.Html);
-        Assert.Contains("data-loop-action=\"narrow-toggle-review-mode\"", home.Html);
-        Assert.Contains("data-testid=\"narrow-loop-review-mode\"", home.Html);
-        Assert.Contains("data-testid=\"narrow-loop-role-capacity\"", home.Html);
-
+        Assert.Contains("aria-modal=\"true\"", home.Html);
+        Assert.Contains("data-testid=\"supervisor-modal\"", home.Html);
+        Assert.Contains("data-testid=\"supervisor-modal-supervisor\"", home.Html);
+        Assert.Contains("data-testid=\"supervisor-modal-opencode\"", home.Html);
+        Assert.Contains("data-testid=\"opencode-card\"", home.Html);
+        Assert.Contains("data-testid=\"loop-panel\"", home.Html);
+        Assert.Contains("data-loop-action=\"pause\"", home.Html);
+        Assert.Contains("data-loop-action=\"stop\"", home.Html);
+        Assert.Contains("data-loop-action=\"toggle-review-mode\"", home.Html);
+        Assert.Contains("data-testid=\"loop-review-mode\"", home.Html);
+        Assert.Contains("data-testid=\"loop-role-capacity\"", home.Html);
         Assert.Contains("0 / 1 active", home.Html);
-        Assert.Contains("data-testid=\"loop-concurrency\"", home.Html);
         Assert.DoesNotContain("loop-limit-input", home.Html);
         Assert.DoesNotContain("save-limit", home.Html);
 
-        await home.KeyDownAsync("loop-drawer-panel", "Tab");
-        Assert.Contains("data-testid=\"loop-panel-narrow\"", home.Html);
-        Assert.Contains("aria-expanded=\"true\"", home.Html);
-
-        await home.KeyDownAsync("loop-drawer-panel", "Escape");
-        await home.WaitForGoneAsync("data-testid=\"loop-panel-narrow\"");
+        await home.KeyDownAsync("supervisor-modal", "Escape");
+        await home.WaitForGoneAsync("data-testid=\"supervisor-modal\"");
         Assert.Contains("aria-expanded=\"false\"", home.Html);
     }
 
