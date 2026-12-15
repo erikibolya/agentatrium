@@ -1,4 +1,5 @@
 #pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+using System.Globalization;
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
@@ -46,6 +47,7 @@ public sealed class HomeLiveRenderingTests
     private static readonly Guid DoneStepTwoId = Guid.Parse("d4444444-4444-4444-8444-444444444444");
     private static readonly Guid TabRunId = Guid.Parse("e1111111-1111-4111-8111-111111111111");
     private static readonly Guid QueuedTaskId = Guid.Parse("a6666666-6666-4666-8666-666666666666");
+    private static readonly Guid FailedTaskId = Guid.Parse("a7777777-7777-4777-8777-777777777777");
     private static readonly Guid BlockedTaskId = Guid.Parse("b1111111-1111-4111-8111-111111111111");
     private static readonly Guid GuidanceTaskId = Guid.Parse("b2222222-2222-4222-8222-222222222222");
 
@@ -417,6 +419,10 @@ public sealed class HomeLiveRenderingTests
 
         Assert.Contains("Aria", host.Html);
 
+        // A project switch never inherits the previous project's tab.
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
+        Assert.Contains("data-board-tab=\"failed\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
+
         await host.InvokeAsync(() => host.Page.SelectProjectAsync(
             new ChangeEventArgs { Value = projectB.ToString() }));
 
@@ -425,6 +431,7 @@ public sealed class HomeLiveRenderingTests
             "the selected project's team");
         Assert.Equal(projectB, dashboard.LastProjectId);
         Assert.DoesNotContain("Aria", host.Html);
+        Assert.Contains("data-board-tab=\"queued\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
         Assert.Contains(
             host.Js.RuntimeCalls,
             call => call.Identifier == "history.replaceState" &&
@@ -711,7 +718,7 @@ public sealed class HomeLiveRenderingTests
             "the search dialog");
         var rendered = WebUtility.HtmlDecode(host.Html);
         Assert.Contains("data-testid=\"search-input\"", host.Html);
-        Assert.Contains("Search queued and in-progress tasks…", rendered);
+        Assert.Contains("Search queued, in-progress and failed tasks…", rendered);
         Assert.Contains("data-testid=\"search-hint\"", host.Html);
         Assert.True(host.Page.SearchOpen);
         Assert.NotNull(host.Page.SearchDialog);
@@ -755,12 +762,17 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_Search_StaysInTheActiveScopeAndSearchesAcceptanceCriteriaAndGoalSteps()
+    public async Task Home_Search_StaysInTheOpenWorkScopeAndSearchesAcceptanceCriteriaAndGoalSteps()
     {
         var active = SearchTask(
             Guid.NewGuid(),
             "Live endpoint",
             acceptance: "The endpoint returns 200 and stays fast");
+        var blocked = SearchTask(
+            Guid.NewGuid(),
+            "Endpoint blocked",
+            status: WorkItemStatus.Blocked,
+            acceptance: "The endpoint returns 200");
         var done = SearchTask(
             Guid.NewGuid(),
             "Endpoint done",
@@ -786,7 +798,7 @@ public sealed class HomeLiveRenderingTests
             parentTitle: "Endpoint feature");
 
         var dashboard = new SequenceDashboardService(
-            BuildSearchSnapshot(active, done, goal, step, doneChild));
+            BuildSearchSnapshot(active, blocked, done, goal, step, doneChild));
         await using var host = await HomeHost.StartAsync(
             dashboard,
             new FakeRunQueryService(),
@@ -801,11 +813,12 @@ public sealed class HomeLiveRenderingTests
 
         var html = host.Html;
         Assert.Contains($"data-task-id=\"{active.Id}\"", html);
+        Assert.Contains($"data-task-id=\"{blocked.Id}\"", html);
         Assert.Contains($"data-task-id=\"{step.Id}\"", html);
         Assert.DoesNotContain($"data-task-id=\"{done.Id}\"", html);
         Assert.DoesNotContain($"data-task-id=\"{doneChild.Id}\"", html);
         Assert.Equal(
-            new[] { active.Id, goal.Id, step.Id }.OrderBy(id => id).ToArray(),
+            new[] { active.Id, blocked.Id, goal.Id, step.Id }.OrderBy(id => id).ToArray(),
             host.Page.SearchDialog!.ActiveTasks.Select(task => task.Id).OrderBy(id => id).ToArray());
     }
 
@@ -1291,7 +1304,7 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_BoardTabs_RenderQueuedByDefaultWithThreeTabsAndCounts()
+    public async Task Home_BoardTabs_RenderQueuedByDefaultWithFourTabsAndCounts()
     {
         var snapshot = BuildTabSnapshot();
         await using var host = await HomeHost.StartAsync(
@@ -1303,37 +1316,51 @@ public sealed class HomeLiveRenderingTests
         var rendered = WebUtility.HtmlDecode(html);
         var board = WebUtility.HtmlDecode(ExtractBoardSection(html));
 
-        // Exactly three tabs, Queued selected, every count in its own badge.
-        Assert.Equal(3, CountOccurrences(html, "role=\"tab\""));
+        // Exactly four tabs in workflow order, Queued selected, every count in its own badge.
+        Assert.Equal(4, CountOccurrences(html, "role=\"tab\""));
         var tablist = ExtractWholeTag(html, "data-testid=\"board-tabs\"");
         Assert.Contains("role=\"tablist\"", tablist);
         Assert.Contains("aria-label=\"Board tasks\"", tablist);
+        Assert.Contains("flex-wrap", tablist);
         Assert.Equal(1, CountOccurrences(html, "<div id=\"board-panel\""));
         Assert.Contains("data-testid=\"board-panel\"", html);
         Assert.Contains("aria-selected=\"true\"", ExtractTag(html, "data-testid=\"board-tab-queued\""));
         Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-progress\""));
+        Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-failed\""));
         Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-done\""));
         Assert.Equal("1", TextOf(html, "data-testid=\"board-tab-queued-count\""));
         Assert.Equal("3", TextOf(html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("1", TextOf(html, "data-testid=\"board-tab-failed-count\""));
         Assert.Equal("2", TextOf(html, "data-testid=\"board-tab-done-count\""));
         Assert.Contains("data-board-tab=\"queued\"", ExtractTag(html, "data-testid=\"board-panel\""));
         Assert.Contains("aria-labelledby=\"board-tab-queued\"", ExtractTag(html, "data-testid=\"board-panel\""));
 
-        foreach (var (testId, canonical) in new[]
-                 {
-                     ("board-tab-queued", "queued"),
-                     ("board-tab-progress", "progress"),
-                     ("board-tab-done", "done")
-                 })
+        var tabOrder = new[]
+        {
+            ("board-tab-queued", "queued"),
+            ("board-tab-progress", "progress"),
+            ("board-tab-failed", "failed"),
+            ("board-tab-done", "done")
+        };
+        var previousIndex = -1;
+        foreach (var (testId, canonical) in tabOrder)
         {
             var tab = ExtractWholeTag(html, $"data-testid=\"{testId}\"");
             Assert.Contains($"id=\"{testId}\"", tab);
             Assert.Contains($"data-board-tab=\"{canonical}\"", tab);
             Assert.Contains("aria-controls=\"board-panel\"", tab);
+            var index = html.IndexOf($"data-testid=\"{testId}\"", StringComparison.Ordinal);
+            Assert.True(index > previousIndex, $"The tab {testId} is out of order.");
+            previousIndex = index;
         }
+
+        Assert.Contains("data-testid=\"board-tab-failed\"", ExtractWholeTag(html, "data-testid=\"board-tab-failed\""));
+        Assert.Contains("bg-[#f87171]", ExtractBoardSection(html));
 
         Assert.Contains("Queued", rendered);
         Assert.Contains("In progress", rendered);
+        Assert.Contains(">Failed</span>", rendered);
+        Assert.Contains("Done", rendered);
         Assert.Contains("Backlog and ready work · priority first", rendered);
 
         // Only the Queued list is in the DOM; the old Active tab is gone.
@@ -1341,6 +1368,7 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("Running intake", board);
         Assert.DoesNotContain("Review the gate", board);
         Assert.DoesNotContain("Goal in flight", board);
+        Assert.DoesNotContain("Blocked pipeline", board);
         Assert.DoesNotContain("Shipped pipeline", board);
         Assert.DoesNotContain("Completed rollout", board);
         Assert.DoesNotContain("data-testid=\"board-tab-active\"", html);
@@ -1364,16 +1392,88 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-board-tab=\"progress\"", ExtractTag(html, "data-testid=\"board-panel\""));
         Assert.Contains("aria-selected=\"true\"", ExtractTag(html, "data-testid=\"board-tab-progress\""));
         Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-queued\""));
+        Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-failed\""));
         Assert.Equal("1", TextOf(html, "data-testid=\"board-tab-queued-count\""));
         Assert.Equal("3", TextOf(html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("1", TextOf(html, "data-testid=\"board-tab-failed-count\""));
         Assert.Equal("2", TextOf(html, "data-testid=\"board-tab-done-count\""));
 
         Assert.Contains("Running intake", board);
         Assert.Contains("Review the gate", board);
         Assert.Contains("Goal in flight", board);
         Assert.DoesNotContain("Waiting in queue", board);
+        Assert.DoesNotContain("Blocked pipeline", board);
         Assert.DoesNotContain("Shipped pipeline", board);
-        Assert.Contains("Review and blocked first · then running", WebUtility.HtmlDecode(html));
+        Assert.Contains("Review first · then running", WebUtility.HtmlDecode(html));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_FailedShowsOnlyBlockedTasksAndKeepsTheCounts()
+    {
+        var snapshot = BuildTabSnapshot();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
+
+        var html = host.Html;
+        var board = WebUtility.HtmlDecode(ExtractBoardSection(html));
+
+        Assert.Contains("data-board-tab=\"failed\"", ExtractTag(html, "data-testid=\"board-panel\""));
+        Assert.Contains("aria-labelledby=\"board-tab-failed\"", ExtractTag(html, "data-testid=\"board-panel\""));
+        Assert.Contains("aria-selected=\"true\"", ExtractTag(html, "data-testid=\"board-tab-failed\""));
+        Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-progress\""));
+        Assert.Equal("1", TextOf(html, "data-testid=\"board-tab-queued-count\""));
+        Assert.Equal("3", TextOf(html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("1", TextOf(html, "data-testid=\"board-tab-failed-count\""));
+        Assert.Equal("2", TextOf(html, "data-testid=\"board-tab-done-count\""));
+
+        Assert.Contains("Blocked pipeline", board);
+        Assert.Contains("data-display-status=\"Blocked\"", board);
+        Assert.DoesNotContain("data-display-status=\"Failed\"", board);
+        Assert.DoesNotContain("Waiting in queue", board);
+        Assert.DoesNotContain("Running intake", board);
+        Assert.DoesNotContain("Review the gate", board);
+        Assert.DoesNotContain("Shipped pipeline", board);
+        Assert.Contains("Blocked work · retry or resolve", WebUtility.HtmlDecode(html));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_FailedCopyIsLocalizedInEnglishAndCzech()
+    {
+        var doneOnly = BuildTabSnapshot(includeQueued: false, includeActive: false, includeFailed: false);
+
+        using (new HomeCultureScope("en"))
+        {
+            await using var host = await HomeHost.StartAsync(
+                new SequenceDashboardService(doneOnly),
+                new FakeRunQueryService(),
+                TimeSpan.Zero);
+            await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
+
+            var html = WebUtility.HtmlDecode(host.Html);
+            Assert.Contains(">Failed</span>", html);
+            Assert.Contains("Blocked work · retry or resolve", html);
+            Assert.Contains("Nothing is stuck right now.", html);
+            Assert.Contains("Search queued, in-progress and failed tasks", html);
+        }
+
+        using (new HomeCultureScope("cs"))
+        {
+            await using var host = await HomeHost.StartAsync(
+                new SequenceDashboardService(doneOnly),
+                new FakeRunQueryService(),
+                TimeSpan.Zero);
+            await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
+
+            var html = WebUtility.HtmlDecode(host.Html);
+            Assert.Contains(">Selhané</span>", html);
+            Assert.Contains("Zablokovaná práce · zkusit znovu nebo vyřešit", html);
+            Assert.Contains("Nic se nezaseklo.", html);
+            Assert.Contains("Hledat úkoly ve frontě, v průběhu a selhané", html);
+        }
     }
 
     [Fact]
@@ -1394,8 +1494,10 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("aria-selected=\"true\"", ExtractTag(html, "data-testid=\"board-tab-done\""));
         Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-queued\""));
         Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-progress\""));
+        Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-failed\""));
         Assert.Equal("1", TextOf(html, "data-testid=\"board-tab-queued-count\""));
         Assert.Equal("3", TextOf(html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("1", TextOf(html, "data-testid=\"board-tab-failed-count\""));
         Assert.Equal("2", TextOf(html, "data-testid=\"board-tab-done-count\""));
 
         Assert.Contains("Shipped pipeline", board);
@@ -1404,13 +1506,14 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("Running intake", board);
         Assert.DoesNotContain("Review the gate", board);
         Assert.DoesNotContain("Goal in flight", board);
+        Assert.DoesNotContain("Blocked pipeline", board);
         Assert.Contains("Newest first · shipped this cycle", WebUtility.HtmlDecode(html));
     }
 
     [Fact]
     public async Task Home_BoardTabs_RenderTheEmptyStateOfTheSelectedList()
     {
-        var doneOnly = BuildTabSnapshot(includeQueued: false, includeActive: false);
+        var doneOnly = BuildTabSnapshot(includeQueued: false, includeActive: false, includeFailed: false);
         await using (var host = await HomeHost.StartAsync(
             new SequenceDashboardService(doneOnly),
             new FakeRunQueryService(),
@@ -1419,8 +1522,10 @@ public sealed class HomeLiveRenderingTests
             var html = host.Html;
             Assert.Contains("data-testid=\"board-empty\"", html);
             Assert.Contains("Nothing queued yet.", WebUtility.HtmlDecode(html));
+            Assert.Contains("Backlog and ready work · priority first", WebUtility.HtmlDecode(html));
             Assert.Equal("0", TextOf(html, "data-testid=\"board-tab-queued-count\""));
             Assert.Equal("0", TextOf(html, "data-testid=\"board-tab-progress-count\""));
+            Assert.Equal("0", TextOf(html, "data-testid=\"board-tab-failed-count\""));
             Assert.Equal("2", TextOf(html, "data-testid=\"board-tab-done-count\""));
 
             await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
@@ -1428,14 +1533,22 @@ public sealed class HomeLiveRenderingTests
             Assert.Contains("Nothing in progress.", WebUtility.HtmlDecode(html));
             Assert.DoesNotContain("Nothing queued yet.", WebUtility.HtmlDecode(html));
 
+            await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
+            html = host.Html;
+            Assert.Contains("Nothing is stuck right now.", WebUtility.HtmlDecode(html));
+            Assert.Contains("Blocked work · retry or resolve", WebUtility.HtmlDecode(html));
+            Assert.DoesNotContain("Nothing in progress.", WebUtility.HtmlDecode(html));
+            Assert.DoesNotContain("data-testid=\"task-row\"", ExtractBoardSection(html));
+
             await host.InvokeAsync(() => { host.Page.SelectBoardTab("done"); return Task.CompletedTask; });
             var board = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
             Assert.Contains("Shipped pipeline", board);
             Assert.DoesNotContain("Nothing in progress.", board);
+            Assert.DoesNotContain("Nothing is stuck right now.", board);
             Assert.DoesNotContain("data-testid=\"board-empty\"", board);
         }
 
-        var activeOnly = BuildTabSnapshot(includeQueued: false, includeDone: false);
+        var activeOnly = BuildTabSnapshot(includeQueued: false, includeDone: false, includeFailed: false);
         await using (var host = await HomeHost.StartAsync(
             new SequenceDashboardService(activeOnly),
             new FakeRunQueryService(),
@@ -1458,8 +1571,9 @@ public sealed class HomeLiveRenderingTests
     {
         var queued = SearchTask(Guid.NewGuid(), "Queued only", status: WorkItemStatus.Backlog, priority: 3);
         var progress = SearchTask(Guid.NewGuid(), "Progress only", status: WorkItemStatus.Running);
+        var failed = SearchTask(Guid.NewGuid(), "Failed only", status: WorkItemStatus.Blocked);
         var done = SearchTask(Guid.NewGuid(), "Done only", status: WorkItemStatus.Done);
-        var snapshot = BuildSearchSnapshot(queued, progress, done);
+        var snapshot = BuildSearchSnapshot(queued, progress, failed, done);
         await using var host = await HomeHost.StartAsync(
             new SequenceDashboardService(snapshot),
             new FakeRunQueryService(),
@@ -1469,16 +1583,18 @@ public sealed class HomeLiveRenderingTests
         {
             int.Parse(TextOf(host.Html, "data-testid=\"board-tab-queued-count\"")),
             int.Parse(TextOf(host.Html, "data-testid=\"board-tab-progress-count\"")),
+            int.Parse(TextOf(host.Html, "data-testid=\"board-tab-failed-count\"")),
             int.Parse(TextOf(host.Html, "data-testid=\"board-tab-done-count\""))
         };
-        Assert.Equal(3, counts.Sum());
-        Assert.Equal([1, 1, 1], counts);
+        Assert.Equal(4, counts.Sum());
+        Assert.Equal([1, 1, 1, 1], counts);
 
         foreach (var (tab, expectedId, otherIds) in new[]
                  {
-                     ("queued", queued.Id, new[] { progress.Id, done.Id }),
-                     ("progress", progress.Id, new[] { queued.Id, done.Id }),
-                     ("done", done.Id, new[] { queued.Id, progress.Id })
+                     ("queued", queued.Id, new[] { progress.Id, failed.Id, done.Id }),
+                     ("progress", progress.Id, new[] { queued.Id, failed.Id, done.Id }),
+                     ("failed", failed.Id, new[] { queued.Id, progress.Id, done.Id }),
+                     ("done", done.Id, new[] { queued.Id, progress.Id, failed.Id })
                  })
         {
             await host.InvokeAsync(() => { host.Page.SelectBoardTab(tab); return Task.CompletedTask; });
@@ -1497,7 +1613,7 @@ public sealed class HomeLiveRenderingTests
     [InlineData(WorkItemStatus.Ready, "queued")]
     [InlineData(WorkItemStatus.Running, "progress")]
     [InlineData(WorkItemStatus.Review, "progress")]
-    [InlineData(WorkItemStatus.Blocked, "progress")]
+    [InlineData(WorkItemStatus.Blocked, "failed")]
     [InlineData(WorkItemStatus.Done, "done")]
     [InlineData(WorkItemStatus.Cancelled, "done")]
     public async Task Home_BoardTabs_EachStatusLandsOnItsOnlyTab(WorkItemStatus status, string tab)
@@ -1512,18 +1628,23 @@ public sealed class HomeLiveRenderingTests
         {
             int.Parse(TextOf(host.Html, "data-testid=\"board-tab-queued-count\"")),
             int.Parse(TextOf(host.Html, "data-testid=\"board-tab-progress-count\"")),
+            int.Parse(TextOf(host.Html, "data-testid=\"board-tab-failed-count\"")),
             int.Parse(TextOf(host.Html, "data-testid=\"board-tab-done-count\""))
         };
         Assert.Equal(1, counts.Sum());
-        var expectedIndex = tab switch { "queued" => 0, "progress" => 1, _ => 2 };
+        var expectedIndex = tab switch { "queued" => 0, "progress" => 1, "failed" => 2, _ => 3 };
         Assert.Equal(
-            new[] { 0, 1, 2 }.Select(index => index == expectedIndex ? 1 : 0).ToArray(),
+            new[] { 0, 1, 2, 3 }.Select(index => index == expectedIndex ? 1 : 0).ToArray(),
             counts);
 
         await host.InvokeAsync(() => { host.Page.SelectBoardTab(tab); return Task.CompletedTask; });
         Assert.Contains("Single status row", WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+        if (tab == "failed")
+        {
+            Assert.Contains("data-display-status=\"Blocked\"", ExtractBoardSection(host.Html));
+        }
 
-        foreach (var other in new[] { "queued", "progress", "done" }.Where(candidate => candidate != tab))
+        foreach (var other in new[] { "queued", "progress", "failed", "done" }.Where(candidate => candidate != tab))
         {
             await host.InvokeAsync(() => { host.Page.SelectBoardTab(other); return Task.CompletedTask; });
             Assert.DoesNotContain("Single status row", WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
@@ -1577,6 +1698,7 @@ public sealed class HomeLiveRenderingTests
 
         Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-queued-count\""));
         Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-failed-count\""));
         Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
 
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("done"); return Task.CompletedTask; });
@@ -1591,6 +1713,34 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Backlog", queuedBoard);
         Assert.DoesNotContain("Delegated", queuedBoard);
         Assert.DoesNotContain("Shipped normal", queuedBoard);
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_BlockedGoalLandsOnFailedWhileOpenGoalStaysQueued()
+    {
+        var openGoal = SearchTask(
+            Guid.NewGuid(), "Open goal", status: WorkItemStatus.Backlog, childCount: 2, childDone: 1);
+        var blockedGoal = SearchTask(
+            Guid.NewGuid(), "Blocked goal", status: WorkItemStatus.Blocked, priority: 2, childCount: 2, childDone: 1);
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(BuildSearchSnapshot(openGoal, blockedGoal)),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-queued-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-failed-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
+
+        var queuedBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+        Assert.Contains("Open goal", queuedBoard);
+        Assert.DoesNotContain("Blocked goal", queuedBoard);
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
+        var failedBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+        Assert.Contains("Blocked goal", failedBoard);
+        Assert.Contains("data-display-status=\"Blocked\"", failedBoard);
+        Assert.DoesNotContain("Open goal", failedBoard);
     }
 
     [Fact]
@@ -1613,15 +1763,19 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_BoardTabs_ProgressOrdersReviewAndBlockedBeforeRunning()
+    public async Task Home_BoardTabs_ProgressOrdersReviewBeforeRunning()
     {
-        var running = SearchTask(
-            Guid.NewGuid(), "Running row", status: WorkItemStatus.Running, priority: 1, createdAt: Now.AddHours(-3));
-        var review = SearchTask(
-            Guid.NewGuid(), "Review row", status: WorkItemStatus.Review, priority: 5, createdAt: Now.AddHours(-2));
+        var runningP1 = SearchTask(
+            Guid.NewGuid(), "Running P1", status: WorkItemStatus.Running, priority: 1, createdAt: Now.AddHours(-3));
+        var reviewP5 = SearchTask(
+            Guid.NewGuid(), "Review P5", status: WorkItemStatus.Review, priority: 5, createdAt: Now.AddHours(-2));
+        var reviewP3 = SearchTask(
+            Guid.NewGuid(), "Review P3", status: WorkItemStatus.Review, priority: 3, createdAt: Now.AddHours(-1));
+        var runningP2 = SearchTask(
+            Guid.NewGuid(), "Running P2", status: WorkItemStatus.Running, priority: 2, createdAt: Now.AddHours(-4));
         var blocked = SearchTask(
-            Guid.NewGuid(), "Blocked row", status: WorkItemStatus.Blocked, priority: 2, createdAt: Now.AddHours(-1));
-        var snapshot = BuildSearchSnapshot(running, review, blocked);
+            Guid.NewGuid(), "Blocked row", status: WorkItemStatus.Blocked, priority: 2, createdAt: Now.AddHours(-5));
+        var snapshot = BuildSearchSnapshot(runningP2, runningP1, reviewP5, reviewP3, blocked);
         await using var host = await HomeHost.StartAsync(
             new SequenceDashboardService(snapshot),
             new FakeRunQueryService(),
@@ -1629,7 +1783,40 @@ public sealed class HomeLiveRenderingTests
 
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
 
-        AssertBoardOrder(host.Html, "Blocked row", "Review row", "Running row");
+        // Review is the open approval gate and leads regardless of priority; Blocked belongs only
+        // to Failed; within each band priority then creation decides.
+        AssertBoardOrder(host.Html, "Review P3", "Review P5", "Running P1", "Running P2");
+        Assert.DoesNotContain("Blocked row", WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
+        Assert.Contains("Blocked row", WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_FailedOrdersByPriorityThenCreatedAt()
+    {
+        var blockedP2Old = SearchTask(
+            Guid.NewGuid(), "Blocked P2 old", status: WorkItemStatus.Blocked, priority: 2,
+            createdAt: Now.AddHours(-4));
+        var blockedP1New = SearchTask(
+            Guid.NewGuid(), "Blocked P1 new", status: WorkItemStatus.Blocked, priority: 1,
+            createdAt: Now.AddHours(-1));
+        var blockedP2New = SearchTask(
+            Guid.NewGuid(), "Blocked P2 new", status: WorkItemStatus.Blocked, priority: 2,
+            createdAt: Now.AddHours(-2));
+        var snapshot = BuildSearchSnapshot(blockedP2New, blockedP1New, blockedP2Old);
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
+
+        AssertBoardOrder(host.Html, "Blocked P1 new", "Blocked P2 old", "Blocked P2 new");
+        foreach (var title in new[] { "Blocked P1 new", "Blocked P2 old", "Blocked P2 new" })
+        {
+            Assert.Contains(title, WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+        }
     }
 
     [Fact]
@@ -1651,6 +1838,7 @@ public sealed class HomeLiveRenderingTests
             TimeSpan.Zero);
 
         Assert.Equal("2", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        Assert.Equal("0", TextOf(host.Html, "data-testid=\"board-tab-failed-count\""));
         Assert.Equal("1", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
 
@@ -1672,10 +1860,16 @@ public sealed class HomeLiveRenderingTests
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
         Assert.Contains("data-board-tab=\"progress\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
 
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("FAILED"); return Task.CompletedTask; });
+        Assert.Contains("data-board-tab=\"failed\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
+
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("DONE"); return Task.CompletedTask; });
         Assert.Contains("data-board-tab=\"done\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
 
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("active"); return Task.CompletedTask; });
+        Assert.Contains("data-board-tab=\"done\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("blocked"); return Task.CompletedTask; });
         Assert.Contains("data-board-tab=\"done\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
 
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("garbage"); return Task.CompletedTask; });
@@ -1704,18 +1898,20 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("data-testid=\"task-run-panel\"", html);
         Assert.Contains("Running intake", WebUtility.HtmlDecode(ExtractBoardSection(html)));
         Assert.DoesNotContain("Waiting in queue", WebUtility.HtmlDecode(ExtractBoardSection(html)));
+        Assert.DoesNotContain("Blocked pipeline", WebUtility.HtmlDecode(ExtractBoardSection(html)));
     }
 
     [Fact]
     public async Task Home_BoardTabs_SearchSelectionOpensTheOwningTab()
     {
         var queued = SearchTask(Guid.NewGuid(), "Queue target", status: WorkItemStatus.Backlog);
+        var failed = SearchTask(Guid.NewGuid(), "Failed target", status: WorkItemStatus.Blocked);
         var goalId = Guid.NewGuid();
         var goal = SearchTask(
             goalId, "Progress goal", status: WorkItemStatus.Running, childCount: 1, childDone: 0);
         var child = SearchTask(
             Guid.NewGuid(), "Progress step", status: WorkItemStatus.Ready, parentId: goalId, parentTitle: "Progress goal");
-        var snapshot = BuildSearchSnapshot(queued, goal, child);
+        var snapshot = BuildSearchSnapshot(queued, failed, goal, child);
         await using var host = await HomeHost.StartAsync(
             new SequenceDashboardService(snapshot),
             new FakeRunQueryService(),
@@ -1736,10 +1932,21 @@ public sealed class HomeLiveRenderingTests
             host.Js.Module.CallsFor("scrollToTask"),
             call => call.Args?[0]?.ToString() == child.Id.ToString());
 
+        // Selecting a Failed (Blocked) result opens the Failed tab and keeps the row selected.
+        await host.InvokeAsync(() => host.Page.SelectTaskFromSearchAsync(failed));
+        var failedHtml = host.Html;
+        Assert.Contains("data-board-tab=\"failed\"", ExtractTag(failedHtml, "data-testid=\"board-panel\""));
+        Assert.Contains("aria-selected=\"true\"", ExtractTag(failedHtml, "data-testid=\"board-tab-failed\""));
+        Assert.Equal(failed.Id, host.Page.SelectedTaskId);
+        Assert.Contains("Failed target", WebUtility.HtmlDecode(ExtractBoardSection(failedHtml)));
+        Assert.Contains(
+            host.Js.Module.CallsFor("scrollToTask"),
+            call => call.Args?[0]?.ToString() == failed.Id.ToString());
+
         // A stale dialog result changes neither the tab nor the selection.
         await host.InvokeAsync(() => host.Page.SelectTaskFromSearchAsync(SearchTask(Guid.NewGuid(), "Stale result")));
-        Assert.Contains("data-board-tab=\"progress\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
-        Assert.Equal(child.Id, host.Page.SelectedTaskId);
+        Assert.Contains("data-board-tab=\"failed\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
+        Assert.Equal(failed.Id, host.Page.SelectedTaskId);
     }
 
     [Fact]
@@ -1793,12 +2000,18 @@ public sealed class HomeLiveRenderingTests
             new FakeRunQueryService(),
             TimeSpan.Zero);
 
-        foreach (var tab in new[] { "queued", "progress", "done" })
+        foreach (var tab in new[] { "queued", "progress", "failed", "done" })
         {
             await host.InvokeAsync(() => { host.Page.SelectBoardTab(tab); return Task.CompletedTask; });
             Assert.Contains("data-testid=\"needs-attention\"", host.Html);
             Assert.Contains("Blocked swimlane", WebUtility.HtmlDecode(host.Html));
             Assert.Contains("data-board-tab=\"" + tab + "\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
+            if (tab != "failed")
+            {
+                Assert.DoesNotContain(
+                    "Blocked swimlane",
+                    WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+            }
         }
     }
 
@@ -1870,9 +2083,10 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Shipped pipeline", WebUtility.HtmlDecode(ExtractBoardSection(doneHtml)));
         Assert.DoesNotContain("Step one of the goal", WebUtility.HtmlDecode(ExtractBoardSection(doneHtml)));
 
-        // Round trip through all three tabs: expanded goals and the selected row are component
+        // Round trip through all four tabs: expanded goals and the selected row are component
         // state, not tab state.
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("queued"); return Task.CompletedTask; });
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("done"); return Task.CompletedTask; });
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
 
@@ -1883,6 +2097,29 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("aria-expanded=\"true\"", ExtractGoalToggle(backHtml, ActiveGoalId));
         Assert.Contains("border-[#38bdf8]/55", ExtractRowTag(backHtml, ActiveTaskId));
         Assert.DoesNotContain("border-[#38bdf8]/55", ExtractRowTag(backHtml, ReviewTaskId));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_ClearBoardResetsToQueued()
+    {
+        var snapshot = BuildTabSnapshot();
+        var dashboard = new SequenceDashboardService(snapshot, null, snapshot);
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("done"); return Task.CompletedTask; });
+        Assert.Contains("data-board-tab=\"done\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
+
+        // The project disappears: ClearBoard empties the snapshot and resets the tab.
+        await host.InvokeAsync(() => host.Page.ReloadBoardAsync());
+        Assert.DoesNotContain("data-testid=\"board-panel\"", host.Html);
+
+        // The next readable snapshot opens on Queued, never the previous Done tab.
+        await host.InvokeAsync(() => host.Page.ReloadBoardAsync());
+        Assert.Contains("data-board-tab=\"queued\"", ExtractTag(host.Html, "data-testid=\"board-panel\""));
+        Assert.Contains("aria-selected=\"true\"", ExtractTag(host.Html, "data-testid=\"board-tab-queued\""));
     }
 
     [Fact]
@@ -2681,7 +2918,7 @@ public sealed class HomeLiveRenderingTests
             TimeSpan.Zero,
             retry: retry);
 
-        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
 
         var html = host.Html;
         var rendered = WebUtility.HtmlDecode(html);
@@ -3347,7 +3584,9 @@ public sealed class HomeLiveRenderingTests
         string queuedTaskTitle = "Waiting in queue",
         bool includeQueued = true,
         bool includeActive = true,
-        bool includeDone = true)
+        bool includeFailed = true,
+        bool includeDone = true,
+        string failedTaskTitle = "Blocked pipeline")
     {
         var run = new TaskRunEvidence(
             TabRunId,
@@ -3447,6 +3686,22 @@ public sealed class HomeLiveRenderingTests
                 Now.AddHours(-2),
                 ParentTaskId: ActiveGoalId,
                 ParentTitle: "Goal in flight"));
+        }
+
+        if (includeFailed)
+        {
+            tasks.Add(new TaskCard(
+                FailedTaskId,
+                failedTaskTitle,
+                "Programmer",
+                WorkItemStatus.Blocked,
+                2,
+                "Milo",
+                "MI",
+                "#a3e635",
+                null,
+                "Blocked task description",
+                Now.AddHours(-5)));
         }
 
         if (includeDone)
@@ -3599,7 +3854,28 @@ public sealed class HomeLiveRenderingTests
             throw new InvalidOperationException("The fake board never reads Postgres.");
     }
 
-    private sealed class SequenceDashboardService(params DashboardSnapshot[] snapshots) : IDashboardService
+    private sealed class HomeCultureScope : IDisposable
+    {
+        private readonly CultureInfo _previousCulture;
+        private readonly CultureInfo _previousUiCulture;
+
+        public HomeCultureScope(string culture)
+        {
+            _previousCulture = CultureInfo.CurrentCulture;
+            _previousUiCulture = CultureInfo.CurrentUICulture;
+            var next = CultureInfo.GetCultureInfo(culture);
+            CultureInfo.CurrentCulture = next;
+            CultureInfo.CurrentUICulture = next;
+        }
+
+        public void Dispose()
+        {
+            CultureInfo.CurrentCulture = _previousCulture;
+            CultureInfo.CurrentUICulture = _previousUiCulture;
+        }
+    }
+
+    private sealed class SequenceDashboardService(params DashboardSnapshot?[] snapshots) : IDashboardService
     {
         private readonly object _gate = new();
         private int _calls;
