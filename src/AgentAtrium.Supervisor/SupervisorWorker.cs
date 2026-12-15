@@ -380,17 +380,24 @@ public sealed class SupervisorWorker(
                 // together. The last served project is remembered so the next decision starts just
                 // after it and the freed slot goes to the next project in line.
                 Guid? lastServed = null;
+                var plannedBuilders = new List<Guid>();
                 while (starts < wakeBudget)
                 {
-                    var buildersInFlight = inFlight.Count(pipeline => pipeline.IsBuilder);
+                    var buildersInFlight = inFlight.Count(pipeline => pipeline.IsBuilder) + plannedBuilders.Count;
                     if (buildersInFlight >= builderBudget)
                     {
                         break;
                     }
 
+                    var projectedCounts = BuildBuilderCounts(inFlight);
+                    foreach (var plannedProject in plannedBuilders)
+                    {
+                        projectedCounts[plannedProject] = projectedCounts.GetValueOrDefault(plannedProject) + 1;
+                    }
+
                     var next = SupervisorFairShare.ChooseNext(
                         eligible,
-                        BuildBuilderCounts(inFlight),
+                        projectedCounts,
                         builderBudget,
                         rotationOffset,
                         projectCapacities);
@@ -401,9 +408,31 @@ public sealed class SupervisorWorker(
 
                     starts++;
                     lastServed = projectId;
+                    plannedBuilders.Add(projectId);
+                }
+
+                // Publish the planned in-flight counts before any new builder task starts. A task
+                // can reach the executor while the scheduling loop is still on the stack; if the
+                // plan were published afterwards, a status snapshot taken when the run started
+                // could still report the previous allocation and drop the freshly started project.
+                var plannedInFlight = BuildBuilderCounts(inFlight);
+                foreach (var plannedProject in plannedBuilders)
+                {
+                    plannedInFlight[plannedProject] = plannedInFlight.GetValueOrDefault(plannedProject) + 1;
+                }
+
+                PublishSharePlan(
+                    eligible,
+                    plannedInFlight,
+                    builderBudget,
+                    rotationOffset,
+                    projectCapacities);
+
+                foreach (var plannedProject in plannedBuilders)
+                {
                     AddPipeline(inFlight, new Pipeline(
-                        RunProjectPipelineAsync(projectId, cancellationToken),
-                        projectId,
+                        RunProjectPipelineAsync(plannedProject, cancellationToken),
+                        plannedProject,
                         IsBuilder: true));
                 }
 
@@ -631,7 +660,7 @@ public sealed class SupervisorWorker(
     private IReadOnlyDictionary<Guid, int>? ProjectCapacitiesOrNull() =>
         _hasProjectBreakdown ? _projectCapacities : null;
 
-    private static IReadOnlyDictionary<Guid, int> BuildBuilderCounts(IReadOnlyList<Pipeline> inFlight)
+    private static Dictionary<Guid, int> BuildBuilderCounts(IReadOnlyList<Pipeline> inFlight)
     {
         var counts = new Dictionary<Guid, int>();
         foreach (var pipeline in inFlight)
