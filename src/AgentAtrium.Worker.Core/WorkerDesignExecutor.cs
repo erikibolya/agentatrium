@@ -52,13 +52,15 @@ public sealed class WorkerDesignExecutor : IWorkerCommandExecutor
     }
 
     /// <summary>
-    /// The worker's renderer defaults. An explicitly configured isolation is honored as written
-    /// (pinned <c>process</c> still requires <see cref="WorkerConfig.DesignAllowUnsandboxedRenderer"/>).
-    /// With no explicit isolation the worker picks a renderer it can actually run:
-    /// <c>bubblewrap</c> on Linux when a pre-built renderer DLL is configured, and process
-    /// isolation with an isolated temp/home/profile environment otherwise. Windows workers have no
-    /// bubblewrap namespace, so the old unconditional bubblewrap default broke every design render
-    /// there. The render budget is deliberately long enough for a first Web build on a PC.
+    /// The worker's renderer defaults. An explicitly configured isolation is honored as written.
+    /// With no explicit isolation the worker selects the only runnable mode: <c>bubblewrap</c> on
+    /// Linux when a pre-built renderer DLL is configured, and process isolation with an isolated
+    /// temp/home/profile environment otherwise (Windows workers have no bubblewrap namespace, and
+    /// a worker without a pre-built renderer DLL cannot start the sandbox). Process isolation always
+    /// requires the explicit <see cref="WorkerConfig.DesignAllowUnsandboxedRenderer"/> opt-in; when
+    /// it is false the render fails with an actionable configuration error instead of silently
+    /// running unsandboxed. The render budget is deliberately long enough for a first Web build on
+    /// a PC.
     /// </summary>
     public static DesignStudioOptions CreateDefaultOptions(WorkerConfig? config = null)
     {
@@ -76,9 +78,7 @@ public sealed class WorkerDesignExecutor : IWorkerCommandExecutor
             : OperatingSystem.IsWindows() || autoProcess
                 ? "process"
                 : "bubblewrap";
-        var allowUnsandboxed = !string.IsNullOrWhiteSpace(configuredIsolation)
-            ? config?.DesignAllowUnsandboxedRenderer ?? false
-            : isolation == "process";
+        var allowUnsandboxed = config?.DesignAllowUnsandboxedRenderer ?? false;
 
         return new DesignStudioOptions
         {

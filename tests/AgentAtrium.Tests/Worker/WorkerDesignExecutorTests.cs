@@ -18,6 +18,7 @@ namespace AgentAtrium.Tests.Worker;
 /// the worker runs the shared engine against its local worktree, and a missing or invalid manifest
 /// comes back with the exact actionable issue. No database or artifact store is needed here.
 /// </summary>
+[Collection(DesignRendererProcessCollection.Name)]
 public sealed class WorkerDesignExecutorTests
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -256,14 +257,23 @@ public sealed class WorkerDesignExecutorTests
         if (OperatingSystem.IsWindows())
         {
             Assert.Equal("process", automatic.Isolation);
-            Assert.True(automatic.AllowUnsandboxedRenderer);
+            Assert.False(automatic.AllowUnsandboxedRenderer);
         }
         else
         {
             // A worker without a pre-built renderer DLL cannot use the bubblewrap sandbox.
             Assert.Equal("process", automatic.Isolation);
-            Assert.True(automatic.AllowUnsandboxedRenderer);
+            Assert.False(automatic.AllowUnsandboxedRenderer);
         }
+
+        // Automatic process selection still needs the explicit unsandboxed opt-in.
+        var optedIn = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
+        {
+            RepoRoot = "/home/worker/AgentAtrium",
+            DesignAllowUnsandboxedRenderer = true
+        });
+        Assert.Equal("process", optedIn.Isolation);
+        Assert.True(optedIn.AllowUnsandboxedRenderer);
 
         var sandboxed = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
         {
@@ -275,7 +285,7 @@ public sealed class WorkerDesignExecutorTests
         if (OperatingSystem.IsWindows())
         {
             Assert.Equal("process", sandboxed.Isolation);
-            Assert.True(sandboxed.AllowUnsandboxedRenderer);
+            Assert.False(sandboxed.AllowUnsandboxedRenderer);
         }
         else
         {
@@ -309,7 +319,8 @@ public sealed class WorkerDesignExecutorTests
         var refused = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
         {
             RepoRoot = "/home/worker/AgentAtrium",
-            DesignIsolation = "process"
+            DesignIsolation = "process",
+            DesignAllowUnsandboxedRenderer = false
         });
         Assert.Equal("process", refused.Isolation);
         Assert.False(refused.AllowUnsandboxedRenderer);
@@ -319,10 +330,15 @@ public sealed class WorkerDesignExecutorTests
     public async Task DefaultWorkerOptions_RenderRealComponentMarkupAndStyles()
     {
         using var fixture = DesignRenderFixture.Create();
+        fixture.AddTailwindSource();
+        fixture.AddStaleCommittedStylesheet();
+        fixture.AddFakeTailwindInstall(Path.Combine(fixture.Root, "web"));
         var options = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
         {
             RepoRoot = fixture.Root,
-            DesignRendererProjectPath = DesignRenderFixture.Options().RendererProjectPath
+            DesignRendererProjectPath = DesignRenderFixture.Options().RendererProjectPath,
+            DesignTailwindRoot = Path.Combine(fixture.Root, "missing-tailwind-root"),
+            DesignAllowUnsandboxedRenderer = true
         });
         Assert.Equal("process", options.Isolation);
         Assert.True(options.AllowUnsandboxedRenderer);
@@ -344,6 +360,39 @@ public sealed class WorkerDesignExecutorTests
         Assert.Contains("Compact rail", variant.Html);
         Assert.Contains("The queue stays visible", variant.Html);
         Assert.Contains(".variant-a", variant.Css);
+        Assert.Contains(".generated-from-design-source", variant.Css);
+        Assert.DoesNotContain("STALE-COMMITTED-STYLESHEET", variant.Css);
         Assert.DoesNotContain("reconstructed", variant.Html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task WorkerDefaultOptions_RefuseAutomaticProcessIsolationWithoutExplicitOptIn()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        var options = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
+        {
+            RepoRoot = fixture.Root,
+            DesignRendererProjectPath = DesignRenderFixture.Options().RendererProjectPath,
+            DesignAllowUnsandboxedRenderer = false
+        });
+        Assert.Equal("process", options.Isolation);
+        Assert.False(options.AllowUnsandboxedRenderer);
+
+        var adapter = new BlazorStaticDesignAdapter(
+            new ProcessCommandRunner(),
+            Options.Create(options),
+            NullLogger<BlazorStaticDesignAdapter>.Instance);
+        var context = fixture.Context();
+        var validation = await adapter.ValidateAsync(context);
+        Assert.True(validation.Succeeded, validation.Describe());
+
+        var render = await adapter.RenderAsync(
+            new DesignRenderContext(context, DesignRenderFixture.NewOutputRoot("worker-refused")));
+
+        Assert.False(render.Succeeded);
+        Assert.Empty(render.Variants);
+        Assert.Contains(render.Issues, issue => issue.Code == "renderer_unavailable");
+        Assert.Contains("AllowUnsandboxedRenderer", render.Describe(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("unsandboxed", render.Describe(), StringComparison.OrdinalIgnoreCase);
     }
 }

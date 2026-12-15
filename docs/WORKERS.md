@@ -169,10 +169,16 @@ server must not read it. The design render therefore follows the worktree:
   `bubblewrap` only on Linux with a configured pre-built `DesignRendererDllPath`, and otherwise
   process isolation with an isolated temp/home/profile environment (Windows workers have no
   bubblewrap namespace, and a worker without a pre-built renderer DLL cannot start the sandbox).
-  Explicit `DesignIsolation=bubblewrap|docker|process` is honored as written; pinned `process`
-  still requires `DesignAllowUnsandboxedRenderer=true`. `DesignRendererProjectPath` can point at a
-  renderer project outside the worktree. The render budget is 14 minutes inside the 15-minute
-  command deadline. The server-side production sandbox remains unchanged.
+  Explicit `DesignIsolation=bubblewrap|docker|process` is honored as written. Process isolation
+  always requires the explicit `DesignAllowUnsandboxedRenderer=true` opt-in, including when
+  process isolation was selected automatically; without it the render fails with an actionable
+  configuration error instead of running unsandboxed. Process mode resolves the Tailwind CLI from
+  `DesignTailwindCliPath`, `DesignTailwindRoot`, the worktree, or a host/ancestor AgentAtrium
+  checkout (so a fresh worktree with `web/src/app.css` but no `web/node_modules` still rebuilds
+  Tailwind after `npm ci --prefix web` in the host checkout) and preserves `DesignNuGetCachePath`
+  or the host NuGet package cache through `NUGET_PACKAGES`. `DesignRendererProjectPath` can point
+  at a renderer project outside the worktree. The render budget is 14 minutes inside the
+  15-minute command deadline. The server-side production sandbox remains unchanged.
 
 **Deployment order:** update the Windows worker before the app. An older worker routes
 `design.render` to its git executor, which fails with `Unknown git command 'design.render'`; the

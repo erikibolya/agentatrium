@@ -15,6 +15,7 @@ namespace AgentAtrium.Tests.Design;
 /// by the separate renderer process, the allowed-path and security rules reject a malicious
 /// variant, and the renderer process is proven to have no production dependencies.
 /// </summary>
+[Collection(DesignRendererProcessCollection.Name)]
 public sealed class DesignRendererTests
 {
     private static readonly Regex HexHash = new("^[0-9a-f]{64}$", RegexOptions.CultureInvariant);
@@ -166,6 +167,146 @@ public sealed class DesignRendererTests
         var css = string.Join("\n", render.Variants.Select(variant => variant.Css));
         Assert.Contains(".generated-from-design-source", css);
         Assert.DoesNotContain("STALE-COMMITTED-STYLESHEET", css);
+    }
+
+    [Fact]
+    public async Task DS07_ProcessTailwindResolutionHonorsConfiguredTailwindRootWithRealSourcePresent()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        fixture.AddTailwindSource();
+        fixture.AddStaleCommittedStylesheet();
+        var tailwindRoot = Path.Combine(fixture.Root, "tailwind");
+        fixture.AddFakeTailwindInstall(tailwindRoot);
+
+        var options = DesignRenderFixture.Options();
+        Assert.Equal("process", options.Isolation);
+        options.TailwindRoot = tailwindRoot;
+        options.TailwindCliPath = null;
+        var adapter = CreateAdapter(options);
+        var context = fixture.Context();
+
+        var validation = await adapter.ValidateAsync(context);
+        Assert.True(validation.Succeeded, validation.Describe());
+        var render = await adapter.RenderAsync(
+            new DesignRenderContext(context, DesignRenderFixture.NewOutputRoot("ds07-tailwind-root")));
+
+        Assert.True(render.Succeeded, render.Describe());
+        var css = string.Join("\n", render.Variants.Select(variant => variant.Css));
+        Assert.Contains(".generated-from-design-source", css);
+        Assert.DoesNotContain("STALE-COMMITTED-STYLESHEET", css);
+    }
+
+    [Fact]
+    public async Task DS07_ProcessTailwindResolutionDetectsHostCheckoutInstallWithRealSourcePresent()
+    {
+        var hostCheckout = Path.Combine(
+            Path.GetTempPath(),
+            "atrium-design-host-checkout",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(hostCheckout);
+        var hostBase = Path.Combine(
+            hostCheckout,
+            "src",
+            "AgentAtrium.Worker",
+            "bin",
+            "Debug",
+            "net10.0");
+        Directory.CreateDirectory(hostBase);
+        await File.WriteAllTextAsync(Path.Combine(hostCheckout, "AgentAtrium.slnx"), "<Solution />");
+
+        try
+        {
+            using var fixture = DesignRenderFixture.Create();
+            fixture.AddTailwindSource();
+            fixture.AddStaleCommittedStylesheet();
+            fixture.AddFakeTailwindInstall(Path.Combine(hostCheckout, "web"));
+
+            var options = DesignRenderFixture.Options();
+            options.TailwindRoot = Path.Combine(fixture.Root, "missing-tailwind-root");
+            options.TailwindCliPath = null;
+            var sandbox = new DesignRendererSandbox(Options.Create(options), hostBase);
+            var adapter = new BlazorStaticDesignAdapter(
+                new ProcessCommandRunner(),
+                Options.Create(options),
+                NullLogger<BlazorStaticDesignAdapter>.Instance,
+                sandbox);
+            var context = fixture.Context();
+
+            var validation = await adapter.ValidateAsync(context);
+            Assert.True(validation.Succeeded, validation.Describe());
+            var render = await adapter.RenderAsync(
+                new DesignRenderContext(context, DesignRenderFixture.NewOutputRoot("ds07-host-tailwind")));
+
+            Assert.True(render.Succeeded, render.Describe());
+            var css = string.Join("\n", render.Variants.Select(variant => variant.Css));
+            Assert.Contains(".generated-from-design-source", css);
+            Assert.DoesNotContain("STALE-COMMITTED-STYLESHEET", css);
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(hostCheckout, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A leaked temp folder must not fail the assertion.
+            }
+        }
+    }
+
+    [Fact]
+    public void DS10_ProcessPlanPreservesTheHostNuGetPackageCache()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        var cache = Path.Combine(
+            Path.GetTempPath(),
+            "atrium-design-nuget",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(cache);
+        try
+        {
+            var options = DesignRenderFixture.Options();
+            options.NuGetCachePath = cache;
+            var sandbox = new DesignRendererSandbox(Options.Create(options));
+            var plan = sandbox.CreatePlan(
+                fixture.Root,
+                DesignRenderFixture.NewOutputRoot("ds10-nuget"),
+                rendererDll: null,
+                rendererProject: options.RendererProjectPath,
+                fixture.Variants());
+
+            Assert.True(plan.Succeeded, plan.Error);
+            Assert.NotNull(plan.Environment);
+            Assert.Equal(
+                Path.GetFullPath(cache),
+                plan.Environment!["NUGET_PACKAGES"]);
+
+            // Without an explicit override the host profile NuGet cache (or NUGET_PACKAGES) is
+            // still preserved instead of falling into the isolated temporary profile.
+            var defaultOptions = DesignRenderFixture.Options();
+            defaultOptions.NuGetCachePath = null;
+            var defaultPlan = new DesignRendererSandbox(Options.Create(defaultOptions)).CreatePlan(
+                fixture.Root,
+                DesignRenderFixture.NewOutputRoot("ds10-nuget-default"),
+                rendererDll: null,
+                rendererProject: defaultOptions.RendererProjectPath,
+                fixture.Variants());
+            Assert.True(defaultPlan.Succeeded, defaultPlan.Error);
+            Assert.True(defaultPlan.Environment!.TryGetValue("NUGET_PACKAGES", out var hostCache));
+            Assert.False(string.IsNullOrWhiteSpace(hostCache));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(cache, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort cleanup.
+            }
+        }
     }
 
     [Fact]

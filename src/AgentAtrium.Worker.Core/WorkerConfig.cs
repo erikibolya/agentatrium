@@ -48,10 +48,11 @@ public sealed class WorkerConfig
     /// <summary>
     /// Renderer isolation on this worker. Empty selects the worker-safe automatic default:
     /// <c>bubblewrap</c> only when Linux and a pre-built <see cref="DesignRendererDllPath"/> is
-    /// configured, otherwise explicit process isolation with an isolated temp/profile environment
-    /// (a Windows worker cannot use bubblewrap). Set <c>bubblewrap</c>, <c>docker</c> or
-    /// <c>process</c> to pin the choice; pinned <c>process</c> still requires
-    /// <see cref="DesignAllowUnsandboxedRenderer"/> to be explicitly true.
+    /// configured, otherwise process isolation (a Windows worker cannot use bubblewrap). Every
+    /// process-isolation path, automatic or pinned, requires
+    /// <see cref="DesignAllowUnsandboxedRenderer"/> to be explicitly true; without the opt-in the
+    /// render fails with an actionable configuration error. Set <c>bubblewrap</c>, <c>docker</c>
+    /// or <c>process</c> to pin the choice.
     /// </summary>
     public string DesignIsolation { get; set; } = string.Empty;
 
