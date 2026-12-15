@@ -108,6 +108,21 @@ public static class KnowledgeAutoCuratorKeys
         string.Equals(key, ReviewerGuidelines, StringComparison.Ordinal) ||
         string.Equals(key, OrchestratorGuidelines, StringComparison.Ordinal);
 
+    /// <summary>
+    /// The auto-curated project brief is pinned so every task in the project, including unrelated
+    /// tasks and the reviewer/orchestrator prompts, receives it without relying on task overlap.
+    /// </summary>
+    public static bool IsPinnedGuideline(string? key) =>
+        string.Equals(key, ProjectGuidelines, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Tags the trusted path keeps on an auto-curated guideline. The project brief carries review
+    /// failure guidance, so it is tagged as such for the reviewer's review-failure selection path;
+    /// human-added tags on the current active row are preserved alongside this set.
+    /// </summary>
+    public static IReadOnlyList<string> DefaultTags(string? key) =>
+        IsPinnedGuideline(key) ? [KnowledgeCaps.ReviewFailureTag] : [];
+
     /// <summary>The human-facing title for one owned key.</summary>
     public static string TitleFor(string key) => key switch
     {

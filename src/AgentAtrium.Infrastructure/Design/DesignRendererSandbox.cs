@@ -185,6 +185,7 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             "-e", "DOTNET_NOLOGO=1",
             "-e", "DOTNET_CLI_TELEMETRY_OPTOUT=1",
             "-e", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1",
+            "-e", "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false",
             "-e", "DOTNET_gcServer=0",
             "-e", "DOTNET_GCHeapHardLimit=0x20000000",
             "-e", "TMPDIR=/tmp",
@@ -465,6 +466,7 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             ["DOTNET_NOLOGO"] = "1",
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1",
+            ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false",
             ["DOTNET_gcServer"] = "0",
             ["DOTNET_GCHeapHardLimit"] = "0x20000000",
             ["TMPDIR"] = "/tmp"
@@ -575,6 +577,7 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             ["DOTNET_NOLOGO"] = "1",
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1",
+            ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false",
             // The process-isolated renderer runs `dotnet run` for the renderer project and then
             // builds the fixture project. Concurrent suites must not share MSBuild server nodes.
             ["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1",

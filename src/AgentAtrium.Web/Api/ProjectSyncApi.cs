@@ -42,7 +42,8 @@ public static class ProjectSyncApi
                     $"No project exists with id {projectId}."));
             }
 
-            return Results.Ok(ProjectSyncStateResponse.From(project, state.Get(projectId)));
+            var report = await state.GetOrLoadAsync(factory, projectId, cancellationToken);
+            return Results.Ok(ProjectSyncStateResponse.From(project, report));
         });
 
         group.MapGet("/{projectId:guid}/checkout", async (
@@ -118,7 +119,77 @@ public static class ProjectSyncApi
             }
         });
 
+        group.MapPost("/{projectId:guid}/publish-now", async (
+            Guid projectId,
+            HttpContext context,
+            IDbContextFactory<AtriumDbContext> factory,
+            CancellationToken cancellationToken) =>
+        {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageProject,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
+            var project = await LoadProjectAsync(factory, projectId, cancellationToken);
+            if (project is null)
+            {
+                return Results.NotFound(new ProjectSyncErrorResponse(
+                    "project_not_found",
+                    $"No project exists with id {projectId}."));
+            }
+
+            if (context.RequestServices.GetService<ProjectSyncService>() is not { } sync)
+            {
+                return Results.Json(
+                    new ProjectSyncErrorResponse(
+                        "sync_service_unavailable",
+                        "The platform project sync service is not registered."),
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
+            var actor = await context.RequestServices.ResolveActorIdAsync(cancellationToken);
+            var report = await sync.PublishNowAsync(projectId, actor, cancellationToken);
+            if (report is null)
+            {
+                return Results.Json(
+                    new ProjectSyncErrorResponse(
+                        "publish_disabled",
+                        "Project synchronization is disabled; Publish now cannot run."),
+                    statusCode: StatusCodes.Status409Conflict);
+            }
+
+            var state = await SyncStateFromServicesAsync(context, factory, projectId, report, cancellationToken);
+            var response = ProjectSyncStateResponse.From(project, state);
+            var succeeded = report.State is ProjectSyncState.Published
+                or ProjectSyncState.Superseded
+                or ProjectSyncState.Batching
+                or ProjectSyncState.Synchronized
+                or ProjectSyncState.UpToDate;
+            return succeeded
+                ? Results.Ok(response)
+                : Results.Json(response, statusCode: StatusCodes.Status409Conflict);
+        });
+
         return app;
+    }
+
+    private static async Task<ProjectSyncReport?> SyncStateFromServicesAsync(
+        HttpContext context,
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid projectId,
+        ProjectSyncReport report,
+        CancellationToken cancellationToken)
+    {
+        if (context.RequestServices.GetService<ProjectSyncStateStore>() is { } store &&
+            await store.GetOrLoadAsync(factory, projectId, cancellationToken) is { } persisted)
+        {
+            return persisted;
+        }
+
+        return report;
     }
 
     private static async Task<AgentAtrium.Core.Domain.Project?> LoadProjectAsync(
@@ -150,7 +221,8 @@ public sealed record ProjectCheckoutResponse(
     string? UpstreamSha,
     int Ahead,
     int Behind,
-    string? Detail)
+    string? Detail,
+    DateTimeOffset? OldestUnpublishedCommitAt = null)
 {
     public static ProjectCheckoutResponse From(ProjectCheckoutStatus status) => new(
         status.State.ToString(),
@@ -162,7 +234,8 @@ public sealed record ProjectCheckoutResponse(
         status.UpstreamSha,
         status.Ahead,
         status.Behind,
-        status.Detail);
+        status.Detail,
+        status.OldestUnpublishedCommitAt);
 }
 
 /// <summary>String-valued synchronization report for the HTTP surface.</summary>
@@ -215,12 +288,27 @@ public sealed record ProjectSyncStateResponse(
     IReadOnlyList<string> SupersededBranches,
     IReadOnlyList<string> BackupBranches,
     IReadOnlyList<string> SupersededPullRequests,
-    string? Error)
+    string? Error,
+    string PublishPolicy,
+    int PublishBatchMinCommits,
+    int PublishBatchMaxAgeMinutes,
+    int PendingCommitCount,
+    DateTimeOffset? OldestPendingCommitAt,
+    string? WaitingReason,
+    DateTimeOffset? NextTriggerAt,
+    string? LastTrigger,
+    DateTimeOffset? LastPublishAt,
+    DateTimeOffset? ManualPublishRequestedAt,
+    string? ManualPublishRequestedBy,
+    DateTimeOffset? ManualPublishCompletedAt)
 {
     public static ProjectSyncStateResponse From(
         AgentAtrium.Core.Domain.Project project,
         ProjectSyncReport? report)
     {
+        var policy = report?.PublishPolicy ?? project.PublishPolicy;
+        var minCommits = project.PublishBatchMinCommits;
+        var maxAgeMinutes = project.PublishBatchMaxAgeMinutes;
         if (report is null)
         {
             var state = project.DefaultWorkerId is null
@@ -242,6 +330,20 @@ public sealed record ProjectSyncStateResponse(
                 [],
                 [],
                 [],
+                null,
+                policy.ToString(),
+                minCommits,
+                maxAgeMinutes,
+                0,
+                null,
+                state == ProjectSyncState.NoWorker
+                    ? "No worker is assigned; publication is unavailable."
+                    : "Waiting for the first platform synchronization pass.",
+                null,
+                null,
+                null,
+                null,
+                null,
                 null);
         }
 
@@ -258,6 +360,18 @@ public sealed record ProjectSyncStateResponse(
             report.SupersededBranches ?? [],
             report.BackupBranches ?? [],
             report.SupersededPullRequests ?? [],
-            report.Error);
+            report.Error,
+            policy.ToString(),
+            minCommits,
+            maxAgeMinutes,
+            report.PendingCommitCount,
+            report.OldestPendingCommitAt,
+            report.WaitingReason,
+            report.NextTriggerAt,
+            report.LastTrigger?.ToString(),
+            report.LastPublishAt,
+            report.ManualPublishRequestedAt,
+            report.ManualPublishRequestedBy,
+            report.ManualPublishCompletedAt);
     }
 }

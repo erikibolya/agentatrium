@@ -314,8 +314,8 @@
     [Parameter] public bool BoostBusy { get; set; }
 
     /// <summary>
-    /// Switches the page to the board's Active surface where Review tasks sort first. The approval
-    /// desk never approves, rejects or auto-selects a task.
+    /// Switches the page to the board's In progress surface where Review tasks sort first. The
+    /// approval desk never approves, rejects or auto-selects a task.
     /// </summary>
     [Parameter] public EventCallback OnOpenBoardReview { get; set; }
 
@@ -690,8 +690,9 @@
     public Task SelectDeskAsync(Guid id) => SelectAgentAsync(id.ToString());
 
     /// <summary>
-    /// Opens the board's Active surface, where Review and Blocked sort first. It does not guess a
-    /// task: with zero or several review tasks any auto-selection would be invented.
+    /// Opens the board's In progress surface, where Review sorts first ahead of Running; Blocked
+    /// rows live on Failed and never sort here. It does not guess a task: with zero or several
+    /// review tasks any auto-selection would be invented.
     /// </summary>
     public Task OpenBoardReviewAsync() => OnOpenBoardReview.HasDelegate
         ? OnOpenBoardReview.InvokeAsync()

@@ -918,7 +918,15 @@ public sealed class RunExecutor(
         var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
         var outputLanguage = await ResolveOutputLanguageAsync("orchestrator", cancellationToken);
-        var knowledge = await BuildKnowledgeAsync(project.Id, role.Id, cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(
+            new KnowledgePromptRequest(
+                project.Id,
+                role.Id,
+                claim.Task.Title,
+                claim.Task.Description,
+                claim.Task.AcceptanceCriteria,
+                role.Name),
+            cancellationToken);
 
         string prompt;
         try
@@ -937,7 +945,9 @@ public sealed class RunExecutor(
                 ExistingTasks = existingTasks,
                 RetryGuidance = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidance : null,
                 RetryGuidanceActor = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidanceActor : null,
-                KnowledgeContext = knowledge?.Text,
+                RoleKnowledge = knowledge?.RoleSection,
+                ProjectKnowledge = knowledge?.ProjectSection,
+                Citations = knowledge?.Citations ?? [],
                 OutputLanguage = outputLanguage
             });
         }
@@ -1336,7 +1346,16 @@ public sealed class RunExecutor(
         var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
         var outputLanguage = await ResolveOutputLanguageAsync("audit", cancellationToken);
-        var knowledge = await BuildKnowledgeAsync(project.Id, role.Id, cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(
+            new KnowledgePromptRequest(
+                project.Id,
+                role.Id,
+                TaskTitle: "Repository audit",
+                TaskDescription: string.IsNullOrWhiteSpace(audit.FocusNote)
+                    ? audit.Scope.ToString()
+                    : audit.Scope + ": " + audit.FocusNote,
+                RoleName: role.Name),
+            cancellationToken);
         var dossier = await BuildAuditDossierAsync(project.Id, knowledge, cancellationToken);
 
         string prompt;
@@ -2987,7 +3006,14 @@ public sealed class RunExecutor(
         CancellationToken cancellationToken)
     {
         var outputLanguage = await ResolveOutputLanguageAsync("builder", cancellationToken);
-        var knowledge = await BuildKnowledgeAsync(project.Id, task.RoleId, cancellationToken);
+        var knowledge = await BuildKnowledgeAsync(
+            new KnowledgePromptRequest(
+                project.Id,
+                task.RoleId,
+                task.Title,
+                task.Description,
+                task.AcceptanceCriteria),
+            cancellationToken);
 
         DesignLabPrompt? designLab = null;
         if (task.Kind == TaskKind.DesignStudy)
@@ -3031,7 +3057,9 @@ public sealed class RunExecutor(
                 AutonomyRules = task.AutonomySessionId is null
                     ? null
                     : AutonomyPrompt.Rules,
-                KnowledgeContext = knowledge?.Text,
+                RoleKnowledge = knowledge?.RoleSection,
+                ProjectKnowledge = knowledge?.ProjectSection,
+                Citations = knowledge?.Citations ?? [],
                 OutputLanguage = outputLanguage,
                 DesignLab = designLab,
                 ApprovedDesign = approvedDesign
@@ -3050,8 +3078,7 @@ public sealed class RunExecutor(
     /// a read failure is logged and the run continues without it instead of failing the task.
     /// </summary>
     private async Task<KnowledgePromptContext?> BuildKnowledgeAsync(
-        Guid projectId,
-        Guid? roleId,
+        KnowledgePromptRequest request,
         CancellationToken cancellationToken)
     {
         if (knowledge is null)
@@ -3061,14 +3088,14 @@ public sealed class RunExecutor(
 
         try
         {
-            var context = await knowledge.BuildPromptContextAsync(projectId, roleId, cancellationToken);
+            var context = await knowledge.BuildPromptContextAsync(request, cancellationToken);
             return context.HasContent ? context : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(ex,
                 "Knowledge for project {ProjectId} could not be read; the prompt continues without it.",
-                projectId);
+                request.ProjectId);
             return null;
         }
     }
@@ -3552,6 +3579,37 @@ public sealed class RunExecutor(
         return null;
     }
 
+    private static string VerifyFailureDetail(
+        CommandResult result,
+        TimeSpan timeout,
+        int durationMs,
+        VerifyFailureClass classification)
+    {
+        var metadata = string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"exitCode={result.ExitCode}, timedOut={(result.TimedOut ? "true" : "false")}, durationMs={durationMs}");
+        if (result.InfrastructureFailure)
+        {
+            return $"The verify command could not run through the worker lane ({metadata}).";
+        }
+
+        if (result.TimedOut)
+        {
+            return string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"The verify command timed out after {timeout.TotalSeconds:0} seconds ({metadata}).");
+        }
+
+        if (classification == VerifyFailureClass.Infrastructure)
+        {
+            return $"The verify build could not copy a worktree DLL because a stale test host still holds it (MSB3026/MSB3027) ({metadata}).";
+        }
+
+        return string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"The verify command exited with code {result.ExitCode} ({metadata}).");
+    }
+
     private async Task<RunOutcome?> RunVerifyAsync(
         ExecutionState execution,
         Project project,
@@ -3599,37 +3657,52 @@ public sealed class RunExecutor(
         }
         catch (CommandExecutionException ex)
         {
+            var failedCommand = VerifyDiagnostics.Bound(commandLine, 2048);
             await UpdateRunAsync(
                 runId,
-                row => row.VerifyCommand = CapText(commandLine, 2048),
+                row => row.VerifyCommand = failedCommand,
                 CancellationToken.None);
 
+            var failureMessage = VerifyDiagnostics.Bound(ex.Message, FeedbackCapBytes);
+            var failureFeedback = VerifyDiagnostics.Bound(
+                $"The verify command could not run: {ex.Message}",
+                FeedbackCapBytes);
             await EmitSafeAsync(
                 runId,
                 "verify.failed",
                 new
                 {
-                    command = commandLine,
+                    command = failedCommand,
                     failure = ex.Kind.ToString(),
-                    message = ex.Message
+                    message = failureMessage,
+                    exitCode = (int?)null,
+                    durationMs = 0,
+                    timedOut = false,
+                    truncated = false,
+                    feedback = failureFeedback,
+                    stdout = string.Empty,
+                    stderr = string.Empty
                 },
                 CancellationToken.None);
 
             return await FailAsync(execution,
                 RunFailureReason.VerifyFailed,
-                $"The verify command could not run: {ex.Message}");
+                failureFeedback);
         }
 
         var durationMs = (int)Math.Min(int.MaxValue, result.Duration.TotalMilliseconds);
+        var storedCommand = VerifyDiagnostics.Bound(commandLine, 2048);
+        var storedStdout = VerifyDiagnostics.Bound(result.Stdout, VerifyStreamCapBytes);
+        var storedStderr = VerifyDiagnostics.Bound(result.Stderr, VerifyStreamCapBytes);
 
         await UpdateRunAsync(
             runId,
             row =>
             {
-                row.VerifyCommand = CapText(commandLine, 2048);
+                row.VerifyCommand = storedCommand;
                 row.VerifyExitCode = result.ExitCode;
-                row.VerifyStdout = CapText(result.Stdout, VerifyStreamCapBytes);
-                row.VerifyStderr = CapText(result.Stderr, VerifyStreamCapBytes);
+                row.VerifyStdout = storedStdout;
+                row.VerifyStderr = storedStderr;
                 row.VerifyDurationMs = durationMs;
             },
             CancellationToken.None);
@@ -3640,59 +3713,39 @@ public sealed class RunExecutor(
             // DLL are infrastructure, not task failures. The task goes back to Ready on its
             // infrastructure budget and retries when the worker is healthy; a genuine compile or
             // test failure keeps VerifyFailed and returns the verify evidence to the builder.
-            if (VerifyFailureClassifier.Classify(result) == VerifyFailureClass.Infrastructure)
+            var classification = VerifyFailureClassifier.Classify(result);
+            var detail = VerifyFailureDetail(result, timeout, durationMs, classification);
+            // Build errors commonly land on stdout and assertions/stack traces can land on either
+            // stream. Keep prioritized, redacted excerpts from both, drop the NuGet audit warning
+            // flood and give the builder the actual exit code, duration and timeout flag.
+            var feedback = VerifyDiagnostics.Build(detail, result.Stdout, result.Stderr, FeedbackCapBytes);
+            var payload = new
             {
-                var infrastructureDetail = result.InfrastructureFailure
-                    ? "The verify command could not run through the worker lane."
-                    : result.TimedOut
-                        ? $"The verify command timed out after {timeout.TotalSeconds:0} seconds."
-                        : "The verify build could not copy a worktree DLL because a stale test host still holds it (MSB3026/MSB3027).";
+                command = storedCommand,
+                failure = classification == VerifyFailureClass.Infrastructure
+                    ? "Infrastructure"
+                    : nameof(VerifyFailureClass.VerifyFailed),
+                exitCode = result.ExitCode,
+                durationMs,
+                timedOut = result.TimedOut,
+                truncated = result.Truncated,
+                feedback,
+                stdout = VerifyDiagnostics.BuildStreamExcerpt(result.Stdout, FeedbackCapBytes),
+                stderr = VerifyDiagnostics.BuildStreamExcerpt(result.Stderr, FeedbackCapBytes)
+            };
 
-                await EmitSafeAsync(
-                    runId,
-                    "verify.failed",
-                    new
-                    {
-                        command = commandLine,
-                        failure = "Infrastructure",
-                        exitCode = result.ExitCode,
-                        durationMs,
-                        timedOut = result.TimedOut,
-                        stderr = CapText(result.Stderr, FeedbackCapBytes)
-                    },
-                    CancellationToken.None);
-
-                return await FailAsync(
-                    execution,
-                    RunFailureReason.Infrastructure,
-                    VerifyDiagnostics.Build(
-                        infrastructureDetail,
-                        result.Stdout,
-                        result.Stderr,
-                        FeedbackCapBytes));
+            await EmitSafeAsync(runId, "verify.failed", payload, CancellationToken.None);
+            if (result.TimedOut)
+            {
+                await EmitSafeAsync(runId, "verify.timed_out", payload, CancellationToken.None);
             }
 
-            var detail = result.TimedOut
-                ? $"The verify command timed out after {timeout.TotalSeconds:0} seconds."
-                : $"The verify command exited with code {result.ExitCode}.";
-
-            await EmitSafeAsync(
-                runId,
-                "verify.failed",
-                new
-                {
-                    command = commandLine,
-                    exitCode = result.ExitCode,
-                    durationMs,
-                    timedOut = result.TimedOut,
-                    stderr = CapText(result.Stderr, FeedbackCapBytes)
-                },
-                CancellationToken.None);
-
-            // Build errors commonly land on stdout. Keep the tail of both streams, drop the NuGet
-            // audit warning flood and keep the failing error/test summary actionable.
-            var feedback = VerifyDiagnostics.Build(detail, result.Stdout, result.Stderr, FeedbackCapBytes);
-            return await FailAsync(execution, RunFailureReason.VerifyFailed, feedback);
+            return await FailAsync(
+                execution,
+                classification == VerifyFailureClass.Infrastructure
+                    ? RunFailureReason.Infrastructure
+                    : RunFailureReason.VerifyFailed,
+                feedback);
         }
 
         await EmitSafeAsync(
@@ -3700,7 +3753,7 @@ public sealed class RunExecutor(
             "verify.completed",
             new
             {
-                command = commandLine,
+                command = storedCommand,
                 exitCode = result.ExitCode,
                 durationMs,
                 timedOut = result.TimedOut,

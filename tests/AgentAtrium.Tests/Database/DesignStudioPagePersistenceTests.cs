@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.JSInterop;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -107,6 +108,9 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
         await using (var first = CreateRenderer(service, projectId, accountId))
         {
             var page = await first.RenderAsync<DesignStudioPage>(Parameters(studyId));
+            await first.Dispatcher.InvokeAsync(() => first.ClickAsync(page.ComponentId, "design-inspector-toggle"));
+            await first.Dispatcher.InvokeAsync(() => first.ClickAsync(page.ComponentId, "design-panel-tab-comments"));
+            await first.Dispatcher.InvokeAsync(() => first.ClickAsync(page.ComponentId, "design-comments-scope-study"));
             await first.Dispatcher.InvokeAsync(() => first.DispatchEventAsync(
                 page.ComponentId,
                 "data-testid",
@@ -125,6 +129,9 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
         await using (var second = CreateRenderer(service, projectId, accountId))
         {
             var page = await second.RenderAsync<DesignStudioPage>(Parameters(studyId));
+            await second.Dispatcher.InvokeAsync(() => second.ClickAsync(page.ComponentId, "design-inspector-toggle"));
+            await second.Dispatcher.InvokeAsync(() => second.ClickAsync(page.ComponentId, "design-panel-tab-comments"));
+            await second.Dispatcher.InvokeAsync(() => second.ClickAsync(page.ComponentId, "design-comments-scope-study"));
             var html = second.GetHtml(page.ComponentId);
             Assert.Contains("Persisted note: keep the queue rail visible.", html);
             Assert.Contains("Ada Admin · round 1", html);
@@ -156,15 +163,17 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
         await using (var first = CreateRenderer(service, projectId, accountId))
         {
             var page = await first.RenderAsync<DesignStudioPage>(Parameters(studyId));
+            await first.Dispatcher.InvokeAsync(() => first.ClickAsync(page.ComponentId, "design-inspector-toggle"));
+            await first.Dispatcher.InvokeAsync(() => first.ClickAsync(page.ComponentId, "design-panel-tab-comments"));
             await first.Dispatcher.InvokeAsync(() => first.DispatchEventAsync(
                 page.ComponentId,
                 "data-testid",
-                "design-variant-comment-input-0",
+                "design-variant-comment-input",
                 "onchange",
                 new ChangeEventArgs { Value = "Keep the rail visible at 390 px." }));
             await first.Dispatcher.InvokeAsync(() => first.ClickAsync(
                 page.ComponentId,
-                "design-variant-comment-submit-0"));
+                "design-variant-comment-submit"));
 
             var html = first.GetHtml(page.ComponentId);
             Assert.Contains("Keep the rail visible at 390 px.", html);
@@ -174,6 +183,8 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
         await using (var second = CreateRenderer(service, projectId, accountId))
         {
             var page = await second.RenderAsync<DesignStudioPage>(Parameters(studyId));
+            await second.Dispatcher.InvokeAsync(() => second.ClickAsync(page.ComponentId, "design-inspector-toggle"));
+            await second.Dispatcher.InvokeAsync(() => second.ClickAsync(page.ComponentId, "design-panel-tab-comments"));
             Assert.Contains("Keep the rail visible at 390 px.", second.GetHtml(page.ComponentId));
         }
 
@@ -196,6 +207,7 @@ public sealed class DesignStudioPagePersistenceTests(PostgresFixture fixture) : 
         services.AddSingleton<IProjectAccess>(new AllowAccess(accountId));
         services.AddSingleton<IProjectDirectory>(new StubDirectory(projectId));
         services.AddSingleton<NavigationManager>(new StubNavigationManager());
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
         return new ComponentTestRenderer(services.BuildServiceProvider());
     }
 

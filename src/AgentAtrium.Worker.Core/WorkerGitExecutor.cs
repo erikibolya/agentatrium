@@ -17,6 +17,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
     private readonly GitWorktreeService _worktrees;
     private readonly ICommandRunner _commands;
     private readonly WorkerPathMapper _paths;
+    private readonly IReadOnlyList<string> _allowedRoots;
     private readonly Func<string, int> _sweepStaleTestHosts;
 
     public WorkerGitExecutor(
@@ -28,6 +29,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
         _worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
         _commands = commands ?? new ProcessCommandRunner();
         _paths = new WorkerPathMapper(config.PathMappings);
+        _allowedRoots = WorkerPathMapper.AllowedLocalRoots(config);
         _sweepStaleTestHosts = sweepStaleTestHosts ?? StaleTestHostSweeper.Sweep;
     }
 
@@ -194,7 +196,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
             case WorkerCommandKinds.FileWrite:
             {
                 var payload = Deserialize<WorkerFileWriteRequest>(payloadJson);
-                var path = _paths.Map(payload.Path);
+                var path = _paths.MapInsideRoots(payload.Path, _allowedRoots);
                 var bytes = Convert.FromBase64String(payload.Base64);
                 if (bytes.Length > 20 * 1024 * 1024)
                 {
@@ -213,7 +215,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
             case WorkerCommandKinds.FilePrepareEvidence:
             {
                 var payload = Deserialize<WorkerEvidencePathRequest>(payloadJson);
-                var path = _paths.Map(payload.Path);
+                var path = _paths.MapInsideRoots(payload.Path, _allowedRoots);
                 Directory.CreateDirectory(path);
 
                 // Self-ignoring: the builder's screenshots must never dirty the worktree.
@@ -232,7 +234,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
             case WorkerCommandKinds.FileCaptureEvidence:
             {
                 var payload = Deserialize<WorkerEvidencePathRequest>(payloadJson);
-                return Serialize(ReadEvidenceSnapshot(_paths.Map(payload.Path)));
+                return Serialize(ReadEvidenceSnapshot(_paths.MapInsideRoots(payload.Path, _allowedRoots)));
             }
             case WorkerCommandKinds.CommandRun:
             {
@@ -240,7 +242,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                 var timeout = payload.TimeoutMilliseconds < 0
                     ? Timeout.InfiniteTimeSpan
                     : TimeSpan.FromMilliseconds(payload.TimeoutMilliseconds);
-                var workingDirectory = _paths.Map(payload.WorkingDirectory);
+                var workingDirectory = _paths.MapInsideRoots(payload.WorkingDirectory, _allowedRoots);
                 if (payload.SweepStaleTestHosts)
                 {
                     // An agent test run that outlived its session keeps the worktree's bin DLLs
@@ -270,13 +272,13 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
     private Project ToProject(WorkerProjectRef project) => new()
     {
         Name = project.Name,
-        RepoPath = _paths.Map(project.RepoPath),
+        RepoPath = _paths.MapInsideRoots(project.RepoPath, _allowedRoots),
         DefaultBranch = project.DefaultBranch,
         SetupCommand = project.SetupCommand,
         VerifyCommand = project.VerifyCommand,
         WorktreeRoot = string.IsNullOrWhiteSpace(project.WorktreeRoot)
             ? null
-            : _paths.Map(project.WorktreeRoot)
+            : _paths.MapInsideRoots(project.WorktreeRoot, _allowedRoots)
     };
 
     private static TaskItem ToTask(WorkerTaskRef task) => new()
@@ -292,7 +294,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
     };
 
     private WorktreeHandle ToHandle(WorktreeHandle handle) =>
-        handle with { Path = _paths.Map(handle.Path) };
+        handle with { Path = _paths.MapInsideRoots(handle.Path, _allowedRoots) };
 
     /// <summary>
     /// Pushes the auto-sync branch with the worker's normal git credentials and opens or reuses its
@@ -304,7 +306,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
         CancellationToken cancellationToken)
     {
         var project = ToProject(request.Project);
-        var repositoryPath = _paths.Map(request.Project.RepoPath);
+        var repositoryPath = _paths.MapInsideRoots(request.Project.RepoPath, _allowedRoots);
 
         await _worktrees.PushBranchAsync(
             project,
@@ -395,7 +397,7 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
         CancellationToken cancellationToken)
     {
         var project = ToProject(request.Project);
-        var repositoryPath = _paths.Map(request.Project.RepoPath);
+        var repositoryPath = _paths.MapInsideRoots(request.Project.RepoPath, _allowedRoots);
         var backups = new List<string>();
         var closed = new List<string>();
         var deleted = new List<string>();

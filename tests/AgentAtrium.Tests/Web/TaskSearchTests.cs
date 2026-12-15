@@ -87,9 +87,10 @@ public sealed class TaskSearchTests
     }
 
     [Fact]
-    public void Search_OnlyReturnsTheActiveTabSetIncludingGoalChildrenAndNeverDoneOrCancelled()
+    public void Search_OnlyReturnsTheOpenWorkSetIncludingGoalChildrenAndBlockedAndNeverDoneOrCancelled()
     {
         var active = Task("Shared active work", priority: 1);
+        var blocked = Task("Shared blocked work", status: WorkItemStatus.Blocked, priority: 4);
         var done = Task("Shared done work", status: WorkItemStatus.Done);
         var cancelled = Task("Shared cancelled work", status: WorkItemStatus.Cancelled);
         var goal = Task("Shared goal", status: WorkItemStatus.Backlog, priority: 2, childCount: 2, childDone: 0);
@@ -114,6 +115,7 @@ public sealed class TaskSearchTests
         var tasks = new[]
         {
             active,
+            blocked,
             done,
             cancelled,
             goal,
@@ -126,8 +128,9 @@ public sealed class TaskSearchTests
         var results = Search(tasks, "shared");
 
         Assert.Equal(
-            [active.Id, goal.Id, activeChild.Id],
+            [active.Id, goal.Id, activeChild.Id, blocked.Id],
             results.Select(result => result.Task.Id).ToArray());
+        Assert.Contains(results, result => result.Task.Status == WorkItemStatus.Blocked);
         Assert.DoesNotContain(results, result => result.Task.Status == WorkItemStatus.Done);
         Assert.DoesNotContain(results, result => result.Task.Status == WorkItemStatus.Cancelled);
         Assert.DoesNotContain(results, result => result.Task.Id == doneGoalChild.Id);
@@ -170,18 +173,23 @@ public sealed class TaskSearchTests
     }
 
     [Fact]
-    public void ActiveTasks_MatchesTheActiveTabSetAndKeepsGoalChildrenVisible()
+    public void ActiveTasks_MatchesTheOpenWorkSetAndKeepsGoalChildrenVisible()
     {
         var active = Task("Active");
+        var blocked = Task("Failed row", status: WorkItemStatus.Blocked);
         var done = Task("Done", status: WorkItemStatus.Done);
+        var cancelled = Task("Cancelled", status: WorkItemStatus.Cancelled);
         var goal = Task("Goal", status: WorkItemStatus.Backlog, childCount: 1, childDone: 0);
         var child = Task("Step", parentId: goal.Id, parentTitle: "Goal");
         var doneGoal = Task("Done goal", status: WorkItemStatus.Done, childCount: 1, childDone: 1);
         var doneGoalChild = Task("Done goal step", status: WorkItemStatus.Ready, parentId: doneGoal.Id);
 
-        var activeTasks = TaskSearch.ActiveTasks([active, done, goal, child, doneGoal, doneGoalChild]);
+        var activeTasks = TaskSearch.ActiveTasks(
+            [active, blocked, done, cancelled, goal, child, doneGoal, doneGoalChild]);
 
-        Assert.Equal([active.Id, goal.Id, child.Id], activeTasks.Select(task => task.Id).ToArray());
+        Assert.Equal(
+            [active.Id, blocked.Id, goal.Id, child.Id],
+            activeTasks.Select(task => task.Id).ToArray());
     }
 
     private static IReadOnlyList<TaskSearchResult> Search(IEnumerable<TaskCard> tasks, string query) =>

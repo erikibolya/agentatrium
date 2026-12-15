@@ -2,6 +2,7 @@
 @page "/settings/{ProjectId:guid}"
 @attribute [Authorize(Policy = AtriumPolicies.InstanceAdmin)]
 @using AgentAtrium.Core.Domain
+@using AgentAtrium.Core.Worktrees
 @using AgentAtrium.Web.Components.Projects
 @using AgentAtrium.Web.Models
 @using Microsoft.Extensions.Options
@@ -147,6 +148,38 @@
                             }
                         </select>
                     </label>
+                    <label class="block">
+                        <span class="@LabelClass">@UiText.Settings.PublishPolicy</span>
+                        <select data-testid="settings-publish-policy" class="@InputClass" @bind="_project.PublishPolicy">
+                            @foreach (var publishPolicy in Enum.GetValues<PublishPolicy>())
+                            {
+                                <option value="@publishPolicy">@(publishPolicy == PublishPolicy.Rapid ? UiText.Settings.PublishPolicyRapid : UiText.Settings.PublishPolicyStable)</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">@UiText.Settings.PublishMinCommits</span>
+                        <input data-testid="settings-publish-min-commits"
+                               class="@InputClass"
+                               type="number"
+                               min="@PublishPolicyRules.MinBatchMinCommits"
+                               max="@PublishPolicyRules.MaxBatchMinCommits"
+                               step="1"
+                               @bind="_project.PublishBatchMinCommits" />
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">@UiText.Settings.PublishMaxAgeMinutes</span>
+                        <input data-testid="settings-publish-max-age"
+                               class="@InputClass"
+                               type="number"
+                               min="@PublishPolicyRules.MinBatchMaxAgeMinutes"
+                               max="@PublishPolicyRules.MaxBatchMaxAgeMinutes"
+                               step="1"
+                               @bind="_project.PublishBatchMaxAgeMinutes" />
+                    </label>
+                    <p data-testid="settings-publish-bounds-hint" class="md:col-span-2 rounded-xl border border-white/10 bg-white/[0.02] px-2.5 py-2 text-[10px] leading-4 text-slate-400">
+                        @UiText.Settings.PublishBoundsHint
+                    </p>
                     @if (_project.ReviewMode == ReviewMode.Autonomous &&
                          (_project.DefaultBranch.Equals("main", StringComparison.OrdinalIgnoreCase) ||
                           _project.DefaultBranch.Equals("master", StringComparison.OrdinalIgnoreCase)))
@@ -159,6 +192,65 @@
                         <button type="submit" data-testid="settings-save-project" class="@ButtonClass">@UiText.Settings.SaveProject</button>
                     </div>
                 </form>
+            </section>
+
+            <section data-testid="settings-publish-batch"
+                     data-publish-policy="@_settings.PublishPolicy"
+                     data-pending="@(_settings.PublishBatchState?.PendingCommitCount ?? 0)"
+                     class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-sky-300/80">@UiText.Settings.PublishBatchHeading</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.PublishBatchSubtitle</h2>
+                    </div>
+                    <button type="button"
+                            data-testid="settings-publish-now"
+                            class="@SmallButtonClass"
+                            disabled="@(_publishNowBusy || _settings.IsArchived)"
+                            @onclick="PublishNowAsync">@(_publishNowBusy ? UiText.Settings.PublishNowBusy : UiText.Settings.PublishNow)</button>
+                </div>
+                @if (_settings.PublishBatchState is { } batch)
+                {
+                    <dl class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <div data-testid="settings-publish-state" data-sync-state="@batch.State" class="rounded-xl border border-white/10 bg-white/[0.02] p-3">
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Settings.PublishBatchState</dt>
+                            <dd class="mt-1 text-[12px] leading-5 text-slate-100">@batch.State · @batch.Message</dd>
+                        </div>
+                        <div data-testid="settings-publish-policy-status" class="rounded-xl border border-white/10 bg-white/[0.02] p-3">
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Settings.PublishBatchPolicy</dt>
+                            <dd class="mt-1 text-[12px] leading-5 text-slate-100">@_settings.PublishPolicy · @_settings.PublishBatchMinCommits / @_settings.PublishBatchMaxAgeMinutes min</dd>
+                        </div>
+                        <div data-testid="settings-publish-pending" class="rounded-xl border border-white/10 bg-white/[0.02] p-3">
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Settings.PublishBatchPending</dt>
+                            <dd class="mt-1 text-[12px] leading-5 text-slate-100">@batch.PendingCommitCount · @DescribeOldest(batch)</dd>
+                        </div>
+                        <div data-testid="settings-publish-next" class="rounded-xl border border-white/10 bg-white/[0.02] p-3 sm:col-span-2">
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Settings.PublishBatchWaiting</dt>
+                            <dd class="mt-1 text-[12px] leading-5 text-slate-100">@DescribeWaiting(batch)</dd>
+                        </div>
+                    </dl>
+                    @if (!string.IsNullOrWhiteSpace(batch.PullRequestUrl))
+                    {
+                        <p class="mt-2 font-mono text-[10px] text-slate-400">
+                            <a data-testid="settings-publish-pr" href="@batch.PullRequestUrl" target="_blank" rel="noreferrer" class="text-[#7dd3fc] hover:text-white">@batch.PullRequestUrl</a>
+                        </p>
+                    }
+                    <p class="mt-2 font-mono text-[9px] uppercase tracking-[0.12em] text-slate-500">
+                        @UiText.Settings.PublishBatchLastSync: @batch.OccurredAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")
+                    </p>
+                }
+                else
+                {
+                    <p data-testid="settings-publish-none" class="mt-3 text-[11px] leading-5 text-slate-400">@UiText.Settings.PublishBatchNone</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_publishNowMessage))
+                {
+                    <p data-testid="settings-publish-message" class="mt-2 text-[11px] leading-5 text-lime-200">@_publishNowMessage</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_publishNowError))
+                {
+                    <p data-testid="settings-publish-error" role="alert" class="mt-2 text-[11px] leading-5 text-amber-200">@_publishNowError</p>
+                }
             </section>
 
             <section data-testid="settings-working-hours"
@@ -1276,6 +1368,9 @@
     private bool _membersBusy;
     private string? _membersMessage;
     private string? _membersError;
+    private bool _publishNowBusy;
+    private string? _publishNowMessage;
+    private string? _publishNowError;
 
     private TeamSettingsService? _teamSettings;
     private readonly List<TeamSettingsView> _teams = [];
@@ -1603,7 +1698,10 @@
             DailyBudgetUsd = settings.DailyBudgetUsd,
             ReviewMode = settings.ReviewMode,
             ReviewerRoleName = settings.ReviewerRoleName,
-            DefaultWorkerId = settings.DefaultWorkerId
+            DefaultWorkerId = settings.DefaultWorkerId,
+            PublishPolicy = settings.PublishPolicy,
+            PublishBatchMinCommits = settings.PublishBatchMinCommits,
+            PublishBatchMaxAgeMinutes = settings.PublishBatchMaxAgeMinutes
         };
 
         _agents.Clear();
@@ -1775,6 +1873,93 @@
         _busy = true;
         await RunAsync(() => Settings.UpdateProjectAsync(_settings.ProjectId, _project), UiText.Settings.ProjectSaved);
         _busy = false;
+    }
+
+    /// <summary>
+    /// Forces publication of the current pending batch through the platform auto-sync path. The
+    /// service is idempotent when already up to date or an open PR already covers the head; the
+    /// page re-reads the durable batch state after the call.
+    /// </summary>
+    public async Task PublishNowAsync()
+    {
+        if (_settings is null || _publishNowBusy)
+        {
+            return;
+        }
+
+        _publishNowBusy = true;
+        _publishNowMessage = null;
+        _publishNowError = null;
+        try
+        {
+            if (Services.GetService<ProjectSyncService>() is not { } sync)
+            {
+                _publishNowError = UiText.Settings.PublishNowUnavailable;
+                return;
+            }
+
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var report = await sync.PublishNowAsync(_settings.ProjectId, actor, CancellationToken.None);
+            if (report is null)
+            {
+                _publishNowError = UiText.Settings.PublishNowUnavailable;
+                return;
+            }
+
+            if (report.State is ProjectSyncState.Failed or ProjectSyncState.Blocked or
+                ProjectSyncState.Busy or ProjectSyncState.Disabled or ProjectSyncState.NoWorker)
+            {
+                _publishNowError = report.Message;
+            }
+            else
+            {
+                _publishNowMessage = UiText.Settings.PublishNowRequested + " " + report.Message;
+            }
+
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Publish now failed for project {ProjectId}.", _settings?.ProjectId);
+            _publishNowError = UiText.Settings.PublishNowFailed;
+        }
+        finally
+        {
+            _publishNowBusy = false;
+        }
+    }
+
+    private static string DescribeOldest(ProjectSyncReport report)
+    {
+        if (report.OldestPendingCommitAt is not { } oldest)
+        {
+            return UiText.ProjectPanel.PublishOldestUnknown;
+        }
+
+        var age = report.OccurredAt - oldest;
+        var minutes = Math.Max(0, (int)Math.Floor(age.TotalMinutes));
+        return string.Format(
+            System.Globalization.CultureInfo.CurrentCulture,
+            UiText.ProjectPanel.PublishOldestAge,
+            minutes)
+            + $" ({oldest.ToUniversalTime():yyyy-MM-dd HH:mm} UTC)";
+    }
+
+    private static string DescribeWaiting(ProjectSyncReport report)
+    {
+        if (report.NextTriggerAt is { } next)
+        {
+            return (report.WaitingReason ?? string.Empty)
+                + " · "
+                + string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.ProjectPanel.PublishNextTrigger,
+                    next.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"));
+        }
+
+        return string.IsNullOrWhiteSpace(report.WaitingReason)
+            ? report.Message
+            : report.WaitingReason;
     }
 
     /// <summary>Adds one default Monday-Friday 09:00-17:00 window to the draft.</summary>

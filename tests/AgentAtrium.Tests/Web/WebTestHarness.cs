@@ -105,6 +105,9 @@ internal sealed class FakeJSModule : IJSObjectReference
     /// <summary>Identifier that should block until <see cref="Gate"/> is released.</summary>
     public string? GateIdentifier { get; set; }
 
+    /// <summary>Optional per-identifier return values for module calls other than import.</summary>
+    public Dictionary<string, object?> Results { get; } = [];
+
     public TaskCompletionSource Gate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public TaskCompletionSource GateEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -156,6 +159,11 @@ internal sealed class FakeJSModule : IJSObjectReference
         if (ThrowOnIdentifier == identifier)
         {
             throw new JSDisconnectedException("The circuit is gone.");
+        }
+
+        if (Results.TryGetValue(identifier, out var result))
+        {
+            return (TValue)result!;
         }
 
         return default(TValue)!;

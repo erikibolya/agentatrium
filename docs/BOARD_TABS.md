@@ -1,44 +1,46 @@
-# Board tabs: Queued, In progress, Done
+# Board tabs: Queued, In progress, Failed, Done
 
-Status: **design contract for implementation**. This document is docs-only; the task that added it
-changes no production code and no tests. It replaces the board's current two tabs (Active / Done)
-with three tabs and fixes every label, mapping, order, count, empty state, ARIA attribute and entry
-point. The implementation task edits `src/AgentAtrium.Web/Components/Pages/Home.razor` (and the
-tests listed in §8) against this contract.
+Status: **implemented contract**. The board is split into four tabs — Queued, In progress, Failed
+and Done. This document fixes every label, mapping, order, count, empty state, ARIA attribute,
+entry point and search string.
 
 Cross-references: `docs/SPEC.md` §11 "Board (default)" links here; `docs/BOARD_PRIORITY_SEARCH.md`
-§1 and §4 describe the current two-tab board and must be updated by the implementation task.
-`docs/TESTING.md` gets the new rows in the same task.
+describes priority editing and the live search modal over the same snapshot. `docs/TESTING.md`
+carries the test rows for the same behaviour.
 
-No schema, API, package or database change is involved. The snapshot already carries every field
-the three tabs need (`TaskCard.Status`, `Priority`, `CreatedAt`, `LatestRun.EndedAt`,
+No schema, API, package, status or database change is involved. The snapshot already carries every
+field the four tabs need (`TaskCard.Status`, `Priority`, `CreatedAt`, `LatestRun.EndedAt`,
 `ParentTaskId`, `ChildTaskCount`, `ChildTasksDone`).
 
-> **Update — parent-goal reconciliation.** A goal's persisted status is now derived from its
-> children (`ParentGoalStatusRule` and `IGoalStatusReconciler`): while any child is open the goal
-> is `Backlog`, and when every child is Done/Cancelled the goal is `Done` with `CompletedAt`. The
-> board and API render that persisted value directly. The "terminal incomplete goal / Delegated"
-> exception and the `data-display-status="Delegated"` label described below are **retired**; keep
-> the `Goal n/m` badge and the active-step badge, which are child progress, not a second status.
+> **Parent-goal reconciliation.** A goal's persisted status is derived from its children
+> (`ParentGoalStatusRule` and `IGoalStatusReconciler`): while any child is open the goal is
+> `Backlog`, and when every child is Done/Cancelled the goal is `Done` with `CompletedAt`. The
+> board renders that persisted value directly: an open goal stays Queued, a blocked top-level goal
+> lands on Failed and is rendered with the persisted `Blocked` pill. The old "terminal incomplete
+> goal / Delegated" projection is retired; keep the `Goal n/m` badge and the active-step badge,
+> which are child progress, not a second status.
 
 ## 0. Decisions at a glance
 
 | Question | Decision |
 | --- | --- |
-| Tab labels | **Queued** · **In progress** · **Done** (sentence case, exactly these strings) |
+| Tab labels | **Queued** · **In progress** · **Failed** · **Done** (sentence case, exactly these strings) |
 | Tab 1 membership | `Backlog` + `Ready` top-level tasks |
-| Tab 2 membership | `Running` + `Review` + `Blocked` top-level tasks |
-| Tab 3 membership | `Done` + `Cancelled` top-level tasks |
-| Incomplete goal | A goal with open children persists as `Backlog`; the supervisor reconciles it to `Done` only when every child is closed. The row pill is the persisted status; no UI projection |
+| Tab 2 membership | `Running` + `Review` top-level tasks (Review is an open approval gate, not a failure) |
+| Tab 3 membership | `Blocked` top-level tasks only |
+| Tab 4 membership | `Done` + `Cancelled` top-level tasks |
+| Blocked row pill | `Blocked`, never `Failed`. Blocked is the persisted status of work that attempted a run and got stuck |
+| Incomplete goal | A goal with open children persists as `Backlog` (Queued); the supervisor reconciles it to `Done` only when every child is closed. A blocked top-level goal lands on Failed |
 | Tab 1 order | `Priority` ascending, then `CreatedAt` ascending, then `Id` ascending |
-| Tab 2 order | Band 0: `Review`, `Blocked`; band 1: `Running`. Within a band: `Priority`, `CreatedAt`, `Id` |
-| Tab 3 order | `LatestRun.EndedAt ?? CreatedAt` descending, then `Priority` ascending, then `Id` ascending |
-| Counts | One badge per tab, counting **top-level rows only**; the sum always equals the number of top-level tasks; `0` is rendered, never hidden |
-| Empty states | Queued: `Nothing queued yet.` · In progress: `Nothing in progress.` · Done: `Nothing has shipped yet.` |
-| Tab values | `queued`, `progress`, `done` (lowercase canonical; `data-board-tab` and `SelectBoardTab` use these) |
+| Tab 2 order | Band 0: `Review`; band 1: `Running`. Within a band: `Priority`, `CreatedAt`, `Id` |
+| Tab 3 order | `Priority` ascending, then `CreatedAt` ascending, then `Id` ascending |
+| Tab 4 order | `LatestRun.EndedAt ?? CreatedAt` descending, then `Priority` ascending, then `Id` ascending |
+| Counts | One badge per tab, counting **top-level rows only**; the four counts sum to the number of top-level tasks; `0` is rendered, never hidden |
+| Empty states | Queued: `Nothing queued yet.` · In progress: `Nothing in progress.` · Failed: `Nothing is stuck right now.` · Done: `Nothing has shipped yet.` |
+| Tab values | `queued`, `progress`, `failed`, `done` (lowercase canonical; `data-board-tab` and `SelectBoardTab` use these) |
 | Default | **Queued** on a fresh page load, on project switch and after `ClearBoard()` |
-| Search pool | Top-level rows of **Queued ∪ In progress** plus their non-terminal child steps; never `Done`/`Cancelled` |
-| Office review entry | Opens the board on **In progress** (Review/Blocked sort first) and selects nothing |
+| Search pool | Top-level rows of **Queued ∪ In progress ∪ Failed** (open work, i.e. not Done/Cancelled) plus their non-terminal child steps; never `Done`/`Cancelled` |
+| Office review entry | Opens the board on **In progress** (Review sorts first) and selects nothing |
 | New task entry | Opening the modal does not change the tab; a successful intake lands on the tab that owns the newly created goal |
 | URL | Unchanged: only `?project=` is encoded. The tab is component state, not a query parameter (see §6.4) |
 | Dependency | None |
@@ -47,40 +49,44 @@ These decisions are normative. "Not specified" is not an option for the implemen
 
 ## 1. Labels
 
-| Order | Visible label | Canonical value | Resource key (when localization lands) |
-| --- | --- | --- | --- |
-| 1 | `Queued` | `queued` | `Board.Tab.Queued` |
-| 2 | `In progress` | `progress` | `Board.Tab.InProgress` |
-| 3 | `Done` | `done` | `Board.Tab.Done` |
+| Order | Visible label | Canonical value | English resource | Czech resource |
+| --- | --- | --- | --- | --- |
+| 1 | `Queued` | `queued` | `Board.QueuedTab` = `Queued` | `Ve frontě` |
+| 2 | `In progress` | `progress` | `Board.ProgressTab` = `In progress` | `V průběhu` |
+| 3 | `Failed` | `failed` | `Board.FailedTab` = `Failed` | `Selhané` |
+| 4 | `Done` | `done` | `Board.DoneTab` = `Done` | `Hotové` |
 
 Rules:
 
-- Render exactly `Queued`, `In progress`, `Done`. ASCII only: one capital letter per label, no
-  colon, no trailing period, no count inside the label text. The count is a separate badge inside
-  the same tab button, so the accessible name reads `Queued 3`, `In progress 2`, `Done 5`.
+- Render exactly `Queued`, `In progress`, `Failed`, `Done`. ASCII only: one capital letter per
+  label, no colon, no trailing period, no count inside the label text. The count is a separate
+  badge inside the same tab button, so the accessible name reads `Queued 3`, `In progress 2`,
+  `Failed 1`, `Done 5`.
 - `In progress` has a plain space, not a non-breaking space or hyphen.
-- Left-to-right order is the work flow: Queued → In progress → Done. It must not follow the count,
-  recency or the currently selected tab.
+- Left-to-right order is the work flow: Queued → In progress → Failed → Done. It must not follow
+  the count, recency or the currently selected tab.
 - The tab label is **not** a task status. The row pill for `Running` stays `Working` (existing
-  `TaskRowView` copy); the tab label is never rendered as a row status.
+  `TaskRowView` copy); a Failed-tab row keeps the persisted `Blocked` pill, never `Failed`.
 
-Why these three:
+Why these four:
 
 - **Queued** is the product's own vocabulary: the supervisor card already reports queue depth and
-  the queue claims `Ready` work; `Backlog` + `Ready` are the two waiting states. It is one short
-  noun/state that a translator can render without a gender-bearing adjective (Czech `Ve frontě`,
-  German `In der Warteschlange`, Polish `W kolejce`).
-- **In progress** is the standard WIP label and is honest about all three member states. A task in
-  `Review` or `Blocked` is not idle and not finished; calling the tab `Working` would be false for
-  both. It also avoids `Active`, which is the current implementation's name and is ambiguous
-  ("everything unfinished?"), and avoids reusing `Backlog` for a tab that also contains `Ready`.
-- **Done** is already the terminal row pill and the shortest unambiguous state. It translates as an
-  impersonal/neuter result in inflecting languages (Czech `Hotovo`), which avoids gender agreement
-  with a task noun.
+  the queue claims `Ready` work; `Backlog` + `Ready` are the two waiting states.
+- **In progress** is the standard WIP label for live work: a task in `Review` is waiting on an
+  approval gate, not stuck. Keeping Review alongside Running keeps the review gate visible in the
+  office "Open board review" entry point.
+- **Failed** separates work that needs a human decision (resolve or retry a `Blocked` task) from
+  ordinary in-flight work. The tab label is a workflow label; the persisted status and row pill
+  remain `Blocked`, because the task attempted a run and got stuck rather than inventing a new
+  `Failed` task status. Membership is always derived from `Status == Blocked`, never from
+  `Attempts` or `LatestRun`.
+- **Done** is already the terminal row pill and the shortest unambiguous state. It translates as
+  an impersonal/neuter result in inflecting languages (Czech `Hotové`), which avoids gender
+  agreement with a task noun.
 
 Rejected alternatives: `Active` (collides with the old tab and hides the Queued/In-progress
-distinction), `Backlog` (excludes `Ready`), `Working` (false for Review/Blocked), `Finished`
-(longer, no benefit over Done), `Pending` (suggests waiting for a human, not for an agent).
+distinction), `Backlog` (excludes `Ready`), `Working` (false for Review), `Finished` (longer, no
+benefit over Done), `Pending` (suggests waiting for a human, not for an agent).
 
 Visuals: keep the existing tab strip. Dots reuse the status palette:
 
@@ -88,10 +94,13 @@ Visuals: keep the existing tab strip. Dots reuse the status palette:
 | --- | --- | --- |
 | Queued | `bg-sky-400` | waiting to be claimed (sky = Ready) |
 | In progress | `bg-[#a3e635]` | live work (lime = working) |
+| Failed | `bg-[#f87171]` | stuck work (red = failure / Blocked) |
 | Done | `bg-emerald-400` | finished (emerald = done) |
 
-Selected/unselected styling stays `BoardTabClass` (cyan `#38bdf8` tint when selected). Do not add a
-fourth colour or a progress bar to the tab strip.
+Selected/unselected styling stays `BoardTabClass` (cyan `#38bdf8` tint when selected). Do not add
+another colour or a progress bar to the tab strip. The tablist uses `flex flex-wrap max-w-full`
+(with the strip's existing padding and gap) so all four tabs remain visible at 375px and wrap onto
+a second line instead of causing horizontal page overflow.
 
 ## 2. Status → tab mapping
 
@@ -99,7 +108,8 @@ fourth colour or a progress bar to the tab strip.
 
 A goal keeps a persisted `Backlog` status while any child is open and becomes `Done` when every
 child is `Done` or `Cancelled`; `ChildTaskCount` excludes cancelled children, so a goal whose only
-children were cancelled still closes. The board never derives a second display status.
+children were cancelled still closes. The board never derives a second display status. A top-level
+goal whose persisted status is `Blocked` lands on Failed like any other blocked top-level row.
 
 | `WorkItemStatus` | Normal top-level task | Goal with open children | Row pill |
 | --- | --- | --- | --- |
@@ -107,18 +117,19 @@ children were cancelled still closes. The board never derives a second display s
 | `Ready` | **Queued** | **Queued** | `Ready` |
 | `Running` | **In progress** | **In progress** | `Working` |
 | `Review` | **In progress** | **In progress** | `Review` |
-| `Blocked` | **In progress** | **In progress** | `Blocked` |
+| `Blocked` | **Failed** | **Failed** | `Blocked` |
 | `Done` | **Done** | **Done** | `Done` |
 | `Cancelled` | **Done** | **Done** | `Cancelled` |
 
-Canonical placement function (single source for the three lists, the search pool and the entry
+Canonical placement function (single source for the four lists, the search pool and the entry
 points):
 
 ```text
 TabOf(task):                       // precondition: task.ParentTaskId is null
-  if task.Status in { Backlog, Ready }    -> "queued"
-  if task.Status in { Running, Review, Blocked } -> "progress"
-  if task.Status in { Done, Cancelled }   -> "done"
+  if task.Status in { Backlog, Ready }   -> "queued"
+  if task.Status in { Running, Review }  -> "progress"
+  if task.Status == Blocked              -> "failed"
+  if task.Status in { Done, Cancelled }  -> "done"
 ```
 
 Passing a child row to `TabOf` is a programming error and must never happen in the board code.
@@ -127,44 +138,32 @@ Invariants the implementation and its tests must hold:
 
 1. **Exactly one tab per top-level task.** `task.ParentTaskId is null` rows are partitioned by
    `TabOf`; no row appears twice and no row is dropped.
-2. **Counts add up.** `QueuedTasks.Count + ProgressTasks.Count + DoneTasks.Count` equals the number
-   of top-level tasks in the snapshot (including cancelled work).
+2. **Counts add up.** `QueuedTasks.Count + ProgressTasks.Count + FailedTasks.Count +
+   DoneTasks.Count` equals the number of top-level tasks in the snapshot (including cancelled
+   work).
 3. **Children never own a tab.** Only top-level rows are counted, sorted and rendered as board
    cards. A child row renders only when its goal is expanded, exactly as today.
 4. **Done contains only finished work.** A goal is `Done` only after every child is closed by the
    parent-goal rule; the board never moves a `Backlog` goal into Done by looking at its children.
-5. **No extra bucket.** There is no "Other", "Archived" or "Unassigned" tab. A persisted status
-   outside the seven enum values is a bug; do not hide it in a fourth list.
+5. **Failed contains only Blocked work.** Do not derive membership from attempts, run evidence or
+   a UI-side failure heuristic.
+6. **No extra bucket.** There is no "Other", "Archived" or "Unassigned" tab. A persisted status
+   outside the seven enum values is a bug; do not hide it in a fifth list.
 
 ### 2.1 Goal rows and child progress
 
 - A goal is a normal top-level row in the tab of its persisted status. While a child is open the
-  persisted status is `Backlog` (Queued); when every child is closed it is `Done` (Done tab).
+  persisted status is `Backlog` (Queued); when every child is closed it is `Done` (Done tab); a
+  blocked top-level goal lands on Failed and shows the persisted `Blocked` pill.
 - The row pill is `data-display-status` equal to the persisted status. The UI no longer derives a
   `Delegated` label, and `Done` means the children are finished.
 - The `Goal n/m` badge and the `Working · n steps` badge remain child progress evidence.
 - A goal with open children is not terminal, so its priority is editable like any other Backlog
-  or Running row. A completed Done goal is read-only.
+  or Running row. A Blocked row on Failed is also non-terminal and editable; a completed Done goal
+  is read-only.
 - Its expanded steps are the non-cancelled children, ordered by `Priority`, `CreatedAt` (existing
-  `ChildTasksOf`). Cancelled children remain hidden.
-
-### 2.2 What happened to the old Active set
-
-The old `ActiveTasks` was "not Done/Cancelled, **or** an incomplete goal". The old `DoneTasks`
-already filtered `Status is Done or Cancelled` with `!IsIncompleteGoal`, so its membership does not
-change at all. Under this mapping:
-
-```text
-old Active  ==  top-level(Queued) ∪ top-level(In progress)
-old Done    ==  complete top-level(Done) ∪ complete top-level(Cancelled)
-new Done    ==  old Done            // same membership; only the Id tie-break in §3.3 is new
-```
-
-`TaskSearch.ActiveTasks` therefore already means "the union of tabs 1 and 2"; it needs no logic
-change, only a comment/documentation update. This document adds **no** new status to Done and
-removes none: `Cancelled` is already there today, and the implementation must keep it (§8). The
-only change to Done is the deterministic `Id` tie-break; its label and count semantics are
-unchanged.
+  `ChildTasksOf`). Cancelled children remain hidden; expanded child steps are unchanged by tab
+  placement and survive tab switches.
 
 ## 3. Ordering
 
@@ -178,14 +177,11 @@ column.
 Priority ASC, CreatedAt ASC, Id ASC
 ```
 
-- Extend `BoardOrdering` with one three-key order and use it from both work tabs. Concretely: add
-  `Sort(IEnumerable<TaskCard> tasks, Func<TaskCard, int> leadingRank)` that orders by
-  `leadingRank`, then `Priority`, `CreatedAt`, `Id`; keep the existing `Sort(tasks)` as
-  `Sort(tasks, _ => 0)`. The dashboard read model keeps its current call and gains only the `Id`
-  tie-break. This is the single priority order for the board and the queue.
-- **Do not apply `StatusRank` here.** The old rank put `Ready` (2) ahead of `Backlog` (3)
-  regardless of priority, which contradicts the required priority-first order. A P1 `Backlog`
-  task sorts above a P3 `Ready` task. `Home` calls `BoardOrdering.Sort(QueuedTasks, _ => 0)`.
+- `BoardOrdering.Sort(IEnumerable<TaskCard> tasks, Func<TaskCard, int> leadingRank)` orders by
+  `leadingRank`, then `Priority`, `CreatedAt`, `Id`; `Sort(tasks)` is `Sort(tasks, _ => 0)`. The
+  dashboard read model and the queue share this priority-first contract.
+- **Do not apply `StatusRank` here.** A P1 `Backlog` task sorts above a P3 `Ready` task. `Home`
+  calls `BoardOrdering.Sort(QueuedTasks, _ => 0)`.
 - `StartedAt` never participates: a released or recovered task must return to its queue position.
 - `AvailableAt`, attempts/back-off and role eligibility do not reorder the board; they only decide
   claimability, which is the supervisor's business.
@@ -193,24 +189,36 @@ Priority ASC, CreatedAt ASC, Id ASC
 ### 3.2 In progress (tab 2)
 
 ```text
-Band 0: Status in { Review, Blocked }
+Band 0: Status == Review
 Band 1: Status == Running
 then Priority ASC, CreatedAt ASC, Id ASC
 ```
 
-- This satisfies "review/blocked first, then running" and keeps the human-attention work at the
-  top. A `Running` goal is simply `Running` and sorts in band 1; it does not get a third band.
-- Replace the old `StatusRank` with a private `ProgressRank` returning `0` for band 0 and `1` for
-  band 1, and call `BoardOrdering.Sort(ProgressTasks, ProgressRank)`. `StatusRank` has no other
-  caller; retire it rather than leaving dead mappings for `Ready`/`Backlog`.
-- Within a band, priority then age matches the queue/priority contract in `docs/BOARD_PRIORITY_SEARCH.md`.
-  A priority change can reorder inside a band but never crosses band 0/1 (Review/Blocked
-  stays above Running).
+- Review leads regardless of priority: it is an open approval gate, not a failure.
+- `ProgressRank` returns `0` for `Review` and `1` for `Running`; `Home` calls
+  `BoardOrdering.Sort(ProgressTasks, ProgressRank)`. Blocked work is not in this tab and never
+  receives a rank here.
+- Within a band, priority then age matches the queue/priority contract in
+  `docs/BOARD_PRIORITY_SEARCH.md`. A priority change can reorder inside a band but never crosses
+  band 0/1 (Review stays above Running).
 - The **Needs attention** panel above the tabs is unchanged and independent of the tab: it lists
   every `Blocked` task (children included) and its Retry action. A blocked top-level task therefore
-  appears both in that panel and in the In progress tab; that duplication is intentional.
+  appears both in that panel and in the Failed tab; that duplication is intentional.
 
-### 3.3 Done (tab 3)
+### 3.3 Failed (tab 3)
+
+```text
+Priority ASC, CreatedAt ASC, Id ASC
+```
+
+- Only `Blocked` top-level rows belong here. `Home` calls
+  `BoardOrdering.Sort(FailedTasks, _ => 0)`.
+- The order is the queue order so a person can scan stuck work by priority and age.
+- Row pills stay `Blocked`; the tab label is never rendered as the row status.
+- Retrying a blocked task moves it out of Blocked, so it leaves Failed (and the Needs attention
+  panel) on the next refresh; cancelling moves it to Done.
+
+### 3.4 Done (tab 4)
 
 ```text
 (LatestRun.EndedAt ?? CreatedAt) DESC, Priority ASC, Id ASC
@@ -223,7 +231,7 @@ then Priority ASC, CreatedAt ASC, Id ASC
 - `Priority` is only a tie-break; the tab is a recency list, not a work queue.
 - No `StatusRank`. A goal with open children is `Backlog`; it never reaches this list.
 
-### 3.4 Nested steps
+### 3.5 Nested steps
 
 Unchanged: expanded goal steps are `ChildTasksOf(goal)` = non-cancelled children ordered by
 `Priority`, `CreatedAt`. A child's own status does not create sub-groups inside the expansion.
@@ -236,6 +244,7 @@ Unchanged: expanded goal steps are `ChildTasksOf(goal)` = non-cancelled children
 | --- | --- | --- |
 | Queued | `board-tab-queued-count` | number of top-level rows in Queued |
 | In progress | `board-tab-progress-count` | number of top-level rows in In progress |
+| Failed | `board-tab-failed-count` | number of top-level rows in Failed |
 | Done | `board-tab-done-count` | number of top-level rows in Done |
 
 Rules:
@@ -244,7 +253,7 @@ Rules:
 - Render the badge even when the value is `0`; no conditional hiding.
 - Text is the invariant integer, no thousands separator, no word "tasks".
 - The badge updates on the same 3-second snapshot refresh as the rows. Do not add `aria-live` to a
-  count badge; announcing three numbers every refresh is noise. The selected tab's `aria-selected`
+  count badge; announcing four numbers every refresh is noise. The selected tab's `aria-selected`
   and the panel contents carry the state.
 - The **Needs attention** panel and the four header stats (`Active agents`, `In flight`,
   `Needs you`, `Spend today`) are independent of the badges and are unchanged by this task.
@@ -252,29 +261,28 @@ Rules:
 ### 4.2 Empty states
 
 The panel renders the selected tab's empty copy when its list is empty. Keep the existing single
-dashed, centered empty box (`data-testid="board-empty"` may be added for tests; it is not a
-required test id, the exact text is).
+dashed, centered empty box (`data-testid="board-empty"`; the exact text is the contract).
 
-| Tab | Exact empty copy | Exact hint next to the tab strip |
-| --- | --- | --- |
-| Queued | `Nothing queued yet.` | `Backlog and ready work · priority first` |
-| In progress | `Nothing in progress.` | `Review and blocked first · then running` |
-| Done | `Nothing has shipped yet.` | `Newest first · shipped this cycle` |
+| Tab | English empty copy | Czech empty copy | English hint next to the tab strip | Czech hint next to the tab strip |
+| --- | --- | --- | --- | --- |
+| Queued | `Nothing queued yet.` | `Zatím nic nečeká ve frontě.` | `Backlog and ready work · priority first` | `Backlog a připravené · nejprve priorita` |
+| In progress | `Nothing in progress.` | `Nic není v průběhu.` | `Review first · then running` | `Nejprve revize · potom běžící` |
+| Failed | `Nothing is stuck right now.` | `Nic se nezaseklo.` | `Blocked work · retry or resolve` | `Zablokovaná práce · zkusit znovu nebo vyřešit` |
+| Done | `Nothing has shipped yet.` | `Zatím nic nebylo dokončeno.` | `Newest first · shipped this cycle` | `Nejnovější první · dokončeno v tomto cyklu` |
 
 - Only the selected tab's empty copy is in the DOM at any time.
 - The hint is the existing muted `p` next to the tab list and switches with the tab; it is not a
   second empty state.
 - Empty means zero **top-level** rows. A goal with hidden children keeps the tab non-empty.
-- Done uses the existing `Nothing has shipped yet.` string so the current copy survives; Queued and
-  In progress get their own strings because the old `No active tasks.` no longer describes either
-  list.
+- Done uses the existing `Nothing has shipped yet.` string so the current copy survives.
 
 ## 5. ARIA / tablist contract
 
 The board renders exactly this shape (classes omitted; reuse the existing strip classes):
 
 ```html
-<div role="tablist" aria-label="Board tasks" data-testid="board-tabs">
+<div role="tablist" aria-label="Board tasks" data-testid="board-tabs"
+     class="flex max-w-full flex-wrap ...">
   <button type="button" role="tab"
           id="board-tab-queued"
           data-testid="board-tab-queued"
@@ -294,6 +302,16 @@ The board renders exactly this shape (classes omitted; reuse the existing strip 
     <span aria-hidden="true" class="... bg-[#a3e635]"></span>
     <span>In progress</span>
     <span data-testid="board-tab-progress-count" class="...">2</span>
+  </button>
+  <button type="button" role="tab"
+          id="board-tab-failed"
+          data-testid="board-tab-failed"
+          data-board-tab="failed"
+          aria-selected="false"
+          aria-controls="board-panel">
+    <span aria-hidden="true" class="... bg-[#f87171]"></span>
+    <span>Failed</span>
+    <span data-testid="board-tab-failed-count" class="...">1</span>
   </button>
   <button type="button" role="tab"
           id="board-tab-done"
@@ -319,15 +337,15 @@ The board renders exactly this shape (classes omitted; reuse the existing strip 
 
 Required rules:
 
-1. **Exactly three** elements with `role="tab"` exist in the board section; the tablist has
-   `aria-label="Board tasks"`.
-2. Each tab is a native `<button type="button">` with the exact `id`, `data-testid` and
-   `data-board-tab` values above. `data-testid` and `id` are the same string.
+1. **Exactly four** elements with `role="tab"` exist in the board section, in order Queued, In
+   progress, Failed, Done; the tablist has `aria-label="Board tasks"`.
+2. Each tab is a native `<button type="button">` with the exact `id`, `data-testid`,
+   `data-board-tab` and count test id values above. `data-testid` and `id` are the same string.
 3. `aria-selected` is the literal string `"true"` on the selected tab and `"false"` on the other
-   two. Exactly one is `true`. Do not rely on a bool rendering (`True`/`False` is wrong).
+   three. Exactly one is `true`. Do not rely on a bool rendering (`True`/`False` is wrong).
 4. Every tab has `aria-controls="board-panel"`. The panel's `aria-labelledby` is
    `board-tab-<selected>` and its `data-board-tab` is the selected canonical value.
-5. **One panel, one visible list.** Do not render three tabpanels and hide two. The single
+5. **One panel, one visible list.** Do not render four tabpanels and hide three. The single
    `#board-panel` contains only the selected tab's rows (or its empty state), so a `Done` row is
    not in the DOM while Queued is selected.
 6. The panel carries `data-board-tab` as the authoritative machine-readable current tab. Tests
@@ -343,24 +361,28 @@ Required rules:
    existing "return focus to the Search trigger".
 10. Switching tabs changes only the panel contents. The selected task id, its loaded run detail,
     the sidebar and every expanded goal survive a switch, a refresh and a round trip through all
-    three tabs. The tab itself is not persisted across a full page load (§6.4).
+    four tabs. The tab itself is not persisted across a full page load (§6.4).
+11. At 375px width the tabstrip wraps inside the 343px content column; all four tabs remain
+    visible and the page has no horizontal overflow.
 
 The old `board-tab-active` id/testid and the old `Active` label are removed. No alias element is
 kept.
 
 ## 6. Entry points and deep-link behaviour
 
-Canonical tab values are `queued`, `progress`, `done`. `SelectBoardTab` is the only mutator.
+Canonical tab values are `queued`, `progress`, `failed`, `done`. `SelectBoardTab` is the only
+mutator.
 
 ### 6.1 `SelectBoardTab`
 
-- Accepts exactly `queued`, `progress`, `done`, case-insensitively; stores the lowercase canonical
-  value.
-- Any other value, including the legacy `active`, is ignored: the current tab stays selected, no
-  exception is thrown, no default is applied. (External callers and old tests are expected to move
-  to the new values; a silent alias would hide a real bug.)
+- Accepts exactly `queued`, `progress`, `failed`, `done`, case-insensitively; stores the lowercase
+  canonical value.
+- Any other value, including the legacy `active` and `blocked` aliases and arbitrary garbage, is
+  ignored: the current tab stays selected, no exception is thrown, no default is applied. External
+  callers and old tests are expected to move to the canonical values; a silent alias would hide a
+  real bug.
 - `IsBoardTab(value)` compares the canonical lowercase value with ordinal comparison.
-- All call sites move to the new set: the three tab buttons, `OpenBoardReviewAsync`,
+- All call sites use the four-value set: the four tab buttons, `OpenBoardReviewAsync`,
   `SelectTaskFromSearchAsync`, `SendIntakeAsync` (on success), `SelectProjectByIdAsync` (project
   switch) and `ClearBoard` (which also resets to `queued`). The field initializer `_boardTab` is
   `"queued"`.
@@ -384,11 +406,11 @@ strip, plus the canvas approval-desk action. Both buttons invoke `OnOpenBoardRev
 handles in `OpenBoardReviewAsync`.
 
 - `OpenBoardReviewAsync` sets `_boardTab = "progress"` **before** `SetViewAsync("board")`, then
-  renders. Review and Blocked rows are first in that tab, which is the reason for the entry point.
+  renders. Review rows are first in that tab, which is the reason for the entry point.
 - It does **not** select a task and does **not** expand a goal. With zero or several review tasks
   any selection would be invented (unchanged rationale).
 - `Select approval desk` alone only selects the desk in the office; it does not open the board.
-- If the project has no Review/Blocked rows, the board still opens on In progress and shows
+- If the project has no Review/Running rows, the board still opens on In progress and shows
   `Nothing in progress.`; it must not fall back to Queued or Done.
 
 ### 6.4 URL contract
@@ -398,50 +420,51 @@ handles in `OpenBoardReviewAsync`.
 - The tab is component state: a reload, a bookmark or a shared link always opens Queued. Tab
   switches do not push history entries and do not call `pushState`; `ReplaceUrlAsync` is unchanged.
 - If a future task adds a tab query parameter, its accepted values are exactly `queued`,
-  `progress`, `done`; an unknown value falls back to `queued`. That future change is explicitly
-  out of scope here, so the current URL tests keep their meaning.
+  `progress`, `failed`, `done`; an unknown value falls back to `queued`. That future change is
+  explicitly out of scope here, so the current URL tests keep their meaning.
 
 ### 6.5 Search → task selection
 
-`TaskSearch.ActiveTasks` is the search pool. It must remain exactly the union of tabs 1 and 2:
+`TaskSearch.ActiveTasks` is the search pool. It must remain exactly the union of the three
+open-work tabs (Queued ∪ In progress ∪ Failed):
 
 ```text
-include a top-level task t  iff  TabOf(t) is "queued" or "progress"
+include a top-level task t  iff  TabOf(t) is "queued", "progress" or "failed"
 include a child c of such a t iff  c.Status is not Done and not Cancelled
 ```
 
 A top-level `Done`/`Cancelled` task is therefore always excluded, because the reconciled status
 only becomes terminal when every child is closed. No `Done`/`Cancelled` child is ever included.
+Blocked/Failed top-level rows and their non-terminal children remain searchable.
 
 This is what `IsActive` implements (`not Done/Cancelled` for the parent and the child), so the
-behaviour follows the persisted status; the implementation task updates the XML comment to say
-"Queued ∪ In progress" instead of "Active tab". Do not widen the pool to Done and do not filter
-the pool to Running only.
+behaviour follows the persisted status; comments call it the open-work pool of Queued, In progress
+and Failed. Do not widen the pool to Done and do not filter the pool to Running only.
 
-**Visible copy that must stop saying `active`.** Removing the Active tab makes several existing
-strings stale. They are part of this contract because a reviewer will otherwise see "Search active
-tasks" over a board that has no Active tab. Replace them exactly:
+**Visible search copy** must name failed work in both languages. The English strings in
+`AtriumText` and the Czech strings in `CzechText` are:
 
-| Location | Current string | Target string |
+| Location | English string | Czech string |
 | --- | --- | --- |
-| `Home.razor` Search trigger `title` | `Search active tasks · Ctrl/Cmd+K` | `Search queued and in-progress tasks · Ctrl/Cmd+K` |
-| `TaskSearchDialog` `<h2 id="task-search-title">` | `Search active tasks` | `Search queued and in-progress tasks` |
-| search input `placeholder` | `Search the active board…` | `Search queued and in-progress tasks…` |
-| search input `aria-label` | `Search active tasks` | `Search queued and in-progress tasks` |
-| empty-query hint | `Type to search the active board. Try a task title, an agent name or a word from the acceptance criteria.` | `Type to search queued and in-progress tasks. Try a task title, an agent name or a word from the acceptance criteria.` |
-| no-result hint | `No active task matches “{query}”. Done and cancelled tasks are never searched.` | `No queued or in-progress task matches “{query}”. Done and cancelled tasks are never searched.` |
-| results listbox `aria-label` | `Active task suggestions` | `Queued and in-progress task suggestions` |
+| `Home.razor` Search trigger `title` (`Board.SearchTitle`) | `Search queued, in-progress and failed tasks · Ctrl/Cmd+K` | `Hledat úkoly ve frontě, v průběhu a selhané · Ctrl/Cmd+K` |
+| `TaskSearchDialog` `<h2 id="task-search-title">` (`Search.Title`) | `Search queued, in-progress and failed tasks` | `Hledat úkoly ve frontě, v průběhu a selhané` |
+| search input `placeholder` (`Search.Placeholder`) | `Search queued, in-progress and failed tasks…` | `Hledat úkoly ve frontě, v průběhu a selhané…` |
+| search input `aria-label` (`Search.Title`) | `Search queued, in-progress and failed tasks` | `Hledat úkoly ve frontě, v průběhu a selhané` |
+| empty-query hint (`Search.EmptyHint`) | `Type to search queued, in-progress and failed tasks. Try a task title, an agent name or a word from the acceptance criteria.` | `Začněte psát a hledejte úkoly ve frontě, v průběhu a selhané. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.` |
+| no-result hint (`Search.NoResultsQuery`) | `No queued, in-progress or failed task matches "{0}". Done and cancelled tasks are never searched.` | `Žádný úkol ve frontě, v průběhu ani selhaný neodpovídá "{0}". Hotové a zrušené úkoly se nikdy neprohledávají.` |
+| generic no-result (`Search.NoResults`) | `No queued, in-progress or failed task matches.` | `Žádný úkol ve frontě, v průběhu ani selhaný neodpovídá.` |
+| results listbox `aria-label` (`Search.SuggestionsAria`) | `Queued, in-progress and failed task suggestions` | `Návrhy úkolů ve frontě, v průběhu a selhaných` |
 
 Rules for this copy:
 
 - `in-progress` is hyphenated only as an attributive adjective inside a sentence. The tab label is
   still the exact, unhyphenated `In progress`; do not rename the tab to match the search copy.
-- The dialog subtitle `Title, description, acceptance criteria, role, agent or parent goal. Done and
-  cancelled work stays out.` is already accurate and stays unchanged.
-- Update the XML/doc comments that say "active task set"/"Active tab" (`TaskSearch` class and
-  `ActiveTasks`, `TaskSearchDialog` header, `Home.ActiveTasks`, `SelectTaskFromSearchAsync`,
-  `OpenBoardReviewAsync`, `SelectBoardTab`) to the Queued/In progress vocabulary. Comments are not
-  user-visible, but leaving "Active" there predicts the wrong model to the next implementer.
+- The dialog subtitle `Title, description, acceptance criteria, role, agent or parent goal. Done
+  and cancelled work stays out.` is already accurate and stays unchanged.
+- Update the XML/doc comments that describe the search pool (`TaskSearch` class and
+  `ActiveTasks`, `TaskSearchDialog` header, `Home.SelectTaskFromSearchAsync`) to the
+  Queued/In progress/Failed vocabulary. Comments are not user-visible, but leaving stale "Active"
+  wording predicts the wrong model to the next implementer.
 - The only user-visible search text not listed here is unchanged.
 
 `SelectTaskFromSearchAsync`:
@@ -450,7 +473,8 @@ Rules for this copy:
 2. Resolves the owning top-level row: for a top-level result that is the task; for a child result
    its `ParentTaskId` row.
 3. Sets `_boardTab = TabOf(owner)` so the row is guaranteed to be rendered. A Queued result opens
-   Queued; an In-progress result opens In progress. It never opens Done.
+   Queued, an In-progress result opens In progress, a Failed/Blocked result opens Failed. It never
+   opens Done.
 4. Adds a child result's parent to `_expandedGoalIds` (existing).
 5. Calls `SelectTaskAsync` on the result (existing), then `ScrollTaskIntoViewAsync` on the result's
    id and returns focus to the Search trigger via the existing close flow.
@@ -465,8 +489,9 @@ Rules for this copy:
   returned its `TaskId`. After the existing `RefreshAsync()`:
   1. Find the created task in the fresh snapshot by id.
   2. If found, set `_boardTab = TabOf(task)` (normally `queued`; if the supervisor already claimed
-     it, `progress`), render the new tab (`StateHasChanged`), then `ScrollTaskIntoViewAsync(taskId)`.
-     Scrolling only works once the row is in the DOM, so the render must complete first.
+     it, `progress`; if it blocked, `failed`), render the new tab (`StateHasChanged`), then
+     `ScrollTaskIntoViewAsync(taskId)`. Scrolling only works once the row is in the DOM, so the
+     render must complete first.
   3. If not found, leave the current tab unchanged.
   4. Keep the existing success message and modal close; do not select the task and do not open the
      run detail (there may be no run yet).
@@ -479,55 +504,62 @@ Rules for this copy:
 - Row/card markup (`TaskRowView`, `GoalRowView`), the `Goal n/m` and `Working · n steps` badges,
   the `From goal` badge, priority controls, run evidence and the detail sidebar.
 - Live refresh (3 s), the paused/last-good behaviour and the read-failure screen.
-- `BoardOrdering`'s priority-then-age contract for the queue (only the `Id` tie-break is added).
-- `TaskSearch` matching and ranking; only the pool's documentation and the visible "active" copy in
-  §6.5 change.
+- `BoardOrdering`'s priority-then-age contract for the queue.
+- `TaskSearch` matching and ranking; only the pool's documentation and the visible copy in §6.5
+  change.
 - The supervisor's claim order and every persisted status transition.
 
 ## 8. Implementation and test contract
 
 Implementation surface in `Home.razor`:
 
-- `_boardTab` default `"queued"`; `ClearBoard` resets to `"queued"`.
-- Replace `ActiveTasks` with `QueuedTasks` and `ProgressTasks` (or keep private helpers with those
-  names); keep `DoneTasks`'s persisted `Status is Done or Cancelled` filter — `Cancelled` is
-  already included today, so do not narrow it to `Done` only.
-- `BoardTasks` switches on the selected canonical value.
-- `BoardEmptyText` and the hint return the §4.2 strings.
-- Replace `StatusRank` with `ProgressRank` (0/1) and pass it as the `leadingRank` of the extended
-  `BoardOrdering.Sort`; Queued uses a constant `0` rank.
+- `_boardTab` default `"queued"`; `ClearBoard` and `SelectProjectByIdAsync` reset to `"queued"`.
+- `QueuedTasks`, `ProgressTasks`, `FailedTasks` and `DoneTasks` filter top-level rows through
+  `TabOf`; keep `DoneTasks`'s persisted `Status is Done or Cancelled` filter.
+- `BoardTasks`, `BoardEmptyText` and `BoardHint` switch on all four canonical values.
+- `ProgressRank` returns 0 for `Review` and 1 for `Running` (no Blocked); Queued and Failed use a
+  constant 0 rank.
 - `SelectBoardTab` whitelist, `OpenBoardReviewAsync`, `SelectTaskFromSearchAsync`,
-  `SendIntakeAsync`, `SelectProjectByIdAsync`, `ClearBoard` and the tab/pane markup per §5/§6.
-- The §6.5 visible search copy in `Home.razor` and `TaskSearchDialog.razor`; no user-visible
-  "active" wording remains in the board/search surface.
-- `TabOf` (or equivalent) is the only placement helper; the lists, counts, search selection and
-  new-task selection call it, so they cannot drift.
+  `SendIntakeAsync`, `SelectProjectByIdAsync`, `ClearBoard` and the tab/panel markup per §5/§6.
+- The §6.5 visible search copy in `AtriumText`/`CzechText` (rendered by `Home.razor` and
+  `TaskSearchDialog.razor`); no user-visible "active" wording remains in the board/search surface.
+- `TabOf` is the only placement helper; the lists, counts, search selection and new-task selection
+  call it, so they cannot drift.
 
-Tests the implementation task must add or update (names are suggestions; the assertions are the
-contract):
+Tests that pin the four-tab contract:
 
 | Test | Asserts |
 | --- | --- |
-| `Home_BoardTabs_RenderQueuedByDefaultWithThreeTabsAndCounts` | three `role=tab`, `data-board-tab="queued"`, one `aria-selected="true"`, the three count ids |
-| `Home_BoardTabs_EveryTopLevelTaskAppearsInExactlyOneTab` | parameterized over all seven statuses; sum of counts equals top-level rows; no duplicate id in the union |
-| `Home_BoardTabs_GoalUsesItsPersistedReconciledStatus` | a goal with open children is queued as `Backlog` and shows the persisted pill; a Done goal stays on Done |
+| `Home_BoardTabs_RenderQueuedByDefaultWithFourTabsAndCounts` | four `role=tab`, ordered ids/testids/`data-board-tab`, `flex-wrap`, one `aria-selected="true"`, four count ids |
+| `Home_BoardTabs_EveryTopLevelTaskAppearsInExactlyOneTab` | all four tabs; sum of counts equals top-level rows; no duplicate id in the union |
+| `Home_BoardTabs_EachStatusLandsOnItsOnlyTab` | parameterized over all seven statuses including `Blocked -> failed` and `Review -> progress` |
+| `Home_BoardTabs_GoalUsesItsPersistedReconciledStatus` | open goal is queued as `Backlog` with the persisted pill; a Done goal stays on Done |
+| `Home_BoardTabs_BlockedGoalLandsOnFailedWhileOpenGoalStaysQueued` | blocked top-level goal appears on Failed with the `Blocked` pill while an open goal stays Queued |
 | `Home_BoardTabs_QueuedOrdersByPriorityThenAge` | P1 Backlog above P3 Ready; equal priority by `CreatedAt` |
-| `Home_BoardTabs_ProgressOrdersReviewAndBlockedBeforeRunning` | band 0 before band 1, priority inside each band |
+| `Home_BoardTabs_ProgressOrdersReviewBeforeRunning` | Review band before Running, priority inside bands, Blocked absent from In progress and present on Failed |
+| `Home_BoardTabs_FailedOrdersByPriorityThenCreatedAt` | Failed lists only Blocked rows ordered priority, creation, id |
+| `Home_BoardTabs_FailedShowsOnlyBlockedTasksAndKeepsTheCounts` | Failed tab shows only Blocked rows, row pill stays `Blocked`, all four counts remain visible |
 | `Home_BoardTabs_DoneOrdersNewestRunEndFirstAndKeepsCancelled` | `EndedAt` desc, `CreatedAt` fallback, complete `Cancelled` rows still present |
-| `Home_BoardTabs_EmptyStatesUseTheDocumentedCopy` | exact three strings, one at a time, `0` counts still rendered |
-| `Home_BoardTabs_AriaContract` | ids/testids/`aria-controls`/`aria-labelledby`/`data-board-tab`, one panel only |
-| `Home_BoardTabs_SwitchingKeepsSelectionRunEvidenceAndExpandedGoal` | existing test extended to the three-way round trip |
-| `Home_BoardTabs_SelectBoardTabAcceptsOnlyCanonicalValues` | `progress`/`queued`/`done` work; `active`/garbage are ignored without throwing |
-| `BoardSearch_ActivePoolIsTheUnionOfQueuedAndProgress` | parent and non-terminal child included; Done/Cancelled top-level and Done/Cancelled child excluded |
-| `BoardSearch_CopyNoLongerSaysActive` | trigger `title`, dialog `<h2>`, input `aria-label`/placeholder and both hints use the §6.5 strings; rendered search surface contains no "active" wording |
-| `Home_BoardTabs_SearchSelectionOpensTheOwningTab` | a Queued result opens Queued, a child result opens its parent's tab and expands it, focus returns to Search |
-| `Home_BoardTabs_OfficeReviewEntryOpensProgressWithoutSelection` | `OpenBoardReviewAsync` selects In progress, no task id, sidebar absent |
+| `Home_BoardTabs_RenderTheEmptyStateOfTheSelectedList` | exact empty strings for all four tabs one at a time, `0` counts still rendered |
+| `Home_BoardTabs_FailedCopyIsLocalizedInEnglishAndCzech` | EN/CS Failed label, hint and empty state render; search trigger title mentions failed |
+| `Home_BoardTabs_SwitchingKeepsTheSelectedRunEvidenceAndExpandedGoal` | four-way round trip preserves selection, sidebar run evidence, row highlight and expanded goals |
+| `Home_BoardTabs_ClearBoardResetsToQueued` | project disappearance/ClearBoard resets the next readable board to Queued |
+| `Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard` | a project switch resets Failed back to Queued |
+| `Home_BoardTabs_SelectBoardTabAcceptsOnlyCanonicalValues` | `failed`/`progress`/`queued`/`done` work case-insensitively; `active`/`blocked`/garbage ignored without throwing |
+| `TaskSearchTests.Search_OnlyReturnsTheOpenWorkSetIncludingGoalChildrenAndBlockedAndNeverDoneOrCancelled` | parent, Blocked task and non-terminal child included; Done/Cancelled top-level and Done child excluded |
+| `TaskSearchTests.ActiveTasks_MatchesTheOpenWorkSetAndKeepsGoalChildrenVisible` | search pool includes Blocked and excludes Done/Cancelled |
+| `BoardPrioritySearchTests.Search_MatchesOnlyTheOpenWorkSetAcrossTitleDescriptionCriteriaAndRole` | multi-field matching over open work including a Blocked/Failed row; Done/Cancelled excluded |
+| `BoardPrioritySearchTests.Search_CopyMentionsQueuedInProgressAndFailedAndNeverSaysActive` | trigger title, dialog heading, placeholder, aria-label and both hints mention failed and never say active |
+| `BoardPrioritySearchTests.Search_SelectingFailedResultOpensFailedTabAndSelectsRow` | selecting a Failed/Blocked result opens Failed, selects and scrolls the row |
+| `Home_BoardTabs_SearchSelectionOpensTheOwningTab` | Queued opens Queued, child opens parent's tab and expands it, Failed opens Failed, focus returns to Search |
+| `Home_BoardTabs_OfficeReviewEntryOpensProgressWithoutSelection` | `OpenBoardReviewAsync` selects In progress, no task id, sidebar absent; blocked row not shown there |
 | `Home_BoardTabs_NewTaskLandsOnTheCreatedGoalsTab` | successful intake selects the created goal's tab and scrolls it into view |
-| `Home_BoardTabs_NeedsAttentionStaysIndependent` | Blocked panel visible in all three tabs; Retry does not change the tab |
+| `Home_BoardTabs_NeedsAttentionStaysIndependent` | Blocked panel visible in all four tabs; only Failed shows the Blocked row in the list |
+| `LocalizationCatalogTests.CzechCatalog_TranslatesTheVisibleChrome` | every EN/CS tab label, hint, empty state and search pool string |
+| `LocalizationRenderingTests.Board_RendersCzechAndEnglishChrome` | rendered EN/CS tab labels and search trigger copy |
 
-Existing tests that pin the old two-tab contract (`HomeLiveRenderingTests`, `TaskPriorityRenderingTests`,
-`BoardPrioritySearchTests`, `TaskSearchTests`, `GoalRowViewRenderingTests`, `TaskCardViewRenderingTests`)
-must be updated by the implementation task; this docs-only task changes none of them.
+Existing tests that pin the old tab count (`HomeLiveRenderingTests`, `TaskPriorityRenderingTests`,
+`BoardPrioritySearchTests`, `TaskSearchTests`, `GoalRowViewRenderingTests`,
+`TaskCardViewRenderingTests`) are updated to the four-tab contract.
 
-No open questions. Where this document and any older board text disagree, this document wins until
-the implementation task updates that text.
+No open questions. Where this document and any older board text disagree, this document wins.

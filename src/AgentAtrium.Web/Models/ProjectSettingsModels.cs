@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Worktrees;
 
 namespace AgentAtrium.Web.Models;
 
@@ -29,7 +30,15 @@ public sealed record ProjectSettingsView(
     /// <summary>Every team of the project, default first, then active by name, then archived.</summary>
     IReadOnlyList<TeamSettingsView>? Teams = null,
     /// <summary>The project working-hours schedule, or an empty default when none is configured.</summary>
-    SupervisorScheduleView? SupervisorSchedule = null)
+    SupervisorScheduleView? SupervisorSchedule = null,
+    /// <summary>The persisted auto-sync publish policy for this project.</summary>
+    PublishPolicy PublishPolicy = PublishPolicy.Stable,
+    /// <summary>Rapid mode: minimum unpublished commits before a batch publishes.</summary>
+    int PublishBatchMinCommits = PublishPolicyRules.DefaultBatchMinCommits,
+    /// <summary>Rapid mode: maximum age of the oldest unpublished commit.</summary>
+    int PublishBatchMaxAgeMinutes = PublishPolicyRules.DefaultBatchMaxAgeMinutes,
+    /// <summary>The durable last sync report/batch state for this project, if any.</summary>
+    ProjectSyncReport? PublishBatchState = null)
 {
     public bool IsArchived => ArchivedAt is not null;
 }
@@ -94,6 +103,9 @@ public sealed class ProjectSettingsUpdate
     public ReviewMode ReviewMode { get; set; } = ReviewMode.Human;
     public string ReviewerRoleName { get; set; } = "Reviewer";
     public Guid? DefaultWorkerId { get; set; }
+    public PublishPolicy PublishPolicy { get; set; } = PublishPolicy.Stable;
+    public int PublishBatchMinCommits { get; set; } = PublishPolicyRules.DefaultBatchMinCommits;
+    public int PublishBatchMaxAgeMinutes { get; set; } = PublishPolicyRules.DefaultBatchMaxAgeMinutes;
 }
 
 /// <summary>Mutable form model for adding or editing one agent.</summary>

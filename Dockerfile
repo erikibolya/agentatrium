@@ -24,6 +24,7 @@ COPY src/AgentAtrium.Infrastructure/AgentAtrium.Infrastructure.csproj src/AgentA
 COPY src/AgentAtrium.Supervisor/AgentAtrium.Supervisor.csproj src/AgentAtrium.Supervisor/
 COPY src/AgentAtrium.Web/AgentAtrium.Web.csproj src/AgentAtrium.Web/
 COPY src/AgentAtrium.Worker.Core/AgentAtrium.Worker.Core.csproj src/AgentAtrium.Worker.Core/
+COPY src/AgentAtrium.Worker.Headless/AgentAtrium.Worker.Headless.csproj src/AgentAtrium.Worker.Headless/
 COPY src/AgentAtrium.Worker/AgentAtrium.Worker.csproj src/AgentAtrium.Worker/
 COPY tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj tests/AgentAtrium.Tests/
 COPY tests/AgentAtrium.UpdateProbe/AgentAtrium.UpdateProbe.csproj tests/AgentAtrium.UpdateProbe/

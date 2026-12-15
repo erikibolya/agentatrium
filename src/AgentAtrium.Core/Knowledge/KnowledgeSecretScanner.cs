@@ -182,6 +182,41 @@ public static class KnowledgeText
         return builder.ToString().Trim();
     }
 
+    /// <summary>
+    /// Collapses every control character and run of whitespace to a single space. Prompt headings
+    /// use this so a stored title can never open a new markdown section or impersonate an
+    /// instruction block.
+    /// </summary>
+    public static string SingleLine(string? value)
+    {
+        var cleaned = Clean(value);
+        if (cleaned.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var builder = new StringBuilder(cleaned.Length);
+        var pendingSpace = false;
+        foreach (var character in cleaned)
+        {
+            if (char.IsWhiteSpace(character))
+            {
+                pendingSpace = builder.Length > 0;
+                continue;
+            }
+
+            if (pendingSpace)
+            {
+                builder.Append(' ');
+                pendingSpace = false;
+            }
+
+            builder.Append(character);
+        }
+
+        return builder.ToString().Trim();
+    }
+
     /// <summary>Returns the text truncated to at most <paramref name="maxBytes"/> UTF-8 bytes on a codepoint boundary.</summary>
     public static string TakeUtf8Prefix(string value, int maxBytes)
     {

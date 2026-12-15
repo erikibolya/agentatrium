@@ -21,6 +21,7 @@ public sealed class WorkerDesignExecutor : IWorkerCommandExecutor
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly WorkerPathMapper _paths;
+    private readonly IReadOnlyList<string> _allowedRoots;
     private readonly ICommandRunner _commands;
     private readonly DesignRenderEngine _engine;
 
@@ -33,9 +34,10 @@ public sealed class WorkerDesignExecutor : IWorkerCommandExecutor
         ArgumentNullException.ThrowIfNull(config);
 
         _paths = new WorkerPathMapper(config.PathMappings);
+        _allowedRoots = WorkerPathMapper.AllowedLocalRoots(config);
         _commands = commands ?? new ProcessCommandRunner();
 
-        var options = designOptions ?? CreateDefaultOptions();
+        var options = designOptions ?? CreateDefaultOptions(config);
         var optionsWrapper = Options.Create(options);
         var registry = new DesignAdapterRegistry(
         [
@@ -50,16 +52,34 @@ public sealed class WorkerDesignExecutor : IWorkerCommandExecutor
     }
 
     /// <summary>
-    /// The worker's renderer defaults. A worker is the user's own machine and already runs the
-    /// project's verify commands locally, so the renderer runs as a child process with the
-    /// project's real build; the server-side production sandbox remains the server's choice.
+    /// The worker's renderer defaults. The renderer stays sandboxed (bubblewrap by default, or
+    /// Docker when configured): the old unsandboxed process default could write into the host
+    /// user profile while running an isolated build home. Process isolation is refused unless the
+    /// operator explicitly sets <see cref="WorkerConfig.DesignAllowUnsandboxedRenderer"/>.
     /// The render budget is deliberately long enough for a first Web build on a PC.
     /// </summary>
-    public static DesignStudioOptions CreateDefaultOptions() => new()
+    public static DesignStudioOptions CreateDefaultOptions(WorkerConfig? config = null) => new()
     {
         Adapter = DesignStudioOptions.BlazorStaticAdapterKey,
-        Isolation = "process",
-        AllowUnsandboxedRenderer = true,
+        Isolation = string.IsNullOrWhiteSpace(config?.DesignIsolation)
+            ? "bubblewrap"
+            : config.DesignIsolation.Trim(),
+        AllowUnsandboxedRenderer = config?.DesignAllowUnsandboxedRenderer ?? false,
+        RendererDllPath = string.IsNullOrWhiteSpace(config?.DesignRendererDllPath)
+            ? null
+            : config.DesignRendererDllPath.Trim(),
+        RendererImage = string.IsNullOrWhiteSpace(config?.DesignRendererImage)
+            ? "agentatrium-design-renderer:dev"
+            : config.DesignRendererImage.Trim(),
+        TailwindRoot = string.IsNullOrWhiteSpace(config?.DesignTailwindRoot)
+            ? "/opt/atrium/tailwind"
+            : config.DesignTailwindRoot.Trim(),
+        TailwindCliPath = string.IsNullOrWhiteSpace(config?.DesignTailwindCliPath)
+            ? null
+            : config.DesignTailwindCliPath.Trim(),
+        NuGetCachePath = string.IsNullOrWhiteSpace(config?.DesignNuGetCachePath)
+            ? null
+            : config.DesignNuGetCachePath.Trim(),
         RenderTimeoutSeconds = 14 * 60,
         BuildTimeoutSeconds = 10 * 60,
         TailwindTimeoutSeconds = 3 * 60
@@ -79,7 +99,7 @@ public sealed class WorkerDesignExecutor : IWorkerCommandExecutor
         var payload = JsonSerializer.Deserialize<WorkerDesignRenderPayload>(payloadJson, JsonOptions)
             ?? throw new InvalidOperationException("The design render payload is empty.");
 
-        var worktree = _paths.Map(payload.WorktreePath);
+        var worktree = _paths.MapInsideRoots(payload.WorktreePath, _allowedRoots);
         var changedPaths = await DesignChangedPathsReader.ReadAsync(
             _commands,
             worktree,

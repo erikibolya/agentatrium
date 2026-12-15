@@ -512,6 +512,8 @@ public static class DesignRendererProgram
         startInfo.Environment["DOTNET_NOLOGO"] = "1";
         startInfo.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         startInfo.Environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1";
+        // Never let a renderer-scoped DOTNET_CLI_HOME add its .dotnet\tools path to the user PATH.
+        startInfo.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
         // Concurrent full suites each render fixtures in their own temporary worktrees; never
         // reuse or share MSBuild server nodes across those isolated builds.
         startInfo.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";

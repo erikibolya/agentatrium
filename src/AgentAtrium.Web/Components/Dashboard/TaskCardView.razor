@@ -80,6 +80,7 @@
         </div>
         <TaskTimingView Task="Task" Clock="Clock" LiveTickInterval="LiveTickInterval" />
     </div>
+    <TaskAttemptsView Task="Task" Class="mt-2" />
 
     @if (Task.LatestRun is { } run)
     {
@@ -91,7 +92,7 @@
                 <span class="truncate font-mono text-[10px] text-[#94a3b8]" title="@run.Id">@string.Format(CultureInfo.CurrentCulture, UiText.Task.RunBadge, ShortId(run.Id))</span>
             </div>
             <p class="mt-1.5 font-mono text-[10px] leading-4 text-[#94a3b8]">
-                #@run.Attempt · @UiText.Status.RunLabel(run.Status) · @string.Format(CultureInfo.CurrentCulture, UiText.Runs.ExitInline, run.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? RunDisplay.Missing) · @RunDisplay.Cost(run.CostUsd)
+                @string.Format(CultureInfo.CurrentCulture, UiText.Task.RunNumber, run.Attempt) · @UiText.Status.RunLabel(run.Status) · @string.Format(CultureInfo.CurrentCulture, UiText.Runs.ExitInline, run.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? RunDisplay.Missing) · @RunDisplay.Cost(run.CostUsd)
             </p>
             <p class="truncate font-mono text-[10px] leading-4 text-[#64748b]" title="@RunLocationTitle">
                 @RunDisplay.Text(run.BranchName) · @CommitShort · @EndedLabel

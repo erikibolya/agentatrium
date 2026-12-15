@@ -283,7 +283,7 @@ public sealed class BoardPrioritySearchTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
-    public async Task Search_MatchesOnlyTheQueuedAndProgressSetAcrossTitleDescriptionCriteriaAndRole()
+    public async Task Search_MatchesOnlyTheOpenWorkSetAcrossTitleDescriptionCriteriaAndRole()
     {
         var seed = await SeedAsync(
             new TaskSeed(
@@ -314,11 +314,17 @@ public sealed class BoardPrioritySearchTests(PostgresFixture fixture) : Database
                 Priority: 4,
                 BaseTime.AddMinutes(4)),
             new TaskSeed(
+                "Kuchyň blocked",
+                "Programmer",
+                WorkItemStatus.Blocked,
+                Priority: 2,
+                BaseTime.AddMinutes(5)),
+            new TaskSeed(
                 "Opravit header",
                 "Programmer",
                 WorkItemStatus.Ready,
                 Priority: 5,
-                BaseTime.AddMinutes(5),
+                BaseTime.AddMinutes(6),
                 Description: "Opravit the header"),
             new TaskSeed(
                 "Kuchyň shipped",
@@ -338,22 +344,23 @@ public sealed class BoardPrioritySearchTests(PostgresFixture fixture) : Database
         var dialog = host.Page.SearchDialog!;
         await host.InvokeAsync(() => dialog.OnInputAsync(new ChangeEventArgs { Value = "kuchyn" }));
 
-        // One active task per field: title, description, acceptance criteria and role.
+        // One open task per field: title, description, acceptance criteria, role and Failed/Blocked.
         var expected = new[]
         {
             seed.Id("Kuchyň menu"),
             seed.Id("Header polish"),
             seed.Id("Endpoint check"),
-            seed.Id("Role match")
+            seed.Id("Role match"),
+            seed.Id("Kuchyň blocked")
         };
         Assert.Equal(
             expected.OrderBy(id => id).ToArray(),
             dialog.Results.Select(result => result.Task.Id).OrderBy(id => id).ToArray());
-        Assert.Equal(4, dialog.Results.Count);
+        Assert.Equal(5, dialog.Results.Count);
 
         var searchHtml = ExtractSearchDialog(host.Html);
-        Assert.Equal(4, CountOccurrences(searchHtml, "data-testid=\"search-result\""));
-        Assert.Contains("4 results", WebUtility.HtmlDecode(searchHtml));
+        Assert.Equal(5, CountOccurrences(searchHtml, "data-testid=\"search-result\""));
+        Assert.Contains("5 results", WebUtility.HtmlDecode(searchHtml));
         foreach (var expectedId in expected)
         {
             Assert.Contains($"data-task-id=\"{expectedId}\"", searchHtml);
@@ -375,31 +382,66 @@ public sealed class BoardPrioritySearchTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
-    public async Task Search_CopyNoLongerSaysActive()
+    public async Task Search_CopyMentionsQueuedInProgressAndFailedAndNeverSaysActive()
     {
         var seed = await SeedAsync(
             new TaskSeed("QA Copy", "Programmer", WorkItemStatus.Ready, Priority: 2, BaseTime));
         await using var host = await StartAsync(seed.ProjectId);
 
         Assert.Contains(
-            "Search queued and in-progress tasks · Ctrl/Cmd+K",
+            "Search queued, in-progress and failed tasks · Ctrl/Cmd+K",
             WebUtility.HtmlDecode(host.Html));
 
         await host.ClickAsync("search-button");
         var dialog = host.Page.SearchDialog!;
         var searchHtml = WebUtility.HtmlDecode(ExtractSearchDialog(host.Html));
 
-        Assert.Contains("Search queued and in-progress tasks", searchHtml);
-        Assert.Contains("Search queued and in-progress tasks…", searchHtml);
-        Assert.Contains("Type to search queued and in-progress tasks.", searchHtml);
+        Assert.Contains("Search queued, in-progress and failed tasks", searchHtml);
+        Assert.Contains("Search queued, in-progress and failed tasks…", searchHtml);
+        Assert.Contains("Type to search queued, in-progress and failed tasks.", searchHtml);
+        Assert.Contains("failed", searchHtml, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Search active tasks", searchHtml);
         Assert.DoesNotContain("active board", searchHtml);
         Assert.DoesNotContain("Active task suggestions", searchHtml);
 
+        await host.InvokeAsync(() => dialog.OnInputAsync(new ChangeEventArgs { Value = "qa copy" }));
+        var withResults = WebUtility.HtmlDecode(ExtractSearchDialog(host.Html));
+        Assert.Contains("Queued, in-progress and failed task suggestions", withResults);
+
         await host.InvokeAsync(() => dialog.OnInputAsync(new ChangeEventArgs { Value = "no such copy" }));
         var noResults = WebUtility.HtmlDecode(ExtractSearchDialog(host.Html));
-        Assert.Contains("No queued or in-progress task matches", noResults);
+        Assert.Contains("No queued, in-progress or failed task matches", noResults);
         Assert.DoesNotContain("No active task matches", noResults);
+    }
+
+    [Fact]
+    public async Task Search_SelectingFailedResultOpensFailedTabAndSelectsRow()
+    {
+        var seed = await SeedAsync(
+            new TaskSeed("QA Stuck", "Programmer", WorkItemStatus.Blocked, Priority: 2, BaseTime),
+            new TaskSeed("QA Shipped", "Programmer", WorkItemStatus.Done, Priority: 1, BaseTime.AddHours(-1)));
+        await using var host = await StartAsync(seed.ProjectId);
+
+        await host.ClickAsync("search-button");
+        var dialog = host.Page.SearchDialog!;
+        await host.InvokeAsync(() => dialog.OnInputAsync(new ChangeEventArgs { Value = "stuck" }));
+
+        Assert.Equal([seed.Id("QA Stuck")], dialog.Results.Select(result => result.Task.Id));
+        await host.ClickAsync("search-result");
+
+        Assert.False(host.Page.SearchOpen);
+        Assert.Null(host.Page.SearchDialog);
+        Assert.Equal(seed.Id("QA Stuck"), host.Page.SelectedTaskId);
+        Assert.Equal("failed", ExtractPanelTab(host.Html));
+        Assert.Contains(
+            "aria-selected=\"true\"",
+            TagForTestId(host.Html, "board-tab-failed"));
+        var board = ExtractBoard(host.Html);
+        Assert.Contains($"data-task-id=\"{seed.Id("QA Stuck")}\"", board);
+        Assert.Contains("QA Stuck", ExtractSidebar(host.Html));
+        Assert.Contains(
+            host.Js.Module.CallsFor("scrollToTask"),
+            call => call.Args?[0]?.ToString() == seed.Id("QA Stuck").ToString());
     }
 
     [Fact]

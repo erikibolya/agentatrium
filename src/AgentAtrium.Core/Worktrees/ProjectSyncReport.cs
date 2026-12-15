@@ -28,6 +28,12 @@ public enum ProjectSyncState
     /// <summary>The local default was merged with its remote and was already level afterwards.</summary>
     Synchronized,
 
+    /// <summary>
+    /// Rapid mode is holding reviewed local commits until a batch trigger fires. No PR was
+    /// created, replaced or closed on this pass.
+    /// </summary>
+    Batching,
+
     /// <summary>A fresh auto-sync branch was pushed and its pull request is open.</summary>
     Published,
 
@@ -62,7 +68,17 @@ public sealed record ProjectSyncReport(
     IReadOnlyList<string>? SupersededBranches = null,
     IReadOnlyList<string>? BackupBranches = null,
     IReadOnlyList<string>? SupersededPullRequests = null,
-    string? Error = null);
+    string? Error = null,
+    PublishPolicy PublishPolicy = PublishPolicy.Stable,
+    int PendingCommitCount = 0,
+    DateTimeOffset? OldestPendingCommitAt = null,
+    string? WaitingReason = null,
+    DateTimeOffset? NextTriggerAt = null,
+    PublishBatchTrigger? LastTrigger = null,
+    DateTimeOffset? LastPublishAt = null,
+    DateTimeOffset? ManualPublishRequestedAt = null,
+    string? ManualPublishRequestedBy = null,
+    DateTimeOffset? ManualPublishCompletedAt = null);
 
 /// <summary>The result of one hosted sync pass over every eligible project.</summary>
 public sealed record ProjectSyncTickResult(

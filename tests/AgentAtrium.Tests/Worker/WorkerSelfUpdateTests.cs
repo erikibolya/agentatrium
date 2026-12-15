@@ -14,6 +14,16 @@ namespace AgentAtrium.Tests.Worker;
 public sealed class WorkerSelfUpdateTests
 {
     [Fact]
+    public void ProjectRelativePath_SelectsTheWorkerHostProjectForThisPlatform()
+    {
+        var expected = OperatingSystem.IsWindows()
+            ? Path.Combine("src", "AgentAtrium.Worker", "AgentAtrium.Worker.csproj")
+            : Path.Combine("src", "AgentAtrium.Worker.Headless", "AgentAtrium.Worker.Headless.csproj");
+
+        Assert.Equal(expected, WorkerUpdateProcess.ProjectRelativePath());
+    }
+
+    [Fact]
     public async Task Update_BuildsPublishesAndStartsTheDetachedApplierBesideTheInstall()
     {
         using var source = await CreateSourceAsync();
