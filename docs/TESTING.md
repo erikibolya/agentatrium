@@ -2689,3 +2689,28 @@ The full `dotnet test AgentAtrium.slnx` run is owned by the supervisor's officia
 task; the builder ran the full build (exit 0) and the targeted four-tab suite (168 passed). Fresh
 screenshots and raw DOM measurements replace the stale three-tab evidence under
 `docs/evidence/board-tabs-four/` (`browser-results.json`, `empty-results.json`, `manifest.md`).
+
+
+## 19. Admin-only permanent task deletion
+
+The board exposes a permanent Delete task control only to administrators (`CanManage`) on task
+rows, expanded goal steps and the selected-task sidebar. It opens a dark confirmation dialog that
+requires the exact trimmed, case-sensitive task title and warns that history and workspace
+artifacts are removed permanently. The service deletes rows in one locked transaction, reconciles a
+surviving parent goal, and removes only the task's recorded worktree, `atrium/<taskId>` branch,
+`.atrium/evidence/<runId>` and `.atrium/intake/<taskId>` artifacts after commit. Refusals and
+post-commit cleanup failures are typed results; the UI keeps the visible task with the real error
+and only refreshes from persisted state after a successful delete.
+
+| Feature | Test(s) | Status |
+|---|---|---|
+| Non-human actors, non-admin members, machine callers and unknown/cross-project tasks are typed refusals with zero row or artifact changes | `TaskDeleteServiceTests.Delete_RefusesNonHumanActorsAndNonAdminOrMachineCallers_WithoutChangingRowsOrArtifacts` / `Delete_RefusesMissingCrossProjectAndTitleMismatch_WithNoRowChanges` | ✅ |
+| Active runs, live leases, active decision claims, Running/Review tasks and goals with children are typed refusals with zero row changes; design studies with an active preview are refused too | `TaskDeleteServiceTests.Delete_RefusesActiveRunsLiveLeaseDecisionClaimRunningReviewAndGoalWithChildren` / `Delete_RefusesDesignStudyWithActivePreview_WithNoRowChanges` | ✅ |
+| The authoritative active-work check is repeated under the transaction row lock after the preflight read | `TaskDeleteServiceTests.Delete_RechecksActiveWorkUnderTheLockBeforeDeleting` | ✅ |
+| A confirmed delete removes task-scoped runs, events, approvals, review attempts/costs, retry audits, recoveries, remediation chats/messages and budget reservations; cleans dependency/boost/recovery JSON ids; reopens/clears audit finding links; reconciles the surviving parent goal; and removes only the task's worktree, branch, evidence and intake folders while keeping siblings, other projects, checkout and `.git` | `TaskDeleteCleanupTests.Delete_RemovesHistoryCleansReferencesReconcilesGoalAndOnlyTaskArtifacts` | ✅ |
+| Missing worktree/branch/evidence/intake paths count as clean; recorded worktree paths outside the safe root or at the repository checkout are refused before any change | `TaskDeleteCleanupTests.Delete_TreatsMissingWorktreeBranchEvidenceAndIntakeAsClean` / `Delete_RefusesRecordedWorktreeOutsideTheSafeRoots_WithNoRowsOrFilesChanged` | ✅ |
+| A post-commit artifact cleanup failure returns a typed partial failure naming the failed path while the rows remain deleted and the checkout is kept | `TaskDeleteCleanupTests.Delete_ReportsTypedPartialFailureWhenPostCommitCleanupFails` | ✅ |
+| Owned design rows and links and owned audit rows and remediation links are cleaned safely | `TaskDeleteCleanupTests.Delete_RemovesOwnedDesignAndAuditRowsAndClearsSurvivingLinks` | ✅ |
+| The rendered board shows Delete task only for CanManage admins on rows, goal steps and the sidebar with non-nested buttons; the dialog validates the exact trimmed title, cancel writes nothing, success refreshes from persisted state and clears selection | `TaskDeleteBoardTests.AdminBoard_ShowsDeleteControls_RequiresExactTitle_CancelsWithoutWrite_ThenSuccessRefreshes` / `GoalSteps_ExposeDeleteControlsAsNonNestedSiblings_ForAdminOnly` | ✅ |
+| A refusal or partial cleanup failure keeps the visible row and shows the real error in the dialog; Czech rendering shows Czech dialog, warning, name and error copy | `TaskDeleteBoardTests.Refusal_KeepsTheTaskVisibleInTheDialogWithTheRealError` / `PartialCleanupFailure_KeepsTheVisibleRowAndShowsTheFailedPath` / `CzechBoard_RendersTheCzechDialogWarningAndErrorCopy` | ✅ |
+| The EN/CS catalog has task delete labels, warning, confirmation and error copy in both languages | `LocalizationCatalogTests.TaskDeleteCatalog_HasEnglishAndCzechCopy` | ✅ |

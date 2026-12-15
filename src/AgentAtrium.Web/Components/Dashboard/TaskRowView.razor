@@ -173,6 +173,21 @@
                          Editable="PriorityEditable"
                          Busy="PriorityBusy"
                          OnRequested="OnPriorityRequested" />
+
+    @if (CanDelete)
+    {
+        @* A sibling of the selection button and every other control, never nested inside one. *@
+        <button type="button"
+                data-testid="task-delete"
+                data-task-id="@Task.Id"
+                aria-label="@string.Format(CultureInfo.CurrentCulture, UiText.Task.DeleteAria, Task.Title)"
+                title="@string.Format(CultureInfo.CurrentCulture, UiText.Task.DeleteAria, Task.Title)"
+                disabled="@DeleteBusy"
+                class="shrink-0 self-stretch rounded-lg border border-[#f87171]/30 bg-[#f87171]/10 px-2 py-1 text-center font-mono text-[9px] uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                @onclick="() => OnDeleteRequested.InvokeAsync(Task)">
+            @UiText.Task.Delete
+        </button>
+    }
 </div>
 
 @code {
@@ -190,6 +205,14 @@
     [Parameter] public bool PriorityBusy { get; set; }
 
     [Parameter] public EventCallback<TaskPriorityRequest> OnPriorityRequested { get; set; }
+
+    /// <summary>True only for an administrator who may permanently delete this task.</summary>
+    [Parameter] public bool CanDelete { get; set; }
+
+    /// <summary>True while a delete request for this row is in flight.</summary>
+    [Parameter] public bool DeleteBusy { get; set; }
+
+    [Parameter] public EventCallback<TaskCard> OnDeleteRequested { get; set; }
 
     /// <summary>
     /// The clock behind the assigned stamp and the live work timer. Tests pass a fixed clock; the

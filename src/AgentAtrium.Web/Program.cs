@@ -235,6 +235,7 @@ builder.Services.AddHttpClient(AgentAtrium.Web.Api.DesignLivePreviewApi.HttpClie
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
+builder.Services.AddScoped<ITaskDeleteService, TaskDeleteService>();
 builder.Services.AddScoped<ITaskRunNowService, TaskRunNowService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();
 builder.Services.AddScoped<ITaskRecoveryService>(services =>
