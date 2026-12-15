@@ -1,6 +1,8 @@
-@* One header for Board, Office, Runs and the run detail. The brand, primary navigation, project
-   switcher and account block keep the same markup, order and fixed height on every page, so
-   switching category never moves the navigation or the project controls.
+@* One header for Board, Office, Designs, Audits, Runs, Knowledge and the run detail. The brand,
+   compact primary navigation, project switcher and account menu keep the same markup, order and
+   fixed height on every page, so switching category never moves the navigation or the project
+   controls. Runs and Knowledge are reachable from the account menu; language and theme are
+   changed from /account Preferences.
    The blur lives on an absolutely positioned layer rather than on the <header> element: a
    backdrop-filter on the header would make it the containing block for every fixed-position
    descendant, which pinned the Autonomous development overlay to the 64 px header box instead of
@@ -25,21 +27,15 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-2 sm:gap-3">
-        @* Page actions stay on desktop; below xl they would squeeze the project switcher and
-           account trigger off-screen on narrow headers. *@
-        <div data-testid="app-header-actions" class="hidden items-center gap-2 xl:flex">@Actions</div>
         @if (!string.IsNullOrWhiteSpace(Badge))
         {
             <span data-testid="app-header-badge"
                   class="hidden rounded-full border border-[#334155] bg-[#172033] px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-[#94a3b8] sm:inline">@Badge</span>
         }
         <ProjectSwitcher ProjectId="ProjectId" OnSelect="OnSelectProject" />
-        <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
-           data-testid="app-github"
-           class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white xl:block">@UiText.Header.GitHub</a>
         @if (User is not null)
         {
-            <AccountMenu />
+            <AccountMenu ProjectId="ProjectId" />
         }
         else
         {
@@ -49,7 +45,7 @@
 </header>
 
 @code {
-    /// <summary>The active primary category: <c>board</c>, <c>office</c> or <c>runs</c>.</summary>
+    /// <summary>The active primary category: <c>board</c>, <c>office</c>, <c>designs</c>, <c>audits</c>, <c>runs</c>, <c>knowledge</c> or <c>metrics</c>.</summary>
     [Parameter] public string Current { get; set; } = "board";
 
     /// <summary>The project reflected by the shared switcher; null keeps the view unfiltered.</summary>
@@ -66,13 +62,6 @@
 
     /// <summary>Home switches the project in place; the default navigates with the query string.</summary>
     [Parameter] public EventCallback<Guid> OnSelectProject { get; set; }
-
-    /// <summary>
-    /// Optional actions rendered first in the right-hand cluster, before the project switcher. Home
-    /// uses it for the Autonomous development entry point; pages that pass nothing render exactly
-    /// as before.
-    /// </summary>
-    [Parameter] public RenderFragment? Actions { get; set; }
 
     /// <summary>Supplied by the app root. Rendering tests that do not provide it see the sign-in link.</summary>
     [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }

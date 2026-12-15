@@ -376,7 +376,14 @@ public sealed class TwoRoleExperienceTests(PostgresFixture fixture) : IAsyncLife
             Assert.Contains("data-testid=\"app-nav\"", html);
             Assert.Contains("data-testid=\"nav-board\"", html);
             Assert.Contains("data-testid=\"nav-office\"", html);
-            Assert.Contains("data-testid=\"nav-runs\"", html);
+            Assert.Contains("data-testid=\"nav-designs\"", html);
+            Assert.Contains("data-testid=\"nav-audits\"", html);
+            Assert.Contains("data-testid=\"nav-metrics\"", html);
+            Assert.DoesNotContain("data-testid=\"nav-runs\"", html);
+            Assert.DoesNotContain("data-testid=\"nav-knowledge\"", html);
+            Assert.DoesNotContain("data-testid=\"theme-toggle\"", html);
+            Assert.DoesNotContain("data-testid=\"language-switcher\"", html);
+            Assert.DoesNotContain("data-testid=\"app-github\"", html);
             Assert.Contains("data-testid=\"project-switcher\"", html);
             Assert.Contains("data-testid=\"app-account\"", html);
             Assert.DoesNotContain("data-testid=\"nav-projects\"", html);

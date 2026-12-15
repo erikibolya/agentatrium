@@ -1,0 +1,142 @@
+@using AgentAtrium.Core.Localization
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+@* Account preferences own the language and theme choices. Language uses the same server
+   middleware and forced full load as the former header switcher so the cookie and singleton
+   LanguageSettings row persist; theme is stored in localStorage and applied before first paint
+   by the head script in App.razor. *@
+<section data-testid="account-preferences"
+         class="rounded-3xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6"
+         aria-labelledby="account-preferences-heading">
+    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.Preferences.Heading</p>
+    <h2 id="account-preferences-heading" class="mt-2 text-lg font-semibold text-white">@UiText.Preferences.Heading</h2>
+    <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">@UiText.Preferences.Subtitle</p>
+
+    <div class="mt-4 grid gap-4 sm:grid-cols-2">
+        <div data-testid="preferences-language" class="rounded-2xl border border-[#334155] bg-[#172033]/70 p-3">
+            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Preferences.Language</p>
+            <p class="mt-1 text-[11px] leading-4 text-[#64748b]">@UiText.Preferences.LanguageHint</p>
+            <div role="group"
+                 aria-label="@UiText.Nav.Language"
+                 class="mt-3 inline-flex items-center gap-1 rounded-lg border border-[#334155] p-0.5">
+                <a href="@LanguageHref(AtriumLanguages.English)"
+                   data-testid="preferences-language-en"
+                   lang="en"
+                   aria-current="@(AtriumCulture.CurrentCode == AtriumLanguages.English ? "true" : null)"
+                   @onclick="() => SelectLanguage(AtriumLanguages.English)"
+                   @onclick:preventDefault="true"
+                   class="@LanguageClass(AtriumLanguages.English)">@UiText.Nav.EnglishName</a>
+                <a href="@LanguageHref(AtriumLanguages.Czech)"
+                   data-testid="preferences-language-cs"
+                   lang="cs"
+                   aria-current="@(AtriumCulture.CurrentCode == AtriumLanguages.Czech ? "true" : null)"
+                   @onclick="() => SelectLanguage(AtriumLanguages.Czech)"
+                   @onclick:preventDefault="true"
+                   class="@LanguageClass(AtriumLanguages.Czech)">@UiText.Nav.CzechName</a>
+            </div>
+        </div>
+
+        <div data-testid="preferences-theme" class="rounded-2xl border border-[#334155] bg-[#172033]/70 p-3">
+            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Preferences.Theme</p>
+            <p class="mt-1 text-[11px] leading-4 text-[#64748b]">@UiText.Preferences.ThemeHint</p>
+            <div role="group"
+                 aria-label="@UiText.Preferences.Theme"
+                 class="mt-3 inline-flex items-center gap-1 rounded-lg border border-[#334155] p-0.5">
+                <button type="button"
+                        data-testid="preferences-theme-dark"
+                        aria-pressed="@(_theme == "dark" ? "true" : "false")"
+                        class="@ThemeClass("dark")"
+                        @onclick="SetDarkAsync">@UiText.Preferences.Dark</button>
+                <button type="button"
+                        data-testid="preferences-theme-light"
+                        aria-pressed="@(_theme == "light" ? "true" : "false")"
+                        class="@ThemeClass("light")"
+                        @onclick="SetLightAsync">@UiText.Preferences.Light</button>
+            </div>
+        </div>
+    </div>
+</section>
+
+@code {
+    private string _theme = "dark";
+    private bool _themeLoaded;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _themeLoaded)
+        {
+            return;
+        }
+
+        _themeLoaded = true;
+        try
+        {
+            var current = await JS.InvokeAsync<string>("atriumGetTheme");
+            if (string.Equals(current, "light", StringComparison.OrdinalIgnoreCase))
+            {
+                _theme = "light";
+            }
+            else if (string.Equals(current, "dark", StringComparison.OrdinalIgnoreCase))
+            {
+                _theme = "dark";
+            }
+
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or NotSupportedException or InvalidCastException)
+        {
+            // Without a JS bridge the preference still renders with the safe dark default.
+        }
+    }
+
+    private Task SetDarkAsync() => SetThemeAsync("dark");
+
+    private Task SetLightAsync() => SetThemeAsync("light");
+
+    private async Task SetThemeAsync(string theme)
+    {
+        _theme = theme;
+        try
+        {
+            await JS.InvokeVoidAsync("atriumSetTheme", theme);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or NotSupportedException or InvalidCastException)
+        {
+            // The toggle still updates the rendered state even if the browser storage is blocked.
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void SelectLanguage(string code) =>
+        Navigation.NavigateTo(LanguageHref(code), forceLoad: true);
+
+    private string LanguageHref(string code)
+    {
+        var relative = Navigation.ToBaseRelativePath(Navigation.Uri);
+        var hashIndex = relative.IndexOf('#');
+        if (hashIndex >= 0)
+        {
+            relative = relative[..hashIndex];
+        }
+
+        var queryIndex = relative.IndexOf('?');
+        var path = queryIndex < 0 ? relative : relative[..queryIndex];
+        var query = queryIndex < 0 ? string.Empty : relative[(queryIndex + 1)..];
+        var parts = query
+            .Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Where(part => !part.StartsWith("lang=", StringComparison.OrdinalIgnoreCase))
+            .Append("lang=" + code);
+
+        return (path.Length == 0 ? "/" : "/" + path) + "?" + string.Join("&", parts);
+    }
+
+    private static string LanguageClass(string code) => AtriumCulture.CurrentCode == code
+        ? "inline-flex items-center justify-center rounded-md bg-[#38bdf8]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition"
+        : "inline-flex items-center justify-center rounded-md px-2.5 py-1.5 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white";
+
+    private string ThemeClass(string theme) => _theme == theme
+        ? "inline-flex items-center justify-center rounded-md bg-[#38bdf8]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition"
+        : "inline-flex items-center justify-center rounded-md px-2.5 py-1.5 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white";
+}

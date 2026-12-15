@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Localization;
 
@@ -47,6 +47,7 @@ public abstract class AtriumText
     public abstract RoleAssistantText RoleAssistant { get; }
     public abstract AdminText Admin { get; }
     public abstract AccountText Account { get; }
+    public abstract PreferencesText Preferences { get; }
     public abstract InstanceAdminText InstanceAdmin { get; }
 
     /// <summary>The catalog for a culture; anything unknown falls back to English.</summary>
@@ -96,6 +97,7 @@ public static class UiText
     public static RoleAssistantText RoleAssistant => Current.RoleAssistant;
     public static AdminText Admin => Current.Admin;
     public static AccountText Account => Current.Account;
+    public static PreferencesText Preferences => Current.Preferences;
     public static InstanceAdminText InstanceAdmin => Current.InstanceAdmin;
 }
 
@@ -174,6 +176,7 @@ public class NavText
     public virtual string Audits => "Audits";
     public virtual string Runs => "Runs";
     public virtual string Knowledge => "Knowledge";
+    public virtual string Metrics => "Metrics";
     public virtual string Projects => "Projects";
     public virtual string Settings => "Settings";
     public virtual string Workers => "Workers";
@@ -1070,6 +1073,10 @@ public class ProjectPanelText
     public virtual string TeamNoAgents => "No agents in this team.";
     public virtual string TeamToggle => "Show or hide team {0}";
     public virtual string TeamArchived => "Archived team";
+    public virtual string SupervisorOpen => "Supervisor / OpenCode";
+    public virtual string SupervisorOpenHint => "Live supervisor loop and OpenCode session state for this project.";
+    public virtual string CloseProjectPanel => "Close project panel";
+    public virtual string ProjectPanelToggle => "Project";
 }
 
 public class AutonomyText
@@ -2616,6 +2623,18 @@ public class AccountText
     public virtual string SignOut => "Sign out";
     public virtual string RoleAdmin => "Administrator";
     public virtual string RoleUser => "User";
+}
+
+public class PreferencesText
+{
+    public virtual string Heading => "Preferences";
+    public virtual string Subtitle => "Language and appearance are stored for this browser and persist after reload.";
+    public virtual string Language => "Language";
+    public virtual string LanguageHint => "Switches the interface copy immediately.";
+    public virtual string Theme => "Theme";
+    public virtual string ThemeHint => "Chooses the dark or light chrome palette.";
+    public virtual string Dark => "Dark";
+    public virtual string Light => "Light";
 }
 
 /// <summary>The instance-wide administration and Atrium settings surface.</summary>

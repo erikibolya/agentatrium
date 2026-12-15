@@ -296,3 +296,26 @@ html.light .text-\[\#fed7aa\],
 html.light .text-\[\#fca5a5\] {
   color: #0f172a !important;
 }
+/* Narrow-screen project panel drawer. The same ProjectPanel renders as an overlay below lg
+   and collapses back to the fixed 320 px column at 1024 px and above. */
+.project-panel-drawer-open {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 50;
+  display: flex;
+  height: 100%;
+  max-width: calc(100vw - 2rem);
+  box-shadow: 0 24px 60px rgba(2, 6, 23, 0.55);
+}
+@media (min-width: 64rem) {
+  .project-panel-drawer-open {
+    position: static;
+    z-index: auto;
+    width: 320px;
+    max-width: 320px;
+    box-shadow: none;
+    background-color: rgba(15, 23, 42, 0.7);
+  }
+}
