@@ -103,6 +103,7 @@ public sealed class DesignStudioUiTests
         Assert.Contains("data-testid=\"design-resizer-hint\"", html);
         Assert.Contains("id=\"design-resizer-hint\"", html);
         Assert.Contains("data-testid=\"design-preview-resizer\"", html);
+        Assert.Matches("data-testid=\"design-preview-resizer\"[^>]*data-preview-width=\"1280\"", html);
         Assert.Contains("role=\"slider\"", html);
         Assert.Contains("aria-orientation=\"horizontal\"", html);
         Assert.Contains("aria-valuemin=\"320\"", html);
@@ -319,6 +320,7 @@ public sealed class DesignStudioUiTests
         Assert.Matches("data-testid=\"design-viewport-phone\"[^>]*aria-pressed=\"true\"", html);
         Assert.Matches("data-testid=\"design-viewport-desktop\"[^>]*aria-pressed=\"false\"", html);
         Assert.Matches("data-testid=\"design-preview-resizer\"[^>]*aria-valuenow=\"390\"", html);
+        Assert.Matches("data-testid=\"design-preview-resizer\"[^>]*data-preview-width=\"390\"", html);
         Assert.Contains("aria-valuetext=\"390 px\"", html);
 
         await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(page.ComponentId, "design-viewport-tablet"));
@@ -339,6 +341,7 @@ public sealed class DesignStudioUiTests
         Assert.Contains("width:1290px;height:100%", html);
         Assert.Contains("data-viewport=\"custom\"", html);
         Assert.Matches("data-testid=\"design-preview-resizer\"[^>]*aria-valuenow=\"1290\"", html);
+        Assert.Matches("data-testid=\"design-preview-resizer\"[^>]*data-preview-width=\"1290\"", html);
         Assert.DoesNotContain("aria-pressed=\"true\"", html);
 
         await PressResizerAsync(renderer, page.ComponentId, "ArrowRight", shift: true);
@@ -383,14 +386,15 @@ public sealed class DesignStudioUiTests
         Assert.Contains(">820 px<", html);
         Assert.Contains("width:820px;height:100%", html);
         Assert.Matches("data-testid=\"design-viewport-tablet\"[^>]*aria-pressed=\"true\"", html);
-        Assert.Contains("data-testid=\"design-preview-resizer\"", html);
+        Assert.Matches("data-testid=\"design-preview-resizer\"[^>]*data-preview-width=\"820\"", html);
     }
 
     [Fact]
     public async Task DS13_FullscreenFallsBackToOverlayPreservesWidthAndClosesWithEscapeOrButton()
     {
         var service = new FakeDesignService(Studio(DesignStudyStatus.Review));
-        await using var renderer = CreateStudioRenderer(service, canManage: true);
+        var js = new FakeJSRuntime();
+        await using var renderer = CreateStudioRenderer(service, canManage: true, js: js);
         var page = await renderer.RenderAsync<DesignStudioPage>(StudioParameters());
         await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(page.ComponentId, "design-viewport-tablet"));
 
@@ -429,6 +433,9 @@ public sealed class DesignStudioUiTests
         Assert.Contains("data-testid=\"design-variant-tabs\"", html);
         Assert.Contains("data-testid=\"design-preview-toolbar\"", html);
         Assert.Contains("width:820px;height:100%", html);
+        await WaitForFocusAsync(js, "design-preview-fullscreen");
+        var focusCallsAfterEscape = js.Module.CallsFor("focusElement")
+            .Count(call => (string?)call.Args![0] == "design-preview-fullscreen");
 
         // Re-enter and close with the explicit button.
         await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(page.ComponentId, "design-preview-fullscreen"));
@@ -436,6 +443,10 @@ public sealed class DesignStudioUiTests
         await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(page.ComponentId, "design-fullscreen-close"));
         Assert.DoesNotContain("data-testid=\"design-fullscreen-preview\"", renderer.GetHtml(page.ComponentId));
         Assert.Contains("data-fullscreen=\"none\"", renderer.GetHtml(page.ComponentId));
+        await BoundedWait.UntilAsync(
+            () => js.Module.CallsFor("focusElement")
+                .Count(call => (string?)call.Args![0] == "design-preview-fullscreen") > focusCallsAfterEscape,
+            "fullscreen close to return focus to the toggle");
     }
 
     [Fact]
@@ -468,6 +479,7 @@ public sealed class DesignStudioUiTests
         Assert.Contains("data-fullscreen=\"none\"", html);
         Assert.Contains("data-testid=\"design-variant-tabs\"", html);
         Assert.Contains("data-testid=\"design-preview-toolbar\"", html);
+        await WaitForFocusAsync(js, "design-preview-fullscreen");
     }
 
     [Fact]
@@ -475,7 +487,8 @@ public sealed class DesignStudioUiTests
     {
         var service = new FakeDesignService(Studio(DesignStudyStatus.Review));
         var previews = new FakeDesignPreviewService { Enabled = true };
-        await using var renderer = CreateStudioRenderer(service, canManage: true, previews);
+        var js = new FakeJSRuntime();
+        await using var renderer = CreateStudioRenderer(service, canManage: true, previews, js: js);
         var page = await renderer.RenderAsync<DesignStudioPage>(StudioParameters());
 
         var html = renderer.GetHtml(page.ComponentId);
@@ -550,13 +563,14 @@ public sealed class DesignStudioUiTests
         Assert.DoesNotMatch("data-testid=\"design-panel-brief\"[^>]*hidden", html);
         Assert.Matches("data-testid=\"design-panel-tab-brief\"[^>]*aria-selected=\"true\"", html);
 
-        // Escape closes the drawer.
+        // Escape closes the drawer and returns focus to the toggle after the exit render.
         await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
             page.ComponentId, "data-testid", "design-inspector", "onkeydown",
             new KeyboardEventArgs { Key = "Escape" }));
         html = renderer.GetHtml(page.ComponentId);
         Assert.DoesNotContain("data-testid=\"design-inspector\"", html);
         AriaExpanded(html, "design-inspector-toggle", "false");
+        await WaitForFocusAsync(js, "design-inspector-toggle");
     }
 
     [Fact]
@@ -1235,6 +1249,14 @@ public sealed class DesignStudioUiTests
             "design-preview-resizer",
             "onkeydown",
             new KeyboardEventArgs { Key = key, ShiftKey = shift }));
+    }
+
+    private static async Task WaitForFocusAsync(FakeJSRuntime js, string elementId)
+    {
+        await BoundedWait.UntilAsync(
+            () => js.Module.CallsFor("focusElement")
+                .Any(call => (string?)call.Args![0] == elementId),
+            $"focus to return to {elementId}");
     }
 
     private static void AriaExpanded(string html, string testId, string value)

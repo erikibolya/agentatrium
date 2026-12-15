@@ -41,6 +41,28 @@ class FakeElement {
     this.focused = false;
     this.hidden = false;
     this.offsetParent = {};
+    this.parentElement = null;
+    this.id = '';
+  }
+
+  closest(selector) {
+    let node = this;
+    while (node) {
+      if (selector.startsWith('#')) {
+        if (node.id === selector.slice(1)) {
+          return node;
+        }
+      } else {
+        const testIdMatch = selector.match(/^\[data-testid="([^"]+)"\]$/);
+        if (testIdMatch && node.getAttribute?.('data-testid') === testIdMatch[1]) {
+          return node;
+        }
+      }
+
+      node = node.parentElement ?? null;
+    }
+
+    return null;
   }
 
   addEventListener(type, listener) {
@@ -160,7 +182,9 @@ function installDocument(elements = {}) {
 
 function createResizerDom() {
   const handle = new FakeElement('resizer');
+  handle.id = 'design-preview-resizer';
   handle.setAttribute('data-width', '1280');
+  handle.setAttribute('data-preview-width', '1280');
   handle.setAttribute('data-preset', 'desktop');
   handle.setAttribute('aria-valuenow', '1280');
   handle.setAttribute('aria-valuetext', '1280 px');
@@ -240,6 +264,7 @@ test('resizer drag updates width/readout live, clamps and commits once on pointe
   assert.equal(dom.handle.getAttribute('aria-valuetext'), '1240 px');
   assert.equal(dom.frame.getAttribute('data-preview-width'), '1240');
   assert.equal(dom.frame.getAttribute('data-viewport'), 'custom');
+  assert.equal(dom.handle.getAttribute('data-preview-width'), '1240');
   assert.equal(dom.handle.getAttribute('data-preset'), 'custom');
   assert.equal(dom.desktop.getAttribute('aria-pressed'), 'false');
 
@@ -302,6 +327,58 @@ test('Escape cancels an active drag, restores the start width and does not commi
   dom.handle.dispatch('pointerup', { pointerId: 3 });
   assert.deepEqual(commits, []);
   studio.detachResizer();
+});
+
+test('keyboard default prevention covers only handled resizer and tablist keys', () => {
+  const dom = createResizerDom();
+  studio.attachResizer({
+    handleId: 'handle',
+    frameId: 'frame',
+    stageId: 'stage',
+    readoutId: 'readout',
+    presetIds: { phone: 'phone', tablet: 'tablet', desktop: 'desktop' },
+    min: 320,
+    max: 1920,
+    initialWidth: 1280
+  });
+
+  for (const key of ['ArrowRight', 'ArrowLeft', 'PageUp', 'PageDown', 'Home', 'End']) {
+    const event = dom.dispatchDocument('keydown', { key, target: dom.handle });
+    assert.equal(event.defaultPrevented, true, `resizer ${key} should prevent default`);
+  }
+
+  const shiftArrow = dom.dispatchDocument('keydown', {
+    key: 'ArrowRight',
+    shiftKey: true,
+    target: dom.handle
+  });
+  assert.equal(shiftArrow.defaultPrevented, true);
+  assert.equal(dom.dispatchDocument('keydown', { key: 'a', target: dom.handle }).defaultPrevented, false);
+  assert.equal(dom.dispatchDocument('keydown', { key: 'Tab', target: dom.handle }).defaultPrevented, false);
+
+  const variantTabs = new FakeElement('variant-tabs');
+  variantTabs.setAttribute('data-testid', 'design-variant-tabs');
+  const variantTab = new FakeElement('variant-tab');
+  variantTab.parentElement = variantTabs;
+
+  const panelTabs = new FakeElement('panel-tabs');
+  panelTabs.setAttribute('data-testid', 'design-panel-tabs');
+  const panelTab = new FakeElement('panel-tab');
+  panelTab.parentElement = panelTabs;
+
+  for (const [target, label] of [[variantTab, 'variant'], [panelTab, 'panel']]) {
+    for (const key of ['ArrowRight', 'ArrowLeft', 'Home', 'End', 'Enter', ' ']) {
+      const event = dom.dispatchDocument('keydown', { key, target });
+      assert.equal(event.defaultPrevented, true, `${label} tablist ${key} should prevent default`);
+    }
+
+    assert.equal(dom.dispatchDocument('keydown', { key: 'Tab', target }).defaultPrevented, false);
+    assert.equal(dom.dispatchDocument('keydown', { key: 'a', target }).defaultPrevented, false);
+    assert.equal(dom.dispatchDocument('keydown', { key: 'Escape', target }).defaultPrevented, false);
+  }
+
+  studio.detachResizer();
+  assert.equal(dom.dispatchDocument('keydown', { key: 'ArrowRight', target: dom.handle }).defaultPrevented, false);
 });
 
 test('enterFullscreen resolves native, listens for fullscreenchange exit once, and falls back to overlay', async () => {

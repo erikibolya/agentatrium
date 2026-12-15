@@ -52,6 +52,112 @@ let attachment = null;
 let activeDialog = null;
 let fullscreenState = null;
 let fullscreenListenerRegistered = false;
+let keyPreventionTarget = null;
+
+const RESIZER_KEYS = new Set([
+  'ArrowRight',
+  'ArrowLeft',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End'
+]);
+
+const TABLIST_KEYS = new Set([
+  'ArrowRight',
+  'ArrowLeft',
+  'Home',
+  'End',
+  'Enter',
+  ' ',
+  'Space',
+  'Spacebar'
+]);
+
+function matchesSelector(node, selector) {
+  if (!node) {
+    return false;
+  }
+
+  if (typeof node.matches === 'function') {
+    return node.matches(selector);
+  }
+
+  if (selector === '#design-preview-resizer') {
+    return node.id === 'design-preview-resizer';
+  }
+
+  const testIdSelector = selector.match(/^\[data-testid="([^"]+)"\]$/);
+  if (testIdSelector) {
+    return node.getAttribute?.('data-testid') === testIdSelector[1];
+  }
+
+  return false;
+}
+
+function targetMatches(target, selector) {
+  if (!target || typeof target !== 'object') {
+    return false;
+  }
+
+  if (typeof target.closest === 'function') {
+    try {
+      return Boolean(target.closest(selector));
+    } catch {
+      // Fall back to walking the parent chain below.
+    }
+  }
+
+  let node = target;
+  while (node) {
+    if (matchesSelector(node, selector)) {
+      return true;
+    }
+
+    node = node.parentElement ?? null;
+  }
+
+  return false;
+}
+
+function onKeyPrevention(event) {
+  const key = event?.key;
+  if (typeof key !== 'string' || !event.target) {
+    return;
+  }
+
+  const target = event.target;
+  if (targetMatches(target, '#design-preview-resizer') && RESIZER_KEYS.has(key)) {
+    event.preventDefault?.();
+    return;
+  }
+
+  if (TABLIST_KEYS.has(key)
+    && (targetMatches(target, '[data-testid="design-variant-tabs"]')
+      || targetMatches(target, '[data-testid="design-panel-tabs"]'))) {
+    event.preventDefault?.();
+  }
+}
+
+function attachKeyPrevention() {
+  const doc = globalThis.document;
+  if (!doc || typeof doc.addEventListener !== 'function' || keyPreventionTarget === doc) {
+    return;
+  }
+
+  keyPreventionTarget = doc;
+  doc.addEventListener('keydown', onKeyPrevention, true);
+}
+
+function detachKeyPrevention() {
+  const doc = keyPreventionTarget;
+  if (!doc) {
+    return;
+  }
+
+  keyPreventionTarget = null;
+  doc.removeEventListener?.('keydown', onKeyPrevention, true);
+}
 
 function presetElement(doc, presetIds, preset) {
   if (!doc || !presetIds) {
@@ -87,6 +193,7 @@ function applyResizerWidth(state, width) {
 
   if (state.handle) {
     state.handle.setAttribute?.('data-width', String(width));
+    state.handle.setAttribute?.('data-preview-width', String(width));
     state.handle.setAttribute?.('data-preset', viewport);
     state.handle.setAttribute?.('aria-valuenow', String(width));
     state.handle.setAttribute?.('aria-valuetext', `${width} px`);
@@ -318,6 +425,7 @@ export function attachResizer(options = {}) {
   };
   attachment = state;
   attachHandle(state);
+  attachKeyPrevention();
   return { narrow };
 }
 
@@ -327,6 +435,7 @@ export function init(options = {}) {
 }
 
 export function detachResizer() {
+  detachKeyPrevention();
   if (!attachment) {
     return;
   }
