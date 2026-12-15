@@ -382,6 +382,35 @@ public sealed class DesignRendererTests
     }
 
     [Fact]
+    public async Task DS10_MisconfiguredRendererFailsWithActionableInfrastructureErrorAndNoVariants()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        var options = DesignRenderFixture.Options();
+        options.Isolation = "process";
+        options.AllowUnsandboxedRenderer = false;
+        var adapter = CreateAdapter(options);
+        var engine = new DesignRenderEngine(
+            new DesignAdapterRegistry([adapter], options),
+            Options.Create(options));
+
+        var result = await engine.RenderAsync(new DesignEngineRequest(
+            fixture.Root,
+            Guid.NewGuid(),
+            fixture.StudyId,
+            1,
+            2,
+            DesignStudioOptions.BlazorStaticAdapterKey,
+            fixture.ChangedPaths()));
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(DesignEngineFailureKind.Render, result.FailureKind);
+        Assert.True(result.Infrastructure);
+        Assert.Contains("AllowUnsandboxedRenderer", result.Failure, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("unsandboxed", result.Failure, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(result.Variants);
+    }
+
+    [Fact]
     public async Task DS10_RendererHasNoProductionReferencesAndItsSandboxDeniesNetworkSecretsAndWrites()
     {
         var rendererDll = RendererDllPath();

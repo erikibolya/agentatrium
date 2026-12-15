@@ -1,3 +1,4 @@
+using System.Text;
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Knowledge;
@@ -1028,13 +1029,23 @@ public sealed class DesignService(
                 && variant.Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected
                 && !string.IsNullOrWhiteSpace(variant.RenderPath))
             {
-                previewAvailable = await artifacts.OpenAsync(
+                var indexFile = await artifacts.OpenAsync(
                     study.ProjectId,
                     study.Id,
                     variant.Round,
                     variant.Id,
                     "index.html",
-                    cancellationToken) is not null;
+                    cancellationToken);
+                if (indexFile is not null)
+                {
+                    // A legacy placeholder stored before output integrity existed must not be
+                    // embedded as a valid preview; show the missing/rebuild state instead.
+                    var storedHtml = await File.ReadAllTextAsync(
+                        indexFile.Path,
+                        Encoding.UTF8,
+                        cancellationToken);
+                    previewAvailable = !DesignRenderOutputGuard.LooksLikePlaceholder(storedHtml);
+                }
             }
 
             variants.Add(new DesignVariantView(

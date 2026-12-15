@@ -233,6 +233,13 @@ public sealed class DesignStudioOptions
             : null;
     }
 
+    /// <summary>One-line renderer diagnosis used in startup logs and configuration failures.</summary>
+    public string DescribeRendererConfiguration() =>
+        $"DesignStudio renderer: Isolation='{Isolation}', AllowUnsandboxedRenderer={AllowUnsandboxedRenderer}, "
+        + $"RendererDllPath='{(string.IsNullOrWhiteSpace(RendererDllPath) ? "(auto)" : RendererDllPath)}', "
+        + $"RendererProjectPath='{(string.IsNullOrWhiteSpace(RendererProjectPath) ? "(default worktree renderer project)" : RendererProjectPath)}', "
+        + $"TailwindRoot='{TailwindRoot}', TailwindCliPath='{(string.IsNullOrWhiteSpace(TailwindCliPath) ? "(auto)" : TailwindCliPath)}'.";
+
     /// <summary>
     /// Resolves the renderer project. An absolute configured path is used as is; a relative one is
     /// resolved from the run worktree. The default travels with the repository under design.

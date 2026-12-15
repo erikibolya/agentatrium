@@ -46,14 +46,23 @@ public sealed class WorkerConfig
     public string UpdateBuildConfiguration { get; set; } = "Release";
 
     /// <summary>
-    /// Renderer isolation on this worker. Defaults to <c>bubblewrap</c> on Linux and requires a
-    /// pre-built <see cref="DesignRendererDllPath"/>; <c>process</c> is refused unless
-    /// <see cref="DesignAllowUnsandboxedRenderer"/> is explicitly true.
+    /// Renderer isolation on this worker. Empty selects the worker-safe automatic default:
+    /// <c>bubblewrap</c> only when Linux and a pre-built <see cref="DesignRendererDllPath"/> is
+    /// configured, otherwise explicit process isolation with an isolated temp/profile environment
+    /// (a Windows worker cannot use bubblewrap). Set <c>bubblewrap</c>, <c>docker</c> or
+    /// <c>process</c> to pin the choice; pinned <c>process</c> still requires
+    /// <see cref="DesignAllowUnsandboxedRenderer"/> to be explicitly true.
     /// </summary>
-    public string DesignIsolation { get; set; } = "bubblewrap";
+    public string DesignIsolation { get; set; } = string.Empty;
 
     /// <summary>Pre-built renderer DLL for sandboxed design renders.</summary>
     public string DesignRendererDllPath { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Optional renderer project path used by process isolation when no pre-built renderer DLL is
+    /// configured. Empty uses the project renderer that travels with the run worktree.
+    /// </summary>
+    public string DesignRendererProjectPath { get; set; } = string.Empty;
 
     /// <summary>Docker image used when <see cref="DesignIsolation"/> is <c>docker</c>.</summary>
     public string DesignRendererImage { get; set; } = "agentatrium-design-renderer:dev";
@@ -101,6 +110,7 @@ public sealed class WorkerConfig
         UpdateBuildConfiguration = UpdateBuildConfiguration,
         DesignIsolation = DesignIsolation,
         DesignRendererDllPath = DesignRendererDllPath,
+        DesignRendererProjectPath = DesignRendererProjectPath,
         DesignRendererImage = DesignRendererImage,
         DesignTailwindRoot = DesignTailwindRoot,
         DesignTailwindCliPath = DesignTailwindCliPath,

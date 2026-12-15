@@ -2,8 +2,10 @@ using System.Net;
 using System.Text.Json;
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Processes;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Design;
+using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Infrastructure.Security;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
@@ -311,6 +313,132 @@ public sealed class DesignPreviewRecoveryTests(PostgresFixture fixture) : IAsync
         var error = await rebuilt.Content.ReadAsStringAsync();
         Assert.Contains("design_branch_missing", error);
         Assert.False(File.Exists(ArtifactPath(stale.RenderPath)));
+    }
+
+    [Fact]
+    public async Task DS22_LegacyPlaceholderArtifactIsHiddenAndNeverServedAsAValidPreview()
+    {
+        using var repo = new ToyRepoFixture();
+        var admin = await CreateAccountAsync("Ada Admin", "design-placeholder-admin@example.test", AccountRole.Admin);
+        var studyId = Guid.NewGuid();
+        var variantId = Guid.NewGuid();
+        var commitSha = WriteDesignSource(repo, studyId);
+        var seeded = await SeedStudyAsync(repo, studyId, variantId, memberAccountId: null, repo.Path, commitSha);
+
+        var store = ArtifactStore();
+        var stored = await store.SaveAsync(
+            seeded.ProjectId,
+            studyId,
+            1,
+            variantId,
+            new DesignRenderedVariant(
+                "a",
+                "Compact rail",
+                "Keeps the queue visible.",
+                null,
+                "<div data-design-variant=\"a\"><h1>Compact rail</h1></div>",
+                ".compact-rail { color: rgb(17 24 39); }",
+                "<div>real</div>",
+                []));
+        await using (var db = _fixture.CreateDbContext())
+        {
+            var variant = await db.DesignVariants.SingleAsync(row => row.Id == variantId);
+            variant.RenderPath = stored.RenderPath;
+            variant.CssPath = stored.CssPath;
+            variant.ContentHash = stored.ContentHash;
+            await db.SaveChangesAsync();
+        }
+
+        // Simulate a placeholder written by an older build: the row and file exist, but the HTML
+        // is only a reconstructed note.
+        await File.WriteAllTextAsync(
+            ArtifactPath(stored.RenderPath),
+            "<div data-design-variant=\"a\"><p>Reconstructed placeholder: renderer unavailable.</p></div>");
+
+        var designService = new DesignService(
+            _fixture.CreateFactory(),
+            TimeProvider.System,
+            new AllowAccess(admin.Id),
+            artifacts: store);
+        var studio = await designService.GetStudioAsync(studyId);
+        Assert.NotNull(studio);
+        var view = Assert.Single(studio!.CurrentRoundVariants);
+        Assert.False(view.PreviewAvailable);
+        Assert.False(view.IsPreviewable);
+        Assert.True(view.CanRebuild);
+
+        using var adminClient = await SignInAsync("design-placeholder-admin@example.test");
+        var preview = await adminClient.GetAsync(PreviewUrl(studyId, variantId));
+        Assert.Equal(HttpStatusCode.NotFound, preview.StatusCode);
+        var error = await preview.Content.ReadAsStringAsync();
+        Assert.Contains("preview_placeholder", error);
+
+        var rebuilt = await adminClient.PostAsync(RebuildUrl(studyId, variantId), content: null);
+        Assert.Equal(HttpStatusCode.OK, rebuilt.StatusCode);
+        var restored = await adminClient.GetAsync(PreviewUrl(studyId, variantId));
+        Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+        var html = await restored.Content.ReadAsStringAsync();
+        Assert.Contains("Compact rail", html);
+        Assert.Contains(".compact-rail", html);
+    }
+
+    [Fact]
+    public async Task DS22_RebuildRejectsPlaceholderMarkupInsteadOfTreatingItAsAValidPreview()
+    {
+        using var repo = new ToyRepoFixture();
+        var studyId = Guid.NewGuid();
+        var variantId = Guid.NewGuid();
+        var commitSha = WriteDesignSource(repo, studyId);
+        var seeded = await SeedStudyAsync(repo, studyId, variantId, memberAccountId: null, repo.Path, commitSha);
+
+        var options = new DesignStudioOptions
+        {
+            Adapter = DesignStudioOptions.StaticHtmlAdapterKey,
+            ArtifactRoot = _artifactRoot
+        };
+        var placeholderAdapter = new PlaceholderAdapter();
+        var engine = new DesignRenderEngine(
+            new DesignAdapterRegistry([placeholderAdapter], options),
+            Options.Create(options));
+        var recoveries = new DesignVariantRecoveryService(
+            _fixture.CreateFactory(),
+            ArtifactStore(),
+            engine,
+            new ProcessCommandRunner());
+
+        var result = await recoveries.RebuildVariantAsync(seeded.ProjectId, seeded.StudyId, seeded.VariantId);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(DesignError.VariantRebuildFailed, result.Error);
+        Assert.Contains("placeholder", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(ArtifactPath(
+            DesignStudioLayout.VariantRenderPath(seeded.ProjectId, seeded.StudyId, 1, seeded.VariantId))));
+    }
+
+    private sealed class PlaceholderAdapter : IProjectDesignAdapter
+    {
+        public string Key => DesignStudioOptions.StaticHtmlAdapterKey;
+
+        public Task<DesignValidationResult> ValidateAsync(
+            DesignValidationContext context,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignValidationResult.Ok());
+
+        public Task<DesignRenderResult> RenderAsync(
+            DesignRenderContext context,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(DesignRenderResult.Ok(
+            [
+                new DesignRenderedVariant(
+                    "a",
+                    "Compact rail",
+                    "Keeps the queue visible.",
+                    DesignStudioLayout.StudyFolder(context.Validation.StudyId) + "/VariantA.razor",
+                    "<div data-design-variant=\"a\"><p>Reconstructed placeholder: renderer unavailable.</p></div>",
+                    ".placeholder { color: rgb(148 163 184); }",
+                    "<section>placeholder</section>",
+                    [])
+            ]));
     }
 
     private DesignArtifactStore ArtifactStore() =>

@@ -115,7 +115,7 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             DesignRendererIsolation.Docker => CreateDockerPlan(
                 snapshot.Path, output, hostOut, rendererDll, request, snapshot.Path),
             DesignRendererIsolation.Bubblewrap => CreateBubblewrapPlan(
-                snapshot.Path, output, hostOut, rendererDll, request, snapshot.Path),
+                snapshot.Path, worktree, output, hostOut, rendererDll, request, snapshot.Path),
             _ => DesignRendererLaunchPlan.Failed("The configured renderer isolation is not supported.")
         };
 
@@ -140,10 +140,18 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             return DesignRendererLaunchPlan.Failed("Docker isolation is not supported on this platform.");
         }
 
+        var docker = ResolveExecutable(_options.DockerPath);
+        if (docker is null)
+        {
+            return DesignRendererLaunchPlan.Failed(
+                $"The Docker executable '{_options.DockerPath}' was not found. Install Docker or set DesignStudio:Isolation=process with DesignStudio:AllowUnsandboxedRenderer=true for a local development machine. {_options.DescribeRendererConfiguration()}");
+        }
+
         if (string.IsNullOrWhiteSpace(rendererDll) || !File.Exists(rendererDll))
         {
             return DesignRendererLaunchPlan.Failed(
-                "Docker isolation needs a pre-built renderer DLL (DesignStudio:RendererDllPath). The source tree is mounted read-only and is never built in place.");
+                "Docker isolation needs a pre-built renderer DLL (DesignStudio:RendererDllPath). The source tree is mounted read-only and is never built in place. "
+                + _options.DescribeRendererConfiguration());
         }
 
         var rendererDirectory = Path.GetDirectoryName(Path.GetFullPath(rendererDll))!;
@@ -232,6 +240,7 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
 
     private DesignRendererLaunchPlan CreateBubblewrapPlan(
         string sourceRoot,
+        string worktreePath,
         string output,
         string hostOut,
         string? rendererDll,
@@ -241,13 +250,33 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
         if (!OperatingSystem.IsLinux())
         {
             return DesignRendererLaunchPlan.Failed(
-                "Bubblewrap isolation is only available on Linux. Set DesignStudio:Isolation=docker (with a renderer DLL) or explicitly allow the development-only process isolation.");
+                "Bubblewrap isolation is only available on Linux. Set DesignStudio:Isolation=docker (with a renderer DLL) or explicitly allow the development-only process isolation. "
+                + _options.DescribeRendererConfiguration());
+        }
+
+        if (ResolveExecutable(_options.BubblewrapPath) is null)
+        {
+            return DesignRendererLaunchPlan.Failed(
+                $"Bubblewrap executable '{_options.BubblewrapPath}' was not found. Install bubblewrap or set DesignStudio:Isolation=docker, or explicitly allow process isolation for local development. "
+                + _options.DescribeRendererConfiguration());
         }
 
         if (string.IsNullOrWhiteSpace(rendererDll) || !File.Exists(rendererDll))
         {
             return DesignRendererLaunchPlan.Failed(
-                "Bubblewrap isolation needs a pre-built renderer DLL (DesignStudio:RendererDllPath). The source tree is mounted read-only and is never built in place.");
+                "Bubblewrap isolation needs a pre-built renderer DLL (DesignStudio:RendererDllPath). The source tree is mounted read-only and is never built in place. "
+                + _options.DescribeRendererConfiguration());
+        }
+
+        var tailwindRoot = ResolveBubblewrapTailwindRoot(worktreePath);
+        var needsTailwind = File.Exists(Path.Combine(
+            worktreePath,
+            DesignStudioLayout.WebStylesheetSource.Replace('/', Path.DirectorySeparatorChar)));
+        if (needsTailwind && tailwindRoot is null)
+        {
+            return DesignRendererLaunchPlan.Failed(
+                $"The Tailwind CLI is not available for bubblewrap isolation. Install @tailwindcss/cli at DesignStudio:TailwindRoot ('{_options.TailwindRoot}') so node_modules/.bin/tailwindcss exists, or set DesignStudio:TailwindCliPath, or use Docker isolation. The renderer refuses to copy a stale committed stylesheet. "
+                + _options.DescribeRendererConfiguration());
         }
 
         var rendererDirectory = Path.GetDirectoryName(Path.GetFullPath(rendererDll))!;
@@ -291,10 +320,10 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             bwrap.Add("/nuget");
         }
 
-        if (Directory.Exists(_options.TailwindRoot))
+        if (!string.IsNullOrWhiteSpace(tailwindRoot) && Directory.Exists(tailwindRoot))
         {
             bwrap.Add("--ro-bind");
-            bwrap.Add(_options.TailwindRoot);
+            bwrap.Add(tailwindRoot);
             bwrap.Add("/tailwind");
         }
 
@@ -381,8 +410,11 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
         }
         else
         {
+            var resolvedProject = _options.ResolveRendererProject(worktree);
             return DesignRendererLaunchPlan.Failed(
-                "The design renderer was not found. Configure DesignStudio:RendererDllPath or DesignStudio:RendererProjectPath.");
+                "The design renderer was not found. Configure DesignStudio:RendererDllPath or DesignStudio:RendererProjectPath. "
+                + $"Checked renderer project '{resolvedProject}' (exists: {File.Exists(resolvedProject)}); configured renderer DLL '{(string.IsNullOrWhiteSpace(_options.RendererDllPath) ? "(none)" : _options.RendererDllPath)}'. "
+                + _options.DescribeRendererConfiguration());
         }
 
         var environment = ProcessEnvironment(output);
@@ -454,6 +486,62 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
         var executable = OperatingSystem.IsWindows() ? "tailwindcss.cmd" : "tailwindcss";
         var local = Path.Combine(worktree, "web", "node_modules", ".bin", executable);
         return File.Exists(local) ? local : null;
+    }
+
+    /// <summary>
+    /// Resolves the host directory whose <c>node_modules/.bin/tailwindcss</c> is mounted at
+    /// <c>/tailwind</c> inside bubblewrap. Uses the configured TailwindRoot, then a root derived
+    /// from TailwindCliPath, then the worktree's own <c>web/node_modules</c> so a local checked-out
+    /// project can render without duplicating the CLI install.
+    /// </summary>
+    private string? ResolveBubblewrapTailwindRoot(string worktree)
+    {
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_options.TailwindRoot))
+        {
+            candidates.Add(_options.TailwindRoot.Trim());
+        }
+
+        if (!string.IsNullOrWhiteSpace(_options.TailwindCliPath))
+        {
+            var cli = _options.TailwindCliPath.Trim();
+            var cliDirectory = Path.GetDirectoryName(cli);
+            if (!string.IsNullOrWhiteSpace(cliDirectory)
+                && string.Equals(Path.GetFileName(cliDirectory), ".bin", StringComparison.Ordinal))
+            {
+                var nodeModules = Path.GetDirectoryName(cliDirectory);
+                if (!string.IsNullOrWhiteSpace(nodeModules)
+                    && string.Equals(Path.GetFileName(nodeModules), "node_modules", StringComparison.Ordinal))
+                {
+                    var root = Path.GetDirectoryName(nodeModules);
+                    if (!string.IsNullOrWhiteSpace(root))
+                    {
+                        candidates.Add(root);
+                    }
+                }
+            }
+        }
+
+        candidates.Add(Path.Combine(worktree, "web"));
+
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                var full = Path.GetFullPath(candidate);
+                var cli = Path.Combine(full, "node_modules", ".bin", "tailwindcss");
+                if (File.Exists(cli))
+                {
+                    return full;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // Ignore an invalid configured path; the next candidate or the error message wins.
+            }
+        }
+
+        return null;
     }
 
     private static void AddSandboxEnvironment(List<string> arguments, string? tailwind, bool hasNuGet)
@@ -568,8 +656,14 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
     {
         var temp = Path.Combine(outputRoot, "tmp");
         var home = Path.Combine(outputRoot, "dotnet-home");
+        var userProfile = Path.Combine(outputRoot, "user-profile");
+        var appData = Path.Combine(userProfile, "AppData", "Roaming");
+        var localAppData = Path.Combine(userProfile, "AppData", "Local");
         Directory.CreateDirectory(temp);
         Directory.CreateDirectory(home);
+        Directory.CreateDirectory(userProfile);
+        Directory.CreateDirectory(appData);
+        Directory.CreateDirectory(localAppData);
 
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -586,7 +680,12 @@ public sealed class DesignRendererSandbox(IOptions<DesignStudioOptions> options)
             ["UseSharedCompilation"] = "false",
             ["TEMP"] = temp,
             ["TMP"] = temp,
-            ["TMPDIR"] = temp
+            ["TMPDIR"] = temp,
+            // Keep dotnet/npm/MSBuild from writing into the host user profile in process mode.
+            ["HOME"] = home,
+            ["USERPROFILE"] = userProfile,
+            ["APPDATA"] = appData,
+            ["LOCALAPPDATA"] = localAppData
         };
 
         if (OperatingSystem.IsWindows())

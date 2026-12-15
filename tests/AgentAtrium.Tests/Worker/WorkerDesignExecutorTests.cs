@@ -1,9 +1,15 @@
 using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Design;
+using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Workers;
+using AgentAtrium.Infrastructure.Design;
+using AgentAtrium.Infrastructure.Processes;
+using AgentAtrium.Tests.Design;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Worker.Core;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Worker;
 
@@ -241,15 +247,45 @@ public sealed class WorkerDesignExecutorTests
             });
 
     [Fact]
-    public void CreateDefaultOptions_KeepsTheRendererSandboxedUnlessTheWorkerExplicitlyOptsOut()
+    public void CreateDefaultOptions_SelectsARunnableRendererAndHonorsExplicitIsolation()
     {
-        var safe = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
+        var automatic = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
         {
             RepoRoot = "/home/worker/AgentAtrium"
         });
-        Assert.NotEqual("process", safe.Isolation);
-        Assert.False(safe.AllowUnsandboxedRenderer);
-        Assert.Equal("bubblewrap", safe.Isolation);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal("process", automatic.Isolation);
+            Assert.True(automatic.AllowUnsandboxedRenderer);
+        }
+        else
+        {
+            // A worker without a pre-built renderer DLL cannot use the bubblewrap sandbox.
+            Assert.Equal("process", automatic.Isolation);
+            Assert.True(automatic.AllowUnsandboxedRenderer);
+        }
+
+        var sandboxed = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
+        {
+            RepoRoot = "/home/worker/AgentAtrium",
+            DesignRendererDllPath = "/opt/renderer/AgentAtrium.DesignRenderer.dll",
+            DesignRendererProjectPath = "/opt/renderer-project/AgentAtrium.DesignRenderer.csproj",
+            DesignTailwindRoot = "/opt/tailwind"
+        });
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal("process", sandboxed.Isolation);
+            Assert.True(sandboxed.AllowUnsandboxedRenderer);
+        }
+        else
+        {
+            Assert.Equal("bubblewrap", sandboxed.Isolation);
+            Assert.False(sandboxed.AllowUnsandboxedRenderer);
+        }
+        Assert.Equal("/opt/renderer/AgentAtrium.DesignRenderer.dll", sandboxed.RendererDllPath);
+        Assert.Equal(
+            "/opt/renderer-project/AgentAtrium.DesignRenderer.csproj",
+            sandboxed.RendererProjectPath);
 
         var configured = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
         {
@@ -268,5 +304,46 @@ public sealed class WorkerDesignExecutorTests
         Assert.Equal("/opt/tailwind", configured.TailwindRoot);
         Assert.Equal("/opt/tailwind/node_modules/.bin/tailwindcss", configured.TailwindCliPath);
         Assert.Equal("/opt/nuget", configured.NuGetCachePath);
+
+        // Pinned process isolation still refuses an unsandboxed renderer unless explicitly opted in.
+        var refused = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
+        {
+            RepoRoot = "/home/worker/AgentAtrium",
+            DesignIsolation = "process"
+        });
+        Assert.Equal("process", refused.Isolation);
+        Assert.False(refused.AllowUnsandboxedRenderer);
+    }
+
+    [Fact]
+    public async Task DefaultWorkerOptions_RenderRealComponentMarkupAndStyles()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        var options = WorkerDesignExecutor.CreateDefaultOptions(new WorkerConfig
+        {
+            RepoRoot = fixture.Root,
+            DesignRendererProjectPath = DesignRenderFixture.Options().RendererProjectPath
+        });
+        Assert.Equal("process", options.Isolation);
+        Assert.True(options.AllowUnsandboxedRenderer);
+
+        var adapter = new BlazorStaticDesignAdapter(
+            new ProcessCommandRunner(),
+            Options.Create(options),
+            NullLogger<BlazorStaticDesignAdapter>.Instance);
+        var context = fixture.Context();
+        var validation = await adapter.ValidateAsync(context);
+        Assert.True(validation.Succeeded, validation.Describe());
+
+        var render = await adapter.RenderAsync(
+            new DesignRenderContext(context, DesignRenderFixture.NewOutputRoot("worker-default")));
+
+        Assert.True(render.Succeeded, render.Describe());
+        var variant = Assert.Single(render.Variants, item => item.Id == "a");
+        Assert.Contains("data-design-variant=\"a\"", variant.Html);
+        Assert.Contains("Compact rail", variant.Html);
+        Assert.Contains("The queue stays visible", variant.Html);
+        Assert.Contains(".variant-a", variant.Css);
+        Assert.DoesNotContain("reconstructed", variant.Html, StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -144,6 +144,37 @@ public sealed class DesignArtifactStoreTests
         Assert.Contains("limit is 256 bytes", oversized.Message);
     }
 
+    [Fact]
+    public async Task DS12_ReconstructedPlaceholderOutputIsRejectedInsteadOfStored()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "atrium-design-store", Guid.NewGuid().ToString("N"));
+        var options = new DesignStudioOptions
+        {
+            ArtifactRoot = root
+        };
+        var store = new DesignArtifactStore(Options.Create(options), NullLogger<DesignArtifactStore>.Instance);
+
+        var exception = await Assert.ThrowsAsync<DesignArtifactStoreException>(() =>
+            store.SaveAsync(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                1,
+                Guid.NewGuid(),
+                new DesignRenderedVariant(
+                    "a",
+                    "Compact rail",
+                    "Keeps the queue visible.",
+                    "src/AgentAtrium.Web/Components/DesignLab/StudyX/VariantA.razor",
+                    "<div data-design-variant=\"a\"><p>Reconstructed placeholder: renderer unavailable.</p></div>",
+                    ".variant { color: rgb(17 24 39); }",
+                    "<section>placeholder</section>",
+                    [])));
+
+        Assert.Contains(exception.Issues, issue => issue.Code == "placeholder_output");
+        Assert.Contains("placeholder", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(Directory.Exists(Path.Combine(root, ".tmp")) && Directory.EnumerateFiles(Path.Combine(root, ".tmp")).Any());
+    }
+
     private static bool TryCreateFileSymlink(string link, string target)
     {
         try
