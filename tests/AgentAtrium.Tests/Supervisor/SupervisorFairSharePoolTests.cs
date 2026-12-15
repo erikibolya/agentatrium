@@ -49,7 +49,10 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
         Assert.Equal(2, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
 
-        var snapshot = state.Snapshot();
+        var snapshot = await WaitForSnapshotAsync(
+            state,
+            current => current.Loads.Count == 2 && current.Loads.All(load => load.Active == 1),
+            "both projects to appear active in the published plan");
         Assert.Equal(2, snapshot.Loads.Count);
         Assert.All(snapshot.Loads, load => Assert.Equal(1, load.Slots));
         Assert.All(snapshot.Loads, load => Assert.Equal(1, load.Active));
@@ -101,7 +104,10 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         Assert.All(executor.Claims, claim => Assert.Equal(alpha.Project.Id, claim.ProjectId));
         Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
 
-        var snapshot = state.Snapshot();
+        var snapshot = await WaitForSnapshotAsync(
+            state,
+            current => current.Loads.Count == 1 && current.Loads[0].Active == 3,
+            "the single project to appear active with all three slots");
         var load = Assert.Single(snapshot.Loads);
         Assert.Equal(3, load.Slots);
         Assert.Equal(3, load.Active);
@@ -142,7 +148,10 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         // While beta's pipeline is still draining it keeps one slot reserved: the status reports
         // it as ineligible rather than silently hiding the slot, and alpha may only use the
         // remaining one.
-        var draining = state.Snapshot();
+        var draining = await WaitForSnapshotAsync(
+            state,
+            current => current.Loads.Any(load => load.ProjectId == alpha.Project.Id && load.Slots == 1),
+            "alpha to reclaim the freed slot while beta drains");
         var betaLoad = draining.Loads.Single(load => load.ProjectId == beta.Project.Id);
         Assert.False(betaLoad.Eligible);
         Assert.Equal(0, betaLoad.Slots);
@@ -157,7 +166,10 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         Assert.True(executor.ReleaseProject(beta.Project.Id));
         await executor.WaitForStartedAsync(4).WaitAsync(WaitTimeout);
 
-        var released = state.Snapshot();
+        var released = await WaitForSnapshotAsync(
+            state,
+            current => current.Loads.Count == 1 && current.Loads[0].Active == 2,
+            "alpha to appear active with both slots after beta drains");
         Assert.Single(released.Loads);
         Assert.Equal(alpha.Project.Id, released.Loads[0].ProjectId);
         Assert.Equal(2, released.Loads[0].Slots);
@@ -243,7 +255,10 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
         Assert.Equal(2, executor.MaxConcurrent);
 
-        var snapshot = state.Snapshot();
+        var snapshot = await WaitForSnapshotAsync(
+            state,
+            current => current.Loads.Count == 2 && current.Loads.All(load => load.Active == 1),
+            "beta to appear active in the published plan after alpha frees a slot");
         var alphaLoad = snapshot.Loads.Single(load => load.ProjectId == alpha.Project.Id);
         var betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
         Assert.False(alphaLoad.OverShare);
@@ -610,7 +625,11 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         Assert.Equal(beta.Project.Id, resumedClaim.ProjectId);
         Assert.Equal(4, executor.MaxConcurrent);
 
-        var snapshot = state.Snapshot();
+        var snapshot = await WaitForSnapshotAsync(
+            state,
+            current => current.Loads.Any(load => load.ProjectId == alpha.Project.Id && load.Active == 3)
+                && current.Loads.Any(load => load.ProjectId == beta.Project.Id && load.Active == 1),
+            "alpha to keep its remaining runs while beta receives the freed slot");
         var alphaLoad = snapshot.Loads.Single(load => load.ProjectId == alpha.Project.Id);
         var betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
         Assert.Equal(2, alphaLoad.Slots);
@@ -772,7 +791,10 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
         Assert.Equal(2, executor.MaxConcurrent);
 
-        var snapshot = state.Snapshot();
+        var snapshot = await WaitForSnapshotAsync(
+            state,
+            current => current.Loads.Any(load => load.ProjectId == gamma.Project.Id && load.Active == 1),
+            "gamma to appear active in the published plan");
         var betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
         var gammaLoad = snapshot.Loads.Single(load => load.ProjectId == gamma.Project.Id);
         Assert.Equal(0, betaLoad.Slots);
@@ -835,6 +857,35 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
 
         executor.ReleaseAll();
         await pool.WaitAsync(WaitTimeout);
+    }
+
+    /// <summary>
+    /// Waits until the worker publishes a plan that reflects the pipelines a test just observed
+    /// starting. A pipeline can reach the executor before the pool's post-allocation publication
+    /// runs; polling removes that timing window without weakening the plan assertions.
+    /// </summary>
+    private static async Task<SupervisorSnapshot> WaitForSnapshotAsync(
+        SupervisorState state,
+        Func<SupervisorSnapshot, bool> ready,
+        string description)
+    {
+        var deadline = Environment.TickCount64 + (long)WaitTimeout.TotalMilliseconds;
+        while (true)
+        {
+            var snapshot = state.Snapshot();
+            if (ready(snapshot))
+            {
+                return snapshot;
+            }
+
+            if (Environment.TickCount64 >= deadline)
+            {
+                throw new TimeoutException(
+                    $"Timed out waiting for the published supervisor plan: {description}.");
+            }
+
+            await Task.Delay(10);
+        }
     }
 
     private (SupervisorWorker Worker, SupervisorState State, GatedRunExecutor Executor, SupervisorRunCoordinator Coordinator)
