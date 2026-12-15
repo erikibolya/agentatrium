@@ -1921,6 +1921,9 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
 
         var retryRun = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == retry.RunId!.Value);
         Assert.Contains("Reviewer feedback: The regression test is missing.", retryRun.PromptText);
+        Assert.Contains("Reviewer findings:", retryRun.PromptText);
+        Assert.Contains("[Major] reviewed-change.txt:1", retryRun.PromptText);
+        Assert.Contains("The regression test is missing.", retryRun.PromptText);
         Assert.DoesNotContain("Human feedback:", retryRun.PromptText);
     }
 

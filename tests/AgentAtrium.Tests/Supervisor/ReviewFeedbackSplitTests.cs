@@ -195,6 +195,210 @@ public sealed class ReviewFeedbackSplitTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
+    public async Task TwoDistinctRejectionsAutoRetryThenARepeatedSignatureSplitsOrBlocks()
+    {
+        using var repo = new ToyRepoFixture();
+        var firstFindings = Findings("Add the missing regression test.");
+        var secondFindings = Findings("Reject an empty queue before claiming the next task.");
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            attempts: 1,
+            agentAttempts: 1,
+            maxAttempts: 3,
+            reviewerVerdict: ReviewVerdict.Reject,
+            reviewerFeedback: firstFindings[0].Message,
+            reviewerSummary: "The regression test is still missing.",
+            reviewerFindings: firstFindings,
+            withOrchestrator: true);
+        // A rejecting reviewer may return structured findings with no separate free-text feedback
+        // or summary. The first retry must still carry those findings as the persisted retry
+        // guidance instead of collapsing to the generic "without feedback" detail.
+        await using (var seedDb = Database.CreateDbContext())
+        {
+            var reviewApproval = await seedDb.Approvals.SingleAsync(row => row.Id == scenario.ReviewApproval.Id);
+            var seededPayload = ReviewJson.Deserialize<ReviewApprovalPayload>(reviewApproval.PayloadJson)! with
+            {
+                Summary = null!,
+                Feedback = null!,
+                Findings = firstFindings
+            };
+            reviewApproval.PayloadJson = ReviewJson.Serialize(seededPayload);
+            await seedDb.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(
+            Database,
+            clock,
+            options: new SupervisorOptions { RetryBackoffSeconds = 0, ReviewerRoleName = "Reviewer" });
+
+        // First distinct signature: new feedback is progress, so the task returns to Ready.
+        var first = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            Rejection(firstFindings, firstFindings[0].Message, "The regression test is still missing."));
+        Assert.True(first.Succeeded, first.Message);
+        Assert.True(first.Applied);
+        await AssertAutoRetriedAsync(scenario.Task.Id, scenario.Run.Id, expectedDistinct: 1, expectedRepeat: 1);
+        await using (var detailDb = Database.CreateDbContext())
+        {
+            var retried = await detailDb.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Contains(firstFindings[0].Message, retried.StopDetail, StringComparison.Ordinal);
+        }
+
+        // Second distinct signature: also progress, another automatic retry instead of a split.
+        var secondRunId = await PrepareNextRejectedReviewAsync(
+            scenario,
+            clock,
+            secondFindings,
+            "The empty queue is handled in the wrong place.");
+        var second = await coordinator.ApplyGateResultAsync(
+            secondRunId,
+            scenario.Task.Id,
+            Rejection(secondFindings, secondFindings[0].Message, "The empty queue is handled in the wrong place."));
+        Assert.True(second.Succeeded, second.Message);
+        Assert.True(second.Applied);
+        await AssertAutoRetriedAsync(scenario.Task.Id, secondRunId, expectedDistinct: 2, expectedRepeat: 1);
+
+        // The same signature again with no progress is a stall: the supervisor splits or blocks
+        // instead of requeueing the same requirement blindly.
+        var thirdRunId = await PrepareNextRejectedReviewAsync(
+            scenario,
+            clock,
+            secondFindings,
+            "The empty queue is handled in the wrong place.");
+        var third = await coordinator.ApplyGateResultAsync(
+            thirdRunId,
+            scenario.Task.Id,
+            Rejection(secondFindings, secondFindings[0].Message, "The empty queue is handled in the wrong place."));
+        Assert.True(third.Succeeded, third.Message);
+        Assert.True(third.Applied);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewFeedbackSplit, task.StopReason);
+        Assert.Equal(3, task.AgentAttempts);
+        Assert.Equal(3, task.MaxAttempts);
+
+        var goal = await db.TaskItems.AsNoTracking().SingleAsync(row =>
+            row.ProjectId == scenario.Project.Id &&
+            row.Id != scenario.Task.Id &&
+            row.Title.StartsWith("Split:"));
+        Assert.Equal(WorkItemStatus.Ready, goal.Status);
+        Assert.Contains(secondFindings[0].Message, goal.Description, StringComparison.Ordinal);
+
+        var thirdDecision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == thirdRunId && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(thirdDecision.PayloadJson)!;
+        Assert.Equal(2, payload.ReviewFeedbackRepeat);
+        Assert.Equal(2, payload.ReviewFeedbackDistinct);
+        Assert.Equal(ReviewFeedbackPolicy.ReasonSameSignature, payload.SplitReason);
+        Assert.Equal(goal.Id, payload.SplitGoalTaskId);
+
+        var thirdEvents = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == thirdRunId)
+            .Select(row => row.Type)
+            .ToListAsync();
+        Assert.DoesNotContain("review.auto_retry", thirdEvents);
+        Assert.Contains(ReviewDecisionCoordinator.SplitEventType, thirdEvents);
+    }
+
+    private async Task AssertAutoRetriedAsync(
+        Guid taskId,
+        Guid runId,
+        int expectedDistinct,
+        int expectedRepeat)
+    {
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == taskId);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.StopReason);
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == runId && row.Kind == ReviewSchema.DecisionKind);
+        Assert.Equal(ApprovalStatus.Rejected, decision.Status);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal(ReviewActors.Supervisor, payload.Actor);
+        Assert.Equal(expectedRepeat, payload.ReviewFeedbackRepeat);
+        Assert.Equal(expectedDistinct, payload.ReviewFeedbackDistinct);
+        Assert.Null(payload.SplitGoalTaskId);
+
+        var events = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == runId)
+            .Select(row => row.Type)
+            .ToListAsync();
+        Assert.Contains("review.auto_retry", events);
+        Assert.DoesNotContain(ReviewDecisionCoordinator.SplitEventType, events);
+    }
+
+    private async Task<Guid> PrepareNextRejectedReviewAsync(
+        ReviewScenario scenario,
+        ManualTimeProvider clock,
+        IReadOnlyList<ReviewFinding> findings,
+        string summary)
+    {
+        var factory = Database.CreateFactory();
+        var queue = new DapperTaskQueue(factory, clock);
+        var claim = await queue.TryClaimAsync(
+            scenario.Project.Id,
+            "feedback-chain-worker",
+            TimeSpan.FromMinutes(1));
+        Assert.NotNull(claim);
+        Assert.Equal(scenario.Task.Id, claim!.TaskId);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.SingleAsync(row => row.Id == scenario.Task.Id);
+        var run = new Run
+        {
+            TaskId = task.Id,
+            AgentInstanceId = scenario.Agent.Id,
+            OpenCodeSessionId = "ses_feedback_chain_" + Guid.NewGuid().ToString("N"),
+            Status = RunStatus.Succeeded,
+            Attempt = claim.Attempt,
+            WorktreePath = scenario.Handle.Path,
+            BranchName = scenario.Handle.Branch,
+            CommitSha = scenario.CommitSha,
+            StartedAt = clock.GetUtcNow().AddMinutes(-2),
+            EndedAt = clock.GetUtcNow().AddMinutes(-1),
+            CostUsd = 0.01m,
+            Tokens = 100,
+            Summary = "A reviewed change was committed."
+        };
+        var reviewerPayload = new ReviewApprovalPayload
+        {
+            TaskId = task.Id,
+            RunId = run.Id,
+            Attempt = run.Attempt,
+            Verdict = ReviewVerdict.Reject,
+            Summary = summary,
+            Findings = findings,
+            Feedback = findings[0].Message,
+            CommitSha = scenario.CommitSha,
+            BranchName = scenario.Handle.Branch,
+            WorktreePath = scenario.Handle.Path,
+            CreatedAt = clock.GetUtcNow().AddMinutes(-1)
+        };
+        db.Runs.Add(run);
+        db.Approvals.Add(new Approval
+        {
+            RunId = run.Id,
+            Kind = ReviewSchema.ReviewKind,
+            PayloadJson = ReviewJson.Serialize(reviewerPayload),
+            Status = ApprovalStatus.Rejected,
+            CreatedAt = clock.GetUtcNow().AddMinutes(-1),
+            DecidedAt = clock.GetUtcNow().AddMinutes(-1)
+        });
+        task.Status = WorkItemStatus.Review;
+        task.LeaseOwner = null;
+        task.LeaseUntil = null;
+        task.StartedAt = clock.GetUtcNow().AddMinutes(-1);
+        await db.SaveChangesAsync();
+        return run.Id;
+    }
+
+    [Fact]
     public async Task SameFeedbackWithoutAnOrchestrator_BlocksWithTheTypedStalledReasonAndDoesNotLoop()
     {
         using var repo = new ToyRepoFixture();

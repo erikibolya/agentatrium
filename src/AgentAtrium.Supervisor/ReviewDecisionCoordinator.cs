@@ -2880,8 +2880,15 @@ public sealed class ReviewDecisionCoordinator(
         var reviewerSummary = reviewerPayload.Summary?.Trim();
         var reviewerVerdict = reviewerPayload.Verdict;
         var reviewerFallback = reviewerVerdict == ReviewVerdict.Error
-            ? FirstNonEmpty(reviewerPayload.Error, reviewerSummary, reviewerFeedback)
-            : FirstNonEmpty(reviewerFeedback, reviewerSummary);
+            ? FirstNonEmpty(
+                reviewerPayload.Error,
+                reviewerSummary,
+                reviewerFeedback,
+                DescribeReviewerFindings(reviewerPayload.Findings))
+            : FirstNonEmpty(
+                reviewerFeedback,
+                reviewerSummary,
+                DescribeReviewerFindings(reviewerPayload.Findings));
 
         if (automatic && string.IsNullOrWhiteSpace(reviewerFallback))
         {
@@ -4211,6 +4218,47 @@ public sealed class ReviewDecisionCoordinator(
 
     private static string? FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
+
+    /// <summary>
+    /// A compact fallback guidance line when a rejecting reviewer returned structured findings but
+    /// no free-text feedback or summary. The full findings still travel in the decision payload and
+    /// the next builder prompt; this keeps the task's persisted retry detail from collapsing to a
+    /// generic "without feedback" message and dropping the actionable evidence.
+    /// </summary>
+    private static string? DescribeReviewerFindings(IReadOnlyList<ReviewFinding>? findings)
+    {
+        if (findings is null || findings.Count == 0)
+        {
+            return null;
+        }
+
+        var lines = findings
+            .Where(finding => !string.IsNullOrWhiteSpace(finding.Message) ||
+                              !string.IsNullOrWhiteSpace(finding.Location))
+            .Take(5)
+            .Select(finding =>
+            {
+                var location = string.IsNullOrWhiteSpace(finding.Location)
+                    ? "(no location)"
+                    : finding.Location.Trim();
+                var message = finding.Message?.Trim() ?? string.Empty;
+                return message.Length == 0
+                    ? $"[{finding.Severity}] {location}"
+                    : $"[{finding.Severity}] {location} — {message}";
+            })
+            .ToList();
+        if (lines.Count == 0)
+        {
+            return null;
+        }
+
+        if (findings.Count > 5)
+        {
+            lines.Add($"…and {findings.Count - 5} more finding(s)");
+        }
+
+        return string.Join("; ", lines);
+    }
 
     private sealed record ReviewContext(Run Run)
     {
