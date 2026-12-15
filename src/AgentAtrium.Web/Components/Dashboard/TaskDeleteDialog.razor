@@ -1,0 +1,184 @@
+@using System.Globalization
+@using AgentAtrium.Web.Models
+
+@* Permanent task deletion is an administrator-only, explicitly confirmed action. The dialog
+   requires the exact trimmed, case-sensitive task title so a click cannot delete the wrong row. *@
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/80 p-4 backdrop-blur-sm"
+     data-testid="task-delete-dialog"
+     @onclick="BackdropCloseAsync">
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="task-delete-title"
+         aria-describedby="task-delete-warning"
+         aria-busy="@(Busy ? "true" : null)"
+         class="w-full max-w-lg rounded-2xl border border-[#334155] bg-[#111827] p-5 text-[#e2e8f0] shadow-2xl shadow-black/60"
+         @onclick:stopPropagation>
+        <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+                <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-[#f87171]">@UiText.Task.Delete</p>
+                <h2 id="task-delete-title" class="mt-1 break-words text-[18px] font-semibold text-white" title="@Task.Title">
+                    @string.Format(CultureInfo.CurrentCulture, UiText.Task.DeleteTitle, Task.Title)
+                </h2>
+            </div>
+            <button type="button"
+                    data-testid="task-delete-close"
+                    disabled="@Busy"
+                    class="rounded-lg border border-[#334155] px-2 py-1 text-[12px] text-[#94a3b8] transition hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                    @onclick="CancelAsync">×</button>
+        </div>
+
+        <section id="task-delete-warning"
+                 data-testid="task-delete-warning"
+                 class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.06] px-3 py-3">
+            <p class="text-[12px] leading-5 text-[#fecaca]">@UiText.Task.DeleteWarning</p>
+        </section>
+
+        <section class="mt-4 rounded-xl border border-[#334155] bg-[#0b1120]/70 px-3 py-3">
+            <label for="task-delete-name" class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">
+                @UiText.Task.DeleteNameLabel
+            </label>
+            <p data-testid="task-delete-name-hint" class="mt-1 text-[10px] leading-4 text-[#64748b]">
+                @UiText.Task.DeleteNameCaseSensitive
+            </p>
+            <input id="task-delete-name"
+                   data-testid="task-delete-name"
+                   type="text"
+                   autocomplete="off"
+                   spellcheck="false"
+                   disabled="@Busy"
+                   value="@_nameInput"
+                   aria-invalid="@(ShowNameError ? "true" : null)"
+                   aria-describedby="task-delete-name-hint"
+                   class="mt-2 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60 disabled:opacity-60"
+                   @oninput="OnNameInputAsync"
+                   @onchange="OnNameInputAsync"
+                   @onkeydown="HandleNameKeyDownAsync" />
+        </section>
+
+        @if (ShowNameError)
+        {
+            <p data-testid="task-delete-error"
+               data-reason="name_mismatch"
+               role="alert"
+               class="mt-3 rounded-xl border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] leading-5 text-[#fecaca]">
+                @UiText.Task.DeleteNameMismatch
+            </p>
+        }
+        else if (!string.IsNullOrWhiteSpace(Error))
+        {
+            <p data-testid="task-delete-error"
+               data-reason="@(ErrorReason ?? "request_failed")"
+               role="alert"
+               class="mt-3 rounded-xl border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] leading-5 text-[#fecaca]">
+                <span class="font-semibold">@UiText.Task.DeleteError</span> @Error
+            </p>
+        }
+
+        @if (Busy)
+        {
+            <p data-testid="task-delete-busy" role="status" aria-live="polite" class="mt-3 text-[12px] leading-5 text-[#7dd3fc]">
+                @string.Format(CultureInfo.CurrentCulture, UiText.Task.DeleteBusy, Task.Title)
+            </p>
+        }
+
+        <div class="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-[#334155] pt-4">
+            <button type="button"
+                    data-testid="task-delete-cancel"
+                    disabled="@Busy"
+                    class="rounded-xl border border-[#334155] px-3.5 py-2 text-[11px] font-semibold text-[#cbd5e1] transition hover:border-[#475569] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                    @onclick="CancelAsync">@UiText.Common.Cancel</button>
+            <button type="button"
+                    data-testid="task-delete-confirm"
+                    disabled="@(!CanConfirm)"
+                    class="rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 disabled:cursor-not-allowed disabled:opacity-30"
+                    @onclick="ConfirmAsync">
+                @(Busy
+                    ? string.Format(CultureInfo.CurrentCulture, UiText.Task.DeleteBusy, Task.Title)
+                    : UiText.Task.DeleteConfirm)
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+
+    [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter] public string? ErrorReason { get; set; }
+
+    [Parameter] public EventCallback<string> OnConfirm { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private string _nameInput = string.Empty;
+    private bool _nameTouched;
+    private Guid _taskId;
+
+    /// <summary>Test seam for the confirmation input.</summary>
+    public string NameInput
+    {
+        get => _nameInput;
+        set
+        {
+            _nameInput = value ?? string.Empty;
+            _nameTouched = true;
+        }
+    }
+
+    public bool ShowNameError =>
+        _nameTouched &&
+        !string.IsNullOrEmpty(_nameInput) &&
+        !NameMatches;
+
+    public bool CanConfirm =>
+        !Busy &&
+        NameMatches;
+
+    private bool NameMatches =>
+        string.Equals(_nameInput.Trim(), Task.Title, StringComparison.Ordinal);
+
+    protected override void OnParametersSet()
+    {
+        if (_taskId != Task.Id)
+        {
+            _taskId = Task.Id;
+            _nameInput = string.Empty;
+            _nameTouched = false;
+        }
+    }
+
+    private System.Threading.Tasks.Task OnNameInputAsync(ChangeEventArgs args)
+    {
+        _nameInput = args.Value?.ToString() ?? string.Empty;
+        _nameTouched = true;
+        return System.Threading.Tasks.Task.CompletedTask;
+    }
+
+    public System.Threading.Tasks.Task HandleNameKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter" && CanConfirm)
+        {
+            return ConfirmAsync();
+        }
+
+        return System.Threading.Tasks.Task.CompletedTask;
+    }
+
+    public async Task ConfirmAsync()
+    {
+        if (!CanConfirm)
+        {
+            return;
+        }
+
+        _nameTouched = true;
+        await OnConfirm.InvokeAsync(_nameInput.Trim());
+    }
+
+    private System.Threading.Tasks.Task CancelAsync() => Busy ? System.Threading.Tasks.Task.CompletedTask : OnClose.InvokeAsync();
+
+    private System.Threading.Tasks.Task BackdropCloseAsync() => CancelAsync();
+}

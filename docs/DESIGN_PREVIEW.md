@@ -64,6 +64,35 @@ A variant whose source is genuinely gone returns a typed error (`design_branch_m
 `variant_rebuild_failed`, `409`) instead of a fake preview. The static preview response keeps the
 strict CSP and headers documented above.
 
+## Renderer output integrity and diagnostics
+
+Every rendered variant passes `DesignRenderOutputGuard` before it can be stored or shown. The
+artifact store and recovery rebuild both reject empty HTML/CSS and reconstructed/placeholder notes
+(such as “renderer unavailable” or “placeholder preview”); the Blazor adapter and recovery also
+require the built-in `data-design-variant` marker. A rejected output fails the design run or
+rebuild with an actionable error and never appears as a valid studio preview. A legacy placeholder
+already stored on disk is hidden by the studio read model and refused by the preview endpoint with
+`404 preview_placeholder`, so the manager sees the missing/rebuild state instead of the fake
+preview.
+
+Renderer configuration failures fail closed with the exact settings in the message
+(`DesignStudio:RendererDllPath`, `RendererProjectPath`, `TailwindRoot`, `TailwindCliPath`,
+`Isolation`, `AllowUnsandboxedRenderer`). Sandboxed renders need a pre-built renderer DLL and a
+mounted Tailwind CLI; a local development/Windows host can opt into process isolation
+(`DesignStudio:Isolation=process`, `AllowUnsandboxedRenderer=true` in the Development settings),
+which runs with an isolated temp/home/profile directory while preserving the host NuGet package
+cache (`DesignStudio:NuGetCachePath` or the profile `.nuget/packages` cache via `NUGET_PACKAGES`).
+Process isolation resolves Tailwind from `TailwindCliPath`, `TailwindRoot`, the worktree's
+`web/node_modules`, or an auto-detected host/ancestor AgentAtrium checkout, so a fresh design
+worktree with tracked `web/src/app.css` and no `web/node_modules` still rebuilds the stylesheet
+instead of failing or copying the stale committed CSS. The startup log records the resolved
+artifact root and renderer configuration so a missing deployment setting is visible without
+guessing. The worker picks process isolation automatically when no sandbox renderer DLL is
+available (including every Windows worker), but every process-isolation path still requires the
+explicit `AllowUnsandboxedRenderer`/`DesignAllowUnsandboxedRenderer` opt-in; a false opt-in fails
+with an actionable configuration error and never silently runs unsandboxed. An explicitly pinned
+sandbox configuration is still honored.
+
 ## Isolation
 
 `DockerDesignPreviewHost` starts a preview-only container. Its plan is deliberately inspectable

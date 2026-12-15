@@ -144,6 +144,13 @@ public static class DesignPreviewApi
         }
 
         var html = await File.ReadAllTextAsync(file.Path, Encoding.UTF8, cancellationToken);
+        if (DesignRenderOutputGuard.LooksLikePlaceholder(html))
+        {
+            return Results.NotFound(new DesignPreviewErrorResponse(
+                "preview_placeholder",
+                "The stored preview is a reconstructed placeholder, not rendered variant markup. Rebuild the preview from the retained design source."));
+        }
+
         var document = await InlineStylesheetAsync(
             artifacts,
             study,
