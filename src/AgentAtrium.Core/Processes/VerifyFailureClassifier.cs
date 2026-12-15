@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace AgentAtrium.Core.Processes;
 
 /// <summary>The disposition of one failed verify command.</summary>
@@ -46,15 +48,16 @@ public static class VerifyFailureClassifier
     }
 
     /// <summary>
-    /// True when either stream carries an MSB3026/MSB3027 lock because a process (normally an
-    /// orphaned <c>testhost</c>) still holds a worktree DLL. The codes are the only signal used;
-    /// ordinary compiler "file not found" errors never match.
+    /// True when either stream carries an actual MSBuild copy-lock diagnostic (an
+    /// <c>error</c>/<c>warning MSB3026</c> or <c>MSB3027</c> line saying it could not copy a
+    /// quoted build output file) and no genuine compile or test failure is present. A mere
+    /// mention of the codes inside test output, assertion text or theory data is not a lock, and
+    /// a failing test wins over a lock warning/error that accompanies it.
     /// </summary>
     public static bool IsStaleTestHostLock(string? stdout, string? stderr) =>
-        ContainsCode(stdout, LockCopyCode) ||
-        ContainsCode(stderr, LockCopyCode) ||
-        ContainsCode(stdout, LockCopyErrorCode) ||
-        ContainsCode(stderr, LockCopyErrorCode);
+        (ContainsLockDiagnostic(stdout) || ContainsLockDiagnostic(stderr)) &&
+        !HasRealFailureEvidence(stdout) &&
+        !HasRealFailureEvidence(stderr);
 
     /// <summary>Classifies one verify command result.</summary>
     public static VerifyFailureClass Classify(CommandResult result)
@@ -88,7 +91,27 @@ public static class VerifyFailureClassifier
         _ => null
     };
 
-    private static bool ContainsCode(string? text, string code) =>
+    // An MSBuild diagnostic line, optionally prefixed by its origin (path(line,col):), whose
+    // severity/code is MSB3026/MSB3027 and whose message is the copy failure with a quoted file
+    // path. Arbitrary text that just names a code never matches.
+    private static readonly Regex LockDiagnostic = new(
+        @"^[ \t]*(?:[^\r\n]*\(\d+,\d+\):[ \t]*)?(?:error|warning)[ \t]+(?:MSB3026|MSB3027)[ \t]*:[ \t]*Could not copy[ \t]+""[^""\r\n]+""(?:[ \t]+to[ \t]+""[^""\r\n]+"")?",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // A real test-suite failure summary or failing test line from vstest/dotnet test/xUnit.
+    private static readonly Regex TestFailure = new(
+        @"^[ \t]*(?:Failed![ \t]*-?[ \t]*Failed:[ \t]*\d+|Failed[ \t]+\S+\.\S+|\[FAIL\]|Test Run Failed\.)",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // A compiler error from a real source failure (never an MSBuild copy-lock code).
+    private static readonly Regex CompilerError = new(
+        @"(?:^|:[ \t]*)error[ \t]+(?:CS|BC|FS)\d+[ \t]*:",
+        RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool ContainsLockDiagnostic(string? text) =>
+        !string.IsNullOrEmpty(text) && LockDiagnostic.IsMatch(text);
+
+    private static bool HasRealFailureEvidence(string? text) =>
         !string.IsNullOrEmpty(text) &&
-        text.Contains(code, StringComparison.OrdinalIgnoreCase);
+        (TestFailure.IsMatch(text) || CompilerError.IsMatch(text));
 }
