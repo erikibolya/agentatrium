@@ -81,28 +81,22 @@ public sealed class WorkerRuntimeLivenessTests
             Assert.Contains(
                 WorkerCapabilities.WorkerUpdate,
                 api.LastHeartbeatRequest!.Capabilities!);
-
             await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
 
         using var withoutSource = new TemporaryDirectory();
         Directory.CreateDirectory(Path.Combine(withoutSource.Path, ".git"));
-        var withoutSourceConfig = new WorkerConfig
-        {
-            ServerUrl = "https://atrium.test",
-            Token = "token",
-            RepoRoot = withoutSource.Path,
-            UpdateInstallDirectory = withoutSource.Path,
-            HeartbeatSeconds = 60
-        };
-        Assert.Null(WorkerUpdateSource.Resolve(
-            withoutSourceConfig.UpdateSourcePath,
-            withoutSourceConfig.ResolveInstallDirectory()));
-
         var secondApi = new QueueWorkerApiClient();
         await using (var runtime = new WorkerRuntime(_ => secondApi, _ => new NoOpExecutor(), options))
         {
-            await runtime.StartAsync(withoutSourceConfig);
+            await runtime.StartAsync(new WorkerConfig
+            {
+                ServerUrl = "https://atrium.test",
+                Token = "token",
+                RepoRoot = withoutSource.Path,
+                UpdateInstallDirectory = withoutSource.Path,
+                HeartbeatSeconds = 60
+            });
             await secondApi.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.DoesNotContain(

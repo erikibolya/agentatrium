@@ -186,13 +186,13 @@ store without changing the approval contract.
 | `DS-18` | `DesignPreviewHostTests.DS18_AStopFailureIsReportedSoTheReaperCanRetry` |
 | `DS-18` | `DesignPreviewSchemaTests.FreshDatabase_AppliesPreviewMigrationWithoutPendingMigrations` (no `Url` column, `StopFailed` fence) |
 | `DS-18` | `DesignPreviewSchemaTests.PreviewMigration_RollsBackToTheD4SchemaAndReapplies` |
-| `DS-18` | `DesignStudioUiTests.DS18_LivePreviewIsHiddenWhenDisabledAndShownOnlyWhenEnabled` |
+| `DS-18` | `DesignStudioUiTests.DS18_LivePreviewIsHiddenWhenDisabledAndShownOnlyInItsInspectorPanel` |
 | `DS-18` | `DesignStudioUiTests.DS18_MemberSeesTheLivePreviewButCannotStartOrStopIt` |
 | `DS-18` | `DesignStudioUiTests.DS18_KnowledgeNoticeIsShownOnlyWhenTheProposalExistsAndReflectsItsStatus` |
 | `DS-22` | `DesignPreviewRecoveryTests.DS22_DeletedIndexHtmlIsHiddenFromStudioAndManagerRebuildRestoresPreview` (deleted index.html is non-previewable, manager rebuild restores HTML with strict CSP, member gets 403) |
 | `DS-22` | `DesignPreviewRecoveryTests.DS22_RebuildChecksOutTheRetainedDesignCommitWhenTheWorktreeWasPruned` |
 | `DS-22` | `DesignPreviewRecoveryTests.DS22_RebuildReturnsATypedErrorWhenTheRetainedSourceIsGone` |
-| `DS-22` | `DesignStudioUiTests.DS22_MissingPreviewArtifactHidesTheIframeAndOffersManagerRebuild` |
+| `DS-22` | `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice` |
 
 ### Focused run evidence
 
