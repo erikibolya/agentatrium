@@ -6,6 +6,7 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Components;
@@ -347,6 +348,88 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         Assert.DoesNotContain("Temporary boost", html);
     }
 
+    [Fact]
+    public async Task HiringWithStaleTemporaryExternalist_ParksTheRowAndPreviewMatchesThePersistedDesk()
+    {
+        var time = TimeProvider.System;
+        var now = time.GetUtcNow();
+        var (project, role) = await SeedProjectAsync(time);
+        Guid staleAgentId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var permanent = new AgentInstance
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                DisplayName = "Permanent",
+                Initials = "PE",
+                Color = "#b8f36b",
+                Avatar = AgentAvatars.Default.Id,
+                DeskIndex = 0,
+                State = AgentState.Idle
+            };
+            var expiredBoost = new TemporaryBoost
+            {
+                ProjectId = project.Id,
+                Mode = TemporaryBoostMode.Duration,
+                Status = TemporaryBoostStatus.Expired,
+                RequestedAgents = 1,
+                GrantedAgents = 1,
+                CreatedAt = now.AddHours(-2),
+                ExpiresAt = now.AddMinutes(-30),
+                CompletedAt = now.AddMinutes(-30),
+                StatusChangedAt = now.AddMinutes(-30)
+            };
+            var staleAgent = new AgentInstance
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                DisplayName = "Externist 2",
+                Initials = "EX2",
+                Color = "#fbbf24",
+                Avatar = AgentAvatars.Default.Id,
+                DeskIndex = 1,
+                State = AgentState.Idle,
+                TemporaryUntil = now.AddMinutes(-30),
+                TemporaryBoostId = expiredBoost.Id
+            };
+            db.TemporaryBoosts.Add(expiredBoost);
+            db.Agents.AddRange(permanent, staleAgent);
+            await db.SaveChangesAsync();
+            staleAgentId = staleAgent.Id;
+        }
+
+        await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
+        await host.WaitForAsync(html => html.Contains("data-testid=\"hire-button-sidebar\"", StringComparison.Ordinal));
+        await host.ClickAsync("hire-button-sidebar");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"hire-modal\"", StringComparison.Ordinal));
+
+        Assert.DoesNotContain("data-testid=\"hire-error\"", host.Html);
+        var deskStart = host.Html.IndexOf("data-testid=\"hire-preview-desk\"", StringComparison.Ordinal);
+        Assert.True(deskStart >= 0);
+        var deskMarkup = host.Html.Substring(deskStart, Math.Min(160, host.Html.Length - deskStart));
+        Assert.Contains("#2", deskMarkup);
+
+        await host.InputAsync("hire-name", "Nova Reed");
+        await host.ClickAsync("hire-confirm");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"hire-success\"", StringComparison.Ordinal));
+
+        Assert.DoesNotContain("data-testid=\"hire-error\"", host.Html);
+        Assert.DoesNotContain(UiText.Hire.SaveFailed, host.Html);
+
+        await using var verify = Database.CreateDbContext();
+        var rows = await verify.Agents.AsNoTracking()
+            .Where(agent => agent.ProjectId == project.Id)
+            .ToListAsync();
+        Assert.Equal(3, rows.Count);
+        var hired = Assert.Single(rows, agent => agent.DisplayName == "Nova Reed");
+        Assert.Equal(1, hired.DeskIndex);
+        Assert.Null(hired.TemporaryBoostId);
+        var parkedStale = Assert.Single(rows, agent => agent.Id == staleAgentId);
+        Assert.True(parkedStale.DeskIndex >= 100_000);
+        Assert.Equal(3, rows.Select(agent => agent.DeskIndex).Distinct().Count());
+    }
+
     private async Task<(Project Project, Role Role)> SeedProjectAsync(
         TimeProvider time,
         int readyTasks = 0)
@@ -447,6 +530,25 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
                     testId,
                     "onchange",
                     args);
+                await _home.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public async Task InputAsync(string testId, string value)
+        {
+            Task nextRender = Task.CompletedTask;
+
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                nextRender = _renderer.NextRenderAsync();
+                await _renderer.DispatchEventAsync(
+                    _home.ComponentId,
+                    "data-testid",
+                    testId,
+                    "oninput",
+                    new ChangeEventArgs { Value = value });
                 await _home.Component.SetParametersAsync(_parameters);
             });
 

@@ -1717,7 +1717,6 @@ public sealed class TemporaryBoostService(
     /// </summary>
     private sealed class HighDeskCursor
     {
-        private const int ReservedOffset = 100_000;
         private readonly Dictionary<Guid, int> _next = new();
 
         public async Task<int> TakeAsync(
@@ -1732,7 +1731,7 @@ public sealed class TemporaryBoostService(
                     .Where(agent => agent.ProjectId == projectId)
                     .Select(agent => (int?)agent.DeskIndex)
                     .MaxAsync(cancellationToken) ?? 0;
-                next = Math.Max(ReservedOffset, highest + 1);
+                next = Math.Max(AgentDeskLayout.ReservedOffset, highest + 1);
             }
 
             _next[projectId] = next + 1;

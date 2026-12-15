@@ -421,8 +421,6 @@ public sealed class ProjectSettingsService(
         }
 
         var avatar = AgentAvatars.Resolve(input.Avatar);
-        var deskIndex = await NextFreeDeskAsync(db, projectId, cancellationToken);
-
         var team = await ResolveAgentTeamAsync(
             db,
             projectId,
@@ -434,6 +432,9 @@ public sealed class ProjectSettingsService(
         {
             return Failure(team.Code!, team.Error);
         }
+
+        var now = time.GetUtcNow();
+        var deskIndex = await NextFreeDeskAsync(db, projectId, now, cancellationToken);
 
         db.Agents.Add(new AgentInstance
         {
@@ -447,7 +448,7 @@ public sealed class ProjectSettingsService(
             DeskIndex = deskIndex,
             Model = NullIfEmpty(model),
             State = AgentState.Idle,
-            StateChangedAt = time.GetUtcNow(),
+            StateChangedAt = now,
             CostToday = 0m
         });
 
@@ -911,27 +912,55 @@ public sealed class ProjectSettingsService(
     private async Task<int> NextFreeDeskAsync(
         AtriumDbContext db,
         Guid projectId,
+        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var now = time.GetUtcNow();
-        var occupied = (await db.Agents
-            .AsNoTracking()
-            .Where(row => row.ProjectId == projectId
-                && (row.TemporaryUntil == null || row.TemporaryUntil > now)
-                && (row.TemporaryBoostId == null
-                    || row.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
-            .Select(row => row.DeskIndex)
-            .ToListAsync(cancellationToken))
-            .ToHashSet();
+        var agents = await db.Agents
+            .Include(row => row.TemporaryBoost)
+            .Where(row => row.ProjectId == projectId)
+            .OrderBy(row => row.DeskIndex)
+            .ThenBy(row => row.Id)
+            .ToListAsync(cancellationToken);
 
-        var desk = 0;
-        while (occupied.Contains(desk))
+        // The unique (ProjectId, DeskIndex) index covers every persisted row, including expired,
+        // stopped or already parked temporary externalists that the visible settings projection
+        // filters out. Move any stale low-desk row above the reserved offset before choosing the
+        // next permanent desk. The low desks the dialog previews from the visible roster are then
+        // really free, and the new hire cannot collide with a hidden row.
+        var staleLowDeskAgents = agents
+            .Where(agent => agent.DeskIndex < AgentDeskLayout.ReservedOffset
+                && !IsVisibleInHireProjection(agent, now))
+            .ToArray();
+        if (staleLowDeskAgents.Length > 0)
         {
-            desk++;
+            var nextParkedDesk = Math.Max(
+                AgentDeskLayout.ReservedOffset,
+                agents.Max(agent => agent.DeskIndex) + 1);
+            foreach (var agent in staleLowDeskAgents)
+            {
+                agent.DeskIndex = nextParkedDesk++;
+                if (agent.TemporaryUntil is null || agent.TemporaryUntil > now)
+                {
+                    agent.TemporaryUntil = now;
+                }
+
+                agent.State = AgentState.Idle;
+                agent.CurrentTask = null;
+                agent.StateChangedAt = now;
+            }
+
+            // Persist the parking UPDATEs before inserting the new hire so the unique index never
+            // sees both rows on the same desk in one SaveChanges batch.
+            await db.SaveChangesAsync(cancellationToken);
         }
 
-        return desk;
+        return AgentDeskLayout.FirstFreeDesk(agents.Select(agent => agent.DeskIndex));
     }
+
+    private static bool IsVisibleInHireProjection(AgentInstance agent, DateTimeOffset now) =>
+        (agent.TemporaryUntil is null || agent.TemporaryUntil > now)
+        && (agent.TemporaryBoostId is null
+            || agent.TemporaryBoost?.Status == TemporaryBoostStatus.Active);
 
     /// <summary>
     /// Two initials from the first two words, or the first two characters of a single-word name.

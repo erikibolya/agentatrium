@@ -1,5 +1,6 @@
 ﻿@using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Models
+@using AgentAtrium.Web.Services
 
 @* The primary hiring flow. It is deliberately small and game-like: pick a role, give the new
    teammate a unique name, choose a pixel look and a model, then confirm against a live preview. *@
@@ -210,20 +211,8 @@
     private IReadOnlyList<AgentSettingsView> DeskOccupants =>
         Agents.Concat(TemporaryAgents).ToArray();
 
-    public int NextDeskIndex
-    {
-        get
-        {
-            var occupied = DeskOccupants.Select(agent => agent.DeskIndex).ToHashSet();
-            var desk = 0;
-            while (occupied.Contains(desk))
-            {
-                desk++;
-            }
-
-            return desk;
-        }
-    }
+    public int NextDeskIndex =>
+        AgentDeskLayout.FirstFreeDesk(DeskOccupants.Select(agent => agent.DeskIndex));
 
     public int PreviewCapacity => AgentCount(SelectedRole) + 1;
 
