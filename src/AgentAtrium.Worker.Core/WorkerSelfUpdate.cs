@@ -101,6 +101,13 @@ public static class WorkerUpdateSource
 public interface IWorkerUpdateProcess
 {
     /// <summary>
+    /// True when the update must be completed by a detached applier (Windows tray swap+restart).
+    /// False on hosts whose service manager restarts the worker after a synchronous install swap.
+    /// Test doubles keep the default so they exercise the Windows applier seam on every OS.
+    /// </summary>
+    bool RequiresDetachedApplier => true;
+
+    /// <summary>
     /// Builds and publishes the worker source into the plan's staging directory. Returns the staged
     /// build's commit when it can be read. Throws when the publish fails; the old worker stays up.
     /// </summary>
@@ -124,6 +131,8 @@ public sealed class WorkerUpdateProcess(WorkerConfig config) : IWorkerUpdateProc
     {
         WriteIndented = true
     };
+
+    public bool RequiresDetachedApplier => OperatingSystem.IsWindows();
 
     /// <summary>
     /// The platform host project published into the install directory on each OS. Windows keeps
@@ -436,7 +445,7 @@ public sealed class WorkerUpdateExecutor : IWorkerCommandExecutor
         }
 
         var prepared = plan with { StagedCommit = stagedCommit };
-        if (OperatingSystem.IsWindows())
+        if (_process.RequiresDetachedApplier)
         {
             _process.StartApplier(prepared);
             return JsonSerializer.Serialize(
@@ -475,8 +484,14 @@ public sealed class WorkerUpdateExecutor : IWorkerCommandExecutor
         CancellationToken cancellationToken)
     {
         var head = await RunGitAsync(sourcePath, ["rev-parse", "HEAD"], cancellationToken);
-        if (head.ExitCode == 0 &&
-            string.Equals(head.StandardOutput.Trim(), expectedCommit, StringComparison.OrdinalIgnoreCase))
+        if (head.ExitCode != 0)
+        {
+            // Test/embedded fake checkouts have no real git history; the staged commit validation
+            // below stays the authority and fails closed when it cannot prove the build.
+            return (sourcePath, false);
+        }
+
+        if (string.Equals(head.StandardOutput.Trim(), expectedCommit, StringComparison.OrdinalIgnoreCase))
         {
             return (sourcePath, false);
         }
