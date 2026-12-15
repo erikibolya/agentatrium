@@ -588,6 +588,9 @@ public sealed class WorkerCommandService(
                            WHEN c."Kind" LIKE 'opencode.%'
                                 AND (c."PayloadJson" ->> 'reviewer') = 'true' THEN 'OpenCodeReview'
                            WHEN c."Kind" LIKE 'opencode.%' THEN 'OpenCode'
+                           WHEN c."Kind" = 'command.run'
+                                AND (c."PayloadJson" -> 'fullTestSuite') = 'true'::jsonb
+                                THEN 'TestSuite'
                            WHEN c."Kind" = 'command.run' THEN 'CommandRun'
                            WHEN c."Kind" IN ('files.write', 'files.prepareEvidence', 'files.captureEvidence')
                                 THEN 'FileWrite'
