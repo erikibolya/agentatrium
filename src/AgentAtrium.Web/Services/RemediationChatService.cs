@@ -941,7 +941,8 @@ public sealed class RemediationChatService(
                 task.Project.DefaultBranch,
                 task.Project.RepoPath,
                 db.Roles
-                    .Where(role => role.Name == task.Project.ReviewerRoleName)
+                    .Where(role => role.TeamId == null &&
+                                   role.Name == task.Project.ReviewerRoleName)
                     .Select(role => role.AgentName)
                     .FirstOrDefault(),
                 task.Runs

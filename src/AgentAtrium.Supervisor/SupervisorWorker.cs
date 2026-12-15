@@ -115,6 +115,25 @@ public sealed class SupervisorWorker(
     private bool _passHadFailure;
 
     /// <summary>
+    /// Number of pipelines currently in the pass's in-flight set. The pool runs one pass at a
+    /// time, so a single counter is enough. It exists for tests that must park a pass on a known
+    /// set of in-flight pipelines instead of guessing from a quiet window.
+    /// </summary>
+    private int _activePipelineCount;
+
+    /// <summary>
+    /// Set while the pass is inside its wait for a pipeline completion with the refresh delay
+    /// timer already armed. A test can wait for this together with
+    /// <see cref="ActivePipelineCount"/> to know the pass is parked on the expected pipelines.
+    /// </summary>
+    private int _waitingForPipelineCompletion;
+
+    internal int ActivePipelineCount => Volatile.Read(ref _activePipelineCount);
+
+    internal bool IsWaitingForPipelineCompletion =>
+        Volatile.Read(ref _waitingForPipelineCompletion) == 1;
+
+    /// <summary>
     /// Rotation cursor for the fair-share allocation: the position in the eligible project order
     /// that the next scheduling decision serves first. After each decision it is moved to the
     /// project just after the last one that received a slot, so the next freed slot goes to the next
@@ -382,7 +401,7 @@ public sealed class SupervisorWorker(
 
                     starts++;
                     lastServed = projectId;
-                    inFlight.Add(new Pipeline(
+                    AddPipeline(inFlight, new Pipeline(
                         RunProjectPipelineAsync(projectId, cancellationToken),
                         projectId,
                         IsBuilder: true));
@@ -431,7 +450,7 @@ public sealed class SupervisorWorker(
                     {
                         starts++;
                         _lastReviewedProjectId = pending.ProjectId;
-                        inFlight.Add(new Pipeline(
+                        AddPipeline(inFlight, new Pipeline(
                             RunPendingReviewPipelineAsync(pending, cancellationToken),
                             pending.ProjectId,
                             IsBuilder: false,
@@ -441,7 +460,7 @@ public sealed class SupervisorWorker(
                     {
                         starts++;
                         _lastReviewedProjectId = reviewProjectId;
-                        inFlight.Add(new Pipeline(
+                        AddPipeline(inFlight, new Pipeline(
                             RunReviewPipelineAsync(reviewProjectId, cancellationToken),
                             reviewProjectId,
                             IsBuilder: false));
@@ -492,6 +511,7 @@ public sealed class SupervisorWorker(
             var completed = await completion;
             var finished = inFlight.Single(pipeline => pipeline.Task == completed);
             inFlight.Remove(finished);
+            Interlocked.Decrement(ref _activePipelineCount);
             var outcome = await completed;
             last = outcome;
 
@@ -677,92 +697,106 @@ public sealed class SupervisorWorker(
         var nextNewWorkProbeAt = DateTimeOffset.MinValue;
         var excludedWhileNotRunning = new HashSet<Guid>();
 
-        while (!completion.IsCompleted)
+        try
         {
-            var delay = Task.Delay(CapacityRefreshInterval, time, linked.Token);
-            var completed = await Task.WhenAny(completion, delay);
-            if (completed == completion)
+            while (!completion.IsCompleted)
             {
-                linked.Cancel();
-                await SupervisorSignal.ObserveCancellationAsync(delay);
+                var delay = Task.Delay(CapacityRefreshInterval, time, linked.Token);
+                Interlocked.Exchange(ref _waitingForPipelineCompletion, 1);
+                var completed = await Task.WhenAny(completion, delay);
+                if (completed == completion)
+                {
+                    linked.Cancel();
+                    await SupervisorSignal.ObserveCancellationAsync(delay);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return PoolWakeReason.None;
+                }
+
+                await delay;
                 cancellationToken.ThrowIfCancellationRequested();
-                return PoolWakeReason.None;
-            }
 
-            await delay;
-            cancellationToken.ThrowIfCancellationRequested();
+                var previous = loop.Coordinator.Capacity;
+                var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
+                    factory,
+                    cancellationToken);
+                var running = projectIds.ToHashSet();
 
-            var previous = loop.Coordinator.Capacity;
-            var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
-                factory,
-                cancellationToken);
-            var running = projectIds.ToHashSet();
-
-            // An exclusion from an earlier NoWork/Idle outcome is stale once its loop was paused
-            // (or otherwise left the running set) and resumed while another pipeline stayed in
-            // flight. Clear it so the resumed project re-enters the allocation instead of staying
-            // stuck as an ineligible "draining" row until the unrelated run finishes.
-            var exclusionCleared = false;
-            foreach (var projectId in excluded.ToArray())
-            {
-                if (!running.Contains(projectId))
+                // An exclusion from an earlier NoWork/Idle outcome is stale once its loop was paused
+                // (or otherwise left the running set) and resumed while another pipeline stayed in
+                // flight. Clear it so the resumed project re-enters the allocation instead of staying
+                // stuck as an ineligible "draining" row until the unrelated run finishes.
+                var exclusionCleared = false;
+                foreach (var projectId in excluded.ToArray())
                 {
-                    excludedWhileNotRunning.Add(projectId);
+                    if (!running.Contains(projectId))
+                    {
+                        excludedWhileNotRunning.Add(projectId);
+                    }
+                    else if (excludedWhileNotRunning.Remove(projectId))
+                    {
+                        excluded.Remove(projectId);
+                        exclusionCleared = true;
+                    }
                 }
-                else if (excludedWhileNotRunning.Remove(projectId))
+
+                var eligible = projectIds
+                    .Where(projectId => !excluded.Contains(projectId))
+                    .ToArray();
+                await RefreshRosterAsync(eligible, cancellationToken);
+                var inFlightByProject = BuildBuilderCounts(inFlight);
+                var usable = ResolveSchedulingCapacity(eligible, inFlightByProject);
+                if (usable != previous || exclusionCleared)
                 {
-                    excluded.Remove(projectId);
-                    exclusionCleared = true;
+                    return PoolWakeReason.CapacityChanged;
                 }
+
+                var now = time.GetUtcNow();
+                if (now < nextNewWorkProbeAt)
+                {
+                    continue;
+                }
+
+                // Rate-limit the probe whether or not it finds work: the roster refresh above still
+                // runs on its shorter interval.
+                nextNewWorkProbeAt = now + NewWorkProbeInterval;
+                var excludedRunning = projectIds
+                    .Where(projectId => excluded.Contains(projectId))
+                    .ToArray();
+                var claimable = await FindNewlyClaimableProjectAsync(
+                    eligible,
+                    excludedRunning,
+                    inFlight,
+                    inFlightByProject,
+                    usable,
+                    cancellationToken);
+                if (claimable is not { } claimableProject)
+                {
+                    continue;
+                }
+
+                // A stale exclusion from an earlier NoWork outcome must not hide newly claimable work
+                // either. Drop it so the allocation on the next iteration includes the project and
+                // enforces the same capacity and fair-share rules as every other project.
+                excluded.Remove(claimableProject);
+
+                logger.LogInformation(
+                    "Supervisor {WorkerId} found newly claimable work while the pool was busy; re-allocating without waiting for the in-flight pipelines.",
+                    options.Value.WorkerId);
+                return PoolWakeReason.NewWork;
             }
 
-            var eligible = projectIds
-                .Where(projectId => !excluded.Contains(projectId))
-                .ToArray();
-            await RefreshRosterAsync(eligible, cancellationToken);
-            var inFlightByProject = BuildBuilderCounts(inFlight);
-            var usable = ResolveSchedulingCapacity(eligible, inFlightByProject);
-            if (usable != previous || exclusionCleared)
-            {
-                return PoolWakeReason.CapacityChanged;
-            }
-
-            var now = time.GetUtcNow();
-            if (now < nextNewWorkProbeAt)
-            {
-                continue;
-            }
-
-            // Rate-limit the probe whether or not it finds work: the roster refresh above still
-            // runs on its shorter interval.
-            nextNewWorkProbeAt = now + NewWorkProbeInterval;
-            var excludedRunning = projectIds
-                .Where(projectId => excluded.Contains(projectId))
-                .ToArray();
-            var claimable = await FindNewlyClaimableProjectAsync(
-                eligible,
-                excludedRunning,
-                inFlight,
-                inFlightByProject,
-                usable,
-                cancellationToken);
-            if (claimable is not { } claimableProject)
-            {
-                continue;
-            }
-
-            // A stale exclusion from an earlier NoWork outcome must not hide newly claimable work
-            // either. Drop it so the allocation on the next iteration includes the project and
-            // enforces the same capacity and fair-share rules as every other project.
-            excluded.Remove(claimableProject);
-
-            logger.LogInformation(
-                "Supervisor {WorkerId} found newly claimable work while the pool was busy; re-allocating without waiting for the in-flight pipelines.",
-                options.Value.WorkerId);
-            return PoolWakeReason.NewWork;
+            return PoolWakeReason.None;
         }
+        finally
+        {
+            Interlocked.Exchange(ref _waitingForPipelineCompletion, 0);
+        }
+    }
 
-        return PoolWakeReason.None;
+    private void AddPipeline(List<Pipeline> inFlight, Pipeline pipeline)
+    {
+        Interlocked.Increment(ref _activePipelineCount);
+        inFlight.Add(pipeline);
     }
 
     /// <summary>

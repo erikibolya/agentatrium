@@ -104,7 +104,13 @@ public sealed class ProjectService(
             return ProjectCreateResult.Failed(UiText.Projects.WorkerRevoked);
         }
 
-        var roles = await db.Roles.AsNoTracking().ToListAsync(cancellationToken);
+        // A new project is staffed only from the shared role library. A team role belongs to one
+        // team of one project, so seeding from every role would let a new project borrow another
+        // project's team role and duplicate its role id across projects.
+        var roles = await db.Roles
+            .AsNoTracking()
+            .Where(role => role.TeamId == null)
+            .ToListAsync(cancellationToken);
         if (roles.Count == 0)
         {
             return ProjectCreateResult.Failed(UiText.Projects.RoleLibraryEmpty);

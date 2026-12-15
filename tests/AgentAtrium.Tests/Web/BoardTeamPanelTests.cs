@@ -167,12 +167,50 @@ public sealed class BoardTeamPanelTests
             System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("cs");
 
             var (html, _) = await RenderPanelAsync(CreateSnapshot());
-            Assert.Contains("Týmy", html);
-            Assert.Contains("1 zaneprázdněno / 2 agenti", html);
-            Assert.Contains("1 role", html);
-            Assert.Contains("2 aktivní úkoly", html);
+            Assert.Contains(CzechText.Instance.ProjectPanel.Teams, html);
+            Assert.Contains(CzechText.Instance.Team.Capacity(1, 2), html);
+            Assert.Contains(CzechText.Instance.Team.RoleCount(1), html);
+            Assert.Contains(CzechText.Instance.Team.TaskCount(2), html);
+            Assert.Contains(CzechText.Instance.Team.DefaultBadge, html);
+            Assert.Contains(CzechText.Instance.Team.ArchivedBadge, html);
+            Assert.Contains(CzechText.Instance.ProjectPanel.TeamNoAgents, html);
+            Assert.Contains(CzechText.Instance.ProjectPanel.TeamArchived, html);
             Assert.DoesNotContain(">Teams<", html);
             Assert.DoesNotContain("1 busy / 2 agents", html);
+            Assert.DoesNotContain("No agents in this team.", html);
+            Assert.DoesNotContain(">Default<", html);
+            Assert.DoesNotContain(">Archived<", html);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = previousUiCulture;
+        }
+    }
+
+    [Fact]
+    public async Task EnglishMode_RendersTheTeamHeadingsAndCountsFromTheCatalog()
+    {
+        var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        var previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+            System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+
+            var (html, _) = await RenderPanelAsync(CreateSnapshot());
+            Assert.Contains(EnglishText.Instance.ProjectPanel.Teams, html);
+            Assert.Contains(EnglishText.Instance.Team.Capacity(1, 2), html);
+            Assert.Contains(EnglishText.Instance.Team.RoleCount(1), html);
+            Assert.Contains(EnglishText.Instance.Team.TaskCount(2), html);
+            Assert.Contains(EnglishText.Instance.Team.DefaultBadge, html);
+            Assert.Contains(EnglishText.Instance.Team.ArchivedBadge, html);
+            Assert.Contains(EnglishText.Instance.ProjectPanel.TeamNoAgents, html);
+            Assert.Contains(EnglishText.Instance.ProjectPanel.TeamArchived, html);
+            Assert.DoesNotContain("Týmy", html);
+            Assert.DoesNotContain("1 zaneprázdněno / 2 agenti", html);
+            Assert.DoesNotContain("V tomto týmu nejsou žádní agenti.", html);
+            Assert.DoesNotContain("Archivovaný tým", html);
         }
         finally
         {

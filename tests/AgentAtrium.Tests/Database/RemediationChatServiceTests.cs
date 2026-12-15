@@ -127,6 +127,37 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task Send_WithAReviewerNameThatOnlyATeamRoleHas_NeverBorrowsTheTeamReviewer()
+    {
+        var graph = await SeedBlockedGraphAsync();
+        await AddRunAsync(graph);
+        var teamReviewerAgentName = await SeedForeignTeamRoleAsync("Team Reviewer", "foreign-reviewer");
+
+        // Legacy data can point the project reviewer at a name only another project's team role
+        // carries. The chat must never select that team's read-only agent; with no shared role of
+        // the name it falls back to the configured read-only agent.
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+            project.ReviewerRoleName = "Team Reviewer";
+            await db.SaveChangesAsync();
+        }
+
+        var service = CreateService(out var agent);
+        var chat = await GetChatAsync(service, graph);
+        var result = await service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Agree on a fix before retrying.");
+
+        Assert.True(result.Succeeded);
+        var session = Assert.Single(agent.CreatedSessions);
+        Assert.NotEqual(teamReviewerAgentName, session.AgentName);
+        Assert.Equal(Options.Create(new RemediationChatOptions()).Value.AgentName, session.AgentName);
+    }
+
+    [Fact]
     public async Task Send_IsReadOnly_AndNeverChangesTheTaskOrAReachesARetrySeam()
     {
         var graph = await SeedBlockedGraphAsync();
@@ -841,6 +872,44 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
             CreatedAt = createdAt
         });
         await db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// Seeds another project with a default team and one team role. It proves that a team-scoped
+    /// role row sharing a role name can never be borrowed by a project settings lookup.
+    /// </summary>
+    private async Task<string> SeedForeignTeamRoleAsync(string roleName, string agentName)
+    {
+        await using var db = Database.CreateDbContext();
+        var project = new Project
+        {
+            Name = $"foreign-chat-{Guid.NewGuid():N}",
+            RepoPath = "/tmp/agentatrium-tests",
+            DefaultBranch = "dev",
+            CreatedAt = Now
+        };
+        var team = new Team
+        {
+            Project = project,
+            Name = "Delivery",
+            Slug = "delivery",
+            Color = "#f472b6",
+            IsDefault = true,
+            CreatedAt = Now,
+            UpdatedAt = Now
+        };
+        db.Projects.Add(project);
+        db.Teams.Add(team);
+        db.Roles.Add(new Role
+        {
+            Name = roleName,
+            AgentName = agentName,
+            SystemPrompt = "A foreign team role.",
+            PermissionsJson = "{}",
+            Team = team
+        });
+        await db.SaveChangesAsync();
+        return agentName;
     }
 
     /// <summary>A read-only chat seam; it records prompts and never touches git, shell or tasks.</summary>

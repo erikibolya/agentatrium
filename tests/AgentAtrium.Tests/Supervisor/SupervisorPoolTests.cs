@@ -1578,7 +1578,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         // Wait until every short no-work lane has drained and the pool is genuinely waiting on the
         // long programmer pipeline. Otherwise a no-op completion would allocate the design slot
         // before the probe is exercised.
-        await WaitForPoolToSettleAsync(time);
+        await WaitForPoolToSettleAsync(worker);
 
         // The brief was approved (the design task became Ready) while the programmer pipeline is
         // still blocked. The worker's next refresh must probe the claim predicate instead of
@@ -1638,35 +1638,29 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     /// <summary>
-    /// Waits until the pool's no-work lanes stop cycling. A short no-work pipeline can complete
-    /// after the gated pipeline starts and immediately reopen the allocation, which would race the
-    /// new-work probe. The wait-delay timer count only changes when the pool enters another wait,
-    /// so a quiet window proves the pass is parked on the long pipeline.
+    /// Waits until the pool's no-work lanes stop cycling and the pass is parked on the long gated
+    /// pipeline. A short no-work pipeline can complete after the gated pipeline starts and reopen
+    /// the allocation, so the test must observe that every other pipeline finished and the wait
+    /// timer is already armed instead of guessing from a quiet wall-clock window.
     /// </summary>
-    private static async Task WaitForPoolToSettleAsync(ManualTimeProvider time)
+    private static async Task WaitForPoolToSettleAsync(SupervisorWorker worker)
     {
-        var lastCount = time.TimerCount;
-        var stableSince = DateTimeOffset.UtcNow;
-        var deadline = DateTimeOffset.UtcNow + WaitTimeout;
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromTicks(WaitTimeout.Ticks * 3);
 
         while (DateTimeOffset.UtcNow < deadline)
         {
-            await Task.Delay(25);
-            var current = time.TimerCount;
-            if (current != lastCount)
-            {
-                lastCount = current;
-                stableSince = DateTimeOffset.UtcNow;
-                continue;
-            }
-
-            if (DateTimeOffset.UtcNow - stableSince >= TimeSpan.FromMilliseconds(500) && current > 0)
+            if (worker.ActivePipelineCount == 1 && worker.IsWaitingForPipelineCompletion)
             {
                 return;
             }
+
+            await Task.Delay(25);
         }
 
-        Assert.Fail("The pool did not settle on the long in-flight pipeline in time.");
+        Assert.Fail(
+            $"The pool did not settle on the long in-flight pipeline in time " +
+            $"(active pipelines: {worker.ActivePipelineCount}, " +
+            $"waiting: {worker.IsWaitingForPipelineCompletion}).");
     }
 
     /// <summary>

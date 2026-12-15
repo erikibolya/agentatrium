@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Web.Components.Office;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 
 namespace AgentAtrium.Tests.Web;
@@ -136,10 +137,46 @@ public sealed class OfficeTeamGroupingTests
             await host.WaitForInitAsync();
 
             var development = TeamGroupBlocks(host.Html)[0];
-            Assert.Contains("Výchozí", development);
-            Assert.Contains("1 zaneprázdněno / 2 agenti", BlockText(development));
+            Assert.Contains(CzechText.Instance.Team.DefaultBadge, development);
+            Assert.Contains(CzechText.Instance.Office.TeamCount(1, 2), BlockText(development));
+            Assert.Contains(CzechText.Instance.Team.ArchivedBadge, host.Html);
+            Assert.Contains(CzechText.Instance.Office.TeamArchived, host.Html);
+            Assert.Contains(CzechText.Instance.Office.TeamNoAgents, host.Html);
             Assert.DoesNotContain(">Default<", development);
             Assert.DoesNotContain("1 busy / 2 agents", host.Html);
+            Assert.DoesNotContain("No agents in this team.", host.Html);
+            Assert.DoesNotContain("Archived team", host.Html);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = previousUiCulture;
+        }
+    }
+
+    [Fact]
+    public async Task EnglishMode_RendersTheOfficeTeamChromeFromTheCatalog()
+    {
+        var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        var previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+            System.Globalization.CultureInfo.CurrentUICulture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+
+            await using var host = await OfficeVerificationHost.StartAsync(CreateSnapshot(), "live", OfficeTestSupport.Now);
+            await host.WaitForInitAsync();
+
+            var development = TeamGroupBlocks(host.Html)[0];
+            Assert.Contains(EnglishText.Instance.Team.DefaultBadge, development);
+            Assert.Contains(EnglishText.Instance.Office.TeamCount(1, 2), BlockText(development));
+            Assert.Contains(EnglishText.Instance.Team.ArchivedBadge, host.Html);
+            Assert.Contains(EnglishText.Instance.Office.TeamArchived, host.Html);
+            Assert.Contains(EnglishText.Instance.Office.TeamNoAgents, host.Html);
+            Assert.DoesNotContain("Výchozí", development);
+            Assert.DoesNotContain("1 zaneprázdněno / 2 agenti", host.Html);
+            Assert.DoesNotContain("V tomto týmu nejsou žádní agenti.", host.Html);
+            Assert.DoesNotContain("Archivovaný tým", host.Html);
         }
         finally
         {
