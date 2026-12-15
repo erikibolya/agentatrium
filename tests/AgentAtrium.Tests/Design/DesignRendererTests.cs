@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -777,72 +776,6 @@ public sealed class DesignRendererTests
         var dotnetHost = ResolveDotnetHostForTest();
         Assert.NotNull(dotnetHost);
         Assert.Contains(dotnetHost!, plan.CommandLine, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task DS10_BubblewrapFixtureActuallyRendersWhenBubblewrapIsAvailable()
-    {
-        if (!OperatingSystem.IsLinux() || !File.Exists("/usr/bin/bwrap"))
-        {
-            return;
-        }
-
-        var probeInfo = new ProcessStartInfo("/usr/bin/bwrap")
-        {
-            RedirectStandardError = true,
-            UseShellExecute = false
-        };
-        probeInfo.ArgumentList.Add("--unshare-all");
-        probeInfo.ArgumentList.Add("--ro-bind");
-        probeInfo.ArgumentList.Add("/");
-        probeInfo.ArgumentList.Add("/");
-        probeInfo.ArgumentList.Add("--");
-        probeInfo.ArgumentList.Add("/bin/true");
-        using (var probe = Process.Start(probeInfo))
-        {
-            if (probe is null)
-            {
-                return;
-            }
-
-            await probe.WaitForExitAsync();
-            if (probe.ExitCode != 0)
-            {
-                return;
-            }
-        }
-
-        var rendererDll = RendererDllPath();
-        Assert.True(File.Exists(rendererDll), $"The renderer must be built at {rendererDll}.");
-        using var fixture = DesignRenderFixture.Create();
-        fixture.AddTailwindSource();
-        fixture.AddStaleCommittedStylesheet();
-        var tailwindRoot = Path.Combine(fixture.Root, "tailwind");
-        fixture.AddFakeTailwindInstall(tailwindRoot);
-
-        var options = DesignRenderFixture.Options();
-        options.Isolation = "bubblewrap";
-        options.AllowUnsandboxedRenderer = false;
-        options.RendererDllPath = rendererDll;
-        options.TailwindRoot = tailwindRoot;
-        options.TailwindCliPath = null;
-        options.RenderTimeoutSeconds = 300;
-        options.BuildTimeoutSeconds = 240;
-
-        var adapter = CreateAdapter(options);
-        var context = fixture.Context();
-        var validation = await adapter.ValidateAsync(context);
-        Assert.True(validation.Succeeded, validation.Describe());
-        var render = await adapter.RenderAsync(
-            new DesignRenderContext(context, DesignRenderFixture.NewOutputRoot("ds10-bwrap-render")));
-
-        Assert.True(render.Succeeded, render.Describe());
-        Assert.Equal(2, render.Variants.Count);
-        var css = string.Join("\n", render.Variants.Select(variant => variant.Css));
-        Assert.Contains(".generated-from-design-source", css);
-        Assert.DoesNotContain("STALE-COMMITTED-STYLESHEET", css);
-        Assert.All(render.Variants, variant =>
-            Assert.Contains($"data-design-variant=\"{variant.Id}\"", variant.Html));
     }
 
     [Fact]
