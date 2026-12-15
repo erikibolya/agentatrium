@@ -25,18 +25,19 @@ public sealed record SearchTextSegment(string Text, bool Highlighted);
 
 /// <summary>
 /// Pure, in-memory search over the board snapshot. It never reads the database: the dialog only
-/// ranks the Queued ∪ In progress pool, including the steps of an unfinished goal. Matching is
-/// case- and diacritics-insensitive and every whitespace-separated term must match (AND) across
-/// title, description, acceptance criteria, role, agent name or parent goal title.
+/// ranks the open-work pool of Queued, In progress and Failed tasks, including the steps of an
+/// unfinished goal. Matching is case- and diacritics-insensitive and every whitespace-separated
+/// term must match (AND) across title, description, acceptance criteria, role, agent name or
+/// parent goal title.
 /// </summary>
 public static class TaskSearch
 {
     /// <summary>
-    /// The union of the Queued and In progress tabs: top-level work that is not Done/Cancelled,
-    /// plus the non-terminal children of those goals so a step can be found without expanding the
-    /// row first. The persisted goal status already reflects its children, so the search never
-    /// derives a second lifecycle state. Done and Cancelled rows never enter the set; the Done tab
-    /// has its own list.
+    /// The union of the Queued, In progress and Failed tabs: top-level work that is not
+    /// Done/Cancelled (so Blocked/Failed rows stay searchable), plus the non-terminal children of
+    /// those goals so a step can be found without expanding the row first. The persisted goal
+    /// status already reflects its children, so the search never derives a second lifecycle state.
+    /// Done and Cancelled rows never enter the set; the Done tab has its own list.
     /// </summary>
     public static IReadOnlyList<TaskCard> ActiveTasks(IEnumerable<TaskCard> tasks)
     {
@@ -58,9 +59,10 @@ public static class TaskSearch
     }
 
     /// <summary>
-    /// Filters and ranks the active tasks. An empty query returns no suggestions (the dialog shows
-    /// its hint). Otherwise the order is title prefix, title contains, other fields, then the board
-    /// tie-break: priority, creation time and id for a deterministic result.
+    /// Filters and ranks the open-work tasks (Queued, In progress and Failed). An empty query
+    /// returns no suggestions (the dialog shows its hint). Otherwise the order is title prefix,
+    /// title contains, other fields, then the board tie-break: priority, creation time and id for a
+    /// deterministic result.
     /// </summary>
     public static IReadOnlyList<TaskSearchResult> Search(IEnumerable<TaskCard> tasks, string? query)
     {
@@ -165,6 +167,7 @@ public static class TaskSearch
     /// <summary>Case- and diacritics-insensitive fold used by matching, ranking and highlighting.</summary>
     public static string Normalize(string? value) => Fold(value ?? string.Empty);
 
+    /// <summary>Open work: everything except Done/Cancelled, including Blocked/Failed rows.</summary>
     private static bool IsActive(TaskCard task) =>
         task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled;
 

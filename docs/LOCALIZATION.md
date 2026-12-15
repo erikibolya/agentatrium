@@ -732,8 +732,11 @@ the folder to `Resources/Resources/`; keep the marker in the root namespace.
     culture-parameterized: `TaskTiming` and `RunDisplay` take the `DurationLabels` record from §6.2,
     and the component passes the localized labels or the injected `L` in.
 - Keys are stable, descriptive and area-prefixed: `Nav.Board`, `Nav.Office`, `Header.Language`,
-  `Board.QueuedTab`, `Board.ProgressTab`, `Board.NewTask`, `Board.RunEvidence`, `Common.Retry`, `Runs.Empty`,
-  `Errors.LanguageSaveFailed`, and the duration keys `Duration.Second.Short`,
+  `Board.QueuedTab`, `Board.ProgressTab`, `Board.FailedTab`, `Board.DoneTab`,
+  `Board.ProgressHint`, `Board.FailedHint`, `Board.EmptyFailed`, `Board.SearchTitle`,
+  `Board.NewTask`, `Board.RunEvidence`, `Common.Retry`, `Runs.Empty`,
+  `Search.Title`, `Search.Placeholder`, `Search.SuggestionsAria`, `Search.EmptyHint`,
+  `Search.NoResultsQuery`, `Errors.LanguageSaveFailed`, and the duration keys `Duration.Second.Short`,
   `Duration.Second.One`/`Few`/`Many`/`Other` (same for `Minute`, `Hour`, `Millisecond`). Do not use
   English sentences as keys.
 - The neutral resource is English. A missing Czech key falls back to English at runtime, so a
