@@ -3552,6 +3552,37 @@ public sealed class RunExecutor(
         return null;
     }
 
+    private static string VerifyFailureDetail(
+        CommandResult result,
+        TimeSpan timeout,
+        int durationMs,
+        VerifyFailureClass classification)
+    {
+        var metadata = string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"exitCode={result.ExitCode}, timedOut={(result.TimedOut ? "true" : "false")}, durationMs={durationMs}");
+        if (result.InfrastructureFailure)
+        {
+            return $"The verify command could not run through the worker lane ({metadata}).";
+        }
+
+        if (result.TimedOut)
+        {
+            return string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"The verify command timed out after {timeout.TotalSeconds:0} seconds ({metadata}).");
+        }
+
+        if (classification == VerifyFailureClass.Infrastructure)
+        {
+            return $"The verify build could not copy a worktree DLL because a stale test host still holds it (MSB3026/MSB3027) ({metadata}).";
+        }
+
+        return string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"The verify command exited with code {result.ExitCode} ({metadata}).");
+    }
+
     private async Task<RunOutcome?> RunVerifyAsync(
         ExecutionState execution,
         Project project,
@@ -3604,32 +3635,43 @@ public sealed class RunExecutor(
                 row => row.VerifyCommand = CapText(commandLine, 2048),
                 CancellationToken.None);
 
+            var failureFeedback = $"The verify command could not run: {ex.Message}";
             await EmitSafeAsync(
                 runId,
                 "verify.failed",
                 new
                 {
-                    command = commandLine,
+                    command = VerifyDiagnostics.Bound(commandLine, 2048),
                     failure = ex.Kind.ToString(),
-                    message = ex.Message
+                    message = ex.Message,
+                    exitCode = (int?)null,
+                    durationMs = 0,
+                    timedOut = false,
+                    truncated = false,
+                    feedback = failureFeedback,
+                    stdout = string.Empty,
+                    stderr = string.Empty
                 },
                 CancellationToken.None);
 
             return await FailAsync(execution,
                 RunFailureReason.VerifyFailed,
-                $"The verify command could not run: {ex.Message}");
+                failureFeedback);
         }
 
         var durationMs = (int)Math.Min(int.MaxValue, result.Duration.TotalMilliseconds);
+        var storedCommand = VerifyDiagnostics.Bound(commandLine, 2048);
+        var storedStdout = VerifyDiagnostics.Bound(result.Stdout, VerifyStreamCapBytes);
+        var storedStderr = VerifyDiagnostics.Bound(result.Stderr, VerifyStreamCapBytes);
 
         await UpdateRunAsync(
             runId,
             row =>
             {
-                row.VerifyCommand = CapText(commandLine, 2048);
+                row.VerifyCommand = storedCommand;
                 row.VerifyExitCode = result.ExitCode;
-                row.VerifyStdout = CapText(result.Stdout, VerifyStreamCapBytes);
-                row.VerifyStderr = CapText(result.Stderr, VerifyStreamCapBytes);
+                row.VerifyStdout = storedStdout;
+                row.VerifyStderr = storedStderr;
                 row.VerifyDurationMs = durationMs;
             },
             CancellationToken.None);
@@ -3640,59 +3682,39 @@ public sealed class RunExecutor(
             // DLL are infrastructure, not task failures. The task goes back to Ready on its
             // infrastructure budget and retries when the worker is healthy; a genuine compile or
             // test failure keeps VerifyFailed and returns the verify evidence to the builder.
-            if (VerifyFailureClassifier.Classify(result) == VerifyFailureClass.Infrastructure)
+            var classification = VerifyFailureClassifier.Classify(result);
+            var detail = VerifyFailureDetail(result, timeout, durationMs, classification);
+            // Build errors commonly land on stdout and assertions/stack traces can land on either
+            // stream. Keep prioritized, redacted excerpts from both, drop the NuGet audit warning
+            // flood and give the builder the actual exit code, duration and timeout flag.
+            var feedback = VerifyDiagnostics.Build(detail, result.Stdout, result.Stderr, FeedbackCapBytes);
+            var payload = new
             {
-                var infrastructureDetail = result.InfrastructureFailure
-                    ? "The verify command could not run through the worker lane."
-                    : result.TimedOut
-                        ? $"The verify command timed out after {timeout.TotalSeconds:0} seconds."
-                        : "The verify build could not copy a worktree DLL because a stale test host still holds it (MSB3026/MSB3027).";
+                command = storedCommand,
+                failure = classification == VerifyFailureClass.Infrastructure
+                    ? "Infrastructure"
+                    : nameof(VerifyFailureClass.VerifyFailed),
+                exitCode = result.ExitCode,
+                durationMs,
+                timedOut = result.TimedOut,
+                truncated = result.Truncated,
+                feedback,
+                stdout = VerifyDiagnostics.BuildStreamExcerpt(result.Stdout, FeedbackCapBytes),
+                stderr = VerifyDiagnostics.BuildStreamExcerpt(result.Stderr, FeedbackCapBytes)
+            };
 
-                await EmitSafeAsync(
-                    runId,
-                    "verify.failed",
-                    new
-                    {
-                        command = commandLine,
-                        failure = "Infrastructure",
-                        exitCode = result.ExitCode,
-                        durationMs,
-                        timedOut = result.TimedOut,
-                        stderr = CapText(result.Stderr, FeedbackCapBytes)
-                    },
-                    CancellationToken.None);
-
-                return await FailAsync(
-                    execution,
-                    RunFailureReason.Infrastructure,
-                    VerifyDiagnostics.Build(
-                        infrastructureDetail,
-                        result.Stdout,
-                        result.Stderr,
-                        FeedbackCapBytes));
+            await EmitSafeAsync(runId, "verify.failed", payload, CancellationToken.None);
+            if (result.TimedOut)
+            {
+                await EmitSafeAsync(runId, "verify.timed_out", payload, CancellationToken.None);
             }
 
-            var detail = result.TimedOut
-                ? $"The verify command timed out after {timeout.TotalSeconds:0} seconds."
-                : $"The verify command exited with code {result.ExitCode}.";
-
-            await EmitSafeAsync(
-                runId,
-                "verify.failed",
-                new
-                {
-                    command = commandLine,
-                    exitCode = result.ExitCode,
-                    durationMs,
-                    timedOut = result.TimedOut,
-                    stderr = CapText(result.Stderr, FeedbackCapBytes)
-                },
-                CancellationToken.None);
-
-            // Build errors commonly land on stdout. Keep the tail of both streams, drop the NuGet
-            // audit warning flood and keep the failing error/test summary actionable.
-            var feedback = VerifyDiagnostics.Build(detail, result.Stdout, result.Stderr, FeedbackCapBytes);
-            return await FailAsync(execution, RunFailureReason.VerifyFailed, feedback);
+            return await FailAsync(
+                execution,
+                classification == VerifyFailureClass.Infrastructure
+                    ? RunFailureReason.Infrastructure
+                    : RunFailureReason.VerifyFailed,
+                feedback);
         }
 
         await EmitSafeAsync(
