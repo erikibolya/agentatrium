@@ -65,9 +65,15 @@ limits are separate and visible on `/workers`:
 - **Full test/verify suites** — `WorkerTestSuiteCapacity.EffectiveOrDefault`, the separate suite
   lane width. The conservative default is 2 and the recommended range is 2-4; the hardware maximum
   is never the default. Lowering it never reduces coding parallelism. `WorkerCommandLanes` routes a
-  `command.run` carrying `fullTestSuite` to the `TestSuite` lane. The worker may still claim the
+  `command.run` carrying `fullTestSuite` to the `TestSuite` lane. The server claim SQL mirrors that
+  flag (`command.run` with `PayloadJson -> 'fullTestSuite' = true` maps to `TestSuite`) so the lane
+  pre-filter does not drop a suite command before the post-lock `WorkerCommandLanes.Resolve` check,
+  which remains authoritative. The worker may still claim the
   command (the server marks it Running), but the lane queues it until one of its consumers is free,
   so only the configured number of suites executes at once.
+  `WorkerCommandServiceTests.FullTestSuiteCommandRun_ClaimsOnlyOnTheTestSuiteLane` proves the claim:
+  the row stays Pending when only `CommandRun` is advertised (a regular `command.run` still claims
+  there), and is claimed once only the `TestSuite` lane is advertised.
 
 `ParallelTestSuiteIsolationTests.TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass` proves
 isolation end to end. It copies the built test output into two worktrees, starts two real
@@ -652,6 +658,7 @@ clearing the override falls back to the worker default instead of feeding the wi
 | A key that is not Escape leaves the narrow dialog open | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndRosterCapacity` | ✅ |
 | The worker OpenCode lane runs two commands at once when its concurrency is above one | `WorkerRuntimeLivenessTests.OpenCodeLane_RunsTwoCommandsConcurrently_WhenCapacityAllows` | ✅ |
 | Four coding runs stay active while only the configured 2 full suites execute; the rest queue in the separate suite lane | `WorkerRuntimeLivenessTests.FullSuiteLane_QueuesUnderItsOwnCap_WhileFourCodingRunsStayActive` | ✅ |
+| A `fullTestSuite` `command.run` is claimed only on the `TestSuite` lane: it stays Pending when only `CommandRun` is advertised, a regular `command.run` still claims on `CommandRun`, and the suite command claims once `TestSuite` is available | `WorkerCommandServiceTests.FullTestSuiteCommandRun_ClaimsOnlyOnTheTestSuiteLane` | ✅ |
 | Two full suites run concurrently in separate worktree copies and use distinct assemblies, testhosts, containers, databases and temp directories | `ParallelTestSuiteIsolationTests.TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass` / `ParallelSuiteIsolationProbeTests.Probe_ReportsTheContainerDatabaseTempAndAssemblyUsedByThisProcess` | ✅ |
 | The worker page shows the run cap and the separate 2-4 default suite cap; raising the suite cap leaves the session cap unchanged | `WorkersPageRenderingTests.Page_RendersRegisteredWorkersAndCreatesAndRevokesAWorker` / `WorkerRegistryServiceTests.SetTestSuiteCapacityOverride_ChangesOnlyTheSuiteCapAndNeverTheSessionCap` | ✅ |
 | The suite lane releases an MSB3026/MSB3027 lock and the next verify build can copy the DLL | `StaleTestHostSweeperTests.Sweep_ReleasesADllHeldByATestHostSoTheNextVerifyBuildCanCopyIt` | ✅ |
