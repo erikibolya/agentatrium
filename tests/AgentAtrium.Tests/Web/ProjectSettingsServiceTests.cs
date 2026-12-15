@@ -184,6 +184,117 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task HireAgent_ParksStaleTemporaryExternalistsOffLowDesksAndKeepsThePersistedDeskUnique()
+    {
+        var seed = await SeedAsync();
+        var now = DateTimeOffset.UtcNow;
+        var expiredBoost = new TemporaryBoost
+        {
+            ProjectId = seed.Graph.Project.Id,
+            Mode = TemporaryBoostMode.Duration,
+            Status = TemporaryBoostStatus.Expired,
+            RequestedAgents = 1,
+            GrantedAgents = 1,
+            CreatedAt = now.AddHours(-2),
+            ExpiresAt = now.AddMinutes(-90),
+            CompletedAt = now.AddMinutes(-90),
+            StatusChangedAt = now.AddMinutes(-90)
+        };
+        var stoppedBoost = new TemporaryBoost
+        {
+            ProjectId = seed.Graph.Project.Id,
+            Mode = TemporaryBoostMode.Duration,
+            Status = TemporaryBoostStatus.Stopped,
+            RequestedAgents = 1,
+            GrantedAgents = 1,
+            CreatedAt = now.AddHours(-1),
+            ExpiresAt = now.AddMinutes(-30),
+            StoppedAt = now.AddMinutes(-20),
+            StatusChangedAt = now.AddMinutes(-20)
+        };
+
+        Guid expiredAgentId;
+        Guid stoppedAgentId;
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TemporaryBoosts.AddRange(expiredBoost, stoppedBoost);
+            var expiredAgent = new AgentInstance
+            {
+                ProjectId = seed.Graph.Project.Id,
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "Externist 2",
+                Initials = "EX2",
+                Color = "#fbbf24",
+                Avatar = AgentAvatars.Default.Id,
+                DeskIndex = 1,
+                State = AgentState.Idle,
+                TemporaryUntil = now.AddMinutes(-90),
+                TemporaryBoostId = expiredBoost.Id
+            };
+            var stoppedAgent = new AgentInstance
+            {
+                ProjectId = seed.Graph.Project.Id,
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "Externist 3",
+                Initials = "EX3",
+                Color = "#fbbf24",
+                Avatar = AgentAvatars.Default.Id,
+                DeskIndex = 2,
+                State = AgentState.Idle,
+                TemporaryUntil = now.AddMinutes(-20),
+                TemporaryBoostId = stoppedBoost.Id
+            };
+            db.Agents.AddRange(expiredAgent, stoppedAgent);
+            await db.SaveChangesAsync();
+            expiredAgentId = expiredAgent.Id;
+            stoppedAgentId = stoppedAgent.Id;
+        }
+
+        var service = CreateService(now: now);
+        var before = await service.GetAsync(seed.Graph.Project.Id);
+        Assert.NotNull(before);
+        var permanent = Assert.Single(before!.Agents);
+        Assert.Equal(0, permanent.DeskIndex);
+        Assert.Empty(before.TemporaryAgents!);
+
+        var hired = await service.HireAgentAsync(
+            seed.Graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "Nova Reed",
+                Avatar = "tide"
+            });
+
+        Assert.True(hired.Succeeded, hired.Error);
+        var nova = Assert.Single(hired.Settings!.Agents, agent => agent.DisplayName == "Nova Reed");
+        Assert.Equal(1, nova.DeskIndex);
+        Assert.Equal(
+            2,
+            hired.Settings.Roles.Single(role => role.Id == seed.Graph.Role.Id).AgentsInProject);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var rows = await db.Agents.AsNoTracking()
+                .Where(agent => agent.ProjectId == seed.Graph.Project.Id)
+                .ToListAsync();
+            Assert.Equal(4, rows.Count);
+            Assert.Equal(4, rows.Select(agent => agent.DeskIndex).Distinct().Count());
+
+            var persisted = Assert.Single(rows, agent => agent.DisplayName == "Nova Reed");
+            Assert.Equal(1, persisted.DeskIndex);
+            Assert.Null(persisted.TemporaryBoostId);
+            Assert.Null(persisted.TemporaryUntil);
+
+            var expired = Assert.Single(rows, agent => agent.Id == expiredAgentId);
+            var stopped = Assert.Single(rows, agent => agent.Id == stoppedAgentId);
+            Assert.True(expired.DeskIndex >= 100_000);
+            Assert.True(stopped.DeskIndex >= 100_000);
+            Assert.NotEqual(expired.DeskIndex, stopped.DeskIndex);
+        }
+    }
+
+    [Fact]
     public async Task HiringASecondSameRoleAgent_RaisesTheLiveCapacityAndClaimsTwoTasksWithDistinctAgents()
     {
         var seed = await SeedAsync();
