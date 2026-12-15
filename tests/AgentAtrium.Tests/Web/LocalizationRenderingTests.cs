@@ -54,8 +54,10 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         Assert.DoesNotContain("data-testid=\"language-switcher\"", czech);
         Assert.DoesNotContain("data-testid=\"theme-toggle\"", czech);
         Assert.Contains("Hledat", czech);
+        Assert.Contains("Hledat úkoly ve frontě, v průběhu a selhané", czech);
         Assert.Contains(">Ve frontě</span>", czech);
         Assert.Contains(">V průběhu</span>", czech);
+        Assert.Contains(">Selhané</span>", czech);
         Assert.Contains(">Hotové</span>", czech);
         Assert.DoesNotContain(">Board</a>", czech);
 
@@ -70,8 +72,11 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         var english = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "en"));
         Assert.Contains(">Board</a>", english);
         Assert.Contains("Search", english);
+        Assert.Contains("Search queued, in-progress and failed tasks", english);
         Assert.Contains(">Queued</span>", english);
         Assert.Contains(">In progress</span>", english);
+        Assert.Contains(">Failed</span>", english);
+        Assert.Contains(">Done</span>", english);
         Assert.DoesNotContain(">Nástěnka</a>", english);
     }
 

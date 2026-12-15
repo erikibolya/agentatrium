@@ -13,8 +13,8 @@ public static class BoardOrdering
 
     /// <summary>
     /// Orders by <paramref name="leadingRank"/> first, then priority, creation time and id. The
-    /// In progress tab uses rank 0 for Review/Blocked/terminal incomplete goals and rank 1 for
-    /// Running work; the Queued tab uses a constant rank so priority leads.
+    /// In progress tab uses rank 0 for Review and rank 1 for Running work; the Queued and Failed
+    /// tabs use a constant rank so priority leads.
     /// </summary>
     public static IReadOnlyList<TaskCard> Sort(
         IEnumerable<TaskCard> tasks,

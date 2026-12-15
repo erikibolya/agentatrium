@@ -102,6 +102,38 @@ public sealed class LocalizationCatalogTests
         Assert.Equal("Programátor", czech.Roles.Display("Programmer"));
         Assert.Equal("Recenzent", czech.Roles.Display("Reviewer"));
         Assert.Equal("Orchestrátor", czech.Roles.Display("Orchestrator"));
+
+        var english = EnglishText.Instance;
+        Assert.Equal("Queued", english.Board.QueuedTab);
+        Assert.Equal("In progress", english.Board.ProgressTab);
+        Assert.Equal("Failed", english.Board.FailedTab);
+        Assert.Equal("Done", english.Board.DoneTab);
+        Assert.Equal("Ve frontě", czech.Board.QueuedTab);
+        Assert.Equal("V průběhu", czech.Board.ProgressTab);
+        Assert.Equal("Selhané", czech.Board.FailedTab);
+        Assert.Equal("Hotové", czech.Board.DoneTab);
+        Assert.Equal("Review first · then running", english.Board.ProgressHint);
+        Assert.Equal("Nejprve revize · potom běžící", czech.Board.ProgressHint);
+        Assert.Equal("Blocked work · retry or resolve", english.Board.FailedHint);
+        Assert.Equal("Zablokovaná práce · zkusit znovu nebo vyřešit", czech.Board.FailedHint);
+        Assert.Equal("Nothing is stuck right now.", english.Board.EmptyFailed);
+        Assert.Equal("Nic se nezaseklo.", czech.Board.EmptyFailed);
+
+        // Every search string that enumerates the open-work pool names failed work too.
+        Assert.Contains("failed", english.Board.SearchTitle, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("failed", english.Search.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("failed", english.Search.Placeholder, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("failed", english.Search.SuggestionsAria, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("failed", english.Search.EmptyHint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("failed", english.Search.NoResults, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("failed", english.Search.NoResultsQuery, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("selhan", czech.Board.SearchTitle, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("selhan", czech.Search.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("selhan", czech.Search.Placeholder, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("selhan", czech.Search.SuggestionsAria, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("selhan", czech.Search.EmptyHint, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("selhan", czech.Search.NoResults, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("selhan", czech.Search.NoResultsQuery, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
