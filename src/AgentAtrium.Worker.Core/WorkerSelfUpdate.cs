@@ -159,6 +159,46 @@ public sealed class WorkerUpdateProcess(WorkerConfig config) : IWorkerUpdateProc
             ? "Release"
             : config.UpdateBuildConfiguration.Trim();
 
+        await PublishAsync(
+            plan.SourcePath,
+            project,
+            plan.StagingDirectory,
+            configuration,
+            "worker",
+            cancellationToken);
+
+        // A worker-owned design render executes the pre-built renderer DLL from the worker host.
+        // Publish it beside the worker so a self-update cannot leave an old renderer behind the
+        // new platform code (for example with an outdated Tailwind or sandbox fix).
+        var rendererRelative = Path.Combine(
+            "src",
+            "AgentAtrium.DesignRenderer",
+            "AgentAtrium.DesignRenderer.csproj");
+        var rendererProject = Path.Combine(plan.SourcePath, rendererRelative);
+        if (File.Exists(rendererProject))
+        {
+            var rendererDirectory = Path.Combine(plan.StagingDirectory, "design-renderer");
+            Directory.CreateDirectory(rendererDirectory);
+            await PublishAsync(
+                plan.SourcePath,
+                rendererProject,
+                rendererDirectory,
+                configuration,
+                "design renderer",
+                cancellationToken);
+        }
+
+        return ReadStagedCommit(plan.StagingDirectory);
+    }
+
+    private async Task PublishAsync(
+        string sourcePath,
+        string project,
+        string outputDirectory,
+        string configuration,
+        string label,
+        CancellationToken cancellationToken)
+    {
         using var process = new Process
         {
             StartInfo = new ProcessStartInfo
@@ -166,7 +206,7 @@ public sealed class WorkerUpdateProcess(WorkerConfig config) : IWorkerUpdateProc
                 FileName = string.IsNullOrWhiteSpace(config.UpdateDotnetPath)
                     ? "dotnet"
                     : config.UpdateDotnetPath,
-                WorkingDirectory = plan.SourcePath,
+                WorkingDirectory = sourcePath,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -178,7 +218,7 @@ public sealed class WorkerUpdateProcess(WorkerConfig config) : IWorkerUpdateProc
         process.StartInfo.ArgumentList.Add("-c");
         process.StartInfo.ArgumentList.Add(configuration);
         process.StartInfo.ArgumentList.Add("-o");
-        process.StartInfo.ArgumentList.Add(plan.StagingDirectory);
+        process.StartInfo.ArgumentList.Add(outputDirectory);
         process.StartInfo.ArgumentList.Add("/p:UseAppHost=true");
         process.StartInfo.ArgumentList.Add("--nologo");
 
@@ -211,10 +251,8 @@ public sealed class WorkerUpdateProcess(WorkerConfig config) : IWorkerUpdateProc
         if (process.ExitCode != 0)
         {
             throw new WorkerUpdateException(
-                $"dotnet publish failed with exit code {process.ExitCode}.{Environment.NewLine}{Tail(errors, 1500)}{Environment.NewLine}{Tail(output, 500)}");
+                $"dotnet publish of the {label} failed with exit code {process.ExitCode}.{Environment.NewLine}{Tail(errors, 1500)}{Environment.NewLine}{Tail(output, 500)}");
         }
-
-        return ReadStagedCommit(plan.StagingDirectory);
     }
 
     public void StartApplier(WorkerUpdatePlan plan)

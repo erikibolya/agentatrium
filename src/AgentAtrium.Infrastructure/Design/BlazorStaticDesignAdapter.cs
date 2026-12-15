@@ -159,10 +159,11 @@ public sealed class BlazorStaticDesignAdapter(
 
         if (!File.Exists(responsePath))
         {
+            var infrastructure = LooksLikeRendererInfrastructureFailure(result);
             return DesignRenderResult.Failed(
             [
                 new DesignValidationIssue(
-                    "render_failed",
+                    infrastructure ? "renderer_unavailable" : "render_failed",
                     $"The design renderer exited with code {result.ExitCode} without a response. {Diagnostics(result)}")
             ]);
         }
@@ -206,11 +207,13 @@ public sealed class BlazorStaticDesignAdapter(
         if (!response.Succeeded || result.ExitCode != 0)
         {
             issues.AddRange(ReadVariantIssues(response));
+            var error = string.IsNullOrWhiteSpace(response.Error)
+                ? $"The design renderer exited with code {result.ExitCode}. {Diagnostics(result)}"
+                : Cap(response.Error, MaxDiagnosticLength);
+            var infrastructure = LooksLikeRendererInfrastructureMessage(response.Error);
             issues.Add(new DesignValidationIssue(
-                "render_failed",
-                string.IsNullOrWhiteSpace(response.Error)
-                    ? $"The design renderer exited with code {result.ExitCode}. {Diagnostics(result)}"
-                    : Cap(response.Error, MaxDiagnosticLength)));
+                infrastructure ? "renderer_unavailable" : "render_failed",
+                error));
             return DesignRenderResult.Failed(Distinct(issues));
         }
 
@@ -343,6 +346,59 @@ public sealed class BlazorStaticDesignAdapter(
         }
 
         return await File.ReadAllTextAsync(fullPath, Encoding.UTF8, cancellationToken);
+    }
+
+    private static bool LooksLikeRendererInfrastructureMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return false;
+        }
+
+        string[] markers =
+        [
+            "out of memory",
+            "system.outofmemoryexception",
+            "outofmemoryexception",
+            "You must install .NET",
+            "installed .NET runtime"
+        ];
+        return markers.Any(marker => message.Contains(marker, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool LooksLikeRendererInfrastructureFailure(CommandResult result)
+    {
+        if (result.ExitCode < 0 || result.ExitCode == 137)
+        {
+            return true;
+        }
+
+        var stderr = result.Stderr ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(stderr))
+        {
+            // A renderer that produced no response and no diagnostics did not get far enough to
+            // validate or render the component; treat it as an environment failure, not feedback
+            // the Designer could act on.
+            return result.ExitCode != 0;
+        }
+
+        string[] markers =
+        [
+            "bwrap:",
+            "bubblewrap",
+            "creating new namespace failed",
+            "resource temporarily unavailable",
+            "operation not permitted",
+            "prlimit:",
+            "permission denied",
+            "no such file or directory",
+            "cannot open shared object",
+            "failed to create",
+            "you must install .net",
+            "installed .net runtime",
+            "exec "
+        ];
+        return markers.Any(marker => stderr.Contains(marker, StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task TryCleanupAsync(DesignRendererLaunchPlan plan)

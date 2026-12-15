@@ -844,9 +844,22 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
         Assert.Equal(2, executor.MaxConcurrent);
 
+        // The fake executor reports the start from inside the newly started pipeline, before the
+        // worker publishes the post-fill share plan. Wait for that publication so the snapshot
+        // assertions do not race the worker under a loaded full-suite run.
         var snapshot = state.Snapshot();
         var betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
         var gammaLoad = snapshot.Loads.Single(load => load.ProjectId == gamma.Project.Id);
+        var deadline = Environment.TickCount64 + (long)WaitTimeout.TotalMilliseconds;
+        while ((gammaLoad.Active != 1 || betaLoad.Active != 0) &&
+               Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(10);
+            snapshot = state.Snapshot();
+            betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
+            gammaLoad = snapshot.Loads.Single(load => load.ProjectId == gamma.Project.Id);
+        }
+
         Assert.Equal(0, betaLoad.Slots);
         Assert.True(betaLoad.Waiting);
         Assert.Equal(1, gammaLoad.Slots);

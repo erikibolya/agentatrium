@@ -750,6 +750,93 @@ public sealed class DesignRendererTests
     }
 
     [Fact]
+    public void DS10_BubblewrapPlanUsesTheResolvedDotnetHostWithoutLoweringProcessLimit()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        var rendererDll = RendererDllPath();
+        using var fixture = DesignRenderFixture.Create();
+        var options = DesignRenderFixture.Options();
+        options.Isolation = "bubblewrap";
+        options.RendererDllPath = rendererDll;
+        var sandbox = new DesignRendererSandbox(Options.Create(options));
+        var plan = sandbox.CreatePlan(
+            fixture.Root,
+            DesignRenderFixture.NewOutputRoot("ds10-bwrap-dotnet"),
+            rendererDll,
+            rendererProject: null,
+            fixture.Variants());
+
+        Assert.True(plan.Succeeded, plan.Error);
+        Assert.DoesNotContain("--nproc=", plan.CommandLine);
+        Assert.Contains("--as=", plan.CommandLine);
+        var dotnetHost = ResolveDotnetHostForTest();
+        Assert.NotNull(dotnetHost);
+        Assert.Contains(dotnetHost!, plan.CommandLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DS10_RendererProcessFailureWithoutResponseIsClassifiedAsInfrastructure()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        var options = DesignRenderFixture.Options();
+        options.RendererDllPath = RendererDllPath();
+        options.AllowUnsandboxedRenderer = true;
+        var runner = new StubCommandRunner(new CommandResult(
+            1,
+            string.Empty,
+            "bwrap: Creating new namespace failed: Resource temporarily unavailable",
+            TimeSpan.Zero,
+            TimedOut: false,
+            Truncated: false,
+            InfrastructureFailure: false));
+        var adapter = new BlazorStaticDesignAdapter(
+            runner,
+            Options.Create(options),
+            NullLogger<BlazorStaticDesignAdapter>.Instance);
+        var engine = new DesignRenderEngine(
+            new DesignAdapterRegistry([adapter], options),
+            Options.Create(options));
+        var result = await engine.RenderAsync(new DesignEngineRequest(
+            fixture.Root,
+            Guid.NewGuid(),
+            fixture.StudyId,
+            1,
+            2,
+            DesignStudioOptions.BlazorStaticAdapterKey,
+            fixture.ChangedPaths()));
+
+        Assert.False(result.Succeeded);
+        Assert.True(result.Infrastructure);
+        Assert.Contains(result.Issues, issue => issue.Code == "renderer_unavailable");
+    }
+
+    private static string? ResolveDotnetHostForTest()
+    {
+        var candidates = new List<string?> { Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") };
+        var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        if (!string.IsNullOrWhiteSpace(dotnetRoot))
+        {
+            candidates.Add(Path.Combine(dotnetRoot.Trim(), "dotnet"));
+        }
+
+        var path = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            candidates.Add(Path.Combine(directory, "dotnet"));
+        }
+
+        candidates.AddRange(["/usr/bin/dotnet", "/usr/local/bin/dotnet", "/usr/share/dotnet/dotnet"]);
+        return candidates
+            .Where(candidate => !string.IsNullOrWhiteSpace(candidate))
+            .Select(candidate => Path.GetFullPath(candidate!))
+            .FirstOrDefault(File.Exists);
+    }
+
+    [Fact]
     public void DS10_SandboxOutputRootIsWritableByAnUnrelatedSandboxUid()
     {
         if (OperatingSystem.IsWindows())
@@ -886,6 +973,17 @@ public sealed class DesignRendererTests
             new ProcessCommandRunner(),
             Options.Create(options),
             NullLogger<BlazorStaticDesignAdapter>.Instance);
+
+    private sealed class StubCommandRunner(CommandResult result) : ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(
+            string commandLine,
+            string workingDirectory,
+            TimeSpan timeout,
+            IReadOnlyDictionary<string, string>? environment,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(result);
+    }
 
     private sealed class CapturingCommandRunner : ICommandRunner
     {

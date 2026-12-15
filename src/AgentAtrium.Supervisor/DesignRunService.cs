@@ -329,7 +329,8 @@ public sealed class DesignRunService(
                 study,
                 "The design artifacts could not be stored: " + ex.Message,
                 DesignStudyStatus.BriefApproved,
-                cancellationToken);
+                cancellationToken,
+                infrastructure: ex is IOException or UnauthorizedAccessException);
         }
 
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
