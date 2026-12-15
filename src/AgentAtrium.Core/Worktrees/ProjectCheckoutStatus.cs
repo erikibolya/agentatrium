@@ -25,6 +25,9 @@ public enum ProjectCheckoutState
     DivergedFromRemote
 }
 
+/// <summary>One local commit ahead of the remote-tracking default branch.</summary>
+public sealed record UnpublishedCommitInfo(string Sha, DateTimeOffset CommittedAt);
+
 /// <summary>
 /// One read-only inspection of the project checkout. The values are evidence for a typed review
 /// preflight or a synchronization report; nothing here mutates the repository.
@@ -38,7 +41,9 @@ public sealed record ProjectCheckoutStatus(
     string? UpstreamSha,
     int Ahead,
     int Behind,
-    string? Detail)
+    string? Detail,
+    DateTimeOffset? OldestUnpublishedCommitAt = null,
+    IReadOnlyList<UnpublishedCommitInfo>? UnpublishedCommits = null)
 {
     /// <summary>True only for <see cref="ProjectCheckoutState.Ready"/>.</summary>
     public bool IsReady => State == ProjectCheckoutState.Ready;

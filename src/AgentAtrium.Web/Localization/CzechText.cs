@@ -1150,6 +1150,15 @@ public sealed class CzechProjectPanelText : ProjectPanelText
     public override string TeamNoAgents => "V tomto týmu nejsou žádní agenti.";
     public override string TeamToggle => "Zobrazit nebo skrýt tým {0}";
     public override string TeamArchived => "Archivovaný tým";
+    public override string PublishNow => "Publikovat teď";
+    public override string PublishPolicyLabel => "Politika publikování";
+    public override string PublishPending => "{0} nepublikováno · {1}";
+    public override string PublishOldestAge => "nejstarší {0} min";
+    public override string PublishOldestUnknown => "stáří nejstaršího neznámé";
+    public override string PublishNextTrigger => "Další: {0}";
+    public override string PublishWaiting => "Čeká: {0}";
+    public override string PublishOpenPullRequest => "Otevřít auto-sync pull request";
+    public override string PublishPublished => "Publikováno v otevřeném PR {0}";
     public override string SupervisorOpen => "Supervizor / OpenCode";
     public override string SupervisorOpenHint => "Živý stav smyčky supervizora a relací OpenCode pro tento projekt.";
     public override string CloseProjectPanel => "Zavřít panel projektu";
@@ -1657,6 +1666,30 @@ public sealed class CzechSettingsText : SettingsText
     public override string MemberReviewNo => "Jen čtení a zadávání";
     public override string AdminOnlyPage => "Tato stránka je dostupná pouze administrátorům.";
     public override string ProjectAccessDenied => "K tomuto projektu nemáte přístup.";
+    public override string PublishPolicy => "Politika auto-sync publikování";
+    public override string PublishPolicyStable => "Stabilní (publikovat po úkolu)";
+    public override string PublishPolicyRapid => "Rychlá (dávkové PR)";
+    public override string PublishMinCommits => "Rychlé minimum nepublikovaných commitů";
+    public override string PublishMaxAgeMinutes => "Rychlé maximum stáří nejstaršího commitu (minuty)";
+    public override string PublishBoundsHint => "Rychlé meze: minimum 1–100 commitů, maximum stáří 1–1440 minut. Výchozí: 5 commitů, 60 minut. Rychlá politika také publikuje, když je fronta prázdná a neběží žádný běh; Publikovat teď funguje vždy.";
+    public override string PublishPolicyInvalid => "Zvolte Stabilní nebo Rychlou politiku auto-sync publikování.";
+    public override string PublishMinCommitsInvalid => "Rychlé minimum nepublikovaných commitů musí být mezi {0} a {1}.";
+    public override string PublishMaxAgeInvalid => "Rychlé maximum stáří nejstaršího commitu musí být mezi {0} a {1} minutami.";
+    public override string PublishBatchHeading => "Dávka auto-sync publikování";
+    public override string PublishBatchSubtitle => "Trvalá politika publikování a stav čekající dávky z poslední synchronizace platformy.";
+    public override string PublishBatchPolicy => "Politika";
+    public override string PublishBatchPending => "Čekající nepublikované commity";
+    public override string PublishBatchOldest => "Nejstarší nepublikovaný commit";
+    public override string PublishBatchWaiting => "Další spouštěč / proč publikování čeká";
+    public override string PublishBatchNone => "Pro tento projekt zatím není zaznamenána žádná synchronizace platformy.";
+    public override string PublishBatchState => "Poslední stav";
+    public override string PublishBatchLastSync => "Poslední synchronizace";
+    public override string PublishNow => "Publikovat teď";
+    public override string PublishNowBusy => "Publikuji…";
+    public override string PublishNowRequested => "Publikovat teď vyžádáno.";
+    public override string PublishNowUnavailable => "Služba synchronizace projektu není v tomto hostu dostupná.";
+    public override string PublishNowFailed => "Publikovat teď selhalo.";
+    public override string Never => "nikdy";
 }
 
 public sealed class CzechProjectsText : ProjectsText

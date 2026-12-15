@@ -298,6 +298,42 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task GetSnapshot_ReloadsTheDurableSyncBatchStateAfterARestart()
+    {
+        var project = TestData.NewProject($"dashboard-sync-durable-{Guid.NewGuid():N}");
+        var now = new DateTimeOffset(2026, 12, 15, 10, 0, 0, TimeSpan.Zero);
+        var oldest = now.AddMinutes(-8);
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            db.ProjectSyncStates.Add(new ProjectSyncStateRecord
+            {
+                ProjectId = project.Id,
+                State = ProjectSyncState.Batching,
+                Message = "Rapid batch is waiting.",
+                OccurredAt = now,
+                PublishPolicy = PublishPolicy.Rapid,
+                PendingCommitCount = 2,
+                OldestPendingCommitAt = oldest,
+                WaitingReason = "Rapid batch is waiting: 2/5 unpublished commit(s).",
+                NextTriggerAt = oldest.AddMinutes(60),
+                UpdatedAt = now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var store = new ProjectSyncStateStore();
+        var snapshot = await CreateService(syncState: store).GetSnapshotAsync(project.Id);
+
+        Assert.NotNull(snapshot?.ProjectSync);
+        Assert.Equal(ProjectSyncState.Batching, snapshot!.ProjectSync!.State);
+        Assert.Equal(PublishPolicy.Rapid, snapshot.ProjectSync.PublishPolicy);
+        Assert.Equal(2, snapshot.ProjectSync.PendingCommitCount);
+        Assert.Equal(oldest, snapshot.ProjectSync.OldestPendingCommitAt);
+        Assert.NotNull(store.Get(project.Id));
+    }
+
+    [Fact]
     public async Task GetSnapshot_ForAMachineRead_ProjectsNoManageOrReviewCapability()
     {
         var project = TestData.NewProject($"dashboard-machine-{Guid.NewGuid():N}");
@@ -491,11 +527,11 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Matches(new Regex("WHERE [a-z0-9]+\\.row <= 1"), runCommand);
         Assert.Contains("\"ProjectId\" = @project_Id", runCommand);
 
-        // Eight bounded reads per refresh: the project list, the selected project, its agents, its
-        // tasks with the newest run, the grouped child counts, its teams, its team roles and the
-        // retained temporary-agent counts. No read is issued per team and no command returns more
-        // than one run row per task.
-        Assert.Equal(8, interceptor.Commands.Count);
+        // Nine bounded reads per refresh: the project list, the selected project, its agents, its
+        // tasks with the newest run, the grouped child counts, its teams, its team roles, the
+        // retained temporary-agent counts and the durable project sync state row. No read is
+        // issued per team and no command returns more than one run row per task.
+        Assert.Equal(9, interceptor.Commands.Count);
         Assert.DoesNotContain("SELECT r.*", runCommand, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("SELECT r.*", runCommand, StringComparison.OrdinalIgnoreCase);
     }
