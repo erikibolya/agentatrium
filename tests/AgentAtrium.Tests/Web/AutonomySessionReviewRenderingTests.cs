@@ -19,7 +19,7 @@ namespace AgentAtrium.Tests.Web;
 /// renderer the browser uses. The assertions cover the persisted report fields, evidence and risk,
 /// the control visibility rule and the re-read after a decision.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionB.Name)]
 public sealed class AutonomySessionReviewRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly DateTimeOffset ClockNow =

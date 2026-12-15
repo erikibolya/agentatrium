@@ -29,7 +29,10 @@ public sealed class CommandRunnerOptions
         "PSModulePath",
         "DOTNET_ROOT",
         "DOTNET_CLI_HOME",
-        "NUGET_PACKAGES"
+        "NUGET_PACKAGES",
+        "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER",
+        "MSBUILDDISABLENODEREUSE",
+        "UseSharedCompilation"
     ]);
 
     private static readonly IReadOnlyList<string> UnixEnvironmentAllowList = Array.AsReadOnly(
@@ -42,7 +45,10 @@ public sealed class CommandRunnerOptions
         "TZ",
         "DOTNET_ROOT",
         "DOTNET_CLI_HOME",
-        "NUGET_PACKAGES"
+        "NUGET_PACKAGES",
+        "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER",
+        "MSBUILDDISABLENODEREUSE",
+        "UseSharedCompilation"
     ]);
 
     /// <summary>

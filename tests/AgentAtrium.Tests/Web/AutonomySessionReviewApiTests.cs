@@ -27,7 +27,7 @@ namespace AgentAtrium.Tests.Web;
 /// Drives the autonomy review HTTP surface on a loopback Kestrel host. The read model and the
 /// decision path compare with the durable rows; a stale or conflicting decision is a typed 409.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class AutonomySessionReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]

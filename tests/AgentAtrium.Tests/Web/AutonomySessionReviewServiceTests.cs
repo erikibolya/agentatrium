@@ -20,7 +20,7 @@ namespace AgentAtrium.Tests.Web;
 /// changes requeues the same task with feedback, repeats are idempotent and stale or conflicting
 /// actions are typed conflicts.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class AutonomySessionReviewServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly DateTimeOffset ClockNow =

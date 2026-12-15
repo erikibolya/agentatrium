@@ -19,7 +19,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// and a stalled task is split into one Orchestrator remediation goal or blocked with a typed reason
 /// when a split is unsafe. The old reviewer retry/block tests continue to cover the un-stalled path.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionB.Name)]
 public sealed class ReviewFeedbackSplitTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string ChangeFile = ReviewScenarioFactory.ChangeFile;

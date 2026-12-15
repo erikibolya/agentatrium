@@ -34,8 +34,8 @@ public sealed class ParallelTestSuiteIsolationTests
 {
     // Generous enough for two real builds and test hosts plus their PostgreSQL containers under a
     // loaded shared host; the timeout still bounds genuinely stalled suites and reports both
-    // outputs.
-    private static readonly TimeSpan SuiteTimeout = TimeSpan.FromMinutes(25);
+    // outputs without outliving the outer verify budget.
+    private static readonly TimeSpan SuiteTimeout = TimeSpan.FromMinutes(15);
 
     private static readonly HashSet<string> ExcludedSourceDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -321,6 +321,7 @@ public sealed class ParallelTestSuiteIsolationTests
         start.Environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1";
         start.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";
         start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
+        start.Environment["UseSharedCompilation"] = "false";
         start.Environment["MSBUILDTERMINALLOGGER"] = "off";
         return start;
     }

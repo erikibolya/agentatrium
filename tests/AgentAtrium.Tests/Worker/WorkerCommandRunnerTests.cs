@@ -16,7 +16,7 @@ namespace AgentAtrium.Tests.Worker;
 /// commands to that project's worker. A server-local fallback can read a missing or different
 /// clone; the review merge guard depends on this path for its default-branch head.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionB.Name)]
 public sealed class WorkerCommandRunnerTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]

@@ -21,7 +21,7 @@
 Integration tests use `PostgresFixture` in `tests/AgentAtrium.Tests/Database/`:
 
 - one `postgres:17` container per test assembly, started once with a bounded startup timeout and disposed once;
-- one database per xUnit collection on that container, so a parallel collection cannot truncate another collection's rows;
+- one database per xUnit collection on that container, so a parallel collection cannot truncate another collection's rows; the heaviest database classes are distributed across the `postgres-a` to `postgres-d` collections (each with its own collection fixture and database on the same container), so a full suite's serial `postgres` critical path stays short enough for two concurrent full suites to finish inside the verify budget;
 - `PostgresFixture.InitializeAsync` applies migrations with `db.Database.MigrateAsync()` before the first test;
 - `CreateRetryingDbContext()` / `CreateRetryingFactory()` produce contexts with the production `EnableRetryOnFailure(3, 2s, null)` policy, so a test can prove that a user-initiated transaction runs through `Database.CreateExecutionStrategy()`;
 - `ResetAsync()` builds `TRUNCATE ... RESTART IDENTITY CASCADE` from every table mapped by `AtriumDbContext` (no hard-coded list) and runs it before every test.
@@ -72,23 +72,36 @@ limits are separate and visible on `/workers`:
 `ParallelTestSuiteIsolationTests.TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass` proves
 isolation end to end. It locates the current worktree source root, copies the source tree (without
 `.git`, `.env`, `.agentatrium`, `bin`, `obj`, `node_modules` or `TestResults`) into two independent
-temporary worktree roots, and starts two real `dotnet build AgentAtrium.slnx` processes before
+temporary worktree roots under one temporary root, asserts the copies have distinct roots and no
+prebuilt test `bin` or `obj`, and starts two real `dotnet build AgentAtrium.slnx` processes (with
+shared compilation disabled and the outer build's source revision stamped when available) before
 awaiting either. Each copy restores and builds the whole solution in its own worktree, so every
-project's `bin` and `obj` are created under that copy; then the test starts two real
-`dotnet test AgentAtrium.slnx --no-build` processes before awaiting either. The filter excludes only
-the recursive isolation test
+project's `bin` and `obj` are created under that copy; both builds must exit with code 0. Then the
+test starts two real `dotnet test AgentAtrium.slnx --no-build` processes before awaiting either,
+each with its own temp directory and probe output path. The filter excludes only the recursive
+isolation test
 (`FullyQualifiedName!~AgentAtrium.Tests.Worker.ParallelTestSuiteIsolationTests`). Each child writes
-a TRX result; the test asserts both suites ran more than a probe-only count of tests, passed every
-test with zero failures or skipped tests, did not run the isolation test recursively and did run
-the probe. `ParallelSuiteIsolationProbeTests` reports the worktree root, bin and obj output paths,
-testhost process id, PostgreSQL container id, database name, temp directory and assembly path it
-actually used. The test asserts both runs used distinct source/worktree roots, distinct bin and obj
-output paths rooted in their own copy, distinct testhosts, distinct PostgreSQL containers and
-databases, and distinct temp directories under the two-suite temporary root (not the shared global
-temp directory). Each test process starts its own container and database; two suites therefore
-never share source, `bin`, `obj`, a testhost, a database or a temp directory. Both child processes
-and their output streams are bounded by a generous timeout that kills only those two process trees
-and reports the captured output if either build or suite stalls; cleanup sweeps and deletes only the
+a TRX result; the test asserts both child processes exit with code 0, both suites ran the same
+number of tests (more than a probe-only count), passed every test with zero failures or
+not-executed tests, did not run the isolation test recursively and did run the probe.
+`ParallelSuiteIsolationProbeTests` queries its migrated database and reports the worktree root, bin
+and obj output paths, testhost process id, PostgreSQL container id, database name, temp directory,
+assembly path and project count it actually used. The test asserts both runs used worktree roots
+equal to their own copy, distinct from each other and from the source checkout, and under the
+two-suite temporary root; distinct non-empty bin and obj output paths rooted in their own copy with
+`project.assets.json` in each obj and `testhost.dll` in each bin; distinct assemblies in their own
+copy; distinct testhost process ids that are neither the outer test process nor either `dotnet
+test` process id; distinct non-empty PostgreSQL container ids and distinct `atrium_test_` database
+names with a zero project count; and temp directories equal to the two dedicated directories,
+distinct from each other and from the shared global temp directory, and under the two-suite
+temporary root. Each test process starts its own container and database; two suites therefore
+never share source, `bin`, `obj`, a testhost, a database or a temp directory. Both builds and both
+test processes start as pairs before awaiting either; each phase and its output streams are bounded
+by a generous timeout that kills only those two process trees and reports the captured output if
+either build or suite stalls. The child test environment disables shared compilation, MSBuild node
+reuse and the MSBuild server, and those build-isolation variables pass through the command runner
+allow-list so nested builds started by tests (for example the real design renderer) stay isolated
+too. Cleanup sweeps testhosts only inside the two temporary worktree roots and deletes only the
 two-suite temporary root. No global process kill or global test lock is used.
 
 `WorkerRuntimeLivenessTests.FullSuiteLane_QueuesUnderItsOwnCap_WhileFourCodingRunsStayActive` proves

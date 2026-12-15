@@ -12,7 +12,7 @@ namespace AgentAtrium.Tests.Database;
 /// existing project, every existing role still shared and every existing agent moved into its own
 /// project's default team.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionA.Name)]
 public sealed class TeamSchemaMigrationTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]

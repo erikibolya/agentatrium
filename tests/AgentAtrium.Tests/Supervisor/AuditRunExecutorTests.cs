@@ -27,7 +27,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// Succeeded with no commit/verify/reviewer. The lifecycle then moves the audit task
 /// Running -> Done; malformed output blocks with AuditFailed, an infrastructure failure requeues.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class AuditRunExecutorTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(90);
