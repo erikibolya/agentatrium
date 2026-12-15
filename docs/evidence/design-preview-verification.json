@@ -1,6 +1,6 @@
 {
-  "startedAt": "2026-12-15T17:43:09.132Z",
-  "baseUrl": "http://127.0.0.1:5099",
+  "startedAt": "2026-12-15T18:17:29.993Z",
+  "baseUrl": "http://127.0.0.1:5199",
   "database": "atrium_preview_verify_3",
   "projectId": "ec35144e-b182-403b-a5a1-d1490e4aa032",
   "projectName": "Preview verification 17152a4f",
@@ -155,7 +155,12 @@
     {
       "name": "auth.loginRedirected",
       "passed": true,
-      "detail": "http://127.0.0.1:5099/"
+      "detail": "http://127.0.0.1:5199/"
+    },
+    {
+      "name": "list.loaded.notLoading",
+      "passed": true,
+      "detail": "0"
     },
     {
       "name": "list.threeStudies",
@@ -190,7 +195,7 @@
     {
       "name": "list.rebuild.title",
       "passed": true,
-      "detail": "Rebuild recovery study\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n2/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 18:42\n\nNEXT"
+      "detail": "Rebuild recovery study\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n2/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 18:43\n\nNEXT"
     },
     {
       "name": "list.rebuild.reviewStatus",
@@ -225,7 +230,7 @@
     {
       "name": "render.studio.openedFromList",
       "passed": true,
-      "detail": "http://127.0.0.1:5099/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe"
+      "detail": "http://127.0.0.1:5199/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe"
     },
     {
       "name": "render.studio.threeTabs",
@@ -1003,10 +1008,10 @@
       "body": "The rendered preview is not in the artifact store. The variant data is still available.",
       "iframeCount": 0
     },
-    "rebuildElapsedMs": 18770,
+    "rebuildElapsedMs": 18418,
     "restoredFrame": {
       "found": true,
-      "url": "http://127.0.0.1:5099/api/designs/3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56/variants/335aa549-2ace-47bf-b89b-a8acf52fb85d/preview",
+      "url": "http://127.0.0.1:5199/api/designs/3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56/variants/335aa549-2ace-47bf-b89b-a8acf52fb85d/preview",
       "title": "Design variant b",
       "variantMarker": "b",
       "h1Text": "Editorial grid",
@@ -1039,7 +1044,7 @@
       "id": "0be227bc-c1d0-41bc-8e5d-1bc676438d77",
       "name": "Broken variant",
       "errorText": "The design variant failed to render: Variant 'a' was rejected: InvalidOperationException: Intentional preview generation failure in verification fixture One or more variants failed: a: InvalidOperationException: Intentional preview generation failure in verification fixture",
-      "elapsedMs": 13846,
+      "elapsedMs": 25847,
       "iframeCount": 0,
       "artifactExists": false,
       "previewStatus": 404,
@@ -1055,7 +1060,7 @@
       "previewBody": "{\"error\":\"variant_not_rendered\",\"message\":\"The design variant has not been rendered.\"}"
     }
   },
-  "totalChecks": 167,
+  "totalChecks": 168,
   "failedChecks": 0,
   "failures": [],
   "preAuthLoginIssues": {
@@ -1126,7 +1131,7 @@
       "contentSecurityPolicy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
       "frame": {
         "found": true,
-        "url": "http://127.0.0.1:5099/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/05b98db8-0de2-4f35-ac7d-bf807244387c/preview",
+        "url": "http://127.0.0.1:5199/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/05b98db8-0de2-4f35-ac7d-bf807244387c/preview",
         "title": "Design variant a",
         "variantMarker": "a",
         "h1Text": "Compact rail",
@@ -1170,7 +1175,7 @@
       "contentSecurityPolicy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
       "frame": {
         "found": true,
-        "url": "http://127.0.0.1:5099/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/88354c1c-e180-403a-91e0-2441d5c96f9c/preview",
+        "url": "http://127.0.0.1:5199/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/88354c1c-e180-403a-91e0-2441d5c96f9c/preview",
         "title": "Design variant b",
         "variantMarker": "b",
         "h1Text": "Editorial grid",
@@ -1214,7 +1219,7 @@
       "contentSecurityPolicy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
       "frame": {
         "found": true,
-        "url": "http://127.0.0.1:5099/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/c953ca43-0bec-46dc-8603-8e6d78525f0f/preview",
+        "url": "http://127.0.0.1:5199/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/c953ca43-0bec-46dc-8603-8e6d78525f0f/preview",
         "title": "Design variant c",
         "variantMarker": "c",
         "h1Text": "Soft cards",
@@ -1249,7 +1254,7 @@
       }
     }
   },
-  "finishedAt": "2026-12-15T17:43:53.201Z",
+  "finishedAt": "2026-12-15T18:18:25.089Z",
   "persistedState": {
     "rebuildVariant": [
       "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html|ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/app.css|a9640d86f3f41ea3c3e1febf0f6b3419e066aee7bfb41d7582cf106435a01308"
