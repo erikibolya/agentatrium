@@ -759,6 +759,9 @@ clearing the override falls back to the worker default instead of feeding the wi
 | Worktree Ensure rejects a checkout from another repository | `GitWorktreeServiceTests.Ensure_RejectsAWorktreeFromAnotherRepository` | ✅ |
 | Worktree Ensure never adopts the main checkout on the task branch | `GitWorktreeServiceTests.Ensure_NeverAdoptsTheMainCheckoutOnTheTaskBranch` | ✅ |
 | Worktree Ensure reports a locked stale registration | `GitWorktreeServiceTests.Ensure_ReportsLockedStaleRegistrationAsActionableFailure` | ✅ |
+| Worktree Ensure releases the task's own stale active-task lock on a missing registration or an existing checkout, and recreates/adopts on the kept branch without losing commits | `GitWorktreeServiceTests.Ensure_UnlocksOwnStaleLockOnMissingRegistrationAndRecreatesFromKeptBranch` / `Ensure_UnlocksOwnStaleLockOnExistingWorktreeBeforeAdoptingIt` | ✅ |
+| Worktree Ensure never unlocks or adopts a checkout locked by another active task | `GitWorktreeServiceTests.Ensure_NeverUnlocksOrAdoptsAWorktreeLockedByAnotherActiveTask` | ✅ |
+| Run executor unsafe-worktree recovery releases the task's own stale active-task lock, removes and recreates the checkout on the task branch and keeps committed work without manual unlock | `RunExecutorTests.Execute_Retry_AfterUnsafeRecoveryWithStaleActiveTaskLock_UnlocksRecreatesAndKeepsCommits` | ✅ |
 | Worktree Ensure accepts a linked project path via common-dir comparison | `GitWorktreeServiceTests.Ensure_AcceptsAValidWorktreeWhenTheProjectPathIsItselfLinked` | ✅ |
 | Run executor rejects a stale claim after Review without inserting a run | `RunExecutorTests.Execute_StaleClaimAfterReview_CreatesNoRunOrWorktree` | ✅ |
 | Worktree resolve uses origin when the local default branch is missing | `GitWorktreeServiceTests.ResolveHandle_UsesOriginDefaultWhenTheLocalDefaultIsMissing` | ✅ |
@@ -906,6 +909,9 @@ clearing the override falls back to the worker default instead of feeding the wi
 | Removing a worktree deletes it and keeps the branch tip | `GitWorktreeServiceTests.Remove_DeletesTheWorktreeAndKeepsTheBranchTip` | ✅ |
 | Dirty removal is refused without force and succeeds with it | `GitWorktreeServiceTests.Remove_RefusesADirtyWorktreeWithoutForceAndRemovesItWithForce` | ✅ |
 | A locked worktree reports CommandFailed with git's lock error, not DirtyWorktree | `GitWorktreeServiceTests.Remove_LockedWorktreeReportsCommandFailedWithGitStderr` | ✅ |
+| Removing a worktree releases the task's own stale active-task lock while preserving the branch and commits, and releases it even when dirty removal is refused | `GitWorktreeServiceTests.Remove_UnlocksOwnStaleActiveTaskLockBeforeRemovalAndKeepsBranch` / `Remove_WhenDirtyWithOwnStaleLock_StillReleasesTheLock` | ✅ |
+| Removing a worktree never unlocks or removes another active task's checkout | `GitWorktreeServiceTests.Remove_NeverUnlocksOrRemovesAnotherActiveTasksWorktree` | ✅ |
+| Only active-task lock reasons identify an owned lock; unqualified or invalid reasons stay manual | `GitWorktreeServiceTests.WorktreeLockReason_ReadsOnlyActiveTaskReasons` | ✅ |
 | An invalid repository path fails typed | `GitWorktreeServiceTests.Create_WithAnInvalidRepositoryPath_FailsTyped` | ✅ |
 | Git stderr stays English under a non-English ambient locale | `GitWorktreeServiceTests.Create_WithAnInvalidRepositoryPath_UsesEnglishStderrUnderADifferentLocale` | ✅ |
 | An invalid worktree root path fails typed | `GitWorktreeServiceTests.Create_WithAnInvalidWorktreeRootPath_FailsTyped` | ✅ |
