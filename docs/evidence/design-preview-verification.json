@@ -1,0 +1,1264 @@
+{
+  "startedAt": "2026-12-15T17:43:09.132Z",
+  "baseUrl": "http://127.0.0.1:5099",
+  "database": "atrium_preview_verify_3",
+  "projectId": "ec35144e-b182-403b-a5a1-d1490e4aa032",
+  "projectName": "Preview verification 17152a4f",
+  "artifactRoot": ".agentatrium/browser-artifacts",
+  "adminEmail": "admin@preview-verify.test",
+  "seededFixtures": {
+    "render": {
+      "repoPath": ".agentatrium/fixtures/render",
+      "commit": "8d3b2b6910e347df21cce708e7583fcd91aacf45"
+    },
+    "rebuild": {
+      "repoPath": ".agentatrium/fixtures/rebuild",
+      "commit": "254d322047547e93986ac48f65ca46a4046ff5ed"
+    },
+    "failure": {
+      "repoPath": ".agentatrium/fixtures/failure",
+      "commit": "77f0d1a6a7dfef62750d8da17bc8a7cfeaa94bf1"
+    }
+  },
+  "seededStudies": {
+    "render": {
+      "studyId": "5be629b9-504a-4dc9-8d2a-25955aa770fe",
+      "title": "Real rendered previews",
+      "repoPath": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/fixtures/render",
+      "commit": "8d3b2b6910e347df21cce708e7583fcd91aacf45",
+      "variants": [
+        {
+          "Id": "05b98db8-0de2-4f35-ac7d-bf807244387c",
+          "Index": 0,
+          "ManifestId": "a",
+          "Name": "Compact rail",
+          "Rationale": "The queue stays visible while the office keeps the room.",
+          "Marker": "compact-rail-real",
+          "ExpectedBorderRgb": "rgb(16, 185, 129)",
+          "ExpectedBackgroundColor": "oklch(0.208 0.042 265.755)",
+          "ExpectedFontPx": "36px",
+          "Status": 1,
+          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/05b98db80de24f35ac7dbf807244387c/index.html",
+          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/05b98db80de24f35ac7dbf807244387c/app.css",
+          "ContentHash": "a7dfdc7503bc860ae47c97485abf1ace3d8a2f7ee4cc8d2c8734ad35eda044c6"
+        },
+        {
+          "Id": "88354c1c-e180-403a-91e0-2441d5c96f9c",
+          "Index": 1,
+          "ManifestId": "b",
+          "Name": "Editorial grid",
+          "Rationale": "More canvas for the office with a narrow queue column.",
+          "Marker": "editorial-grid-real",
+          "ExpectedBorderRgb": "rgb(99, 102, 241)",
+          "ExpectedBackgroundColor": "oklch(0.257 0.09 281.288)",
+          "ExpectedFontPx": "30px",
+          "Status": 1,
+          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/88354c1ce180403a91e02441d5c96f9c/index.html",
+          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/88354c1ce180403a91e02441d5c96f9c/app.css",
+          "ContentHash": "9549240057f0f80d8165c51bd511cf84829314ab6ff0ba98b80e93cf8d13109f"
+        },
+        {
+          "Id": "c953ca43-0bec-46dc-8603-8e6d78525f0f",
+          "Index": 2,
+          "ManifestId": "c",
+          "Name": "Soft cards",
+          "Rationale": "Calmer cards with roomy spacing and soft contrast.",
+          "Marker": "soft-cards-real",
+          "ExpectedBorderRgb": "rgb(244, 114, 182)",
+          "ExpectedBackgroundColor": "oklch(0.271 0.105 12.094)",
+          "ExpectedFontPx": "24px",
+          "Status": 1,
+          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/c953ca430bec46dc86038e6d78525f0f/index.html",
+          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/5be629b9504a4dc98d2a25955aa770fe/1/c953ca430bec46dc86038e6d78525f0f/app.css",
+          "ContentHash": "de248dedd8b228fd23051ee0d4930270f1500d12e90c3714ff0a1f03bdb94237"
+        }
+      ]
+    },
+    "rebuild": {
+      "studyId": "3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56",
+      "title": "Rebuild recovery study",
+      "repoPath": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/fixtures/rebuild",
+      "commit": "254d322047547e93986ac48f65ca46a4046ff5ed",
+      "variants": [
+        {
+          "Id": "9be34376-1129-438e-a7d0-205672f4d4b1",
+          "Index": 0,
+          "ManifestId": "a",
+          "Name": "Compact rail",
+          "Rationale": "The queue stays visible while the office keeps the room.",
+          "Marker": "compact-rail-real",
+          "ExpectedBorderRgb": "rgb(16, 185, 129)",
+          "ExpectedBackgroundColor": "oklch(0.208 0.042 265.755)",
+          "ExpectedFontPx": "36px",
+          "Status": 1,
+          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/9be343761129438ea7d0205672f4d4b1/index.html",
+          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/9be343761129438ea7d0205672f4d4b1/app.css",
+          "ContentHash": "0e1e1245c8821412b87247ca9c993d6ae1b2d01db5e473a24f042863eec9955b"
+        },
+        {
+          "Id": "335aa549-2ace-47bf-b89b-a8acf52fb85d",
+          "Index": 1,
+          "ManifestId": "b",
+          "Name": "Editorial grid",
+          "Rationale": "More canvas for the office with a narrow queue column.",
+          "Marker": "editorial-grid-real",
+          "ExpectedBorderRgb": "rgb(99, 102, 241)",
+          "ExpectedBackgroundColor": "oklch(0.257 0.09 281.288)",
+          "ExpectedFontPx": "30px",
+          "Status": 1,
+          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html",
+          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/app.css",
+          "ContentHash": "a9640d86f3f41ea3c3e1febf0f6b3419e066aee7bfb41d7582cf106435a01308"
+        }
+      ]
+    },
+    "failure": {
+      "studyId": "4f2acbeb-3337-439b-b3b4-435a7e85d59e",
+      "title": "Render failure study",
+      "repoPath": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/fixtures/failure",
+      "commit": "77f0d1a6a7dfef62750d8da17bc8a7cfeaa94bf1",
+      "variants": [
+        {
+          "Id": "0be227bc-c1d0-41bc-8e5d-1bc676438d77",
+          "Index": 0,
+          "ManifestId": "a",
+          "Name": "Broken variant",
+          "Rationale": "Deliberately throws during render to verify truthful failure feedback.",
+          "Marker": "broken-variant-render",
+          "ExpectedBorderRgb": "rgb(239, 68, 68)",
+          "ExpectedBackgroundColor": "rgba(0, 0, 0, 0)",
+          "ExpectedFontPx": "16px",
+          "Status": 1,
+          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/0be227bcc1d041bc8e5d1bc676438d77/index.html",
+          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/0be227bcc1d041bc8e5d1bc676438d77/app.css",
+          "ContentHash": null
+        },
+        {
+          "Id": "22a3c6f5-2120-489a-afa7-192f568d2e97",
+          "Index": 1,
+          "ManifestId": "b",
+          "Name": "Unavailable variant",
+          "Rationale": "Has no rendered artifact yet.",
+          "Marker": "unavailable-variant",
+          "ExpectedBorderRgb": "rgba(0, 0, 0, 0)",
+          "ExpectedBackgroundColor": "rgba(0, 0, 0, 0)",
+          "ExpectedFontPx": "16px",
+          "Status": 0,
+          "RenderPath": "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/22a3c6f52120489aafa7192f568d2e97/index.html",
+          "CssPath": "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/22a3c6f52120489aafa7192f568d2e97/app.css",
+          "ContentHash": null
+        }
+      ]
+    }
+  },
+  "checks": [
+    {
+      "name": "auth.loginRedirected",
+      "passed": true,
+      "detail": "http://127.0.0.1:5099/"
+    },
+    {
+      "name": "list.threeStudies",
+      "passed": true,
+      "detail": "3"
+    },
+    {
+      "name": "list.render.present",
+      "passed": true,
+      "detail": "[\"3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56\",\"4f2acbeb-3337-439b-b3b4-435a7e85d59e\",\"5be629b9-504a-4dc9-8d2a-25955aa770fe\"]"
+    },
+    {
+      "name": "list.render.title",
+      "passed": true,
+      "detail": "Real rendered previews\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n3/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 18:42\n\nNEXT"
+    },
+    {
+      "name": "list.render.reviewStatus",
+      "passed": true,
+      "detail": "Review"
+    },
+    {
+      "name": "list.render.variantCount",
+      "passed": true,
+      "detail": "3 vs 3"
+    },
+    {
+      "name": "list.rebuild.present",
+      "passed": true,
+      "detail": "[\"3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56\",\"4f2acbeb-3337-439b-b3b4-435a7e85d59e\",\"5be629b9-504a-4dc9-8d2a-25955aa770fe\"]"
+    },
+    {
+      "name": "list.rebuild.title",
+      "passed": true,
+      "detail": "Rebuild recovery study\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n2/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 18:42\n\nNEXT"
+    },
+    {
+      "name": "list.rebuild.reviewStatus",
+      "passed": true,
+      "detail": "Review"
+    },
+    {
+      "name": "list.rebuild.variantCount",
+      "passed": true,
+      "detail": "2 vs 2"
+    },
+    {
+      "name": "list.failure.present",
+      "passed": true,
+      "detail": "[\"3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56\",\"4f2acbeb-3337-439b-b3b4-435a7e85d59e\",\"5be629b9-504a-4dc9-8d2a-25955aa770fe\"]"
+    },
+    {
+      "name": "list.failure.title",
+      "passed": true,
+      "detail": "Render failure study\n\nDESIGN REVIEW\n\nROUND 1 OF 3\n2/3 VARIANTS\nOWNER: PREVIEW VERIFIER\nUPDATED: 2026-12-15 18:42\n\nNEXT A"
+    },
+    {
+      "name": "list.failure.reviewStatus",
+      "passed": true,
+      "detail": "Review"
+    },
+    {
+      "name": "list.failure.variantCount",
+      "passed": true,
+      "detail": "2 vs 2"
+    },
+    {
+      "name": "render.studio.openedFromList",
+      "passed": true,
+      "detail": "http://127.0.0.1:5099/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe"
+    },
+    {
+      "name": "render.studio.threeTabs",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.studio.onePanel",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.iframe.sandboxOpaque",
+      "passed": true,
+      "detail": "{\"hasAttribute\":true,\"value\":\"\"}"
+    },
+    {
+      "name": "render.tab0.fallbackAbsent",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.singleIframe",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.rationale",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.frame.foundMarker",
+      "passed": true,
+      "detail": "{\"found\":true,\"marker\":\"a\"}"
+    },
+    {
+      "name": "render.tab0.frame.componentMarkup",
+      "passed": true,
+      "detail": "variant-a bg-slate-900 text-white p-6"
+    },
+    {
+      "name": "render.tab0.frame.h1Text",
+      "passed": true,
+      "detail": "Compact rail"
+    },
+    {
+      "name": "render.tab0.frame.bodyTextHasNameAndRationale",
+      "passed": true,
+      "detail": "Compact rail\n\nThe queue stays visible while the office keeps the room.\n\nQueue lane pinned left\nOffice canvas maximized"
+    },
+    {
+      "name": "render.tab0.frame.nonPlaceholderText",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.frame.noScripts",
+      "passed": true,
+      "detail": "0"
+    },
+    {
+      "name": "render.tab0.frame.styleTags",
+      "passed": true,
+      "detail": "1"
+    },
+    {
+      "name": "render.tab0.frame.cssTextNonEmpty",
+      "passed": true,
+      "detail": "7425"
+    },
+    {
+      "name": "render.tab0.frame.cssRulesNonEmpty",
+      "passed": true,
+      "detail": "14"
+    },
+    {
+      "name": "render.tab0.frame.tailwindRebuiltClass",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.frame.designCssPresent",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.frame.noStaleStylesheet",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.frame.borderFromDesignCss",
+      "passed": true,
+      "detail": "rgb(16, 185, 129) vs rgb(16, 185, 129)"
+    },
+    {
+      "name": "render.tab0.frame.backgroundFromTailwind",
+      "passed": true,
+      "detail": "oklch(0.208 0.042 265.755) vs oklch(0.208 0.042 265.755)"
+    },
+    {
+      "name": "render.tab0.frame.headingFontSizeFromTailwind",
+      "passed": true,
+      "detail": "36px vs 36px"
+    },
+    {
+      "name": "render.tab0.frame.headingFontWeight",
+      "passed": true,
+      "detail": "700"
+    },
+    {
+      "name": "render.tab0.frame.paddingFromTailwind",
+      "passed": true,
+      "detail": "24px"
+    },
+    {
+      "name": "render.tab0.frame.fontFamilyNonEmpty",
+      "passed": true,
+      "detail": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", \"Noto Sans\", Arial, sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\""
+    },
+    {
+      "name": "render.tab0.http.200",
+      "passed": true,
+      "detail": "200"
+    },
+    {
+      "name": "render.tab0.http.contentTypeHtml",
+      "passed": true,
+      "detail": "text/html; charset=utf-8"
+    },
+    {
+      "name": "render.tab0.http.cspDefaultNone",
+      "passed": true,
+      "detail": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    },
+    {
+      "name": "render.tab0.http.cspInlineStyleOnly",
+      "passed": true,
+      "detail": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    },
+    {
+      "name": "render.tab0.http.cspFrameAncestors",
+      "passed": true,
+      "detail": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    },
+    {
+      "name": "render.tab0.http.noSniff",
+      "passed": true,
+      "detail": "nosniff"
+    },
+    {
+      "name": "render.tab0.http.noStore",
+      "passed": true,
+      "detail": "private, no-store"
+    },
+    {
+      "name": "render.tab0.http.sameOriginFrame",
+      "passed": true,
+      "detail": "SAMEORIGIN"
+    },
+    {
+      "name": "render.tab0.http.noReferrer",
+      "passed": true,
+      "detail": "no-referrer"
+    },
+    {
+      "name": "render.tab0.document.hasStyleElement",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.document.hasComponentMarker",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.document.hasDesignVariantAttr",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.document.noStaleStylesheet",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.document.noScript",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab0.document.noPlaceholderText",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.iframe.sandboxOpaque",
+      "passed": true,
+      "detail": "{\"hasAttribute\":true,\"value\":\"\"}"
+    },
+    {
+      "name": "render.tab1.fallbackAbsent",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.singleIframe",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.rationale",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.frame.foundMarker",
+      "passed": true,
+      "detail": "{\"found\":true,\"marker\":\"b\"}"
+    },
+    {
+      "name": "render.tab1.frame.componentMarkup",
+      "passed": true,
+      "detail": "variant-b bg-indigo-950 text-white p-6"
+    },
+    {
+      "name": "render.tab1.frame.h1Text",
+      "passed": true,
+      "detail": "Editorial grid"
+    },
+    {
+      "name": "render.tab1.frame.bodyTextHasNameAndRationale",
+      "passed": true,
+      "detail": "Editorial grid\n\nMore canvas for the office with a narrow queue column.\n\nStory column\nOffice pane"
+    },
+    {
+      "name": "render.tab1.frame.nonPlaceholderText",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.frame.noScripts",
+      "passed": true,
+      "detail": "0"
+    },
+    {
+      "name": "render.tab1.frame.styleTags",
+      "passed": true,
+      "detail": "1"
+    },
+    {
+      "name": "render.tab1.frame.cssTextNonEmpty",
+      "passed": true,
+      "detail": "7425"
+    },
+    {
+      "name": "render.tab1.frame.cssRulesNonEmpty",
+      "passed": true,
+      "detail": "14"
+    },
+    {
+      "name": "render.tab1.frame.tailwindRebuiltClass",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.frame.designCssPresent",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.frame.noStaleStylesheet",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.frame.borderFromDesignCss",
+      "passed": true,
+      "detail": "rgb(99, 102, 241) vs rgb(99, 102, 241)"
+    },
+    {
+      "name": "render.tab1.frame.backgroundFromTailwind",
+      "passed": true,
+      "detail": "oklch(0.257 0.09 281.288) vs oklch(0.257 0.09 281.288)"
+    },
+    {
+      "name": "render.tab1.frame.headingFontSizeFromTailwind",
+      "passed": true,
+      "detail": "30px vs 30px"
+    },
+    {
+      "name": "render.tab1.frame.headingFontWeight",
+      "passed": true,
+      "detail": "700"
+    },
+    {
+      "name": "render.tab1.frame.paddingFromTailwind",
+      "passed": true,
+      "detail": "24px"
+    },
+    {
+      "name": "render.tab1.frame.fontFamilyNonEmpty",
+      "passed": true,
+      "detail": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", \"Noto Sans\", Arial, sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\""
+    },
+    {
+      "name": "render.tab1.http.200",
+      "passed": true,
+      "detail": "200"
+    },
+    {
+      "name": "render.tab1.http.contentTypeHtml",
+      "passed": true,
+      "detail": "text/html; charset=utf-8"
+    },
+    {
+      "name": "render.tab1.http.cspDefaultNone",
+      "passed": true,
+      "detail": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    },
+    {
+      "name": "render.tab1.http.cspInlineStyleOnly",
+      "passed": true,
+      "detail": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    },
+    {
+      "name": "render.tab1.http.cspFrameAncestors",
+      "passed": true,
+      "detail": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    },
+    {
+      "name": "render.tab1.http.noSniff",
+      "passed": true,
+      "detail": "nosniff"
+    },
+    {
+      "name": "render.tab1.http.noStore",
+      "passed": true,
+      "detail": "private, no-store"
+    },
+    {
+      "name": "render.tab1.http.sameOriginFrame",
+      "passed": true,
+      "detail": "SAMEORIGIN"
+    },
+    {
+      "name": "render.tab1.http.noReferrer",
+      "passed": true,
+      "detail": "no-referrer"
+    },
+    {
+      "name": "render.tab1.document.hasStyleElement",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.document.hasComponentMarker",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.document.hasDesignVariantAttr",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.document.noStaleStylesheet",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.document.noScript",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab1.document.noPlaceholderText",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.iframe.sandboxOpaque",
+      "passed": true,
+      "detail": "{\"hasAttribute\":true,\"value\":\"\"}"
+    },
+    {
+      "name": "render.tab2.fallbackAbsent",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.singleIframe",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.rationale",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.frame.foundMarker",
+      "passed": true,
+      "detail": "{\"found\":true,\"marker\":\"c\"}"
+    },
+    {
+      "name": "render.tab2.frame.componentMarkup",
+      "passed": true,
+      "detail": "variant-c bg-rose-950 text-white p-6"
+    },
+    {
+      "name": "render.tab2.frame.h1Text",
+      "passed": true,
+      "detail": "Soft cards"
+    },
+    {
+      "name": "render.tab2.frame.bodyTextHasNameAndRationale",
+      "passed": true,
+      "detail": "Soft cards\n\nCalmer cards with roomy spacing and soft contrast.\n\nQuiet review card"
+    },
+    {
+      "name": "render.tab2.frame.nonPlaceholderText",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.frame.noScripts",
+      "passed": true,
+      "detail": "0"
+    },
+    {
+      "name": "render.tab2.frame.styleTags",
+      "passed": true,
+      "detail": "1"
+    },
+    {
+      "name": "render.tab2.frame.cssTextNonEmpty",
+      "passed": true,
+      "detail": "7425"
+    },
+    {
+      "name": "render.tab2.frame.cssRulesNonEmpty",
+      "passed": true,
+      "detail": "14"
+    },
+    {
+      "name": "render.tab2.frame.tailwindRebuiltClass",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.frame.designCssPresent",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.frame.noStaleStylesheet",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.frame.borderFromDesignCss",
+      "passed": true,
+      "detail": "rgb(244, 114, 182) vs rgb(244, 114, 182)"
+    },
+    {
+      "name": "render.tab2.frame.backgroundFromTailwind",
+      "passed": true,
+      "detail": "oklch(0.271 0.105 12.094) vs oklch(0.271 0.105 12.094)"
+    },
+    {
+      "name": "render.tab2.frame.headingFontSizeFromTailwind",
+      "passed": true,
+      "detail": "24px vs 24px"
+    },
+    {
+      "name": "render.tab2.frame.headingFontWeight",
+      "passed": true,
+      "detail": "700"
+    },
+    {
+      "name": "render.tab2.frame.paddingFromTailwind",
+      "passed": true,
+      "detail": "24px"
+    },
+    {
+      "name": "render.tab2.frame.fontFamilyNonEmpty",
+      "passed": true,
+      "detail": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", \"Noto Sans\", Arial, sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\""
+    },
+    {
+      "name": "render.tab2.http.200",
+      "passed": true,
+      "detail": "200"
+    },
+    {
+      "name": "render.tab2.http.contentTypeHtml",
+      "passed": true,
+      "detail": "text/html; charset=utf-8"
+    },
+    {
+      "name": "render.tab2.http.cspDefaultNone",
+      "passed": true,
+      "detail": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    },
+    {
+      "name": "render.tab2.http.cspInlineStyleOnly",
+      "passed": true,
+      "detail": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    },
+    {
+      "name": "render.tab2.http.cspFrameAncestors",
+      "passed": true,
+      "detail": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    },
+    {
+      "name": "render.tab2.http.noSniff",
+      "passed": true,
+      "detail": "nosniff"
+    },
+    {
+      "name": "render.tab2.http.noStore",
+      "passed": true,
+      "detail": "private, no-store"
+    },
+    {
+      "name": "render.tab2.http.sameOriginFrame",
+      "passed": true,
+      "detail": "SAMEORIGIN"
+    },
+    {
+      "name": "render.tab2.http.noReferrer",
+      "passed": true,
+      "detail": "no-referrer"
+    },
+    {
+      "name": "render.tab2.document.hasStyleElement",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.document.hasComponentMarker",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.document.hasDesignVariantAttr",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.document.noStaleStylesheet",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.document.noScript",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "render.tab2.document.noPlaceholderText",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "rebuild.initialArtifactExists",
+      "passed": true,
+      "detail": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/browser-artifacts/ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html"
+    },
+    {
+      "name": "rebuild.initialPreview200",
+      "passed": true,
+      "detail": "200"
+    },
+    {
+      "name": "rebuild.artifactDeleted",
+      "passed": true,
+      "detail": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/browser-artifacts/ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html"
+    },
+    {
+      "name": "rebuild.deletedPreview404",
+      "passed": true,
+      "detail": "404"
+    },
+    {
+      "name": "rebuild.deletedPreviewTypedError",
+      "passed": true,
+      "detail": "{\"error\":\"variant_not_rendered\",\"message\":\"The rendered preview file is unavailable.\"}"
+    },
+    {
+      "name": "rebuild.deletedPreviewNoPlaceholder",
+      "passed": true,
+      "detail": "{\"error\":\"variant_not_rendered\",\"message\":\"The rendered preview file is unavailable.\"}"
+    },
+    {
+      "name": "rebuild.missing.title",
+      "passed": true,
+      "detail": "Preview file is missing"
+    },
+    {
+      "name": "rebuild.missing.body",
+      "passed": true,
+      "detail": "The rendered preview is not in the artifact store. The variant data is still available."
+    },
+    {
+      "name": "rebuild.missing.noIframe",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "rebuild.missing.noOpenWindow",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "rebuild.missing.noFullscreen",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "rebuild.missing.rebuildButton",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "rebuild.missing.noPlaceholderIframe",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "rebuild.restored.realMarker",
+      "passed": true,
+      "detail": "{\"found\":true,\"marker\":\"b\"}"
+    },
+    {
+      "name": "rebuild.restored.realComponentMarkup",
+      "passed": true,
+      "detail": "variant-b bg-indigo-950 text-white p-6 / Editorial grid"
+    },
+    {
+      "name": "rebuild.restored.nonEmptyStyles",
+      "passed": true,
+      "detail": "{\"styleTags\":1,\"rules\":13,\"length\":6611}"
+    },
+    {
+      "name": "rebuild.restored.computedStyles",
+      "passed": true,
+      "detail": "{\"border\":\"rgb(99, 102, 241)\",\"background\":\"oklch(0.257 0.09 281.288)\",\"fontSize\":\"30px\"}"
+    },
+    {
+      "name": "rebuild.restored.noStaleStylesheet",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "rebuild.restored.fallbackGone",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "rebuild.restored.fileExists",
+      "passed": true,
+      "detail": "/home/erik/atrium/AgentAtrium/.atrium/worktrees/1c04f98a8a844bfea2ff304410541cab/.agentatrium/browser-artifacts/ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html size=667"
+    },
+    {
+      "name": "rebuild.restored.preview200",
+      "passed": true,
+      "detail": "200"
+    },
+    {
+      "name": "failure.broken.initialNoIframe",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.broken.initialMissingCard",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.rebuild.errorShown",
+      "passed": true,
+      "detail": "The design variant failed to render: Variant 'a' was rejected: InvalidOperationException: Intentional preview generation failure in verification fixture One or more variants failed: a: InvalidOperationException: Intentional preview generation failure in verification fixture"
+    },
+    {
+      "name": "failure.rebuild.errorTruthful",
+      "passed": true,
+      "detail": "The design variant failed to render: Variant 'a' was rejected: InvalidOperationException: Intentional preview generation failure in verification fixture One or more variants failed: a: InvalidOperationException: Intentional preview generation failure in verification fixture"
+    },
+    {
+      "name": "failure.rebuild.errorNoUnderscoreCode",
+      "passed": true,
+      "detail": "The design variant failed to render: Variant 'a' was rejected: InvalidOperationException: Intentional preview generation failure in verification fixture One or more variants failed: a: InvalidOperationException: Intentional preview generation failure in verification fixture"
+    },
+    {
+      "name": "failure.rebuild.noIframeAfterError",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.rebuild.stillMissingFallback",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.rebuild.noArtifactCreated",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.rebuild.buttonIdle",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.unavailable.title",
+      "passed": true,
+      "detail": "This variant has not been rendered yet."
+    },
+    {
+      "name": "failure.unavailable.noIframe",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.unavailable.noRebuild",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.unavailable.noOpenWindow",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.unavailable.noPlaceholderText",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "failure.api.broken404",
+      "passed": true,
+      "detail": "404 {\"error\":\"variant_not_rendered\",\"message\":\"The rendered preview file is unavailable.\"}"
+    },
+    {
+      "name": "failure.api.unavailable404",
+      "passed": true,
+      "detail": "404 {\"error\":\"variant_not_rendered\",\"message\":\"The design variant has not been rendered.\"}"
+    },
+    {
+      "name": "console.noErrors",
+      "passed": true,
+      "detail": "[]"
+    },
+    {
+      "name": "page.noErrors",
+      "passed": true,
+      "detail": "[]"
+    }
+  ],
+  "rebuild": {
+    "studyId": "3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56",
+    "variantId": "335aa549-2ace-47bf-b89b-a8acf52fb85d",
+    "variantName": "Editorial grid",
+    "deletedArtifact": "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html",
+    "deletedPreviewResponse": {
+      "status": 404,
+      "body": "{\"error\":\"variant_not_rendered\",\"message\":\"The rendered preview file is unavailable.\"}"
+    },
+    "fallback": {
+      "reason": "missing_artifact",
+      "title": "Preview file is missing",
+      "body": "The rendered preview is not in the artifact store. The variant data is still available.",
+      "iframeCount": 0
+    },
+    "rebuildElapsedMs": 18770,
+    "restoredFrame": {
+      "found": true,
+      "url": "http://127.0.0.1:5099/api/designs/3a8d1b6a-b564-46fe-8f6f-97b88fa4bb56/variants/335aa549-2ace-47bf-b89b-a8acf52fb85d/preview",
+      "title": "Design variant b",
+      "variantMarker": "b",
+      "h1Text": "Editorial grid",
+      "rootClass": "variant-b bg-indigo-950 text-white p-6",
+      "rootTag": "section",
+      "bodyText": "Editorial grid\n\nMore canvas for the office with a narrow queue column.\n\nStory column\nOffice pane",
+      "innerHtmlLength": 429,
+      "htmlElementCount": 7,
+      "styleTagCount": 1,
+      "cssTextLength": 6611,
+      "cssRuleCount": 13,
+      "cssContainsTailwindUtility": true,
+      "cssContainsDesignCss": true,
+      "cssContainsStaleStylesheet": false,
+      "borderTopColor": "rgb(99, 102, 241)",
+      "backgroundColor": "oklch(0.257 0.09 281.288)",
+      "paddingTop": "24px",
+      "h1FontSize": "30px",
+      "h1FontWeight": "700",
+      "bodyFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", \"Noto Sans\", Arial, sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+      "hasPlaceholderText": false,
+      "scriptTagCount": 0
+    },
+    "restoredIndexBytes": 667,
+    "restoredPreviewStatus": 200
+  },
+  "failure": {
+    "studyId": "4f2acbeb-3337-439b-b3b4-435a7e85d59e",
+    "brokenVariant": {
+      "id": "0be227bc-c1d0-41bc-8e5d-1bc676438d77",
+      "name": "Broken variant",
+      "errorText": "The design variant failed to render: Variant 'a' was rejected: InvalidOperationException: Intentional preview generation failure in verification fixture One or more variants failed: a: InvalidOperationException: Intentional preview generation failure in verification fixture",
+      "elapsedMs": 13846,
+      "iframeCount": 0,
+      "artifactExists": false,
+      "previewStatus": 404,
+      "previewBody": "{\"error\":\"variant_not_rendered\",\"message\":\"The rendered preview file is unavailable.\"}"
+    },
+    "unavailableVariant": {
+      "id": "22a3c6f5-2120-489a-afa7-192f568d2e97",
+      "name": "Unavailable variant",
+      "title": "This variant has not been rendered yet.",
+      "iframeCount": 0,
+      "rebuildCount": 0,
+      "previewStatus": 404,
+      "previewBody": "{\"error\":\"variant_not_rendered\",\"message\":\"The design variant has not been rendered.\"}"
+    }
+  },
+  "totalChecks": 167,
+  "failedChecks": 0,
+  "failures": [],
+  "preAuthLoginIssues": {
+    "note": "The anonymous /login page attempts Blazor circuit initialization and logs a 401 before authentication; authenticated Design Studio pages are asserted separately below.",
+    "console": [
+      {
+        "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+      }
+    ],
+    "pageErrors": [
+      {
+        "text": "SyntaxError: Failed to execute 'json' on 'Response': Unexpected end of JSON input"
+      }
+    ]
+  },
+  "consoleIssues": [],
+  "pageErrors": [],
+  "screenshots": [
+    {
+      "file": "design-preview-list.png",
+      "title": "Design list with seeded studies",
+      "caption": "The project Design list shows the seeded render, rebuild-recovery and render-failure studies."
+    },
+    {
+      "file": "design-preview-render-variant-a.png",
+      "title": "Rendered Compact rail variant",
+      "caption": "Real rendered Compact rail preview in the Design Studio iframe with Tailwind-rebuilt CSS and variant component markup."
+    },
+    {
+      "file": "design-preview-render-variant-b.png",
+      "title": "Rendered Editorial grid variant",
+      "caption": "Real rendered Editorial grid preview in the Design Studio iframe with Tailwind-rebuilt CSS and variant component markup."
+    },
+    {
+      "file": "design-preview-render-variant-c.png",
+      "title": "Rendered Soft cards variant",
+      "caption": "Real rendered Soft cards preview in the Design Studio iframe with Tailwind-rebuilt CSS and variant component markup."
+    },
+    {
+      "file": "design-preview-rebuild-missing.png",
+      "title": "Missing preview artifact fallback",
+      "caption": "After deleting the stored index.html, Editorial grid shows the missing-artifact card with no iframe and a manager rebuild action."
+    },
+    {
+      "file": "design-preview-rebuild-restored.png",
+      "title": "Rebuilt preview restored",
+      "caption": "After clicking Rebuild preview, Editorial grid returns with its real component markup and Tailwind-rebuilt styles."
+    },
+    {
+      "file": "design-preview-failure-error.png",
+      "title": "Truthful render failure state",
+      "caption": "Rebuild of a variant whose retained source throws shows the error message and keeps the missing-artifact card with no iframe."
+    },
+    {
+      "file": "design-preview-failure-not-rendered.png",
+      "title": "Not-rendered unavailable state",
+      "caption": "A variant with no rendered artifact shows the unavailable card, with no iframe and no rebuild action."
+    }
+  ],
+  "previews": {
+    "render.a": {
+      "variantId": "05b98db8-0de2-4f35-ac7d-bf807244387c",
+      "manifestId": "a",
+      "name": "Compact rail",
+      "url": "/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/05b98db8-0de2-4f35-ac7d-bf807244387c/preview",
+      "httpStatus": 200,
+      "contentType": "text/html; charset=utf-8",
+      "contentSecurityPolicy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+      "frame": {
+        "found": true,
+        "url": "http://127.0.0.1:5099/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/05b98db8-0de2-4f35-ac7d-bf807244387c/preview",
+        "title": "Design variant a",
+        "variantMarker": "a",
+        "h1Text": "Compact rail",
+        "rootClass": "variant-a bg-slate-900 text-white p-6",
+        "rootTag": "section",
+        "bodyText": "Compact rail\n\nThe queue stays visible while the office keeps the room.\n\nQueue lane pinned left\nOffice canvas maximized",
+        "innerHtmlLength": 424,
+        "htmlElementCount": 7,
+        "styleTagCount": 1,
+        "cssTextLength": 7425,
+        "cssRuleCount": 14,
+        "cssContainsTailwindUtility": true,
+        "cssContainsDesignCss": true,
+        "cssContainsStaleStylesheet": false,
+        "borderTopColor": "rgb(16, 185, 129)",
+        "backgroundColor": "oklch(0.208 0.042 265.755)",
+        "paddingTop": "24px",
+        "h1FontSize": "36px",
+        "h1FontWeight": "700",
+        "bodyFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", \"Noto Sans\", Arial, sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+        "hasPlaceholderText": false,
+        "scriptTagCount": 0
+      },
+      "document": {
+        "bytes": 8057,
+        "hasStyleElement": true,
+        "hasComponentMarker": true,
+        "hasDesignVariantAttr": true,
+        "hasStaleStylesheet": false,
+        "hasScript": false,
+        "hasPlaceholderText": false
+      }
+    },
+    "render.b": {
+      "variantId": "88354c1c-e180-403a-91e0-2441d5c96f9c",
+      "manifestId": "b",
+      "name": "Editorial grid",
+      "url": "/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/88354c1c-e180-403a-91e0-2441d5c96f9c/preview",
+      "httpStatus": 200,
+      "contentType": "text/html; charset=utf-8",
+      "contentSecurityPolicy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+      "frame": {
+        "found": true,
+        "url": "http://127.0.0.1:5099/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/88354c1c-e180-403a-91e0-2441d5c96f9c/preview",
+        "title": "Design variant b",
+        "variantMarker": "b",
+        "h1Text": "Editorial grid",
+        "rootClass": "variant-b bg-indigo-950 text-white p-6",
+        "rootTag": "section",
+        "bodyText": "Editorial grid\n\nMore canvas for the office with a narrow queue column.\n\nStory column\nOffice pane",
+        "innerHtmlLength": 429,
+        "htmlElementCount": 7,
+        "styleTagCount": 1,
+        "cssTextLength": 7425,
+        "cssRuleCount": 14,
+        "cssContainsTailwindUtility": true,
+        "cssContainsDesignCss": true,
+        "cssContainsStaleStylesheet": false,
+        "borderTopColor": "rgb(99, 102, 241)",
+        "backgroundColor": "oklch(0.257 0.09 281.288)",
+        "paddingTop": "24px",
+        "h1FontSize": "30px",
+        "h1FontWeight": "700",
+        "bodyFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", \"Noto Sans\", Arial, sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+        "hasPlaceholderText": false,
+        "scriptTagCount": 0
+      },
+      "document": {
+        "bytes": 8062,
+        "hasStyleElement": true,
+        "hasComponentMarker": true,
+        "hasDesignVariantAttr": true,
+        "hasStaleStylesheet": false,
+        "hasScript": false,
+        "hasPlaceholderText": false
+      }
+    },
+    "render.c": {
+      "variantId": "c953ca43-0bec-46dc-8603-8e6d78525f0f",
+      "manifestId": "c",
+      "name": "Soft cards",
+      "url": "/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/c953ca43-0bec-46dc-8603-8e6d78525f0f/preview",
+      "httpStatus": 200,
+      "contentType": "text/html; charset=utf-8",
+      "contentSecurityPolicy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+      "frame": {
+        "found": true,
+        "url": "http://127.0.0.1:5099/api/designs/5be629b9-504a-4dc9-8d2a-25955aa770fe/variants/c953ca43-0bec-46dc-8603-8e6d78525f0f/preview",
+        "title": "Design variant c",
+        "variantMarker": "c",
+        "h1Text": "Soft cards",
+        "rootClass": "variant-c bg-rose-950 text-white p-6",
+        "rootTag": "section",
+        "bodyText": "Soft cards\n\nCalmer cards with roomy spacing and soft contrast.\n\nQuiet review card",
+        "innerHtmlLength": 394,
+        "htmlElementCount": 5,
+        "styleTagCount": 1,
+        "cssTextLength": 7425,
+        "cssRuleCount": 14,
+        "cssContainsTailwindUtility": true,
+        "cssContainsDesignCss": true,
+        "cssContainsStaleStylesheet": false,
+        "borderTopColor": "rgb(244, 114, 182)",
+        "backgroundColor": "oklch(0.271 0.105 12.094)",
+        "paddingTop": "24px",
+        "h1FontSize": "24px",
+        "h1FontWeight": "700",
+        "bodyFontFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", \"Noto Sans\", Arial, sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\"",
+        "hasPlaceholderText": false,
+        "scriptTagCount": 0
+      },
+      "document": {
+        "bytes": 8027,
+        "hasStyleElement": true,
+        "hasComponentMarker": true,
+        "hasDesignVariantAttr": true,
+        "hasStaleStylesheet": false,
+        "hasScript": false,
+        "hasPlaceholderText": false
+      }
+    }
+  },
+  "finishedAt": "2026-12-15T17:43:53.201Z",
+  "persistedState": {
+    "rebuildVariant": [
+      "ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/index.html|ec35144eb182403ba5a1d1490e4aa032/3a8d1b6ab56446fe8f6f97b88fa4bb56/1/335aa5492ace47bfb89ba8acf52fb85d/app.css|a9640d86f3f41ea3c3e1febf0f6b3419e066aee7bfb41d7582cf106435a01308"
+    ],
+    "brokenVariant": [
+      "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/0be227bcc1d041bc8e5d1bc676438d77/index.html|ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/0be227bcc1d041bc8e5d1bc676438d77/app.css|"
+    ],
+    "unavailableVariant": [
+      "ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/22a3c6f52120489aafa7192f568d2e97/index.html|ec35144eb182403ba5a1d1490e4aa032/4f2acbeb3337439bb3b4435a7e85d59e/1/22a3c6f52120489aafa7192f568d2e97/app.css|"
+    ]
+  }
+}
