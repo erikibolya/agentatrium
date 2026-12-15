@@ -1296,13 +1296,6 @@ public sealed class WorkerRuntime : IAsyncDisposable
     /// </summary>
     private static IReadOnlyList<string> UpdateCapabilities(WorkerConfig config)
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            // The detached self-update applier is Windows-specific (WinExe swap and restart).
-            // Linux/headless workers are deployed by the operator's publish script instead.
-            return [WorkerCapabilities.Worker];
-        }
-
         try
         {
             var source = WorkerUpdateSource.Resolve(
