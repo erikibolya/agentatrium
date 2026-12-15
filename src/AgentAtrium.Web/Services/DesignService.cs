@@ -27,7 +27,8 @@ public enum DesignError
     ProgrammerUnavailable,
     DesignBranchMissing,
     PreviewUnavailable,
-    PreviewStopFailed
+    PreviewStopFailed,
+    VariantRebuildFailed
 }
 
 public static class DesignErrorCodes
@@ -51,6 +52,7 @@ public static class DesignErrorCodes
         DesignError.DesignBranchMissing => "design_branch_missing",
         DesignError.PreviewUnavailable => "preview_unavailable",
         DesignError.PreviewStopFailed => "preview_stop_failed",
+        DesignError.VariantRebuildFailed => "variant_rebuild_failed",
         _ => "unknown"
     };
 }
@@ -106,12 +108,21 @@ public sealed record DesignVariantView(
     string Rationale,
     DesignVariantStatus Status,
     string? RenderPath,
-    string? ContentHash)
+    string? ContentHash,
+    bool PreviewAvailable = false)
 {
-    /// <summary>Only a rendered or approved variant has a static preview to embed.</summary>
+    /// <summary>
+    /// Only a rendered or approved variant whose stored <c>index.html</c> actually exists under
+    /// the artifact root has a static preview to embed. The studio never points an iframe at a
+    /// missing artifact that would answer with JSON.
+    /// </summary>
     public bool IsPreviewable =>
-        Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected
+        PreviewAvailable
+        && Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected
         && !string.IsNullOrWhiteSpace(RenderPath);
+
+    /// <summary>A rendered variant whose stored artifacts are missing can be rebuilt from source.</summary>
+    public bool CanRebuild => Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected;
 }
 
 /// <summary>One persisted comment with the author label the studio displays.</summary>
@@ -308,7 +319,8 @@ public sealed class DesignService(
     IProjectAccess? access = null,
     IDesignDecisionService? decisions = null,
     SupervisorSignal? signal = null,
-    SupervisorEvents? supervisorEvents = null) : IDesignService
+    SupervisorEvents? supervisorEvents = null,
+    IDesignArtifactStore? artifacts = null) : IDesignService
 {
     public const int DefaultMaxRounds = 3;
     public const int DefaultVariantCount = 3;
@@ -982,10 +994,29 @@ public sealed class DesignService(
                 .Select(account => new { account.Id, account.DisplayName })
                 .ToDictionaryAsync(row => row.Id, row => row.DisplayName, cancellationToken);
 
-        var variants = study.Variants
-            .OrderBy(variant => variant.Round)
-            .ThenBy(variant => variant.Index)
-            .Select(variant => new DesignVariantView(
+        // Preview availability is a filesystem fact, not just row state: an old study can still
+        // say Rendered while its stored artifact files are gone. Probe index.html through the
+        // store so the studio never embeds an iframe that answers with JSON.
+        var variants = new List<DesignVariantView>();
+        foreach (var variant in study.Variants
+                     .OrderBy(row => row.Round)
+                     .ThenBy(row => row.Index))
+        {
+            var previewAvailable = false;
+            if (artifacts is not null
+                && variant.Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected
+                && !string.IsNullOrWhiteSpace(variant.RenderPath))
+            {
+                previewAvailable = await artifacts.OpenAsync(
+                    study.ProjectId,
+                    study.Id,
+                    variant.Round,
+                    variant.Id,
+                    "index.html",
+                    cancellationToken) is not null;
+            }
+
+            variants.Add(new DesignVariantView(
                 variant.Id,
                 variant.Round,
                 variant.Index,
@@ -993,8 +1024,9 @@ public sealed class DesignService(
                 variant.Rationale,
                 variant.Status,
                 variant.RenderPath,
-                variant.ContentHash))
-            .ToArray();
+                variant.ContentHash,
+                previewAvailable));
+        }
 
         var comments = study.Comments
             .OrderBy(comment => comment.CreatedAt)
@@ -1020,7 +1052,7 @@ public sealed class DesignService(
             .Select(document => (KnowledgeStatus?)document.Status)
             .FirstOrDefaultAsync(cancellationToken);
 
-        return new DesignStudioView(ToView(study), variants, comments, knowledgeStatus);
+        return new DesignStudioView(ToView(study), variants.ToArray(), comments, knowledgeStatus);
     }
 
     public async Task<DesignOperationResult> AddCommentAsync(

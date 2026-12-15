@@ -213,9 +213,11 @@ builder.Services.AddScoped<IDesignService>(services => new DesignService(
     services.GetService<IProjectAccess>(),
     services.GetRequiredService<IDesignDecisionService>(),
     services.GetRequiredService<AgentAtrium.Supervisor.SupervisorSignal>(),
-    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorEvents>()));
+    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorEvents>(),
+    services.GetRequiredService<AgentAtrium.Core.Design.IDesignArtifactStore>()));
 builder.Services.AddScoped<DesignPreviewService>();
 builder.Services.AddScoped<IDesignPreviewService>(services => services.GetRequiredService<DesignPreviewService>());
+builder.Services.AddScoped<IDesignVariantRecoveryService, DesignVariantRecoveryService>();
 builder.Services.AddScoped<IDesignMetricsService, DesignMetricsService>();
 builder.Services.AddHostedService<DesignPreviewReaper>();
 builder.Services.AddHttpClient(AgentAtrium.Web.Api.DesignLivePreviewApi.HttpClientName, client =>
