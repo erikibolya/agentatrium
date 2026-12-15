@@ -30,7 +30,10 @@ internal sealed record PostgresServerHandle(
 /// </remarks>
 internal static class PostgresServer
 {
-    private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
+    // The concurrent two-full-suite isolation proof starts two extra containers while the host
+    // also runs the outer verify suite; under that load Docker can take longer than two minutes
+    // to hand back a ready server, which used to surface as a spurious collection-fixture timeout.
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(4);
     private static readonly TimeSpan DisposeTimeout = TimeSpan.FromSeconds(10);
 
     private static readonly Lazy<Task<PostgresServerHandle>> Start = new(

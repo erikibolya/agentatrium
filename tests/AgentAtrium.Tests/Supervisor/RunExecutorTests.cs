@@ -2731,6 +2731,94 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_Retry_AfterUnsafeRecoveryWithStaleActiveTaskLock_UnlocksRecreatesAndKeepsCommits()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo, attempt: 2);
+
+        var worktreeService = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var handle = await worktreeService.CreateAsync(seeded.Project, seeded.Task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "kept.txt"), "kept\n");
+        var keptCommit = await worktreeService.CommitAllAsync(handle, "feat: keep committed work");
+        var orphanFile = Path.Combine(handle.Path, "orphan-edit.tmp");
+        await File.WriteAllTextAsync(orphanFile, "partial edit from the orphaned session");
+
+        var lockReason = WorktreeLockReason.ActiveTask(seeded.Task.Id);
+        var locked = repo.RunGit("worktree", "lock", handle.Path, "--reason", lockReason);
+        Assert.True(locked.Succeeded, locked.ToString());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var previous = new Run
+            {
+                TaskId = seeded.Task.Id,
+                AgentInstanceId = seeded.Agent.Id,
+                OpenCodeSessionId = "ses_orphaned_builder_locked",
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                WorktreePath = handle.Path,
+                BranchName = handle.Branch,
+                FailureReason = RunFailureReason.LeaseExpired.ToString(),
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+                EndedAt = DateTimeOffset.UtcNow.AddMinutes(-4)
+            };
+            db.Runs.Add(previous);
+            await db.SaveChangesAsync();
+
+            db.RunEvents.Add(new RunEvent
+            {
+                RunId = previous.Id,
+                Type = WorktreeEventTypes.Unsafe,
+                PayloadJson = JsonSerializer.Serialize(new
+                {
+                    runId = previous.Id,
+                    worktreePath = handle.Path,
+                    branch = handle.Branch,
+                    sessionId = previous.OpenCodeSessionId
+                })
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            worktrees: worktreeService);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+
+        // The stale active-task lock must be released by automatic recovery without a human
+        // running `git worktree unlock`, then the unsafe checkout is removed and recreated on the
+        // same task branch from the kept branch.
+        Assert.Contains(WorktreeEventTypes.Recreated, stored.Events);
+        Assert.DoesNotContain(WorktreeEventTypes.Reused, stored.Events);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Equal(handle.Branch, stored.Run.BranchName);
+        Assert.False(File.Exists(orphanFile));
+        Assert.Equal("kept\n", await File.ReadAllTextAsync(Path.Combine(stored.Run.WorktreePath!, "kept.txt")));
+        Assert.True(File.Exists(Path.Combine(stored.Run.WorktreePath!, "verified.marker")));
+
+        var list = repo.RunGit("worktree", "list", "--porcelain");
+        Assert.True(list.Succeeded, list.ToString());
+        Assert.DoesNotContain("locked", list.StandardOutput);
+
+        var branch = repo.RunGit("rev-parse", "--verify", $"refs/heads/{handle.Branch}");
+        Assert.True(branch.Succeeded, branch.ToString());
+        var keptAncestor = repo.RunGit(
+            "merge-base",
+            "--is-ancestor",
+            keptCommit,
+            $"refs/heads/{handle.Branch}");
+        Assert.True(keptAncestor.Succeeded, keptAncestor.ToString());
+    }
+
+    [Fact]
     public async Task Execute_Retry_UsesTheOriginBaseWhenTheLocalDefaultBranchIsMissing()
     {
         using var repo = new ToyRepoFixture();
