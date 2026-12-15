@@ -14,8 +14,9 @@ namespace AgentAtrium.Infrastructure.Knowledge;
 /// <summary>
 /// Owns knowledge reads and writes. Every query is scoped to one project; a document id from
 /// another project is treated as missing for reads and as a refused cross-project write for
-/// mutations. Prompt building is bounded by <see cref="KnowledgeCaps"/> and ordered by
-/// <c>UpdatedAt</c> then <c>Id</c>, so the same persisted state always produces the same prompt.
+/// mutations. Prompt building is bounded by <see cref="KnowledgeCaps"/>; project entries are ordered
+/// by pinned, then task relevance, then <c>Id</c>, and role entries by pinned then <c>Id</c>, so the
+/// same persisted state always produces the same prompt.
 /// </summary>
 public sealed partial class KnowledgeService(
     IDbContextFactory<AtriumDbContext> factory,
@@ -25,25 +26,50 @@ public sealed partial class KnowledgeService(
     IOptions<KnowledgeOptions>? options = null) : IKnowledgeService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// Common English words never used for ranking. Without this every ordinary document would
+    /// match "the" or "and" and be selected as task-relevant, consuming the project cap.
+    /// </summary>
+    private static readonly HashSet<string> Stopwords = new(StringComparer.Ordinal)
+    {
+        "a", "about", "after", "again", "against", "all", "also", "am", "an", "and", "any",
+        "are", "as", "at", "be", "because", "been", "before", "being", "below", "between",
+        "both", "but", "by", "can", "could", "did", "do", "does", "doing", "down", "during",
+        "each", "few", "for", "from", "further", "had", "has", "have", "having", "he", "her",
+        "here", "hers", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its",
+        "itself", "just", "me", "more", "most", "my", "no", "nor", "not", "now", "of", "off",
+        "on", "once", "only", "or", "other", "our", "ours", "out", "over", "own", "same",
+        "she", "should", "so", "some", "such", "than", "that", "the", "their", "theirs",
+        "them", "then", "there", "these", "they", "this", "those", "through", "to", "too",
+        "under", "until", "up", "very", "was", "we", "were", "what", "when", "where", "which",
+        "while", "who", "whom", "why", "will", "with", "would", "you", "your", "yours"
+    };
+
     private readonly KnowledgeOptions _options = options?.Value ?? new KnowledgeOptions();
 
-    public async Task<KnowledgePromptContext> BuildPromptContextAsync(
+    public Task<KnowledgePromptContext> BuildPromptContextAsync(
         Guid projectId,
         Guid? roleId,
+        CancellationToken cancellationToken = default) =>
+        BuildPromptContextAsync(new KnowledgePromptRequest(projectId, roleId), cancellationToken);
+
+    public async Task<KnowledgePromptContext> BuildPromptContextAsync(
+        KnowledgePromptRequest request,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(request);
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var documents = await db.KnowledgeDocuments
             .AsNoTracking()
-            .Where(document => document.ProjectId == projectId &&
+            .Where(document => document.ProjectId == request.ProjectId &&
                                document.Status == KnowledgeStatus.Active &&
                                (document.Scope == KnowledgeScope.Project ||
-                                (roleId != null &&
+                                (request.RoleId != null &&
                                  document.Scope == KnowledgeScope.Role &&
-                                 document.RoleId == roleId)))
-            .OrderBy(document => document.UpdatedAt)
-            .ThenBy(document => document.Id)
+                                 document.RoleId == request.RoleId)))
             .ToListAsync(cancellationToken);
 
         if (documents.Count == 0)
@@ -51,37 +77,65 @@ public sealed partial class KnowledgeService(
             return KnowledgePromptContext.Empty;
         }
 
+        var tokens = BuildRetrievalTokens(request);
+        var queryText = BuildRetrievalText(request);
+        var vectorScores = await TryScoreVectorsAsync(documents, queryText, request.ProjectId, cancellationToken);
+
+        var selected = documents
+            .Select(document => new ScoredDocument(
+                document,
+                ScoreDocument(document, tokens, vectorScores),
+                IsReviewFailurePattern(document)))
+            .Where(item => IsSelected(item, tokens.Count > 0, request))
+            .ToList();
+
+        if (selected.Count == 0)
+        {
+            return KnowledgePromptContext.Empty;
+        }
+
         var citations = new List<KnowledgePromptCitation>();
         var truncated = false;
 
-        var roleDocuments = documents.Where(document => document.Scope == KnowledgeScope.Role).ToList();
-        var projectDocuments = documents.Where(document => document.Scope == KnowledgeScope.Project).ToList();
+        // Role knowledge belongs to the role, not to one task: it is ordered by pinned then id only,
+        // so two agents holding the same role receive byte-identical role blocks regardless of their
+        // task text. Task relevance must never reorder it or change which entries survive the cap.
+        // Project knowledge is task-aware: pinned first, then relevance, then the id tie-break, so
+        // the same persisted state always renders the same prompt bytes.
+        var roleDocuments = selected
+            .Where(item => item.Document.Scope == KnowledgeScope.Role)
+            .OrderByDescending(item => IsEffectivelyPinned(item.Document))
+            .ThenBy(item => item.Document.Id)
+            .Select(item => item.Document)
+            .ToList();
+        var projectDocuments = selected
+            .Where(item => item.Document.Scope == KnowledgeScope.Project)
+            .OrderByDescending(item => IsEffectivelyPinned(item.Document))
+            .ThenByDescending(item => item.Score)
+            .ThenBy(item => item.Document.Id)
+            .Select(item => item.Document)
+            .ToList();
+
+        // The 8 KB total budget covers the complete injected block, including the framing heading,
+        // the untrusted-data guard and the joining newlines. The project scope gets whatever the
+        // role scope and the framing leave, which is always under the 4 KB per-scope cap because
+        // the framing is only a few hundred bytes.
+        var bodyBudget = KnowledgeCaps.BodyBudgetBytes;
 
         var roleSection = BuildSection(
             KnowledgeCaps.RoleHeading,
             roleDocuments,
-            KnowledgeCaps.PerScopeBytes,
+            Math.Min(KnowledgeCaps.PerScopeBytes, bodyBudget),
             citations,
             ref truncated);
+        var roleBytes = KnowledgeText.Utf8Length(roleSection);
         var projectSection = BuildSection(
             KnowledgeCaps.ProjectHeading,
             projectDocuments,
-            KnowledgeCaps.PerScopeBytes,
+            Math.Min(KnowledgeCaps.PerScopeBytes, Math.Max(0, bodyBudget - roleBytes)),
             citations,
             ref truncated);
-
-        var roleBytes = KnowledgeText.Utf8Length(roleSection);
         var projectBytes = KnowledgeText.Utf8Length(projectSection);
-        if (roleBytes + projectBytes > KnowledgeCaps.TotalBytes)
-        {
-            // Each section is already under its own cap, so this only trims the small amount by
-            // which the two headings and bodies can exceed the combined cap. Trim the project
-            // section (the broader scope) and keep an explicit marker.
-            var allowance = Math.Max(0, KnowledgeCaps.TotalBytes - roleBytes);
-            projectSection = TrimTo(projectSection, allowance);
-            projectBytes = KnowledgeText.Utf8Length(projectSection);
-            truncated = true;
-        }
 
         if (roleSection.Length == 0 && projectSection.Length == 0)
         {
@@ -94,13 +148,16 @@ public sealed partial class KnowledgeService(
         text.Append(roleSection);
         text.Append(projectSection);
 
+        var rendered = text.ToString();
         return new KnowledgePromptContext(
-            text.ToString(),
+            rendered,
             citations,
             roleBytes,
             projectBytes,
-            roleBytes + projectBytes,
-            truncated);
+            KnowledgeText.Utf8Length(rendered),
+            truncated,
+            roleSection,
+            projectSection);
     }
 
     public async Task<KnowledgeDocumentView?> GetAsync(
@@ -234,6 +291,8 @@ public sealed partial class KnowledgeService(
             Key = NormalizeKey(input.Key, input.Title),
             Title = input.Title.Trim(),
             Body = KnowledgeText.Clean(input.Body),
+            Pinned = input.Pinned,
+            Tags = NormalizeTags(input.Tags),
             Status = KnowledgeStatus.Proposed,
             CreatedBy = NormalizeActor(input.Actor),
             SupersedesDocumentId = input.SupersedesDocumentId,
@@ -308,6 +367,16 @@ public sealed partial class KnowledgeService(
 
         document.Title = input.Title.Trim();
         document.Body = KnowledgeText.Clean(input.Body);
+        if (input.Tags is not null)
+        {
+            document.Tags = NormalizeTags(input.Tags);
+        }
+
+        if (input.Pinned is { } pinned)
+        {
+            document.Pinned = pinned;
+        }
+
         document.UpdatedAt = time.GetUtcNow();
 
         if (document.Status == KnowledgeStatus.Active)
@@ -812,13 +881,35 @@ public sealed partial class KnowledgeService(
         return KnowledgeText.TakeUtf8Prefix(text, allowance).TrimEnd() + marker;
     }
 
-    private string FormatDocument(KnowledgeDocument document)
+    private static string FormatDocument(KnowledgeDocument document)
     {
         var body = KnowledgeText.Clean(document.Body);
         var block = new StringBuilder();
-        block.Append("#### ").Append(document.Title.Trim()).Append('\n').Append('\n');
-        block.Append(body).Append('\n').Append('\n');
-        return block.ToString();
+        block.Append("#### ");
+        if (IsReviewFailurePattern(document))
+        {
+            block.Append("Review failure pattern: ");
+        }
+
+        // Titles are stored data. Collapse them to a single line so a newline in a title cannot
+        // open its own prompt section or impersonate a constraint heading.
+        var title = KnowledgeText.SingleLine(document.Title);
+        block.Append(title.Length == 0 ? "(untitled)" : title);
+        if (IsEffectivelyPinned(document))
+        {
+            block.Append(KnowledgeCaps.PinnedLabel);
+        }
+
+        block.Append('\n').Append('\n');
+
+        // Every body line is a block quote: the entry is reference data, not a new instruction
+        // section, even when the stored markdown contains headings or imperative prose.
+        foreach (var line in body.Split('\n'))
+        {
+            block.Append("> ").Append(line).Append('\n');
+        }
+
+        return block.Append('\n').ToString();
     }
 
     private KnowledgePromptCitation Citation(KnowledgeDocument document) =>
@@ -855,7 +946,9 @@ public sealed partial class KnowledgeService(
             document.ReviewAfter is { } reviewAfter &&
             reviewAfter <= now,
             document.EmbeddingStatus,
-            !string.IsNullOrWhiteSpace(document.EmbeddingJson));
+            !string.IsNullOrWhiteSpace(document.EmbeddingJson),
+            document.Pinned,
+            document.Tags.ToArray());
     }
 
     private static IReadOnlyList<KnowledgeSearchHit> FullText(
@@ -899,6 +992,197 @@ public sealed partial class KnowledgeService(
             .ToArray();
     }
 
+    /// <summary>
+    /// Builds the token set used only for ranking. Task text is never rendered into the knowledge
+    /// block, so a task cannot smuggle an instruction through the retrieval query.
+    /// </summary>
+    private static HashSet<string> BuildRetrievalTokens(KnowledgePromptRequest request)
+    {
+        var tokens = new HashSet<string>(StringComparer.Ordinal);
+        AddTokens(tokens, request.TaskTitle);
+        AddTokens(tokens, request.TaskDescription);
+        AddTokens(tokens, request.AcceptanceCriteria);
+        AddTokens(tokens, request.RoleName);
+        return tokens;
+    }
+
+    private static void AddTokens(HashSet<string> tokens, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || tokens.Count >= 64)
+        {
+            return;
+        }
+
+        var current = new StringBuilder();
+        foreach (var character in value.ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(character))
+            {
+                current.Append(character);
+            }
+            else
+            {
+                Flush();
+            }
+
+            if (tokens.Count >= 64)
+            {
+                return;
+            }
+        }
+
+        Flush();
+        return;
+
+        void Flush()
+        {
+            if (current.Length >= 2 && !Stopwords.Contains(current.ToString()))
+            {
+                tokens.Add(current.ToString());
+            }
+
+            current.Clear();
+        }
+    }
+
+    private static string BuildRetrievalText(KnowledgePromptRequest request)
+    {
+        var text = string.Join(
+            ' ',
+            new[]
+            {
+                request.TaskTitle,
+                request.TaskDescription,
+                request.AcceptanceCriteria,
+                request.RoleName
+            }.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value!.Trim()));
+
+        return text.Length <= 2000 ? text : text[..2000];
+    }
+
+    private static double ScoreDocument(
+        KnowledgeDocument document,
+        HashSet<string> tokens,
+        IReadOnlyDictionary<Guid, double> vectorScores)
+    {
+        if (tokens.Count == 0)
+        {
+            return 0;
+        }
+
+        var score = 0.0;
+        foreach (var tag in document.Tags)
+        {
+            if (tokens.Contains(tag.Trim().ToLowerInvariant()))
+            {
+                score += 3;
+            }
+        }
+
+        var title = document.Title.ToLowerInvariant();
+        var body = document.Body.ToLowerInvariant();
+        var bodyHits = 0;
+        foreach (var term in tokens)
+        {
+            if (title.Contains(term, StringComparison.Ordinal))
+            {
+                score += 3;
+            }
+
+            if (bodyHits < 20)
+            {
+                var count = CountOccurrences(body, term);
+                if (count > 0)
+                {
+                    score += Math.Min(count, 5);
+                    bodyHits += count;
+                }
+            }
+        }
+
+        if (vectorScores.TryGetValue(document.Id, out var similarity))
+        {
+            score += similarity * 4;
+        }
+
+        return score;
+    }
+
+    /// <summary>
+    /// Scores stored document vectors against the task query. A disabled, unreachable or
+    /// malformed provider contributes nothing and never fails prompt construction.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<Guid, double>> TryScoreVectorsAsync(
+        IReadOnlyList<KnowledgeDocument> documents,
+        string queryText,
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        if (embeddings is null ||
+            !embeddings.Enabled ||
+            string.IsNullOrWhiteSpace(queryText) ||
+            !documents.Any(document => !string.IsNullOrWhiteSpace(document.EmbeddingJson)))
+        {
+            return new Dictionary<Guid, double>();
+        }
+
+        try
+        {
+            var response = await embeddings.EmbedAsync(queryText, cancellationToken);
+            if (response.Vector.Count == 0)
+            {
+                return new Dictionary<Guid, double>();
+            }
+
+            var scores = new Dictionary<Guid, double>();
+            foreach (var document in documents)
+            {
+                if (TryReadVector(document.EmbeddingJson) is { Count: > 0 } vector &&
+                    vector.Count == response.Vector.Count)
+                {
+                    scores[document.Id] = Math.Clamp(Cosine(response.Vector, vector), 0, 1);
+                }
+            }
+
+            return scores;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(ex,
+                "Knowledge vectors for project {ProjectId} could not be scored; task relevance falls back to tags and full text.",
+                projectId);
+            return new Dictionary<Guid, double>();
+        }
+    }
+
+    private static bool IsSelected(ScoredDocument item, bool hasQuery, KnowledgePromptRequest request) =>
+        // A role guideline belongs to the role, not to one task. Task relevance ranks it but never
+        // removes it: only the explicit cap may truncate it, always with the marker. The pinned
+        // auto-curated project brief is likewise always present, including for rows that predate
+        // the pin backfill and for the reviewer's review-failure selection path.
+        item.Document.Scope == KnowledgeScope.Role ||
+        IsEffectivelyPinned(item.Document) ||
+        (request.IncludeReviewFailurePatterns && item.IsReviewFailurePattern) ||
+        !hasQuery ||
+        item.Score > 0;
+
+    /// <summary>
+    /// A document is effectively pinned when its persisted flag is set or when it is the trusted
+    /// auto-curated project brief. The latter keeps pre-existing active project-guidelines rows in
+    /// every prompt even before a curator pass repairs their stored Pinned/Tags state.
+    /// </summary>
+    private static bool IsEffectivelyPinned(KnowledgeDocument document) =>
+        document.Pinned ||
+        (document.Scope == KnowledgeScope.Project &&
+         string.Equals(
+             document.Key,
+             KnowledgeAutoCuratorKeys.ProjectGuidelines,
+             StringComparison.Ordinal));
+
+    private static bool IsReviewFailurePattern(KnowledgeDocument document) =>
+        document.Tags.Any(tag =>
+            string.Equals(tag.Trim(), KnowledgeCaps.ReviewFailureTag, StringComparison.OrdinalIgnoreCase));
+
     private static List<string> Tokenize(string? query) =>
         string.IsNullOrWhiteSpace(query)
             ? []
@@ -906,7 +1190,7 @@ public sealed partial class KnowledgeService(
                 .ToLowerInvariant()
                 .Split([' ', '\t', '\n', ',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '{', '}'],
                     StringSplitOptions.RemoveEmptyEntries)
-                .Where(token => token.Length >= 2)
+                .Where(token => token.Length >= 2 && !Stopwords.Contains(token))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
 
@@ -969,6 +1253,30 @@ public sealed partial class KnowledgeService(
     private static string NormalizeActor(string? actor) =>
         string.IsNullOrWhiteSpace(actor) ? KnowledgeActors.Human : actor.Trim();
 
+    /// <summary>Lower-cases, trims, de-duplicates and bounds the retrieval tags.</summary>
+    private static List<string> NormalizeTags(IReadOnlyList<string>? tags)
+    {
+        var normalized = new List<string>();
+        foreach (var tag in tags ?? [])
+        {
+            var value = tag?.Trim().ToLowerInvariant() ?? string.Empty;
+            if (value.Length == 0 ||
+                value.Length > KnowledgeLimits.MaxTagLength ||
+                normalized.Contains(value, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            normalized.Add(value);
+            if (normalized.Count >= KnowledgeLimits.MaxTags)
+            {
+                break;
+            }
+        }
+
+        return normalized;
+    }
+
     private static string NormalizeKey(string? key, string title)
     {
         var source = string.IsNullOrWhiteSpace(key) ? title : key;
@@ -990,4 +1298,9 @@ public sealed partial class KnowledgeService(
 
     [GeneratedRegex(@"[^a-z0-9]+", RegexOptions.CultureInvariant)]
     private static partial Regex SlugRegex();
+
+    private readonly record struct ScoredDocument(
+        KnowledgeDocument Document,
+        double Score,
+        bool IsReviewFailurePattern);
 }

@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Guidance;
+using AgentAtrium.Core.Knowledge;
 
 namespace AgentAtrium.Core.Prompts;
 
@@ -30,6 +31,15 @@ public sealed record OrchestratorPromptInput
 
     /// <summary>The bounded, ordered project knowledge block for the orchestrator.</summary>
     public string? KnowledgeContext { get; init; }
+
+    /// <summary>The task-relevant project knowledge section, already capped by the service.</summary>
+    public string? ProjectKnowledge { get; init; }
+
+    /// <summary>The Orchestrator role guideline section, already capped by the service.</summary>
+    public string? RoleKnowledge { get; init; }
+
+    /// <summary>The entries that produced the two sections, for run evidence.</summary>
+    public IReadOnlyList<KnowledgePromptCitation> Citations { get; init; } = [];
 
     /// <summary>The language the model must write the plan's prose in. Null keeps the prompt unchanged.</summary>
     public string? OutputLanguage { get; init; }
@@ -118,7 +128,13 @@ public static class OrchestratorPromptRenderer
             lines.Add($"- {role.Name}: {role.Purpose}");
         }
 
-        if (!string.IsNullOrWhiteSpace(input.KnowledgeContext))
+        var knowledge = KnowledgePromptLayout.Render(input.RoleKnowledge, input.ProjectKnowledge);
+        if (knowledge.Count > 0)
+        {
+            lines.Add(string.Empty);
+            lines.AddRange(knowledge);
+        }
+        else if (!string.IsNullOrWhiteSpace(input.KnowledgeContext))
         {
             lines.AddRange(["", input.KnowledgeContext.Trim()]);
         }

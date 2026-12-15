@@ -40,14 +40,14 @@ public sealed class KnowledgeRunDetailRenderingTests(PostgresFixture fixture) : 
         }
 
         var service = KnowledgeTestSupport.CreateService(Database.CreateFactory());
-        await KnowledgeTestSupport.ProposeAndApproveAsync(
+        var roleDocumentId = await KnowledgeTestSupport.ProposeAndApproveAsync(
             service,
             graph.ProjectId,
             KnowledgeScope.Role,
             graph.BuilderRoleId,
             "Rendered role guideline",
             "The rendered role excerpt says run-the-suite.");
-        await KnowledgeTestSupport.ProposeAndApproveAsync(
+        var projectDocumentId = await KnowledgeTestSupport.ProposeAndApproveAsync(
             service,
             graph.ProjectId,
             KnowledgeScope.Project,
@@ -73,6 +73,13 @@ public sealed class KnowledgeRunDetailRenderingTests(PostgresFixture fixture) : 
         Assert.Contains("deploy-through-the-gate", rendered);
         Assert.Contains("data-testid=\"run-knowledge-citation\"", html);
         Assert.Equal(2, CountOccurrences(html, "data-testid=\"run-knowledge-citation\""));
+
+        // The persisted document id is part of the visible evidence, not just the read model.
+        Assert.Contains($"data-document-id=\"{roleDocumentId}\"", html);
+        Assert.Contains($"data-document-id=\"{projectDocumentId}\"", html);
+        Assert.Contains(roleDocumentId.ToString("N")[..8], rendered);
+        Assert.Contains(projectDocumentId.ToString("N")[..8], rendered);
+        Assert.Equal(2, CountOccurrences(html, "data-testid=\"run-knowledge-citation-id\""));
     }
 
     [Fact]

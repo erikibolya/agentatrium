@@ -300,11 +300,22 @@ internal static class KnowledgeTestSupport
         string title,
         string body,
         string? key = null,
-        Guid? supersedes = null)
+        Guid? supersedes = null,
+        IReadOnlyList<string>? tags = null,
+        bool pinned = false)
     {
         var proposal = await service.ProposeAsync(
             projectId,
-            new KnowledgeProposalInput(title, body, scope, KnowledgeActors.Human, roleId, supersedes, key));
+            new KnowledgeProposalInput(
+                title,
+                body,
+                scope,
+                KnowledgeActors.Human,
+                roleId,
+                supersedes,
+                key,
+                tags,
+                pinned));
         if (!proposal.Succeeded)
         {
             throw new InvalidOperationException(proposal.Message);
