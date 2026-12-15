@@ -73,6 +73,17 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
             Assert.False(persisted.IsDefault);
         }
 
+        // A brand new service instance reads the same persisted team, so the assertion does not
+        // depend on the page's in-memory card state.
+        var freshTeams = await new TeamSettingsService(Database.CreateFactory(), TimeProvider.System)
+            .GetTeamsAsync(seed.Project.Id);
+        Assert.True(freshTeams.Succeeded, freshTeams.Error);
+        var freshMarketing = Assert.Single(freshTeams.Teams!, team => team.Id == marketingId);
+        Assert.Equal("Marketing", freshMarketing.Name);
+        Assert.Equal("#f472b6", freshMarketing.Color);
+        Assert.Equal("Demand generation", freshMarketing.Description);
+        Assert.False(freshMarketing.IsDefault);
+
         await page.Component.RefreshUiAsync();
         html = renderer.GetHtml(page.ComponentId);
         Assert.Equal(2, CountOccurrences(html, "data-testid=\"team-card\""));
@@ -107,6 +118,19 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
             Assert.Equal("openai/gpt-5", role.Model);
             Assert.Equal("Write product copy.", role.SystemPrompt);
         }
+
+        // A fresh service read exposes the new team-scoped role under its team and counts it on
+        // the persisted team row before the rendered card is asserted.
+        var freshRoleOptions = await new TeamSettingsService(Database.CreateFactory(), TimeProvider.System)
+            .GetRoleOptionsAsync(seed.Project.Id, marketingId);
+        Assert.True(freshRoleOptions.Succeeded, freshRoleOptions.Error);
+        Assert.Contains(
+            freshRoleOptions.Roles!,
+            option => option.Id == roleId
+                && option.TeamId == marketingId
+                && option.Name == "Copywriter"
+                && option.AgentName == "copywriter");
+        Assert.Equal(1, Assert.Single(freshRoleOptions.Teams!, team => team.Id == marketingId).RoleCount);
 
         await BoundedWait.UntilAsync(
             () => page.Component.Teams.Any(team => team.Id == marketingId && team.RoleCount == 1),
@@ -238,6 +262,62 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
             html = renderer.GetHtml(page.ComponentId);
             Assert.Contains("Tým s tímto názvem už v projektu existuje.", html);
             Assert.DoesNotContain("A team with this name already exists in this project.", html);
+            Assert.DoesNotContain("Team name", html);
+            Assert.DoesNotContain("No agents in this team.", html);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+            CultureInfo.CurrentUICulture = previousUiCulture;
+        }
+    }
+
+    [Fact]
+    public async Task RenderedSettings_InEnglish_UsesTheEnglishCatalogForTeamChrome()
+    {
+        var seed = await SeedAsync();
+        var previousCulture = CultureInfo.CurrentCulture;
+        var previousUiCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en-US");
+
+            await using var provider = CreateProvider(new FakeJSRuntime());
+            await using var renderer = new ComponentTestRenderer(provider);
+
+            var page = await renderer.RenderAsync<ProjectSettings>(Parameters(seed.Project.Id));
+            await BoundedWait.UntilAsync(() => page.Component.TeamsLoaded, "the teams read");
+            await page.Component.RefreshUiAsync();
+            var html = renderer.GetHtml(page.ComponentId);
+
+            Assert.Contains(EnglishText.Instance.Team.Title, html);
+            Assert.Contains(EnglishText.Instance.Team.New, html);
+            Assert.Contains(EnglishText.Instance.Team.Roles, html);
+            Assert.Contains(EnglishText.Instance.Team.SharedLibrary, html);
+            Assert.Contains(EnglishText.Instance.Team.AgentCount(1), html);
+            Assert.Contains(EnglishText.Instance.Team.RoleCount(0), html);
+            Assert.Contains(EnglishText.Instance.Team.TaskCount(0), html);
+            Assert.Contains(EnglishText.Instance.Team.DefaultBadge, html);
+            Assert.Contains(EnglishText.Instance.Team.AgentsHeader, html);
+            Assert.DoesNotContain("Týmy", html);
+            Assert.DoesNotContain("Nový tým", html);
+            Assert.DoesNotContain("Role týmu", html);
+            Assert.DoesNotContain("Sdílená knihovna", html);
+
+            await page.Component.OpenTeamCreateAsync();
+            await page.Component.RefreshUiAsync();
+            page.Component.TeamDraft.Name = Team.DefaultName;
+            await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+                page.ComponentId,
+                "data-testid",
+                "team-save",
+                "onclick",
+                new MouseEventArgs()));
+            await page.Component.RefreshUiAsync();
+            html = renderer.GetHtml(page.ComponentId);
+            Assert.Contains(EnglishText.Instance.Errors.TeamNameTaken, html);
+            Assert.DoesNotContain("Tým s tímto názvem už v projektu existuje.", html);
         }
         finally
         {
