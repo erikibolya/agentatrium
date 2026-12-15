@@ -538,34 +538,29 @@ characters, including a single `ß` highlighted for `s`. Merge overlapping range
   may match different fields. There is no phrase search, OR, negation, wildcard or field prefix.
 - One-character terms are allowed. A whitespace-only query is the empty-query state, not a match
   for everything.
-- A term can match multiple fields; scoring counts the best field only.
-- Matching is substring matching on the normalised field, not whole-word matching. Whole-word
-  prefix is used only for ranking.
+- A term can match multiple fields. Once a task matches, only its match kind (title prefix, title
+  contains or other field) and the tie-break keys decide its position; a matched field does not
+  add points.
+- Matching is substring matching on the normalised field, not whole-word matching.
 
 ### 7.5 Ranking
 
-Score each matching task; higher first:
+`TaskSearch.Search` ranks each matching task by match kind first:
 
-| Component | Points |
-| --- | --- |
-| Normalised title equals the whole normalised query | +200 |
-| Title starts with the whole normalised query | +120 |
-| Every term appears in the title | +80 |
-| A term's best field is Title | +100 per term |
-| … Role | +60 per term |
-| … Agent | +50 per term |
-| … Parent goal | +40 per term |
-| … Description | +20 per term |
-| … Acceptance criteria | +10 per term |
+1. `TitlePrefix` — the normalised title starts with the normalised query.
+2. `Title` — every term appears in the normalised title, but the title does not start with the
+   whole query.
+3. `Other` — the terms matched at least one of the other searchable fields.
 
-For each term, use only its **highest** field weight. Sum across terms. Then tie-break by:
+Within the same match kind, tie-break by:
 
-1. Display group rank: Review = 0, Running = 1, Ready/Backlog = 2, Blocked/Failed = 3 (matching
-   the four-tab workflow).
-2. `Priority` ascending.
-3. `CreatedAt` ascending (oldest first).
-4. Title ordinal, case-insensitive.
-5. `Id` ascending.
+1. `Priority` ascending.
+2. `CreatedAt` ascending (oldest first).
+3. `Id` ascending.
+
+Status, tab and display group are never ranking keys in search: a Blocked/Failed row, a Review row
+and a Ready row with the same match kind and priority sort only by creation time and id. Search
+returns the same ordered list for the open-work pool of Queued, In progress and Failed.
 
 Render at most **50** results. If more match, the footer says `50 of N matches`; the list scrolls.
 The ranking is deterministic and stable across refreshes for an unchanged snapshot.
@@ -869,8 +864,8 @@ path and assert persisted state, not only that a handler ran.
     or parent goal.
 16. Done and Cancelled tasks do not appear, but Blocked/Failed rows and open goals do; a Done child
     of an open goal does not appear; a child whose parent is Done or Cancelled does not appear.
-17. Ranking is deterministic: a title match beats a role/agent match, a higher group (Review) beats
-    a lower one on equal score, then priority then `CreatedAt`.
+17. Ranking is deterministic: title-prefix hits beat title hits beat other-field hits, then
+    priority ascending, `CreatedAt` ascending and `Id`; status or tab is never a ranking key.
 18. Matches are wrapped in `task-search-highlight` in the title/meta/snippet; overlapping matches
     are merged; rendered task text cannot inject HTML.
 19. `ArrowDown`/`ArrowUp` wrap, `Enter` opens the current result, `Tab` cycles inside the dialog and
