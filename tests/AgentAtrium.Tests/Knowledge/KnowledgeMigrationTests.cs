@@ -87,6 +87,8 @@ public sealed class KnowledgeMigrationTests(PostgresFixture fixture)
                 Key = "migration-rule",
                 Title = "Migration rule",
                 Body = "The migration created every column.",
+                Pinned = true,
+                Tags = ["migration", "deploy"],
                 Status = KnowledgeStatus.Active,
                 CreatedBy = KnowledgeActors.Human,
                 ApprovedBy = KnowledgeActors.Human,
@@ -131,6 +133,8 @@ public sealed class KnowledgeMigrationTests(PostgresFixture fixture)
             Assert.Equal(KnowledgeScope.Role, document.Scope);
             Assert.Equal(KnowledgeStatus.Active, document.Status);
             Assert.NotNull(document.ReviewAfter);
+            Assert.True(document.Pinned);
+            Assert.Equal(["migration", "deploy"], document.Tags);
             Assert.Equal("[1,2,3]", document.EmbeddingJson);
             Assert.Equal("abc123", document.EmbeddingContentHash);
 
