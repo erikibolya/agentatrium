@@ -125,18 +125,24 @@ public sealed class WorkerUpdateProcess(WorkerConfig config) : IWorkerUpdateProc
         WriteIndented = true
     };
 
+    /// <summary>
+    /// The platform host project published into the install directory on each OS. Windows keeps
+    /// the tray WinExe; Linux/macOS use the cross-platform headless console host.
+    /// </summary>
+    public static string ProjectRelativePath() =>
+        OperatingSystem.IsWindows()
+            ? Path.Combine("src", "AgentAtrium.Worker", "AgentAtrium.Worker.csproj")
+            : Path.Combine("src", "AgentAtrium.Worker.Headless", "AgentAtrium.Worker.Headless.csproj");
+
     public async Task<string?> BuildAsync(WorkerUpdatePlan plan, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        var project = Path.Combine(
-            plan.SourcePath,
-            "src",
-            "AgentAtrium.Worker",
-            "AgentAtrium.Worker.csproj");
+        var relativeProject = ProjectRelativePath();
+        var project = Path.Combine(plan.SourcePath, relativeProject);
         if (!File.Exists(project))
         {
             throw new WorkerUpdateException(
-                $"The update source '{plan.SourcePath}' does not contain src/AgentAtrium.Worker/AgentAtrium.Worker.csproj.");
+                $"The update source '{plan.SourcePath}' does not contain {relativeProject}.");
         }
 
         Directory.CreateDirectory(plan.StagingDirectory);
@@ -297,6 +303,7 @@ public sealed class WorkerUpdateProcess(WorkerConfig config) : IWorkerUpdateProc
     {
         foreach (var candidate in new[]
                  {
+                     Path.Combine(stagingDirectory, "AgentAtrium.Worker.Headless.dll"),
                      Path.Combine(stagingDirectory, "AgentAtrium.Worker.dll"),
                      Path.Combine(stagingDirectory, "AgentAtrium.Worker.Core.dll")
                  })
@@ -371,8 +378,23 @@ public sealed class WorkerUpdateExecutor : IWorkerCommandExecutor
         }
 
         var root = CreateUpdateRoot(installDirectory);
+        var expectedCommit = WorkerBuildDrift.Normalize(payload.ExpectedCommit);
+        var buildSource = sourcePath;
+        var temporarySource = false;
+        if (!OperatingSystem.IsWindows() && expectedCommit is { Length: > 0 } linuxExpected)
+        {
+            // On Linux the worker checkout can be ahead of (or behind) the deployed platform
+            // commit because reviewed merges are local. Build exactly the platform's expected
+            // commit from a temporary detached worktree so the swapped binary matches the server.
+            (buildSource, temporarySource) = await PrepareExpectedSourceAsync(
+                sourcePath,
+                linuxExpected,
+                root,
+                cancellationToken);
+        }
+
         var plan = new WorkerUpdatePlan(
-            sourcePath,
+            buildSource,
             installDirectory,
             Path.Combine(root, "staging"),
             Path.Combine(root, "backup"),
@@ -380,10 +402,22 @@ public sealed class WorkerUpdateExecutor : IWorkerCommandExecutor
             Path.Combine(root, "applier"),
             Path.Combine(root, "applied.json"),
             Environment.ProcessId,
-            WorkerBuildDrift.Normalize(payload.ExpectedCommit),
+            expectedCommit,
             ConfirmationTimeoutSeconds: ConfirmationTimeout(_config.HeartbeatSeconds));
 
-        var stagedCommit = await _process.BuildAsync(plan, cancellationToken);
+        string? stagedCommit;
+        try
+        {
+            stagedCommit = await _process.BuildAsync(plan, cancellationToken);
+        }
+        finally
+        {
+            if (temporarySource)
+            {
+                await RemoveTemporarySourceAsync(sourcePath, buildSource, CancellationToken.None);
+            }
+        }
+
         if (plan.ExpectedCommit is { } expected)
         {
             // Fail closed. A staged build that cannot report a commit cannot prove it is the build
@@ -402,14 +436,147 @@ public sealed class WorkerUpdateExecutor : IWorkerCommandExecutor
         }
 
         var prepared = plan with { StagedCommit = stagedCommit };
-        _process.StartApplier(prepared);
+        if (OperatingSystem.IsWindows())
+        {
+            _process.StartApplier(prepared);
+            return JsonSerializer.Serialize(
+                new WorkerUpdateResult(
+                    "scheduled",
+                    stagedCommit ?? "unknown",
+                    "The detached updater will stop this process, swap the staged build and restart the worker. The next heartbeat confirms the new commit."),
+                JsonOptions);
+        }
+
+        // Linux/macOS: the host exits after this result is posted, so the service manager
+        // (systemd Restart=always) starts the swapped build from the install directory. Swap
+        // synchronously and restore the old install if anything fails.
+        var swap = WorkerUpdateApplier.Swap(
+            prepared.InstallDirectory,
+            prepared.StagingDirectory,
+            prepared.BackupDirectory);
+        if (!swap.Swapped)
+        {
+            throw new WorkerUpdateException(
+                $"The staged build could not be installed: {swap.Error ?? "unknown swap failure"}");
+        }
 
         return JsonSerializer.Serialize(
             new WorkerUpdateResult(
                 "scheduled",
                 stagedCommit ?? "unknown",
-                "The detached updater will stop this process, swap the staged build and restart the worker. The next heartbeat confirms the new commit."),
+                "The worker swapped the new build into its install directory and will exit so the service manager restarts it."),
             JsonOptions);
+    }
+
+    private static async Task<(string Path, bool Temporary)> PrepareExpectedSourceAsync(
+        string sourcePath,
+        string expectedCommit,
+        string updateRoot,
+        CancellationToken cancellationToken)
+    {
+        var head = await RunGitAsync(sourcePath, ["rev-parse", "HEAD"], cancellationToken);
+        if (head.ExitCode == 0 &&
+            string.Equals(head.StandardOutput.Trim(), expectedCommit, StringComparison.OrdinalIgnoreCase))
+        {
+            return (sourcePath, false);
+        }
+
+        var exists = await RunGitAsync(
+            sourcePath,
+            ["cat-file", "-e", expectedCommit + "^{commit}"],
+            cancellationToken);
+        if (exists.ExitCode != 0)
+        {
+            await RunGitAsync(sourcePath, ["fetch", "origin", "dev"], cancellationToken);
+            exists = await RunGitAsync(
+                sourcePath,
+                ["cat-file", "-e", expectedCommit + "^{commit}"],
+                cancellationToken);
+        }
+
+        if (exists.ExitCode != 0)
+        {
+            throw new WorkerUpdateException(
+                $"The source checkout '{sourcePath}' does not contain the expected commit '{expectedCommit}'. Fetch the platform checkout and retry.");
+        }
+
+        var worktreePath = Path.Combine(updateRoot, "source");
+        var add = await RunGitAsync(
+            sourcePath,
+            ["worktree", "add", "--detach", worktreePath, expectedCommit],
+            cancellationToken);
+        if (add.ExitCode != 0)
+        {
+            throw new WorkerUpdateException(
+                $"The expected commit '{expectedCommit}' could not be checked out for the update: {add.StandardError.Trim()}");
+        }
+
+        return (worktreePath, true);
+    }
+
+    private static async Task RemoveTemporarySourceAsync(
+        string sourcePath,
+        string worktreePath,
+        CancellationToken cancellationToken)
+    {
+        await RunGitAsync(sourcePath, ["worktree", "remove", "--force", worktreePath], cancellationToken);
+        try
+        {
+            if (Directory.Exists(worktreePath))
+            {
+                Directory.Delete(worktreePath, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The enclosing update root is cleaned by the next update attempt.
+        }
+    }
+
+    private static async Task<(int ExitCode, string StandardOutput, string StandardError)> RunGitAsync(
+        string workingDirectory,
+        IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken)
+    {
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = "git",
+                WorkingDirectory = workingDirectory,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            }
+        };
+        foreach (var argument in arguments)
+        {
+            process.StartInfo.ArgumentList.Add(argument);
+        }
+
+        process.Start();
+        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (Exception)
+            {
+                // The update is being cancelled; the caller reports the cancellation.
+            }
+
+            throw;
+        }
+
+        return (process.ExitCode, await stdout, await stderr);
     }
 
     private string? ResolveSourcePath(string? payloadSource, string installDirectory)

@@ -563,6 +563,58 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Ensure_ReusedWorktree_MergesTheLatestDefaultBranchIntoTheTaskBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        repo.WriteFile("platform-fix.txt", "new platform/test fix\n");
+        Assert.True(repo.Commit("feat: platform change").Succeeded);
+        var latestBase = repo.RunGit("rev-parse", ToyRepoFixture.BaseBranch).StandardOutput.Trim();
+
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
+        var ancestor = Git(repo, ensured.Handle.Path, "merge-base", "--is-ancestor", latestBase, "HEAD");
+        Assert.True(ancestor.Succeeded, ancestor.ToString());
+        Assert.True(File.Exists(Path.Combine(ensured.Handle.Path, "platform-fix.txt")));
+        var status = Git(repo, ensured.Handle.Path, "status", "--porcelain");
+        Assert.True(status.Succeeded, status.ToString());
+        Assert.Equal(string.Empty, status.StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task Ensure_ReusedWorktree_ConflictLeavesTheTaskBranchCleanWithoutPartialMerge()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "shared.txt"), "task version\n");
+        var taskCommitSha = await service.CommitAllAsync(created, "feat: task change");
+        repo.WriteFile("shared.txt", "platform version\n");
+        Assert.True(repo.Commit("feat: conflicting platform change").Succeeded);
+
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
+        var head = Git(repo, ensured.Handle.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(taskCommitSha, head.StandardOutput.Trim());
+        var mergeHead = Git(repo, ensured.Handle.Path, "rev-parse", "--verify", "--quiet", "MERGE_HEAD");
+        Assert.False(mergeHead.Succeeded);
+        var status = Git(repo, ensured.Handle.Path, "status", "--porcelain");
+        Assert.True(status.Succeeded, status.ToString());
+        Assert.Equal(string.Empty, status.StandardOutput.Trim());
+        Assert.Equal("task version\n", await File.ReadAllTextAsync(Path.Combine(ensured.Handle.Path, "shared.txt")));
+    }
+
+    [Fact]
     public async Task Ensure_RecreatesTheWorktreeFromAKeptBranch()
     {
         using var repo = new ToyRepoFixture();

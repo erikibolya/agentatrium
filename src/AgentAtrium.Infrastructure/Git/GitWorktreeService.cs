@@ -231,6 +231,11 @@ public sealed class GitWorktreeService : IWorktreeService
                     WorktreeEnsureKind.Recreated);
             }
 
+            await SyncReusedBranchWithBaseAsync(
+                registeredPath,
+                context.BaseRef.Ref,
+                cancellationToken);
+
             _logger.LogInformation(
                 "Adopting registered worktree {WorktreePath} on {Branch}",
                 registeredPath,
@@ -353,6 +358,11 @@ public sealed class GitWorktreeService : IWorktreeService
                         WorktreeEnsureKind.Recreated);
                 }
 
+                await SyncReusedBranchWithBaseAsync(
+                    context.Path,
+                    context.BaseRef.Ref,
+                    cancellationToken);
+
                 _logger.LogInformation(
                     "Adopting existing worktree {WorktreePath} on {Branch}",
                     context.Path,
@@ -388,9 +398,9 @@ public sealed class GitWorktreeService : IWorktreeService
 
             if (await BranchExistsAsync(context.RepositoryPath, context.Branch, cancellationToken))
             {
-                return new WorktreeEnsureResult(
-                    await AddExistingBranchAsync(context, cancellationToken),
-                    WorktreeEnsureKind.Recreated);
+                var adopted = await AddExistingBranchAsync(context, cancellationToken);
+                await SyncReusedBranchWithBaseAsync(adopted.Path, context.BaseRef.Ref, cancellationToken);
+                return new WorktreeEnsureResult(adopted, WorktreeEnsureKind.Recreated);
             }
 
             return new WorktreeEnsureResult(
@@ -400,14 +410,68 @@ public sealed class GitWorktreeService : IWorktreeService
 
         if (await BranchExistsAsync(context.RepositoryPath, context.Branch, cancellationToken))
         {
-            return new WorktreeEnsureResult(
-                await AddExistingBranchAsync(context, cancellationToken),
-                WorktreeEnsureKind.Recreated);
+            var adopted = await AddExistingBranchAsync(context, cancellationToken);
+            await SyncReusedBranchWithBaseAsync(adopted.Path, context.BaseRef.Ref, cancellationToken);
+            return new WorktreeEnsureResult(adopted, WorktreeEnsureKind.Recreated);
         }
 
         return new WorktreeEnsureResult(
             await CreateAsync(project, task, cancellationToken),
             WorktreeEnsureKind.Created);
+    }
+
+    /// <summary>
+    /// Brings a reused task branch up to date with the current default-branch tip before a new
+    /// run starts, so verify and the builder see platform/test fixes merged since the worktree was
+    /// first created. A dirty worktree or a merge conflict is left untouched (the merge is
+    /// aborted) rather than discarding work or blocking the retry.
+    /// </summary>
+    private async Task<bool> SyncReusedBranchWithBaseAsync(
+        string worktreePath,
+        string baseRef,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(baseRef))
+        {
+            return false;
+        }
+
+        var contains = await RunGitAsync(
+            worktreePath,
+            ["merge-base", "--is-ancestor", baseRef, "HEAD"],
+            cancellationToken);
+        if (contains.Succeeded)
+        {
+            return false;
+        }
+
+        if (contains.ExitCode != 1)
+        {
+            return false;
+        }
+
+        var status = await RunGitAsync(worktreePath, ["status", "--porcelain"], cancellationToken);
+        if (!status.Succeeded || !string.IsNullOrWhiteSpace(status.StandardOutput))
+        {
+            return false;
+        }
+
+        var merge = await RunGitAsync(worktreePath, ["merge", "--no-edit", baseRef], cancellationToken);
+        if (merge.Succeeded)
+        {
+            _logger.LogInformation(
+                "Updated reused worktree {WorktreePath} with the current {BaseRef} before the next run",
+                worktreePath,
+                baseRef);
+            return true;
+        }
+
+        await RunGitAsync(worktreePath, ["merge", "--abort"], cancellationToken);
+        _logger.LogInformation(
+            "Reused worktree {WorktreePath} could not be fast-merged with {BaseRef}; leaving the task branch unchanged for the builder",
+            worktreePath,
+            baseRef);
+        return false;
     }
 
     /// <summary>

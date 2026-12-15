@@ -71,21 +71,9 @@ public sealed class WorkerRuntimeLivenessTests
             });
             await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.Contains(
-                    WorkerCapabilities.WorkerUpdate,
-                    api.LastHeartbeatRequest!.Capabilities!);
-            }
-            else
-            {
-                // The detached self-update applier is Windows-only; Linux/headless workers never
-                // advertise a capability they cannot execute.
-                Assert.DoesNotContain(
-                    WorkerCapabilities.WorkerUpdate,
-                    api.LastHeartbeatRequest!.Capabilities!);
-            }
-
+            Assert.Contains(
+                WorkerCapabilities.WorkerUpdate,
+                api.LastHeartbeatRequest!.Capabilities!);
             await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
 
