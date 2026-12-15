@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -750,6 +751,159 @@ public sealed class DesignRendererTests
     }
 
     [Fact]
+    public void DS10_BubblewrapPlanUsesTheResolvedDotnetHostWithoutLoweringProcessLimit()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        var rendererDll = RendererDllPath();
+        using var fixture = DesignRenderFixture.Create();
+        var options = DesignRenderFixture.Options();
+        options.Isolation = "bubblewrap";
+        options.RendererDllPath = rendererDll;
+        var sandbox = new DesignRendererSandbox(Options.Create(options));
+        var plan = sandbox.CreatePlan(
+            fixture.Root,
+            DesignRenderFixture.NewOutputRoot("ds10-bwrap-dotnet"),
+            rendererDll,
+            rendererProject: null,
+            fixture.Variants());
+
+        Assert.True(plan.Succeeded, plan.Error);
+        Assert.DoesNotContain("--nproc=", plan.CommandLine);
+        Assert.Contains("--as=", plan.CommandLine);
+        var dotnetHost = ResolveDotnetHostForTest();
+        Assert.NotNull(dotnetHost);
+        Assert.Contains(dotnetHost!, plan.CommandLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DS10_BubblewrapFixtureActuallyRendersWhenBubblewrapIsAvailable()
+    {
+        if (!OperatingSystem.IsLinux() || !File.Exists("/usr/bin/bwrap"))
+        {
+            return;
+        }
+
+        var probeInfo = new ProcessStartInfo("/usr/bin/bwrap")
+        {
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        probeInfo.ArgumentList.Add("--unshare-all");
+        probeInfo.ArgumentList.Add("--ro-bind");
+        probeInfo.ArgumentList.Add("/");
+        probeInfo.ArgumentList.Add("/");
+        probeInfo.ArgumentList.Add("--");
+        probeInfo.ArgumentList.Add("/bin/true");
+        using (var probe = Process.Start(probeInfo))
+        {
+            if (probe is null)
+            {
+                return;
+            }
+
+            await probe.WaitForExitAsync();
+            if (probe.ExitCode != 0)
+            {
+                return;
+            }
+        }
+
+        var rendererDll = RendererDllPath();
+        Assert.True(File.Exists(rendererDll), $"The renderer must be built at {rendererDll}.");
+        using var fixture = DesignRenderFixture.Create();
+        fixture.AddTailwindSource();
+        fixture.AddStaleCommittedStylesheet();
+        var tailwindRoot = Path.Combine(fixture.Root, "tailwind");
+        fixture.AddFakeTailwindInstall(tailwindRoot);
+
+        var options = DesignRenderFixture.Options();
+        options.Isolation = "bubblewrap";
+        options.AllowUnsandboxedRenderer = false;
+        options.RendererDllPath = rendererDll;
+        options.TailwindRoot = tailwindRoot;
+        options.TailwindCliPath = null;
+        options.RenderTimeoutSeconds = 300;
+        options.BuildTimeoutSeconds = 240;
+
+        var adapter = CreateAdapter(options);
+        var context = fixture.Context();
+        var validation = await adapter.ValidateAsync(context);
+        Assert.True(validation.Succeeded, validation.Describe());
+        var render = await adapter.RenderAsync(
+            new DesignRenderContext(context, DesignRenderFixture.NewOutputRoot("ds10-bwrap-render")));
+
+        Assert.True(render.Succeeded, render.Describe());
+        Assert.Equal(2, render.Variants.Count);
+        var css = string.Join("\n", render.Variants.Select(variant => variant.Css));
+        Assert.Contains(".generated-from-design-source", css);
+        Assert.DoesNotContain("STALE-COMMITTED-STYLESHEET", css);
+        Assert.All(render.Variants, variant =>
+            Assert.Contains($"data-design-variant=\"{variant.Id}\"", variant.Html));
+    }
+
+    [Fact]
+    public async Task DS10_RendererProcessFailureWithoutResponseIsClassifiedAsInfrastructure()
+    {
+        using var fixture = DesignRenderFixture.Create();
+        var options = DesignRenderFixture.Options();
+        options.RendererDllPath = RendererDllPath();
+        options.AllowUnsandboxedRenderer = true;
+        var runner = new StubCommandRunner(new CommandResult(
+            1,
+            string.Empty,
+            "bwrap: Creating new namespace failed: Resource temporarily unavailable",
+            TimeSpan.Zero,
+            TimedOut: false,
+            Truncated: false,
+            InfrastructureFailure: false));
+        var adapter = new BlazorStaticDesignAdapter(
+            runner,
+            Options.Create(options),
+            NullLogger<BlazorStaticDesignAdapter>.Instance);
+        var engine = new DesignRenderEngine(
+            new DesignAdapterRegistry([adapter], options),
+            Options.Create(options));
+        var result = await engine.RenderAsync(new DesignEngineRequest(
+            fixture.Root,
+            Guid.NewGuid(),
+            fixture.StudyId,
+            1,
+            2,
+            DesignStudioOptions.BlazorStaticAdapterKey,
+            fixture.ChangedPaths()));
+
+        Assert.False(result.Succeeded);
+        Assert.True(result.Infrastructure);
+        Assert.Contains(result.Issues, issue => issue.Code == "renderer_unavailable");
+    }
+
+    private static string? ResolveDotnetHostForTest()
+    {
+        var candidates = new List<string?> { Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") };
+        var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        if (!string.IsNullOrWhiteSpace(dotnetRoot))
+        {
+            candidates.Add(Path.Combine(dotnetRoot.Trim(), "dotnet"));
+        }
+
+        var path = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            candidates.Add(Path.Combine(directory, "dotnet"));
+        }
+
+        candidates.AddRange(["/usr/bin/dotnet", "/usr/local/bin/dotnet", "/usr/share/dotnet/dotnet"]);
+        return candidates
+            .Where(candidate => !string.IsNullOrWhiteSpace(candidate))
+            .Select(candidate => Path.GetFullPath(candidate!))
+            .FirstOrDefault(File.Exists);
+    }
+
+    [Fact]
     public void DS10_SandboxOutputRootIsWritableByAnUnrelatedSandboxUid()
     {
         if (OperatingSystem.IsWindows())
@@ -886,6 +1040,17 @@ public sealed class DesignRendererTests
             new ProcessCommandRunner(),
             Options.Create(options),
             NullLogger<BlazorStaticDesignAdapter>.Instance);
+
+    private sealed class StubCommandRunner(CommandResult result) : ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(
+            string commandLine,
+            string workingDirectory,
+            TimeSpan timeout,
+            IReadOnlyDictionary<string, string>? environment,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(result);
+    }
 
     private sealed class CapturingCommandRunner : ICommandRunner
     {

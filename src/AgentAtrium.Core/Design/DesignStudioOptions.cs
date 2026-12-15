@@ -104,11 +104,13 @@ public sealed class DesignStudioOptions
     public int WorkTmpfsMegabytes { get; set; } = 1024;
 
     /// <summary>
-    /// Address-space limit for bubblewrap isolation, in megabytes. .NET reserves virtual address
-    /// space generously, so the default is deliberately larger than the managed heap. The managed
-    /// heap is also capped through <c>DOTNET_GCHeapHardLimit</c>.
+    /// Address-space limit for bubblewrap isolation, in megabytes. A .NET SDK build reserves
+    /// several gigabytes of virtual address space even for a small Razor project; the previous
+    /// 4 GB limit made MSBuild fail with "Out of memory" before the fixture could compile. The
+    /// managed heap is still capped through <c>DOTNET_GCHeapHardLimit</c> and the worker cgroup
+    /// caps physical memory, so this virtual-space ceiling stays generous.
     /// </summary>
-    public int MemoryLimitMegabytes { get; set; } = 4096;
+    public int MemoryLimitMegabytes { get; set; } = 16384;
 
     /// <summary>Tailwind CLI path inside the sandbox (or on the host for process isolation).</summary>
     public string? TailwindCliPath { get; set; }

@@ -295,6 +295,15 @@ public sealed class DesignRendererSandbox
         }
 
         var rendererDirectory = Path.GetDirectoryName(Path.GetFullPath(rendererDll))!;
+        var dotnetHost = ResolveDotnetHost();
+        if (dotnetHost is null)
+        {
+            return DesignRendererLaunchPlan.Failed(
+                "Bubblewrap isolation needs the .NET host executable (dotnet), but none was found on PATH or in DOTNET_ROOT. "
+                + _options.DescribeRendererConfiguration());
+        }
+
+        var sandboxDotnet = ResolveSandboxDotnet(dotnetHost, out var dotnetMountSource, out var dotnetMountTarget, out var dotnetRoot);
         const string tailwind = "/tailwind/node_modules/.bin/tailwindcss";
         SetSandboxPaths(request, "/source", "/work/build", "/output/out", tailwind);
 
@@ -323,6 +332,13 @@ public sealed class DesignRendererSandbox
         bwrap.Add("--ro-bind");
         bwrap.Add(rendererDirectory);
         bwrap.Add("/renderer");
+        if (dotnetMountSource is not null && dotnetMountTarget is not null)
+        {
+            bwrap.Add("--ro-bind");
+            bwrap.Add(dotnetMountSource);
+            bwrap.Add(dotnetMountTarget);
+        }
+
         bwrap.Add("--ro-bind");
         bwrap.Add(sourceRoot);
         bwrap.Add("/source");
@@ -355,9 +371,9 @@ public sealed class DesignRendererSandbox
         bwrap.Add("/dev");
         bwrap.Add("--chdir");
         bwrap.Add("/work");
-        AddSandboxEnvironment(bwrap, tailwind, nuget is not null);
+        AddSandboxEnvironment(bwrap, tailwind, nuget is not null, sandboxDotnet, dotnetRoot);
         bwrap.Add("--");
-        bwrap.Add("/usr/bin/dotnet");
+        bwrap.Add(sandboxDotnet);
         bwrap.Add("/renderer/" + Path.GetFileName(rendererDll));
         bwrap.Add("--request");
         bwrap.Add("/output/render-request.json");
@@ -372,7 +388,9 @@ public sealed class DesignRendererSandbox
             command.Add("--as=" + (Math.Max(512, _options.MemoryLimitMegabytes) * 1024L * 1024L));
             command.Add("--cpu=" + Math.Max(1, _options.RenderTimeoutSeconds));
             command.Add("--nofile=4096");
-            command.Add("--nproc=512");
+            // Do not lower RLIMIT_NPROC here: it is accounted per real UID across the whole host
+            // user, so a low fixed value makes bwrap's clone() fail with EAGAIN as soon as the
+            // worker/OpenCode user has more threads than the limit (for example 512).
             command.Add("--");
         }
 
@@ -720,13 +738,19 @@ public sealed class DesignRendererSandbox
         return null;
     }
 
-    private static void AddSandboxEnvironment(List<string> arguments, string? tailwind, bool hasNuGet)
+    private static void AddSandboxEnvironment(
+        List<string> arguments,
+        string? tailwind,
+        bool hasNuGet,
+        string dotnetHost,
+        string? dotnetRoot)
     {
         var values = new Dictionary<string, string>
         {
             ["PATH"] = "/usr/local/bin:/usr/bin:/bin",
             ["HOME"] = "/tmp",
             ["DOTNET_CLI_HOME"] = "/tmp/dotnet",
+            ["DOTNET_HOST_PATH"] = dotnetHost,
             ["DOTNET_NOLOGO"] = "1",
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1",
@@ -735,6 +759,11 @@ public sealed class DesignRendererSandbox
             ["DOTNET_GCHeapHardLimit"] = "0x20000000",
             ["TMPDIR"] = "/tmp"
         };
+
+        if (!string.IsNullOrWhiteSpace(dotnetRoot))
+        {
+            values["DOTNET_ROOT"] = dotnetRoot;
+        }
 
         if (hasNuGet)
         {
@@ -753,6 +782,117 @@ public sealed class DesignRendererSandbox
             arguments.Add(value);
         }
     }
+
+    private static readonly string[] BubblewrapSystemPaths =
+        ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"];
+
+    private static string? ResolveDotnetHost()
+    {
+        var candidates = new List<string?>
+        {
+            Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")
+        };
+        var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        if (!string.IsNullOrWhiteSpace(dotnetRoot))
+        {
+            candidates.Add(Path.Combine(dotnetRoot.Trim(), "dotnet"));
+        }
+
+        candidates.Add(ResolveExecutable("dotnet"));
+        if (OperatingSystem.IsWindows())
+        {
+            candidates.Add(ResolveExecutable("dotnet.exe"));
+        }
+        else
+        {
+            candidates.Add("/usr/bin/dotnet");
+            candidates.Add("/usr/local/bin/dotnet");
+            candidates.Add("/usr/share/dotnet/dotnet");
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate))
+            {
+                continue;
+            }
+
+            try
+            {
+                var full = Path.GetFullPath(candidate.Trim());
+                if (File.Exists(full))
+                {
+                    return full;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // Try the next candidate.
+            }
+        }
+
+        return null;
+    }
+
+    private static string ResolveSandboxDotnet(
+        string hostDotnet,
+        out string? mountSource,
+        out string? mountTarget,
+        out string? dotnetRoot)
+    {
+        mountSource = null;
+        mountTarget = null;
+        dotnetRoot = null;
+
+        var finalTarget = ResolveFinalPath(hostDotnet);
+        if (IsUnderBubblewrapSystemPath(hostDotnet))
+        {
+            return hostDotnet;
+        }
+
+        if (IsUnderBubblewrapSystemPath(finalTarget))
+        {
+            return finalTarget;
+        }
+
+        var directory = Path.GetDirectoryName(finalTarget);
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return hostDotnet;
+        }
+
+        mountSource = directory;
+        mountTarget = "/dotnet";
+        dotnetRoot = "/dotnet";
+        return "/dotnet/" + Path.GetFileName(finalTarget);
+    }
+
+    private static string ResolveFinalPath(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.LinkTarget is not null)
+            {
+                var resolved = info.ResolveLinkTarget(returnFinalTarget: true);
+                if (resolved is not null)
+                {
+                    return Path.GetFullPath(resolved.FullName);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // Fall back to the unresolved path.
+        }
+
+        return Path.GetFullPath(path);
+    }
+
+    private static bool IsUnderBubblewrapSystemPath(string path) =>
+        BubblewrapSystemPaths.Any(root =>
+            string.Equals(path, root, StringComparison.Ordinal)
+            || path.StartsWith(root + "/", StringComparison.Ordinal));
 
     private static DesignRendererIsolation ParseIsolation(string? value, out string? error)
     {

@@ -180,6 +180,56 @@ public sealed class DesignRunServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task DS05_ArtifactStoreIoFailureIsClassifiedAsInfrastructure()
+    {
+        var seeded = await SeedAsync();
+        var artifactRoot = Path.Combine(Path.GetTempPath(), "atrium-design-file-root-" + Guid.NewGuid().ToString("N"));
+        await File.WriteAllTextAsync(artifactRoot, "this path is a file, not a directory");
+        try
+        {
+            var options = new DesignStudioOptions
+            {
+                Adapter = "fake-adapter",
+                ArtifactRoot = artifactRoot
+            };
+            var adapter = new FakeDesignAdapter
+            {
+                Render = DesignRenderResult.Ok(
+                [
+                    new DesignRenderedVariant(
+                        "a",
+                        "Compact rail",
+                        "Keeps queue visible.",
+                        DesignStudioLayout.StudyFolder(seeded.Study.Id) + "/VariantA.razor",
+                        "<div data-design-variant=\"a\"><h1>Compact</h1></div>",
+                        ".compact { color: rgb(17 24 39); }",
+                        "<section>Compact</section>",
+                        [])
+                ])
+            };
+            var service = new DesignRunService(
+                Database.CreateFactory(),
+                new DesignAdapterRegistry([adapter], options),
+                new DesignArtifactStore(Options.Create(options), NullLogger<DesignArtifactStore>.Instance),
+                new StaticCommandRunner(),
+                new RunEventStore(Database.CreateFactory(), TimeProvider.System),
+                Options.Create(options),
+                TimeProvider.System,
+                NullLogger<DesignRunService>.Instance);
+
+            var outcome = await service.RunAsync(seeded.Context);
+
+            Assert.False(outcome.Succeeded);
+            Assert.True(outcome.Infrastructure);
+            Assert.Contains("could not be stored", outcome.Feedback, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            try { File.Delete(artifactRoot); } catch (Exception) { }
+        }
+    }
+
+    [Fact]
     public async Task DS21_WorkerOwnedDesignRunRendersOnTheWorkerStoresVariantsAndNeverOpensTheServerWorktree()
     {
         using var repo = new ToyRepoFixture();
