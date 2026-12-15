@@ -192,12 +192,21 @@ public sealed class GitWorktreeService : IWorktreeService
             EnsureDefaultRootIsIgnored(context.RepositoryPath);
         }
 
+        // Release this task's own stale active-task lock before recovery touches the checkout.
+        // A lock owned by another active task is refused and never unlocked.
+        await ReleaseOwnActiveTaskLockForPathAsync(
+            context.RepositoryPath,
+            context.Path,
+            task.Id,
+            cancellationToken);
+
         // A worktree can be registered under an old WorktreeRoot. The project repository is the
         // source of truth for its own worktrees, so adopt the registered path instead of creating
         // a second checkout. Stale registrations are pruned by the lookup.
         var registered = await FindWorktreeForBranchAsync(
             context.RepositoryPath,
             context.Branch,
+            task.Id,
             cancellationToken);
 
         if (registered is not null)
@@ -604,59 +613,27 @@ public sealed class GitWorktreeService : IWorktreeService
     private async Task<string?> FindWorktreeForBranchAsync(
         string repositoryPath,
         string branch,
+        Guid taskId,
         CancellationToken cancellationToken)
     {
-        var list = await RunGitAsync(
+        var registrations = await ReadWorktreeRegistrationsAsync(
             repositoryPath,
-            ["worktree", "list", "--porcelain"],
             cancellationToken);
-
-        if (!list.Succeeded)
-        {
-            throw Failure(
-                WorktreeFailureReason.CommandFailed,
-                $"git worktree list failed in '{repositoryPath}'",
-                list);
-        }
 
         var branchRef = "refs/heads/" + branch;
         string? match = null;
         var stale = false;
 
-        foreach (var block in list.StandardOutput.Split(
-                     "\n\n",
-                     StringSplitOptions.RemoveEmptyEntries))
+        foreach (var registration in registrations)
         {
-            string? path = null;
-            string? foundBranch = null;
-            var locked = false;
-
-            foreach (var rawLine in block.Split('\n'))
-            {
-                var line = rawLine.TrimEnd('\r');
-                if (line.StartsWith("worktree ", StringComparison.Ordinal))
-                {
-                    path = line["worktree ".Length..];
-                }
-                else if (line.StartsWith("branch ", StringComparison.Ordinal))
-                {
-                    foundBranch = line["branch ".Length..];
-                }
-                else if (string.Equals(line, "locked", StringComparison.Ordinal) ||
-                         line.StartsWith("locked ", StringComparison.Ordinal))
-                {
-                    locked = true;
-                }
-            }
-
-            if (path is null ||
-                !string.Equals(foundBranch, branchRef, StringComparison.Ordinal))
+            if (registration.Path is null ||
+                !string.Equals(registration.BranchRef, branchRef, StringComparison.Ordinal))
             {
                 continue;
             }
 
             var candidatePath = GetFullPath(
-                path,
+                registration.Path,
                 WorktreeFailureReason.InvalidRepository,
                 "registered worktree path");
 
@@ -674,15 +651,36 @@ public sealed class GitWorktreeService : IWorktreeService
                     continue;
                 }
 
+                if (registration.Locked)
+                {
+                    await ReleaseLockForTaskAsync(
+                        repositoryPath,
+                        candidatePath,
+                        registration.LockReason,
+                        taskId,
+                        cancellationToken);
+                }
+
                 match = candidatePath;
                 break;
             }
 
-            if (locked)
+            if (registration.Locked)
             {
-                throw new WorktreeException(
-                    WorktreeFailureReason.LockedWorktree,
-                    $"Worktree registration '{candidatePath}' is locked but its directory is missing. Run 'git worktree unlock \"{candidatePath}\"' (or remove the registration) before retrying.");
+                if (WorktreeLockReason.IsActiveTaskFor(registration.LockReason, taskId))
+                {
+                    // The task's own lock survived the interrupted attempt even though the
+                    // checkout directory is gone; release it before pruning the stale metadata.
+                    await UnlockWorktreeAsync(
+                        repositoryPath,
+                        candidatePath,
+                        registration.LockReason,
+                        cancellationToken);
+                    stale = true;
+                    continue;
+                }
+
+                throw LockedWorktreeFailure(candidatePath, registration.LockReason, taskId);
             }
 
             stale = true;
@@ -706,6 +704,158 @@ public sealed class GitWorktreeService : IWorktreeService
         }
 
         return match;
+    }
+
+    /// <summary>
+    /// Releases this task's own stale <c>active task &lt;id&gt;</c> lock on one path, if any.
+    /// Another active task's lock is never released: it is a typed <see cref="LockedWorktree"/>
+    /// failure. Unqualified locks stay untouched so existing manual/human lock protection and
+    /// git's own error reporting are preserved.
+    /// </summary>
+    private async Task ReleaseOwnActiveTaskLockForPathAsync(
+        string repositoryPath,
+        string worktreePath,
+        Guid taskId,
+        CancellationToken cancellationToken)
+    {
+        var registrations = await ReadWorktreeRegistrationsAsync(
+            repositoryPath,
+            cancellationToken);
+
+        foreach (var registration in registrations)
+        {
+            if (registration.Path is null ||
+                !WorktreePathComparer.AreEquivalent(registration.Path, worktreePath) ||
+                !registration.Locked)
+            {
+                continue;
+            }
+
+            await ReleaseLockForTaskAsync(
+                repositoryPath,
+                worktreePath,
+                registration.LockReason,
+                taskId,
+                cancellationToken);
+            return;
+        }
+    }
+
+    private async Task ReleaseLockForTaskAsync(
+        string repositoryPath,
+        string worktreePath,
+        string? lockReason,
+        Guid taskId,
+        CancellationToken cancellationToken)
+    {
+        if (WorktreeLockReason.IsActiveTaskFor(lockReason, taskId))
+        {
+            await UnlockWorktreeAsync(repositoryPath, worktreePath, lockReason, cancellationToken);
+            return;
+        }
+
+        if (WorktreeLockReason.TryReadActiveTaskId(lockReason, out var owner) && owner != taskId)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.LockedWorktree,
+                $"Worktree '{worktreePath}' is locked by another active task ({owner:D}: {lockReason}); it was not unlocked or removed.");
+        }
+    }
+
+    private WorktreeException LockedWorktreeFailure(
+        string worktreePath,
+        string? lockReason,
+        Guid taskId)
+    {
+        if (WorktreeLockReason.TryReadActiveTaskId(lockReason, out var owner) && owner != taskId)
+        {
+            return new WorktreeException(
+                WorktreeFailureReason.LockedWorktree,
+                $"Worktree registration '{worktreePath}' is locked by another active task ({owner:D}: {lockReason}); it was not unlocked or removed.");
+        }
+
+        return new WorktreeException(
+            WorktreeFailureReason.LockedWorktree,
+            $"Worktree registration '{worktreePath}' is locked but its directory is missing. Run 'git worktree unlock \"{worktreePath}\"' (or remove the registration) before retrying.");
+    }
+
+    private async Task UnlockWorktreeAsync(
+        string repositoryPath,
+        string worktreePath,
+        string? lockReason,
+        CancellationToken cancellationToken)
+    {
+        var unlock = await RunGitAsync(
+            repositoryPath,
+            ["worktree", "unlock", worktreePath],
+            cancellationToken);
+
+        if (!unlock.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git worktree unlock failed for '{worktreePath}'",
+                unlock);
+        }
+
+        _logger.LogInformation(
+            "Released stale active-task lock ({LockReason}) on worktree {WorktreePath}",
+            lockReason ?? WorktreeLockReason.ActiveTaskPrefix + "(unknown)",
+            worktreePath);
+    }
+
+    private async Task<IReadOnlyList<RegisteredWorktree>> ReadWorktreeRegistrationsAsync(
+        string repositoryPath,
+        CancellationToken cancellationToken)
+    {
+        var list = await RunGitAsync(
+            repositoryPath,
+            ["worktree", "list", "--porcelain"],
+            cancellationToken);
+
+        if (!list.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git worktree list failed in '{repositoryPath}'",
+                list);
+        }
+
+        var registrations = new List<RegisteredWorktree>();
+        foreach (var block in list.StandardOutput.Split(
+                     "\n\n",
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            string? path = null;
+            string? branch = null;
+            var locked = false;
+            string? lockReason = null;
+
+            foreach (var rawLine in block.Split('\n'))
+            {
+                var line = rawLine.TrimEnd('\r');
+                if (line.StartsWith("worktree ", StringComparison.Ordinal))
+                {
+                    path = line["worktree ".Length..];
+                }
+                else if (line.StartsWith("branch ", StringComparison.Ordinal))
+                {
+                    branch = line["branch ".Length..];
+                }
+                else if (string.Equals(line, "locked", StringComparison.Ordinal) ||
+                         line.StartsWith("locked ", StringComparison.Ordinal))
+                {
+                    locked = true;
+                    lockReason = line.Length > "locked".Length
+                        ? line["locked".Length..].Trim()
+                        : null;
+                }
+            }
+
+            registrations.Add(new RegisteredWorktree(path, branch, locked, lockReason));
+        }
+
+        return registrations;
     }
 
     private async Task<bool> IsLinkedWorktreeAsync(
@@ -894,6 +1044,18 @@ public sealed class GitWorktreeService : IWorktreeService
         CancellationToken cancellationToken = default)
     {
         var worktreePath = RequireWorktreePath(handle);
+        var repositoryRoot = await ResolveRepositoryRootAsync(worktreePath, cancellationToken);
+
+        // A stale active-task lock held by this same task must not block recovery or survive a
+        // failed removal. Release only our own task's lock; another running task's lock stays.
+        if (TryGetTaskIdFromBranch(handle.Branch, out var taskId))
+        {
+            await ReleaseOwnActiveTaskLockForPathAsync(
+                repositoryRoot,
+                worktreePath,
+                taskId,
+                cancellationToken);
+        }
 
         // Check dirtiness before removal so a lock or permission failure is never misreported as
         // dirty; whatever git reports for the removal itself is kept verbatim below.
@@ -903,8 +1065,6 @@ public sealed class GitWorktreeService : IWorktreeService
                 WorktreeFailureReason.DirtyWorktree,
                 $"Worktree '{worktreePath}' has uncommitted changes; use force to remove it.");
         }
-
-        var repositoryRoot = await ResolveRepositoryRootAsync(worktreePath, cancellationToken);
 
         var arguments = new List<string> { "worktree", "remove" };
         if (force)
@@ -2886,6 +3046,24 @@ public sealed class GitWorktreeService : IWorktreeService
         string.Equals(branch, "main", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(branch, "master", StringComparison.OrdinalIgnoreCase);
 
+    private static bool TryGetTaskIdFromBranch(string? branch, out Guid taskId)
+    {
+        taskId = default;
+        if (string.IsNullOrWhiteSpace(branch))
+        {
+            return false;
+        }
+
+        var trimmed = branch.Trim();
+        if (!trimmed.StartsWith(BranchPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var key = trimmed[BranchPrefix.Length..];
+        return key.Length > 0 && Guid.TryParse(key, out taskId);
+    }
+
     private async Task<WorktreeContext> ResolveContextAsync(
         Project project,
         TaskItem task,
@@ -3594,4 +3772,10 @@ public sealed class GitWorktreeService : IWorktreeService
     {
         public bool Succeeded => ExitCode == 0;
     }
+
+    private sealed record RegisteredWorktree(
+        string? Path,
+        string? BranchRef,
+        bool Locked,
+        string? LockReason);
 }
