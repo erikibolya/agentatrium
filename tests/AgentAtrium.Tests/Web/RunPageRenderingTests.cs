@@ -915,7 +915,9 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("data-loop-action=\"start\"", html);
         Assert.Contains("Start loop", rendered);
         Assert.Contains(graph.Project.Name, rendered);
-        Assert.Contains("href=\"/settings\"", html);
+        Assert.DoesNotContain("href=\"/settings\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-settings\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-workers\"", html);
         Assert.DoesNotContain("Loop controls need a persisted project", rendered);
     }
 

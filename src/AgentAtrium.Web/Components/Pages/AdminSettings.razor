@@ -1,0 +1,229 @@
+@page "/admin/settings"
+@page "/administration"
+@page "/workers"
+@attribute [Authorize(Policy = AtriumPolicies.InstanceAdmin)]
+@using AgentAtrium.Web.Components.Pages
+@inject IMetricsService Metrics
+@inject IServiceProvider Services
+@inject ILogger<AdminSettings> Logger
+
+<PageTitle>@UiText.InstanceAdmin.PageTitle</PageTitle>
+
+@* Administration / Atrium settings is the home for controls that affect the entire Atrium
+   instance: worker management and worker settings, the hiring mechanism thresholds, and the
+   entry into user account administration. The route is administrator-only on the server through
+   the endpoint authorization policy, not only hidden in the account menu. *@
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="admin-settings-page">
+    <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
+        <a href="/" class="flex items-center gap-3">
+            <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+            <div>
+                <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.InstanceAdmin.Kicker</p>
+            </div>
+        </a>
+        <div class="order-3 w-full min-w-0 overflow-x-auto scrollbar-hide md:order-none md:w-auto">
+            <AppNavigation Current="" />
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+            <a href="/" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">@UiText.InstanceAdmin.BackToBoard</a>
+            <AccountMenu />
+        </div>
+    </header>
+
+    <main class="mx-auto max-w-6xl p-4 lg:p-6">
+        @if (_forbidden)
+        {
+            <section data-testid="admin-settings-forbidden" class="rounded-3xl border border-amber-300/25 bg-amber-300/[0.06] p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-200/80">@UiText.Messages.AdminOnly</p>
+                <p class="mt-2 text-sm text-amber-100">@UiText.InstanceAdmin.Forbidden</p>
+            </section>
+        }
+        else
+        {
+            <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.InstanceAdmin.Kicker</p>
+                <h1 class="mt-2 text-2xl font-semibold text-white">@UiText.InstanceAdmin.Heading</h1>
+                <p class="mt-2 max-w-3xl text-sm leading-6 text-slate-400">@UiText.InstanceAdmin.Subtitle</p>
+                <nav aria-label="@UiText.InstanceAdmin.Heading" class="mt-4 flex flex-wrap gap-2">
+                    <a href="#workers" data-testid="admin-jump-workers" class="rounded-xl border border-[#334155] bg-[#172033] px-3 py-1.5 text-[11px] font-medium text-[#cbd5e1] transition hover:border-[#38bdf8]/50 hover:text-white">@UiText.InstanceAdmin.JumpWorkers</a>
+                    <a href="#metrics-thresholds" data-testid="admin-jump-hiring" class="rounded-xl border border-[#334155] bg-[#172033] px-3 py-1.5 text-[11px] font-medium text-[#cbd5e1] transition hover:border-[#38bdf8]/50 hover:text-white">@UiText.InstanceAdmin.JumpHiring</a>
+                    <a href="/admin/users" data-testid="admin-jump-users" class="rounded-xl border border-[#334155] bg-[#172033] px-3 py-1.5 text-[11px] font-medium text-[#cbd5e1] transition hover:border-[#38bdf8]/50 hover:text-white">@UiText.InstanceAdmin.JumpUsers</a>
+                </nav>
+            </section>
+
+            <section id="workers"
+                     data-testid="admin-workers-section"
+                     class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">@UiText.Workers.Cluster</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.InstanceAdmin.WorkersSection</h2>
+                        <p class="mt-1 max-w-2xl text-[11px] leading-5 text-slate-500">@UiText.InstanceAdmin.WorkersHint</p>
+                    </div>
+                </div>
+                <div class="mt-4">
+                    <Workers @ref="_workersPanel" />
+                </div>
+            </section>
+
+            <section id="metrics-thresholds"
+                     data-testid="admin-hiring-section"
+                     class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-cyan-300/80">@UiText.InstanceAdmin.HiringKicker</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.InstanceAdmin.HiringHeading</h2>
+                        <p class="mt-1 max-w-2xl text-[11px] leading-5 text-slate-500">
+                            @UiText.InstanceAdmin.HiringSubtitle
+                        </p>
+                    </div>
+                    <a href="/metrics" data-testid="admin-open-metrics" class="rounded-xl border border-white/10 px-3 py-2 text-[10px] text-slate-400 transition hover:border-cyan-300/40 hover:text-white">@UiText.InstanceAdmin.OpenMetrics</a>
+                </div>
+
+                @if (_metricsMessage is not null)
+                {
+                    <p data-testid="settings-metrics-message" role="status" class="mt-3 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_metricsMessage</p>
+                }
+                @if (_metricsError is not null)
+                {
+                    <p data-testid="settings-metrics-error" role="alert" class="mt-3 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_metricsError</p>
+                }
+
+                <form data-testid="settings-metrics-form" class="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3" @onsubmit="SaveMetricsAsync" @onsubmit:preventDefault>
+                    <label>
+                        <span class="@LabelClass">Minimum completed sample</span>
+                        <input data-testid="settings-metrics-sample" class="@InputClass" type="number" min="1" max="1000" @bind="_metrics.MinCompletedTasks" />
+                        <span class="mt-1 block text-[10px] text-slate-500">A role with fewer completed tasks is “Not enough data”.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Lookback days</span>
+                        <input data-testid="settings-metrics-lookback" class="@InputClass" type="number" min="1" max="365" @bind="_metrics.LookbackDays" />
+                        <span class="mt-1 block text-[10px] text-slate-500">How far back demand and cost are measured.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Sustained window (days)</span>
+                        <input data-testid="settings-metrics-sustained" class="@InputClass" type="number" min="1" max="90" @bind="_metrics.SustainedWindowDays" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Overloaded days required inside the lookback.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Utilization threshold (%)</span>
+                        <input data-testid="settings-metrics-utilization" class="@InputClass" type="number" min="1" max="100" @bind="_metrics.UtilizationThresholdPercent" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Busy run time divided by agent capacity over the elapsed window.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">At-capacity wait threshold (min)</span>
+                        <input data-testid="settings-metrics-wait" class="@InputClass" type="number" min="0" max="1440" @bind="_metrics.QueueWaitThresholdMinutes" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Average wait while every agent was busy; retry backoff is excluded.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Extra agents to propose</span>
+                        <input data-testid="settings-metrics-extra" class="@InputClass" type="number" min="1" max="5" @bind="_metrics.ExtraAgents" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Used by the projected throughput and cost.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Fixed agent cost / period (USD)</span>
+                        <input data-testid="settings-metrics-agent-cost" class="@InputClass" type="number" min="0" step="0.01" @bind="_metrics.AgentCostPerPeriodUsd" />
+                        <span class="mt-1 block text-[10px] text-slate-500">0 means no fixed spend to recover; break-even is then “not modelled”.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Value per completed task (USD)</span>
+                        <input data-testid="settings-metrics-task-value" class="@InputClass" type="number" min="0" step="0.01" @bind="_metrics.ValuePerCompletedTaskUsd" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Used only for break-even, never for throughput or the hire trigger.</span>
+                    </label>
+                    <div class="flex items-end xl:col-span-3">
+                        <button type="submit" data-testid="settings-metrics-save" class="@ButtonClass" disabled="@_metricsBusy">Save thresholds</button>
+                    </div>
+                </form>
+            </section>
+
+            <section data-testid="admin-users-section" class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-violet-300/80">@UiText.Admin.Heading</p>
+                <h2 class="mt-1 text-xl font-semibold text-white">@UiText.InstanceAdmin.UsersHeading</h2>
+                <p class="mt-1 max-w-2xl text-[11px] leading-5 text-slate-500">@UiText.InstanceAdmin.UsersHint</p>
+                <a href="/admin/users" data-testid="admin-users-link" class="@SmallButtonClass mt-4 inline-flex">@UiText.InstanceAdmin.UsersLink</a>
+            </section>
+        }
+    </main>
+</div>
+
+@code {
+    private const string LabelClass = "mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500";
+    private const string InputClass = "w-full rounded-xl border border-white/10 bg-black/30 px-2.5 py-2 text-[11px] text-slate-100 outline-none transition focus:border-lime-300/40";
+    private const string ButtonClass = "rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-lime-100 transition hover:border-lime-300/50 disabled:cursor-not-allowed disabled:opacity-40";
+    private const string SmallButtonClass = "rounded-xl border border-lime-300/30 bg-lime-300/10 px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-100 transition hover:border-lime-300/50";
+
+    private Workers? _workersPanel;
+    private MetricsSettingsUpdate _metrics = new();
+    private bool _metricsBusy;
+    private string? _metricsMessage;
+    private string? _metricsError;
+    private bool _forbidden;
+
+    /// <summary>Test/automation seam for the moved hiring mechanism form.</summary>
+    public MetricsSettingsUpdate MetricsDraft => _metrics;
+
+    /// <summary>The moved worker registry panel, exposed for interaction tests.</summary>
+    public Workers? WorkersPanel => _workersPanel;
+
+    /// <summary>Test seam: re-render after a method was called outside a Blazor event handler.</summary>
+    public Task RefreshUiAsync() => InvokeAsync(StateHasChanged);
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    /// <summary>Reads the instance-wide settings; a non-administrator gets no instance data.</summary>
+    public async Task LoadAsync()
+    {
+        _forbidden = false;
+        if (Services.GetService<IProjectAccess>() is { } access &&
+            !await access.IsAdminAsync())
+        {
+            _forbidden = true;
+            return;
+        }
+
+        try
+        {
+            var metrics = await Metrics.GetSettingsAsync();
+            _metrics = metrics.ToUpdate();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Instance administration settings could not be read.");
+            _metricsError = UiText.InstanceAdmin.CouldNotRead;
+        }
+    }
+
+    public async Task SaveMetricsAsync()
+    {
+        if (_metricsBusy)
+        {
+            return;
+        }
+
+        _metricsBusy = true;
+        _metricsMessage = null;
+        _metricsError = null;
+        try
+        {
+            var result = await Metrics.SaveSettingsAsync(_metrics);
+            if (!result.Succeeded)
+            {
+                _metricsError = result.Error ?? UiText.InstanceAdmin.HiringNotSaved;
+                return;
+            }
+
+            _metrics = result.Settings!.ToUpdate();
+            _metricsMessage = UiText.InstanceAdmin.HiringSaved;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The hiring mechanism thresholds could not be saved.");
+            _metricsError = UiText.InstanceAdmin.HiringSaveFailed;
+        }
+        finally
+        {
+            _metricsBusy = false;
+        }
+    }
+}

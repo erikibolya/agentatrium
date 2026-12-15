@@ -88,25 +88,24 @@
                 }
             </div>
 
-            <div class="mt-2 flex flex-wrap items-center gap-1 border-t border-[#334155] pt-2">
-                @if (CurrentProject is { } current)
-                {
+            @if (CurrentProject is not null && _isAdmin)
+            {
+                @* Project settings and project creation are administrator surfaces; a normal
+                   User's only account/administration entry is the top-right account menu. *@
+                <div class="mt-2 flex flex-wrap items-center gap-1 border-t border-[#334155] pt-2">
                     <a data-testid="project-switcher-settings"
-                       href="@($"/settings/{current.Id}")"
+                       href="@($"/settings/{CurrentProject.Id}")"
                        class="inline-flex flex-1 items-center justify-center rounded-lg px-2.5 py-2 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#172033] hover:text-white">
                         @UiText.Projects.SwitcherSettings
                     </a>
-                }
-                @if (_isAdmin)
-                {
                     <button type="button"
                             data-testid="project-switcher-new"
                             class="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-2 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70"
                             @onclick="OpenNewProjectAsync">
                         <span aria-hidden="true">+</span> @UiText.Projects.NewProject
                     </button>
-                }
-            </div>
+                </div>
+            }
         </div>
     }
 </div>

@@ -47,9 +47,11 @@ public sealed class ProjectSwitcherTests
         Assert.Contains($">First</span>", html);
         Assert.Contains($">Second</span>", html);
         Assert.Contains($"{First}\" data-current=\"true\"", html);
-        Assert.Contains("data-testid=\"project-switcher-settings\"", html);
-        Assert.Contains($"href=\"/settings/{First}\"", html);
         Assert.DoesNotContain(">Third</span>", html);
+        // A normal User has no project-settings or new-project entry in the switcher; project
+        // settings and instance administration are admin-only and reached from the account menu.
+        Assert.DoesNotContain("data-testid=\"project-switcher-settings\"", html);
+        Assert.DoesNotContain($"href=\"/settings/{First}\"", html);
         Assert.DoesNotContain("data-testid=\"project-switcher-new\"", html);
 
         // A User cannot open the admin dialog through a direct component call either.
@@ -102,7 +104,13 @@ public sealed class ProjectSwitcherTests
         Assert.DoesNotContain("data-testid=\"nav-projects\"", html);
         Assert.DoesNotContain("href=\"/projects\"", html);
         Assert.Contains("data-testid=\"nav-runs\"", html);
-        Assert.Contains("data-testid=\"nav-settings\"", html);
+        // Settings, Workers and user administration live in the account menu, never in the
+        // primary navigation.
+        Assert.DoesNotContain("data-testid=\"nav-settings\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-workers\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-admin\"", html);
+        Assert.DoesNotContain("href=\"/settings\"", html);
+        Assert.DoesNotContain("href=\"/workers\"", html);
     }
 
     [Fact]
@@ -277,7 +285,8 @@ public sealed class ProjectSwitcherTests
             new FixedDirectory(
                 new ProjectOption(First, "First"),
                 new ProjectOption(Second, "Second")),
-            navigation);
+            navigation,
+            isAdmin: true);
         await using var provider = services.BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(provider);
         var component = await RenderAsync(renderer, First);
@@ -310,6 +319,8 @@ public sealed class ProjectSwitcherTests
         await component.Component.RefreshUiAsync();
         var html = renderer.GetHtml(component.ComponentId);
         Assert.Contains("data-testid=\"project-switcher-new\"", html);
+        Assert.Contains("data-testid=\"project-switcher-settings\"", html);
+        Assert.Contains($"href=\"/settings/{First}\"", html);
 
         await component.Component.OpenNewProjectAsync();
         await component.Component.RefreshUiAsync();
