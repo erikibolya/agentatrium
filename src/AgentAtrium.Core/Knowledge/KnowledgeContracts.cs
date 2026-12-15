@@ -111,7 +111,12 @@ public sealed record KnowledgePromptCitation(
     Guid DocumentId,
     KnowledgeScope Scope,
     string Title,
-    string Excerpt);
+    string Excerpt,
+    Guid? EntryId = null,
+    int EntryVersion = 1,
+    string? Marker = null,
+    Guid? SourceTaskId = null,
+    Guid? SourceRunId = null);
 
 /// <summary>
 /// The bounded knowledge block for one prompt plus the exact documents that produced it. An empty
@@ -193,7 +198,11 @@ public sealed record KnowledgeCitationView(
     Guid? SourceTaskId = null,
     Guid? SourceRunId = null,
     bool Changed = false,
-    string? SupersededByTitle = null)
+    string? SupersededByTitle = null,
+    string Marker = "",
+    int EntryVersion = 1,
+    bool EntryAvailable = false,
+    Guid? SupersededByEntryId = null)
 {
     public bool IsStale => ReviewAfter is { } due && due <= DateTimeOffset.UtcNow;
 

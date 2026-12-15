@@ -1003,6 +1003,27 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<Guid>("DocumentId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("EntryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("EntryVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
+                    b.Property<string>("Marker")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("");
+
+                    b.Property<Guid?>("SourceRunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SourceTaskId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Excerpt")
                         .IsRequired()
                         .HasColumnType("text");
@@ -1026,6 +1047,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("DocumentId");
+
+                    b.HasIndex("EntryId");
 
                     b.HasIndex("RunId", "CreatedAt")
                         .HasDatabaseName("ix_knowledge_citations_run_created");
@@ -3474,6 +3497,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasForeignKey("DocumentId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("AgentAtrium.Core.Domain.KnowledgeEntry", "Entry")
+                        .WithMany()
+                        .HasForeignKey("EntryId")
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("AgentAtrium.Core.Domain.Run", "Run")
                         .WithMany("KnowledgeCitations")

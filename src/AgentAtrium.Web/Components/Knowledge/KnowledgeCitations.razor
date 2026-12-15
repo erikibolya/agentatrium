@@ -1,0 +1,146 @@
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Core.Knowledge
+
+<section data-testid="run-knowledge"
+         data-run-id="@RunId"
+         class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Knowledge.CitationsHeading</h2>
+        @if (!Loading && Recorded && !Failed)
+        {
+            <span class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#64748b]">
+                @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.CitationsCount, Citations.Count)
+            </span>
+        }
+    </div>
+    <p class="mt-2 text-[12px] leading-5 text-[#64748b]">@UiText.Knowledge.CitationsHint</p>
+
+    @if (Loading)
+    {
+        <div data-testid="run-knowledge-loading" aria-busy="true" class="mt-4 space-y-3">
+            <p class="sr-only">@UiText.Knowledge.LoadingCitations</p>
+            <div aria-hidden="true" class="h-14 animate-pulse rounded-2xl bg-[#1e293b]"></div>
+            <div aria-hidden="true" class="h-14 animate-pulse rounded-2xl bg-[#1e293b]"></div>
+        </div>
+    }
+    else if (Failed)
+    {
+        <div data-testid="run-knowledge-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/30 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">
+            <p class="font-semibold">@UiText.Knowledge.CitationLoadFailed</p>
+            <p class="mt-1">@UiText.Knowledge.CitationRetry</p>
+        </div>
+    }
+    else if (!Recorded)
+    {
+        <p data-testid="run-knowledge-empty" class="mt-3 rounded-xl border border-[#334155] bg-black/20 px-3 py-2 text-[12px] text-[#94a3b8]">
+            @UiText.Knowledge.CitationNotRecorded
+        </p>
+    }
+    else if (Citations.Count == 0)
+    {
+        <p data-testid="run-knowledge-empty" class="mt-3 rounded-xl border border-[#334155] bg-black/20 px-3 py-2 text-[12px] text-[#94a3b8]">
+            @UiText.Knowledge.EmptyCitations
+        </p>
+    }
+    else
+    {
+        <ol class="mt-4 space-y-3">
+            @for (var index = 0; index < Citations.Count; index++)
+            {
+                var citation = Citations[index];
+                var marker = string.IsNullOrWhiteSpace(citation.Marker)
+                    ? "K" + (index + 1).ToString(CultureInfo.InvariantCulture)
+                    : citation.Marker;
+                var version = citation.EntryVersion > 0 ? citation.EntryVersion : 1;
+                <li data-testid="run-knowledge-citation"
+                    data-entry-id="@citation.DocumentId"
+                    data-version="@version"
+                    data-marker="@marker"
+                    data-scope="@(citation.Scope == KnowledgeScope.Role ? "role" : "project")"
+                    class="rounded-2xl border border-[#334155] bg-black/20 p-4">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span aria-label="@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.CitationMarker, marker)"
+                              class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[#7dd3fc]">[@marker]</span>
+                        @if (citation.EntryAvailable && ProjectId != Guid.Empty)
+                        {
+                            <a data-testid="run-knowledge-citation-open"
+                               href="@($"/knowledge/{ProjectId}/entries/{citation.DocumentId}?version={version}")"
+                               class="text-[13px] font-semibold text-[#e2e8f0] underline-offset-2 transition hover:text-[#7dd3fc] hover:underline">@citation.Title</a>
+                        }
+                        else
+                        {
+                            <span data-testid="run-knowledge-citation-open" class="text-[13px] font-semibold text-[#e2e8f0]">@citation.Title</span>
+                        }
+                        <span class="rounded-full border border-[#334155] bg-[#0f172a] px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#cbd5e1]">
+                            @(citation.Scope == KnowledgeScope.Role ? UiText.Knowledge.ScopeRole : UiText.Knowledge.ScopeProject)
+                        </span>
+                        <span class="rounded-full border border-[#334155] bg-[#0f172a] px-2 py-0.5 font-mono text-[10px] tracking-[0.08em] text-[#94a3b8]">
+                            @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.CitationVersion, version)
+                        </span>
+                        @if (citation.IsStale)
+                        {
+                            <span data-testid="run-knowledge-citation-stale" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#fde68a]">
+                                @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.CitationStale, KnowledgeDisplay.Date(citation.ReviewAfter))
+                            </span>
+                        }
+                        @if (citation.IsSuperseded)
+                        {
+                            <span data-testid="run-knowledge-citation-superseded" class="rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#fbcfe8]">
+                                @string.Format(
+                                    CultureInfo.CurrentCulture,
+                                    UiText.Knowledge.CitationSuperseded,
+                                    citation.SupersededByTitle
+                                        ?? (citation.SupersededByDocumentId is { } successor
+                                            ? successor.ToString("N")[..8]
+                                            : UiText.Knowledge.VersionCurrentBadge))
+                            </span>
+                            @if (citation.SupersededByEntryId is { } successorEntryId && ProjectId != Guid.Empty)
+                            {
+                                <a href="@($"/knowledge/{ProjectId}/entries/{successorEntryId}")"
+                                   class="text-[11px] text-[#fbcfe8] underline underline-offset-2">@UiText.Knowledge.OpenEntry</a>
+                            }
+                        }
+                        @if (citation.IsArchived)
+                        {
+                            <span data-testid="run-knowledge-citation-archived" class="rounded-full border border-[#64748b]/40 bg-[#1e293b] px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#cbd5e1]">@UiText.Knowledge.CitationArchived</span>
+                        }
+                        @if (citation.Changed)
+                        {
+                            <span data-testid="run-knowledge-citation-changed" class="rounded-full border border-[#334155] bg-[#0f172a] px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">@UiText.Knowledge.CitationChanged</span>
+                        }
+                    </div>
+                    <p class="mt-2 whitespace-pre-wrap text-[12px] leading-5 text-[#94a3b8]">@citation.Excerpt</p>
+                    <div class="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                        @if (citation.SourceRunId is { } sourceRunId)
+                        {
+                            <a data-testid="run-knowledge-citation-source"
+                               href="@($"/runs/{sourceRunId}?project={ProjectId}")"
+                               class="text-[#7dd3fc] underline underline-offset-2">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SourceRunLink, sourceRunId.ToString("N")[..8])</a>
+                        }
+                        else if (citation.SourceTaskId is { } sourceTaskId)
+                        {
+                            <a data-testid="run-knowledge-citation-source"
+                               href="@($"/?project={ProjectId}&task={sourceTaskId}")"
+                               class="text-[#7dd3fc] underline underline-offset-2">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SourceTaskLink, sourceTaskId.ToString("N")[..8])</a>
+                        }
+                        else
+                        {
+                            <span class="text-[#64748b]">@UiText.Knowledge.EmptySource</span>
+                        }
+                    </div>
+                </li>
+            }
+        </ol>
+    }
+</section>
+
+@code {
+    [Parameter] public Guid RunId { get; set; }
+    [Parameter] public Guid ProjectId { get; set; }
+    [Parameter] public IReadOnlyList<KnowledgeCitationView> Citations { get; set; } = [];
+    [Parameter] public bool Recorded { get; set; } = true;
+    [Parameter] public bool Failed { get; set; }
+    [Parameter] public bool Loading { get; set; }
+
+}
