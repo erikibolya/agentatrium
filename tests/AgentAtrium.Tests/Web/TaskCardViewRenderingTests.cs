@@ -353,6 +353,7 @@ public sealed class TaskCardViewRenderingTests
         Assert.Contains("data-testid=\"task-agent-attempts\"", html);
         Assert.Contains("data-testid=\"task-infra-retries\"", html);
         Assert.Contains("data-testid=\"task-total-runs\"", html);
+        Assert.Contains("class=\"flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-[#94a3b8] mt-1\"", html);
         Assert.Contains("Agent attempt 2/5", rendered);
         Assert.Contains("3 infra retries", rendered);
         Assert.Contains("15 total runs", rendered);
@@ -398,6 +399,7 @@ public sealed class TaskCardViewRenderingTests
         Assert.Contains("data-testid=\"task-agent-attempts\"", html);
         Assert.Contains("data-testid=\"task-infra-retries\"", html);
         Assert.Contains("data-testid=\"task-total-runs\"", html);
+        Assert.Contains("class=\"flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-[#94a3b8] mt-2\"", html);
         Assert.Contains("Agent attempt 2/5", rendered);
         Assert.Contains("3 infra retries", rendered);
         Assert.Contains("15 total runs", rendered);

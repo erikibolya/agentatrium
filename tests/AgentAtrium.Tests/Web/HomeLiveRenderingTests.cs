@@ -2093,6 +2093,42 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_NeedsAttention_HighInfrastructureRetries_SeparatesAgentInfrastructureAndTotalRuns()
+    {
+        var baseSnapshot = BuildBlockedSnapshot();
+        var blocked = baseSnapshot.Tasks.Single() with
+        {
+            Attempts = 15,
+            AgentAttempts = 2,
+            MaxAttempts = 5,
+            InfrastructureAttempts = 3
+        };
+        var snapshot = baseSnapshot with { Tasks = BoardOrdering.Sort([blocked]) };
+
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot, snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"needs-attention-attempts\"", html);
+        Assert.Contains("data-testid=\"needs-attention-infra-retries\"", html);
+        Assert.Contains("data-testid=\"needs-attention-total-runs\"", html);
+        Assert.Contains("data-agent-attempts=\"2\"", html);
+        Assert.Contains("data-max-attempts=\"5\"", html);
+        Assert.Contains("data-infrastructure-attempts=\"3\"", html);
+        Assert.Contains("data-total-runs=\"15\"", html);
+        Assert.Contains("agent attempts 2 / 5", rendered);
+        Assert.Contains("3 infra retries", rendered);
+        Assert.Contains("15 total runs", rendered);
+        Assert.DoesNotContain("Attempt #15", rendered);
+    }
+
+    [Fact]
     public async Task Home_SelectedTaskWithoutARun_ShowsTheEmptyStateAndReadsNoRun()
     {
         var snapshot = BuildSnapshot(
