@@ -109,6 +109,9 @@ public sealed class ProcessCommandRunner : ICommandRunner
         var stopwatch = Stopwatch.StartNew();
         var started = false;
         ProcessContainment? containment = null;
+        WindowsJobObject.Prepared? preparedWindowsJob = OperatingSystem.IsWindows()
+            ? WindowsJobObject.TryPrepare(_options.KillBackgroundChildrenOnExit)
+            : null;
 
         try
         {
@@ -136,10 +139,18 @@ public sealed class ProcessCommandRunner : ICommandRunner
             }
 
             // Attach the OS container immediately: a descendant created after this point inherits
-            // it. On Windows the shell may already have run part of the command line; the job is
-            // still the closest attach point ProcessStartInfo allows (documented race). On Unix
-            // the attachment waits for setsid to take effect inside the child.
-            containment = await ProcessContainment
+            // it. On Windows the job was already created and configured before the process
+            // started, so only the assignment itself remains here (the documented race is between
+            // CreateProcess returning and this call). On Unix the attachment waits for setsid to
+            // take effect inside the child.
+            if (preparedWindowsJob is not null)
+            {
+                containment = preparedWindowsJob.TryAssign(process);
+                preparedWindowsJob.Dispose();
+                preparedWindowsJob = null;
+            }
+
+            containment ??= await ProcessContainment
                 .CreateAsync(process, _options, launch.UsesSetSid)
                 .ConfigureAwait(false);
 
@@ -216,6 +227,8 @@ public sealed class ProcessCommandRunner : ICommandRunner
         }
         finally
         {
+            preparedWindowsJob?.Dispose();
+
             if (started && !process.HasExited)
             {
                 await KillShellAsync(process, containment).ConfigureAwait(false);
