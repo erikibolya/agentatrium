@@ -52,38 +52,58 @@ public sealed class WorkerDesignExecutor : IWorkerCommandExecutor
     }
 
     /// <summary>
-    /// The worker's renderer defaults. The renderer stays sandboxed (bubblewrap by default, or
-    /// Docker when configured): the old unsandboxed process default could write into the host
-    /// user profile while running an isolated build home. Process isolation is refused unless the
-    /// operator explicitly sets <see cref="WorkerConfig.DesignAllowUnsandboxedRenderer"/>.
-    /// The render budget is deliberately long enough for a first Web build on a PC.
+    /// The worker's renderer defaults. An explicitly configured isolation is honored as written.
+    /// With no explicit isolation the worker selects the only runnable mode: <c>bubblewrap</c> on
+    /// Linux when a pre-built renderer DLL is configured, and process isolation with an isolated
+    /// temp/home/profile environment otherwise (Windows workers have no bubblewrap namespace, and
+    /// a worker without a pre-built renderer DLL cannot start the sandbox). Process isolation always
+    /// requires the explicit <see cref="WorkerConfig.DesignAllowUnsandboxedRenderer"/> opt-in; when
+    /// it is false the render fails with an actionable configuration error instead of silently
+    /// running unsandboxed. The render budget is deliberately long enough for a first Web build on
+    /// a PC.
     /// </summary>
-    public static DesignStudioOptions CreateDefaultOptions(WorkerConfig? config = null) => new()
+    public static DesignStudioOptions CreateDefaultOptions(WorkerConfig? config = null)
     {
-        Adapter = DesignStudioOptions.BlazorStaticAdapterKey,
-        Isolation = string.IsNullOrWhiteSpace(config?.DesignIsolation)
-            ? "bubblewrap"
-            : config.DesignIsolation.Trim(),
-        AllowUnsandboxedRenderer = config?.DesignAllowUnsandboxedRenderer ?? false,
-        RendererDllPath = string.IsNullOrWhiteSpace(config?.DesignRendererDllPath)
+        var configuredIsolation = config?.DesignIsolation?.Trim();
+        var rendererDll = string.IsNullOrWhiteSpace(config?.DesignRendererDllPath)
             ? null
-            : config.DesignRendererDllPath.Trim(),
-        RendererImage = string.IsNullOrWhiteSpace(config?.DesignRendererImage)
-            ? "agentatrium-design-renderer:dev"
-            : config.DesignRendererImage.Trim(),
-        TailwindRoot = string.IsNullOrWhiteSpace(config?.DesignTailwindRoot)
-            ? "/opt/atrium/tailwind"
-            : config.DesignTailwindRoot.Trim(),
-        TailwindCliPath = string.IsNullOrWhiteSpace(config?.DesignTailwindCliPath)
+            : config.DesignRendererDllPath.Trim();
+        var rendererProject = string.IsNullOrWhiteSpace(config?.DesignRendererProjectPath)
             ? null
-            : config.DesignTailwindCliPath.Trim(),
-        NuGetCachePath = string.IsNullOrWhiteSpace(config?.DesignNuGetCachePath)
-            ? null
-            : config.DesignNuGetCachePath.Trim(),
-        RenderTimeoutSeconds = 14 * 60,
-        BuildTimeoutSeconds = 10 * 60,
-        TailwindTimeoutSeconds = 3 * 60
-    };
+            : config.DesignRendererProjectPath.Trim();
+        var autoProcess = !OperatingSystem.IsWindows()
+            && string.IsNullOrWhiteSpace(rendererDll);
+        var isolation = !string.IsNullOrWhiteSpace(configuredIsolation)
+            ? configuredIsolation
+            : OperatingSystem.IsWindows() || autoProcess
+                ? "process"
+                : "bubblewrap";
+        var allowUnsandboxed = config?.DesignAllowUnsandboxedRenderer ?? false;
+
+        return new DesignStudioOptions
+        {
+            Adapter = DesignStudioOptions.BlazorStaticAdapterKey,
+            Isolation = isolation,
+            AllowUnsandboxedRenderer = allowUnsandboxed,
+            RendererDllPath = rendererDll,
+            RendererProjectPath = rendererProject,
+            RendererImage = string.IsNullOrWhiteSpace(config?.DesignRendererImage)
+                ? "agentatrium-design-renderer:dev"
+                : config.DesignRendererImage.Trim(),
+            TailwindRoot = string.IsNullOrWhiteSpace(config?.DesignTailwindRoot)
+                ? (OperatingSystem.IsWindows() ? string.Empty : "/opt/atrium/tailwind")
+                : config.DesignTailwindRoot.Trim(),
+            TailwindCliPath = string.IsNullOrWhiteSpace(config?.DesignTailwindCliPath)
+                ? null
+                : config.DesignTailwindCliPath.Trim(),
+            NuGetCachePath = string.IsNullOrWhiteSpace(config?.DesignNuGetCachePath)
+                ? null
+                : config.DesignNuGetCachePath.Trim(),
+            RenderTimeoutSeconds = 14 * 60,
+            BuildTimeoutSeconds = 10 * 60,
+            TailwindTimeoutSeconds = 3 * 60
+        };
+    }
 
     public async Task<string> ExecuteAsync(
         string kind,

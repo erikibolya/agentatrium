@@ -249,6 +249,32 @@ public sealed class BlazorStaticDesignAdapter(
                 continue;
             }
 
+            if (!DesignRenderOutputGuard.HasVariantMarker(html, entry.Id))
+            {
+                issues.Add(new DesignValidationIssue(
+                    "render_output_invalid",
+                    $"Variant '{entry.Id}' renderer output has no data-design-variant marker; it is not a rendered variant document."));
+                continue;
+            }
+
+            var renderedVariant = new DesignRenderedVariant(
+                entry.Id,
+                entry.Name,
+                entry.Rationale,
+                entry.ComponentPath,
+                html,
+                css,
+                entry.ComponentSource,
+                []);
+            var integrity = DesignRenderOutputGuard.Validate(renderedVariant);
+            if (integrity.Count > 0)
+            {
+                issues.AddRange(integrity.Select(issue => new DesignValidationIssue(
+                    issue.Code,
+                    $"Variant '{entry.Id}': {issue.Message}")));
+                continue;
+            }
+
             var security = DesignSecurityValidator.ValidateHtml(html, _options.MaxHtmlBytes)
                 .Concat(DesignSecurityValidator.ValidateCss(css, _options.MaxCssBytes))
                 .ToArray();
@@ -260,15 +286,7 @@ public sealed class BlazorStaticDesignAdapter(
                 continue;
             }
 
-            rendered.Add(new DesignRenderedVariant(
-                entry.Id,
-                entry.Name,
-                entry.Rationale,
-                entry.ComponentPath,
-                html,
-                css,
-                entry.ComponentSource,
-                []));
+            rendered.Add(renderedVariant);
         }
 
         logger.LogInformation(
@@ -352,21 +370,74 @@ public sealed class BlazorStaticDesignAdapter(
 
     private string? ResolveRendererDll(string worktreePath)
     {
-        if (string.IsNullOrWhiteSpace(_options.RendererDllPath))
+        if (!string.IsNullOrWhiteSpace(_options.RendererDllPath))
         {
-            return null;
+            var configured = Path.IsPathRooted(_options.RendererDllPath)
+                ? Path.GetFullPath(_options.RendererDllPath)
+                : Path.GetFullPath(Path.Combine(worktreePath, _options.RendererDllPath));
+            if (File.Exists(configured))
+            {
+                return configured;
+            }
         }
 
-        var dll = Path.IsPathRooted(_options.RendererDllPath)
-            ? Path.GetFullPath(_options.RendererDllPath)
-            : Path.GetFullPath(Path.Combine(worktreePath, _options.RendererDllPath));
-        return File.Exists(dll) ? dll : null;
+        // A local development/worker checkout often has the renderer built under its own bin
+        // folder. Prefer an explicit DesignStudio:RendererDllPath, then fall back to the
+        // conventional build output before refusing the sandbox plan.
+        foreach (var configuration in new[] { "Debug", "Release" })
+        {
+            var candidate = Path.Combine(
+                worktreePath,
+                "src",
+                "AgentAtrium.DesignRenderer",
+                "bin",
+                configuration,
+                "net10.0",
+                "AgentAtrium.DesignRenderer.dll");
+            if (File.Exists(candidate))
+            {
+                return Path.GetFullPath(candidate);
+            }
+        }
+
+        return null;
     }
 
     private string? ResolveRendererProject(string worktreePath)
     {
         var project = _options.ResolveRendererProject(worktreePath);
-        return File.Exists(project) ? project : null;
+        if (File.Exists(project))
+        {
+            return project;
+        }
+
+        // A toy/partial worktree may not carry the platform renderer source. Fall back to the
+        // renderer project beside the running host repository when one is available.
+        if (string.IsNullOrWhiteSpace(_options.RendererProjectPath)
+            || !Path.IsPathRooted(_options.RendererProjectPath))
+        {
+            var directory = new DirectoryInfo(AppContext.BaseDirectory);
+            while (directory is not null)
+            {
+                var solution = Path.Combine(directory.FullName, "AgentAtrium.slnx");
+                var candidate = Path.Combine(
+                    directory.FullName,
+                    "src",
+                    "AgentAtrium.DesignRenderer",
+                    "AgentAtrium.DesignRenderer.csproj");
+                if (File.Exists(solution) || File.Exists(candidate))
+                {
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+
+                directory = directory.Parent;
+            }
+        }
+
+        return null;
     }
 
     private static IEnumerable<DesignValidationIssue> ReadVariantIssues(DesignRendererResponse response)

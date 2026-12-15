@@ -189,6 +189,22 @@ public sealed class DesignVariantRecoveryService(
                 $"The retained design source no longer produces variant '{variant.Name}'.");
         }
 
+        var integrity = DesignRenderOutputGuard.Validate(selected).ToList();
+        if (!DesignRenderOutputGuard.HasVariantMarker(selected))
+        {
+            integrity.Add(new DesignValidationIssue(
+                "render_output_invalid",
+                $"Variant '{selected.Id}' has no data-design-variant marker; it is not a rendered variant document."));
+        }
+
+        if (integrity.Count > 0)
+        {
+            return DesignVariantRecoveryResult.Failed(
+                DesignError.VariantRebuildFailed,
+                "The rebuilt preview is not real rendered markup: "
+                    + string.Join(" ", integrity.Select(issue => issue.Message)));
+        }
+
         DesignStoredVariant stored;
         try
         {

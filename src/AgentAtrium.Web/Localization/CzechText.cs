@@ -629,6 +629,18 @@ public sealed class CzechTaskText : TaskText
     public override string RunNowWaitingForEarlier => "Úkol čeká na závislost nebo na dřívější úkol ve stejném pracovním rozsahu.";
     public override string RunNowExhausted => "Úkolu došly pokusy agenta; místo spuštění ho vyřešte.";
     public override string RunNowError => "Spustit teď se nepodařilo.";
+    public override string Delete => "Smazat";
+    public override string DeleteAria => "Trvale smazat úkol {0}";
+    public override string DeleteTitle => "Trvale smazat \"{0}\"?";
+    public override string DeleteWarning => "Tuto akci nelze vrátit. Trvalým smazáním tohoto úkolu se odstraní historie běhů, události, verdikty a pokusy recenzenta, schválení, poznámky k opakování, záznamy o obnově a nápravě, složky důkazů a vstupů, zaznamenaný worktree a místní větev atrium/<taskId>. Ostatní úkoly, ostatní projekty a repozitář zůstanou zachovány.";
+    public override string DeleteNameLabel => "Napište přesný název úkolu pro potvrzení";
+    public override string DeleteNameCaseSensitive => "Název úkolu rozlišuje velká a malá písmena. Mezery na začátku a na konci se oříznou.";
+    public override string DeleteNameMismatch => "Název úkolu nesouhlasí. Nic se nesmazalo.";
+    public override string DeleteConfirm => "Trvale smazat úkol";
+    public override string DeleteBusy => "Mažu \"{0}\"…";
+    public override string DeleteError => "Úkol se nepodařilo smazat.";
+    public override string Deleted => "Úkol \"{0}\" byl trvale smazán.";
+    public override string DeleteRequestFailed => "Úkol se nepodařilo smazat: {0}";
 }
 
 public sealed class CzechDesignText : DesignText

@@ -178,6 +178,11 @@ else
                         <p data-testid="task-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_taskMessage</p>
                     }
 
+                    @if (_taskDeletedMessage is not null)
+                    {
+                        <p data-testid="task-deleted" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_taskDeletedMessage</p>
+                    }
+
                     @if (_priorityError is not null)
                     {
                         <p data-testid="priority-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_priorityError</p>
@@ -329,7 +334,9 @@ else
                                                  OnToggle="ToggleGoal"
                                                  OnSelect="SelectTaskAsync"
                                                  OnSelectChild="SelectTaskAsync"
-                                                 OnPriorityRequested="ChangePriorityAsync" />
+                                                 OnPriorityRequested="ChangePriorityAsync"
+                                                 CanDelete="CanManage"
+                                                 OnDeleteRequested="OpenDeleteTask" />
                                 }
                                 else
                                 {
@@ -339,7 +346,9 @@ else
                                                  PriorityEditable="IsPriorityEditable(task)"
                                                  PriorityBusy="@(_priorityBusyTaskId == task.Id)"
                                                  OnSelect="SelectTaskAsync"
-                                                 OnPriorityRequested="ChangePriorityAsync" />
+                                                 OnPriorityRequested="ChangePriorityAsync"
+                                                 CanDelete="CanManage"
+                                                 OnDeleteRequested="OpenDeleteTask" />
                                 }
                             }
                         </div>
@@ -406,16 +415,33 @@ else
                                 <AgentAvatar Initials="@(selectedTask.AgentInitials ?? "?")" Color="@(selectedTask.AgentColor ?? "#64748b")" Size="32" />
                             }
                         </div>
-                        @if (CanSubmitTask)
+                        @if (CanSubmitTask || CanManage)
                         {
-                            <button type="button"
-                                    data-testid="task-run-now"
-                                    title="@UiText.Task.RunNowHint"
-                                    class="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-1.5 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/75 hover:text-white"
-                                    @onclick="() => OpenRunNow(selectedTask)">
-                                <span aria-hidden="true">▶</span>
-                                @UiText.Task.RunNow
-                            </button>
+                            <div class="mt-3 flex flex-wrap items-center gap-2">
+                                @if (CanSubmitTask)
+                                {
+                                    <button type="button"
+                                            data-testid="task-run-now"
+                                            title="@UiText.Task.RunNowHint"
+                                            class="inline-flex items-center gap-1.5 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-1.5 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/75 hover:text-white"
+                                            @onclick="() => OpenRunNow(selectedTask)">
+                                        <span aria-hidden="true">▶</span>
+                                        @UiText.Task.RunNow
+                                    </button>
+                                }
+                                @if (CanManage)
+                                {
+                                    <button type="button"
+                                            data-testid="task-delete-sidebar"
+                                            data-task-id="@selectedTask.Id"
+                                            aria-label="@string.Format(CultureInfo.CurrentCulture, UiText.Task.DeleteAria, selectedTask.Title)"
+                                            title="@string.Format(CultureInfo.CurrentCulture, UiText.Task.DeleteAria, selectedTask.Title)"
+                                            class="inline-flex items-center gap-1.5 rounded-xl border border-[#f87171]/35 bg-[#f87171]/10 px-3 py-1.5 text-[12px] font-semibold text-[#fecaca] transition hover:border-[#f87171]/70 hover:text-white"
+                                            @onclick="() => OpenDeleteTask(selectedTask)">
+                                        @UiText.Task.Delete
+                                    </button>
+                                }
+                            </div>
                         }
                         @if (!string.IsNullOrWhiteSpace(selectedTask.Description))
                         {
@@ -454,15 +480,29 @@ else
                                 <div class="mt-2 space-y-1.5">
                                     @foreach (var child in featureChildren)
                                     {
-                                        <button type="button"
-                                                class="flex w-full items-center justify-between gap-2 rounded-lg border border-[#334155] bg-[#0b1120]/60 px-2 py-1.5 text-left transition hover:border-[#38bdf8]/40"
-                                                @onclick="() => SelectTaskAsync(child)">
-                                            <span class="min-w-0">
-                                                <span class="block truncate text-[12px] text-[#e2e8f0]">@child.Title</span>
-                                                <span class="block text-[10px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Roles.Display(child.Role) · @UiText.Status.TaskLabel(child.Status)</span>
-                                            </span>
-                                            <span class="shrink-0 font-mono text-[10px] text-[#94a3b8]">P@(child.Priority)</span>
-                                        </button>
+                                        <div class="flex items-center gap-1.5">
+                                            <button type="button"
+                                                    class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-[#334155] bg-[#0b1120]/60 px-2 py-1.5 text-left transition hover:border-[#38bdf8]/40"
+                                                    @onclick="() => SelectTaskAsync(child)">
+                                                <span class="min-w-0">
+                                                    <span class="block truncate text-[12px] text-[#e2e8f0]">@child.Title</span>
+                                                    <span class="block text-[10px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Roles.Display(child.Role) · @UiText.Status.TaskLabel(child.Status)</span>
+                                                </span>
+                                                <span class="shrink-0 font-mono text-[10px] text-[#94a3b8]">P@(child.Priority)</span>
+                                            </button>
+                                            @if (CanManage)
+                                            {
+                                                <button type="button"
+                                                        data-testid="task-delete-sidebar-child"
+                                                        data-task-id="@child.Id"
+                                                        aria-label="@string.Format(CultureInfo.CurrentCulture, UiText.Task.DeleteAria, child.Title)"
+                                                        title="@string.Format(CultureInfo.CurrentCulture, UiText.Task.DeleteAria, child.Title)"
+                                                        class="shrink-0 rounded-lg border border-[#f87171]/30 bg-[#f87171]/10 px-2 py-1.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 hover:text-white"
+                                                        @onclick="() => OpenDeleteTask(child)">
+                                                    @UiText.Task.Delete
+                                                </button>
+                                            }
+                                        </div>
                                     }
                                 </div>
                             </div>
@@ -800,6 +840,17 @@ else
                                       OnClose="CloseResolveDialog" />
         }
 
+        @if (_deleteDialogTask is not null && CanManage)
+        {
+            <TaskDeleteDialog @key="_deleteDialogTask.Id"
+                              Task="@_deleteDialogTask"
+                              Busy="@_deleteBusy"
+                              Error="@_deleteError"
+                              ErrorReason="@_deleteErrorReason"
+                              OnConfirm="ConfirmDeleteTaskAsync"
+                              OnClose="CloseDeleteTask" />
+        }
+
         @if (_showRunNow && _runNowTask is not null)
         {
             <TaskRunNowDialog Task="_runNowTask"
@@ -906,6 +957,11 @@ else
         new Dictionary<Guid, TaskFailureExplanation>();
     private string? _failureExplanationError;
     private TaskCard? _resolveDialogTask;
+    private TaskCard? _deleteDialogTask;
+    private bool _deleteBusy;
+    private string? _deleteError;
+    private string? _deleteErrorReason;
+    private string? _taskDeletedMessage;
     private string _intakeText = string.Empty;
     private decimal? _intakeBudget;
     private bool _intakeVisualChange;
@@ -1058,6 +1114,9 @@ else
 
     /// <summary>The selected task id, exposed so interaction tests can assert the real selection.</summary>
     public Guid? SelectedTaskId => _selectedTaskId;
+
+    /// <summary>The persisted tasks in the current board/office snapshot, exposed for refresh tests.</summary>
+    public IReadOnlyList<TaskCard> SnapshotTasks => _snapshot?.Tasks ?? [];
 
     protected override async Task OnInitializedAsync()
     {
@@ -1239,6 +1298,13 @@ else
         if (_resolveDialogTask is { } resolveTask && snapshot.Tasks.All(task => task.Id != resolveTask.Id))
         {
             _resolveDialogTask = null;
+        }
+
+        if (_deleteDialogTask is { } deleteTask && snapshot.Tasks.All(task => task.Id != deleteTask.Id))
+        {
+            _deleteDialogTask = null;
+            _deleteError = null;
+            _deleteErrorReason = null;
         }
 
         if (_selectedTaskId is not { } selectedTaskId)
@@ -2825,6 +2891,128 @@ else
 
         return Task.CompletedTask;
     }
+
+    /// <summary>
+    /// Opens the administrator-only permanent delete confirmation for one task. A non-manager
+    /// cannot open or drive the dialog; the service re-checks the capability server-side.
+    /// </summary>
+    public void OpenDeleteTask(TaskCard task)
+    {
+        if (!CanManage)
+        {
+            return;
+        }
+
+        _deleteDialogTask = task;
+        _deleteError = null;
+        _deleteErrorReason = null;
+        _taskDeletedMessage = null;
+    }
+
+    public void CloseDeleteTask()
+    {
+        if (_deleteBusy)
+        {
+            return;
+        }
+
+        _deleteDialogTask = null;
+        _deleteError = null;
+        _deleteErrorReason = null;
+    }
+
+    /// <summary>
+    /// Confirms a permanent task delete with the exact title the human typed. On success the board
+    /// re-reads persisted state so the row disappears from both the board and office snapshots; a
+    /// refusal or post-commit cleanup failure keeps the current persisted row visible with the
+    /// real error instead of pretending success.
+    /// </summary>
+    public async Task ConfirmDeleteTaskAsync(string confirmation)
+    {
+        if (_deleteBusy || !CanManage || _deleteDialogTask is not { } task || Snapshot.ProjectId is not { } projectId)
+        {
+            return;
+        }
+
+        _deleteBusy = true;
+        _deleteError = null;
+        _deleteErrorReason = null;
+        _taskDeletedMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var service = Services.GetService<ITaskDeleteService>()
+                ?? throw new InvalidOperationException("Task deletion is not registered.");
+            var result = await service.DeleteAsync(
+                projectId,
+                task.Id,
+                TaskDeleteActors.Human,
+                confirmation);
+
+            if (!result.Succeeded)
+            {
+                _deleteError = result.Message ?? UiText.Task.DeleteError;
+                _deleteErrorReason = ReasonFor(result.Error);
+                return;
+            }
+
+            _deleteDialogTask = null;
+            _deleteError = null;
+            _deleteErrorReason = null;
+            _taskDeletedMessage = string.Format(
+                CultureInfo.CurrentCulture,
+                UiText.Task.Deleted,
+                task.Title);
+
+            if (_selectedTaskId == task.Id)
+            {
+                _selectedTaskId = null;
+                ClearRunDetail();
+            }
+
+            if (_runNowTask?.Id == task.Id)
+            {
+                _showRunNow = false;
+                _runNowTask = null;
+            }
+
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _deleteError = string.Format(
+                CultureInfo.CurrentCulture,
+                UiText.Task.DeleteRequestFailed,
+                Describe(ex));
+            _deleteErrorReason = "request_failed";
+        }
+        finally
+        {
+            _deleteBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private static string ReasonFor(TaskDeleteError error) => error switch
+    {
+        TaskDeleteError.HumanOnly => "human_only",
+        TaskDeleteError.AdminOnly => "admin_only",
+        TaskDeleteError.TaskNotFound => "task_not_found",
+        TaskDeleteError.TitleMismatch => "name_mismatch",
+        TaskDeleteError.ActiveRun => "active_run",
+        TaskDeleteError.LiveLease => "live_lease",
+        TaskDeleteError.ActiveDecisionClaim => "active_decision_claim",
+        TaskDeleteError.TaskRunning => "task_running",
+        TaskDeleteError.TaskInReview => "task_in_review",
+        TaskDeleteError.GoalHasChildren => "goal_has_children",
+        TaskDeleteError.UnsupportedTaskKind => "unsupported_task_kind",
+        TaskDeleteError.DesignPreviewActive => "design_preview_active",
+        TaskDeleteError.InvalidWorktreePath => "invalid_worktree_path",
+        TaskDeleteError.CleanupFailed => "cleanup_failed",
+        TaskDeleteError.Conflict => "race",
+        _ => "request_failed"
+    };
 
     /// <summary>
     /// Opens the resolution dialog with the same typed explanation the Needs Attention card uses.

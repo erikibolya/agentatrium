@@ -164,6 +164,31 @@ internal sealed class DesignRenderFixture : IDisposable
         return unixScript;
     }
 
+    /// <summary>
+    /// Installs the fake Tailwind CLI under <c>&lt;installationRoot&gt;/node_modules/.bin</c>, the
+    /// layout used by <c>node_modules</c> installs, a configured <c>TailwindRoot</c>, and the host
+    /// checkout's <c>web/node_modules</c>.
+    /// </summary>
+    public string AddFakeTailwindInstall(string installationRoot)
+    {
+        var source = AddFakeTailwindCli();
+        var destination = Path.Combine(
+            installationRoot,
+            "node_modules",
+            ".bin",
+            OperatingSystem.IsWindows() ? "tailwindcss.cmd" : "tailwindcss");
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        File.Copy(source, destination, overwrite: true);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                destination,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        return destination;
+    }
+
     public DesignValidationContext Context(IReadOnlyList<string>? changedPaths = null) =>
         new(Root, Guid.NewGuid(), StudyId, 1, changedPaths ?? ChangedPaths());
 
