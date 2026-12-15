@@ -320,6 +320,91 @@ public sealed class TaskCardViewRenderingTests
         Assert.Contains($"data-stop-detail=\"{detail}\"", html);
     }
 
+    [Fact]
+    public async Task RowView_HighInfrastructureRetries_SeparatesAgentAttemptsInfrastructureRetriesAndTotalRuns()
+    {
+        var run = new TaskRunEvidence(
+            RunId,
+            RunStatus.Failed,
+            15,
+            "VerifyFailed",
+            1,
+            null,
+            "atrium/live-board",
+            0.84m,
+            Now.AddMinutes(-10),
+            Now.AddMinutes(-2));
+        var task = BuildTask(run) with
+        {
+            Attempts = 15,
+            AgentAttempts = 2,
+            MaxAttempts = 5,
+            InfrastructureAttempts = 3
+        };
+
+        var html = await RenderRowAsync(task);
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"task-attempts\"", html);
+        Assert.Contains("data-attempts=\"15\"", html);
+        Assert.Contains("data-agent-attempts=\"2\"", html);
+        Assert.Contains("data-max-attempts=\"5\"", html);
+        Assert.Contains("data-infrastructure-attempts=\"3\"", html);
+        Assert.Contains("data-testid=\"task-agent-attempts\"", html);
+        Assert.Contains("data-testid=\"task-infra-retries\"", html);
+        Assert.Contains("data-testid=\"task-total-runs\"", html);
+        Assert.Contains("Agent attempt 2/5", rendered);
+        Assert.Contains("3 infra retries", rendered);
+        Assert.Contains("15 total runs", rendered);
+        Assert.Contains("run #15", rendered);
+        Assert.Contains("verify failed", rendered, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Attempt #15", rendered);
+        // Rendering only projects the snapshot; the persisted-shaped counters stay intact.
+        Assert.Equal(15, task.Attempts);
+        Assert.Equal(2, task.AgentAttempts);
+        Assert.Equal(5, task.MaxAttempts);
+        Assert.Equal(3, task.InfrastructureAttempts);
+    }
+
+    [Fact]
+    public async Task CardView_HighInfrastructureRetries_SeparatesAgentAttemptsInfrastructureRetriesAndTotalRuns()
+    {
+        var run = new TaskRunEvidence(
+            RunId,
+            RunStatus.Failed,
+            15,
+            "VerifyFailed",
+            1,
+            null,
+            "atrium/live-board",
+            0.84m,
+            Now.AddMinutes(-10),
+            Now.AddMinutes(-2));
+        var task = BuildTask(run) with
+        {
+            Attempts = 15,
+            AgentAttempts = 2,
+            MaxAttempts = 5,
+            InfrastructureAttempts = 3
+        };
+
+        var html = await RenderAsync(task);
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"task-attempts\"", html);
+        Assert.Contains("data-agent-attempts=\"2\"", html);
+        Assert.Contains("data-max-attempts=\"5\"", html);
+        Assert.Contains("data-infrastructure-attempts=\"3\"", html);
+        Assert.Contains("data-testid=\"task-agent-attempts\"", html);
+        Assert.Contains("data-testid=\"task-infra-retries\"", html);
+        Assert.Contains("data-testid=\"task-total-runs\"", html);
+        Assert.Contains("Agent attempt 2/5", rendered);
+        Assert.Contains("3 infra retries", rendered);
+        Assert.Contains("15 total runs", rendered);
+        Assert.Contains("run #15", rendered);
+        Assert.DoesNotContain("Attempt #15", rendered);
+    }
+
     private static async Task<string> RenderRowAsync(TaskCard task)
     {
         var services = new ServiceCollection();

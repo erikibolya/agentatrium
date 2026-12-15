@@ -382,6 +382,9 @@ else
                                                          AlignLeft="true"
                                                          OnRequested="ChangePriorityAsync" />
                                 </div>
+                                <div data-testid="sidebar-task-attempts" class="mt-2">
+                                    <TaskAttemptsView Task="selectedTask" />
+                                </div>
                             </div>
                             @if (selectedTask.AgentInitials is not null)
                             {
@@ -471,7 +474,7 @@ else
                         {
                             <div data-testid="run-detail" data-run-id="@detail.Id">
                                 <div class="mt-2 flex items-center justify-between gap-2">
-                                    <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.AttemptHash@detail.Attempt</p>
+                                    <p data-testid="run-attempt-label" class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.AttemptHash@detail.Attempt</p>
                                     <RunStatusPill Status="detail.Status" />
                                 </div>
                                 <p class="mt-2 font-mono text-[11px] leading-5 text-[#94a3b8]">

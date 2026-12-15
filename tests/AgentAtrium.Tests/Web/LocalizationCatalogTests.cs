@@ -105,6 +105,25 @@ public sealed class LocalizationCatalogTests
     }
 
     [Fact]
+    public void TaskAttemptLabels_HaveEnglishAndCzechCopy()
+    {
+        var english = EnglishText.Instance;
+        var czech = CzechText.Instance;
+
+        Assert.Equal("Agent attempt 2/5", string.Format(english.Task.AgentAttemptLabel, 2, 5));
+        Assert.Equal("3 infra retries", string.Format(english.Task.InfraRetriesLabel, 3));
+        Assert.Equal("15 total runs", string.Format(english.Task.TotalRunsLabel, 15));
+        Assert.Equal("run #15", string.Format(english.Task.RunNumber, 15));
+        Assert.Equal("Run #", english.Board.AttemptHash);
+
+        Assert.Equal("Pokus agenta 2/5", string.Format(czech.Task.AgentAttemptLabel, 2, 5));
+        Assert.Equal("3 pokusů infrastruktury", string.Format(czech.Task.InfraRetriesLabel, 3));
+        Assert.Equal("15 běhů celkem", string.Format(czech.Task.TotalRunsLabel, 15));
+        Assert.Equal("běh #15", string.Format(czech.Task.RunNumber, 15));
+        Assert.Equal("Běh #", czech.Board.AttemptHash);
+    }
+
+    [Fact]
     public void RoleIdentifiers_StayEnglishWhileDisplayNamesTranslate()
     {
         // Stored role names are English identifiers; only display helpers translate.
