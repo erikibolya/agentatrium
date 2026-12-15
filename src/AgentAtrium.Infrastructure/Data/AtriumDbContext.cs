@@ -19,6 +19,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AgentInstance> Agents => Set<AgentInstance>();
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
     public DbSet<ProjectLoop> ProjectLoops => Set<ProjectLoop>();
+    public DbSet<ProjectSyncStateRecord> ProjectSyncStates => Set<ProjectSyncStateRecord>();
     public DbSet<ProjectSupervisorSchedule> ProjectSupervisorSchedules => Set<ProjectSupervisorSchedule>();
     public DbSet<Run> Runs => Set<Run>();
     public DbSet<RunReviewCost> RunReviewCosts => Set<RunReviewCost>();
@@ -140,6 +141,17 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.ReviewerRoleName).HasMaxLength(120).IsRequired();
             entity.Property(x => x.AutoRecoveryEnabled).HasDefaultValue(true).IsRequired();
             entity.Property(x => x.RecoveryDailyCap).HasDefaultValue(2).IsRequired();
+            entity.Property(x => x.PublishPolicy)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .HasDefaultValue(PublishPolicy.Stable)
+                .IsRequired();
+            entity.Property(x => x.PublishBatchMinCommits)
+                .HasDefaultValue(PublishPolicyRules.DefaultBatchMinCommits)
+                .IsRequired();
+            entity.Property(x => x.PublishBatchMaxAgeMinutes)
+                .HasDefaultValue(PublishPolicyRules.DefaultBatchMaxAgeMinutes)
+                .IsRequired();
             entity.HasIndex(x => x.Name).IsUnique();
             entity.HasIndex(x => x.DefaultWorkerId);
 
@@ -159,6 +171,67 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany()
                 .HasForeignKey(x => x.OwnerAccountId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint(
+                    "ck_projects_publish_batch_min_commits",
+                    $"\"PublishBatchMinCommits\" BETWEEN {PublishPolicyRules.MinBatchMinCommits} AND {PublishPolicyRules.MaxBatchMinCommits}");
+                table.HasCheckConstraint(
+                    "ck_projects_publish_batch_max_age",
+                    $"\"PublishBatchMaxAgeMinutes\" BETWEEN {PublishPolicyRules.MinBatchMaxAgeMinutes} AND {PublishPolicyRules.MaxBatchMaxAgeMinutes}");
+            });
+        });
+
+        modelBuilder.Entity<ProjectSyncStateRecord>(entity =>
+        {
+            entity.HasKey(x => x.ProjectId);
+            entity.Property(x => x.Message).IsRequired();
+            entity.Property(x => x.State).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CheckoutState).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.CheckoutDefaultBranch).HasMaxLength(120);
+            entity.Property(x => x.CheckoutCurrentBranch).HasMaxLength(120);
+            entity.Property(x => x.CheckoutHeadSha).HasMaxLength(64);
+            entity.Property(x => x.CheckoutUpstreamRef).HasMaxLength(200);
+            entity.Property(x => x.CheckoutUpstreamSha).HasMaxLength(64);
+            entity.Property(x => x.Branch).HasMaxLength(200);
+            entity.Property(x => x.CommitSha).HasMaxLength(64);
+            entity.Property(x => x.PullRequestUrl).HasMaxLength(500);
+            entity.Property(x => x.Error).HasMaxLength(2000);
+            entity.Property(x => x.PublishPolicy).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.WaitingReason).HasMaxLength(2000);
+            entity.Property(x => x.LastTrigger).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.ManualPublishRequestedBy).HasMaxLength(200);
+            entity.Property(x => x.OccurredAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            var stringList = new ValueConverter<List<string>, string>(
+                values => JsonSerializer.Serialize(values, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<string>>(json, DependsOnJsonOptions) ?? new List<string>());
+            var stringListComparer = new ValueComparer<List<string>>(
+                (left, right) => left != null && right != null && left.SequenceEqual(right),
+                values => values.Aggregate(0, (hash, value) => HashCode.Combine(hash, value)),
+                values => values.ToList());
+            entity.Property(x => x.SupersededBranches)
+                .HasColumnType("jsonb")
+                .HasConversion(stringList, stringListComparer)
+                .HasDefaultValueSql("'[]'::jsonb")
+                .IsRequired();
+            entity.Property(x => x.BackupBranches)
+                .HasColumnType("jsonb")
+                .HasConversion(stringList, stringListComparer)
+                .HasDefaultValueSql("'[]'::jsonb")
+                .IsRequired();
+            entity.Property(x => x.SupersededPullRequests)
+                .HasColumnType("jsonb")
+                .HasConversion(stringList, stringListComparer)
+                .HasDefaultValueSql("'[]'::jsonb")
+                .IsRequired();
+
+            entity.HasOne(x => x.Project)
+                .WithOne()
+                .HasForeignKey<ProjectSyncStateRecord>(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Role>(entity =>

@@ -145,9 +145,19 @@ AgentAtrium's own loop mirrors this process:
 - The review and loop HTTP endpoints follow the first-party cookie boundary: anonymous API calls
   return `401` and pages redirect to `/login`. See `docs/AUTH.md`.
 - `/settings` is the in-app project configuration surface: project fields, review mode, reviewer
-  role, the agent roster, per-agent model overrides and the role library (shared plus team-scoped,
-  see `docs/TEAMS.md`). No agent name,
+  role, the agent roster, per-agent model overrides, the auto-sync publish policy and the role
+  library (shared plus team-scoped, see `docs/TEAMS.md`). No agent name,
   model or reviewer choice should be hardcoded in the UI or deployment; edit it there.
+- **Auto-sync publish policy.** Each project persists `PublishPolicy` (`Stable` default, or
+  `Rapid`) with Rapid thresholds `PublishBatchMinCommits` (default 5, bounds 1–100) and
+  `PublishBatchMaxAgeMinutes` (default 60, bounds 1–1440). Stable keeps the historical per-task
+  auto-sync PR whenever local default is ahead and quiet. Rapid batches reviewed local commits into
+  one auto-sync PR until the pending count reaches the minimum, the oldest unpublished commit
+  reaches the maximum age, the deterministic idle flush fires (no active run/in-flight claim and no
+  `Ready` queue), or a human presses **Publish now**. The policy affects only `ProjectSyncService`
+  publishing; local review, the reviewer gate, verify, autonomous merge into the local default,
+  CI/deploy gates, no-force-push and no-`main`/`master` rules are unchanged. Pending batch state is
+  durable in `ProjectSyncStates` and survives restart; see `docs/CHECKOUT_SYNC.md` §6.
 
 ### Loop stop gate: infrastructure failures
 

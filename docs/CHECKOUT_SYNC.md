@@ -237,35 +237,64 @@ poll 60 seconds). On every pass it:
    remote that advanced (including after this platform's own auto-sync PR merged) is visible,
    fast-forwards a strictly-behind local default, merges a diverged one, backs up any stale local
    auto-sync branch, and creates one fresh `chore/auto-sync-<utc timestamp>` branch only when the
-   local default is genuinely ahead.
-5. When the local default is ahead, pushes the branch (`git.push`, never `--force`) and asks the
-   worker's authenticated `gh` to create the pull request (`forge.publishAutoSync`). The PR body
-   states that the branch is reviewer-approved local dev and that CI is the gate.
+   local default is genuinely ahead. The inspection also returns the unpublished commit range with
+   commit timestamps so the oldest unpublished commit age is durable git evidence.
+5. Applies the project **publish policy**. Local review, the reviewer gate, per-task verify and the
+   autonomous merge into the local default branch are never changed by this policy; only the
+   auto-sync branch/PR publication is batched.
+   - **Stable (default):** the historical behavior. Whenever the local default is ahead of its
+     remote and the project is quiet, push the branch (`git.push`, never `--force`) and ask the
+     worker's authenticated `gh` to create the pull request (`forge.publishAutoSync`). The PR body
+     states that the branch is reviewer-approved local dev and CI is the gate.
+   - **Rapid (batched):** still fetch/sync the local checkout and track pending commits every tick,
+     but never create, replace or close an auto-sync PR on a quiet tick. The tick records a typed
+     `Batching` report and publishes one fresh auto-sync PR only when a trigger fires:
+     `Count` (pending unpublished commits reaches the project minimum, default 5, bounds 1–100),
+     `Age` (the oldest unpublished commit is at least the project maximum age, default 60 minutes,
+     bounds 1–1440), `IdleFlush` (deterministic idle condition: **no active run/in-flight claim and
+     no task in `Ready`**, i.e. the queue and runs are quiet), or `Manual` (a human Publish now).
+   - The pending batch is the commits after an open auto-sync PR's head when git supplied the
+     unpublished range; once that PR is open at the current head it is reused without a second
+     publish. While new reviewed commits merge behind an open PR, Rapid waits and does not churn
+     the PR; the old PR is superseded only when a batch trigger/manual publish fires.
 6. When the sync reports a stale `origin/chore/auto-sync-*` branch, the platform supersedes it:
    the worker creates and pushes an `atrium-backup/*` ref (`forge.supersedeAutoSync`), closes the old
    PR, deletes the old remote branch only after the backup exists, then syncs again and publishes a
    fresh branch. A failure at any step is a typed `Failed` result; the backup and the old branch are
-   retained for inspection.
-7. Reuses the active branch and its open PR for the same head, so repeated ticks are idempotent and
-   do not create a new branch or a duplicate PR.
+   retained for inspection. In Rapid mode this supersede path is reached only at a batch publish
+   boundary, never per task or tick.
+7. Reuses the active branch and its open PR for the same head, so repeated ticks and repeated
+   Publish now calls are idempotent and do not create a new branch or a duplicate PR. Switching
+   policies is safe: Stable always uses the existing per-task supersede path, and Rapid keeps an
+   open PR until its own batch boundary.
 
 The worker needs normal git push credentials for the repository and an authenticated `gh` in its
 `PATH`/profile. A missing `gh`, a rejected push or an unauthenticated forge fails the typed report
 with the command's message; it never reports a clean sync. No local Python or server-side checkout
-path is involved for a worker-owned project.
+path is involved for a worker-owned project. No PR branch is ever force-pushed and `main`/`master`
+are never auto-merged or pushed by this path.
 
-The last typed result is exposed at:
+### Durable batch state and Publish now
 
-```bash
-curl -s http://localhost:5000/api/projects/<projectId>/sync-state
-```
+The last typed report **and** batch state are persisted in PostgreSQL (`ProjectSyncStates`, one
+row per project): policy, pending unpublished commit count, oldest pending commit timestamp,
+waiting reason/next trigger timestamp, last trigger, last publish time, open PR branch/head/URL,
+manual publish request timestamps and actor. The in-memory `ProjectSyncStateStore` is only a fast
+path; the settings page, API and `DashboardService` reload the durable row after a restart.
 
-`state` is a `ProjectSyncState` name (`UpToDate`, `Synchronized`, `Published`, `Superseded`,
-`Busy`, `Disabled`, `NoWorker`, `NoRemote`, `Blocked`, `Failed`), together with the real checkout
-snapshot, branch, commit, PR URL, superseded branches, backups and any error. The same state is kept
-in process memory; a restart re-observes the checkout on the next tick. The shared board/office
-project panel (`Repository sync`) reads the same last report and shows the state, message, branch
-and a link to the open pull request.
+- `GET /api/projects/{id}/sync-state` exposes the report plus `publishPolicy`,
+  `publishBatchMinCommits`, `publishBatchMaxAgeMinutes`, `pendingCommitCount`,
+  `oldestPendingCommitAt`, `waitingReason`, `nextTriggerAt`, `lastTrigger`, `lastPublishAt` and the
+  manual request/completion timestamps. `state` adds `Batching` to the existing names
+  (`UpToDate`, `Synchronized`, `Published`, `Superseded`, `Busy`, `Disabled`, `NoWorker`, `NoRemote`,
+  `Blocked`, `Failed`).
+- `POST /api/projects/{id}/publish-now` forces publication of the current pending batch through the
+  existing auto-sync PR path. The request is recorded durably before work starts; it is idempotent
+  when already up to date or an open PR already covers the head, serialized with the hosted tick,
+  and returns `409` with the typed state when the project is busy/blocked/failed.
+- The project settings page (`/settings/{projectId}`) edits `PublishPolicy` and the Rapid thresholds
+  and shows the durable batch state. The shared board/office project panel shows the policy,
+  pending count/age, next trigger/waiting reason and a **Publish now** button.
 
 The explicit `POST /api/projects/{id}/sync` action remains available for an operator and repairs
 the checkout in place, but it does not push or open a PR. When the platform service is disabled,

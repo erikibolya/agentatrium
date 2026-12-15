@@ -3,6 +3,7 @@
 @using AgentAtrium.Web.Components.Office
 @using AgentAtrium.Web.Models
 @inject IDashboardService Dashboard
+@inject IServiceProvider Services
 @inject ILogger<OfficePreview> Logger
 @implements IAsyncDisposable
 
@@ -66,6 +67,7 @@ else
                           ProjectId="_snapshot.ProjectId"
                           SelectedAgentId="_selectedAgentId"
                           OnSelectAgent="SelectAgent"
+                          OnPublishNow="PublishNowAsync"
                           LiveState="@LiveState"
                           LiveText="@LiveText"
                           LiveTitle="@LiveTitle" />
@@ -235,6 +237,19 @@ else
     }
 
     private void SelectAgent(Guid id) => _selectedAgentId = id;
+
+    /// <summary>Explicit Publish now from the shared office panel; refreshes the durable state.</summary>
+    public async Task PublishNowAsync(Guid projectId)
+    {
+        if (Services.GetService<ProjectSyncService>() is not { } sync)
+        {
+            return;
+        }
+
+        var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+        await sync.PublishNowAsync(projectId, actor, CancellationToken.None);
+        await RefreshAsync();
+    }
 
     private void ClearSnapshot()
     {

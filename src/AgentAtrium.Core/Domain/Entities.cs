@@ -55,6 +55,19 @@ public sealed class Project
     /// </summary>
     public int RecoveryDailyCap { get; set; } = 2;
 
+    /// <summary>
+    /// Controls when the platform publishes local reviewer-approved commits as an auto-sync PR.
+    /// Stable (default) keeps the historical per-task publish; Rapid batches until a threshold,
+    /// oldest-commit age, deterministic idle flush or a human Publish now fires.
+    /// </summary>
+    public PublishPolicy PublishPolicy { get; set; } = PublishPolicy.Stable;
+
+    /// <summary>Rapid mode: minimum unpublished commits before a batch publishes.</summary>
+    public int PublishBatchMinCommits { get; set; } = PublishPolicyRules.DefaultBatchMinCommits;
+
+    /// <summary>Rapid mode: maximum age in minutes of the oldest unpublished commit.</summary>
+    public int PublishBatchMaxAgeMinutes { get; set; } = PublishPolicyRules.DefaultBatchMaxAgeMinutes;
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     /// <summary>

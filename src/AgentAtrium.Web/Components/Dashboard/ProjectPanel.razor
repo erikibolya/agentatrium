@@ -59,6 +59,22 @@
                         <span data-testid="project-sync-branch" class="min-w-0 truncate" title="@syncBranch">@syncBranch</span>
                     }
                 </div>
+                <div data-testid="project-sync-batch"
+                     class="mt-1 flex flex-wrap items-center gap-1.5 pl-3.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">
+                    <span data-testid="project-sync-policy" data-publish-policy="@sync.PublishPolicy">@UiText.ProjectPanel.PublishPolicyLabel: @sync.PublishPolicy</span>
+                    <span data-testid="project-sync-pending" data-pending="@sync.PendingCommitCount">@PendingLabel(sync)</span>
+                </div>
+                @if (WaitingLabel(sync) is { Length: > 0 } waiting)
+                {
+                    <p data-testid="project-sync-next" class="mt-1 pl-3.5 text-[10px] leading-4 text-[#94a3b8]">@waiting</p>
+                }
+                @if (CanManage && ProjectId is { } publishProjectId && OnPublishNow.HasDelegate)
+                {
+                    <button type="button"
+                            data-testid="project-sync-publish-now"
+                            class="mt-1.5 ml-3.5 rounded-lg border border-[#334155] px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/50 hover:text-white"
+                            @onclick="() => PublishNowAsync(publishProjectId)">@UiText.ProjectPanel.PublishNow</button>
+                }
             </section>
         }
 
@@ -295,9 +311,14 @@
     /// <summary>Opens the short-lived externalist boost; absent when the host does not offer it.</summary>
     [Parameter] public EventCallback OnBoost { get; set; }
 
+    /// <summary>Forces publication of the pending auto-sync batch; absent on read-only surfaces.</summary>
+    [Parameter] public EventCallback<Guid> OnPublishNow { get; set; }
+
     private Task HireAsync() => OnHire.InvokeAsync();
 
     private Task BoostAsync() => OnBoost.InvokeAsync();
+
+    private Task PublishNowAsync(Guid projectId) => OnPublishNow.InvokeAsync(projectId);
 
     /// <summary>Best-effort browser storage: the collapse preference is local to the browser.</summary>
     [Inject] private IServiceProvider Services { get; set; } = default!;
@@ -618,8 +639,8 @@
     {
         ProjectSyncState.Published or ProjectSyncState.Superseded
             or ProjectSyncState.Synchronized or ProjectSyncState.UpToDate => "bg-[#34d399]",
-        ProjectSyncState.Busy or ProjectSyncState.Disabled or ProjectSyncState.NoWorker
-            or ProjectSyncState.NoRemote => "bg-[#fbbf24]",
+        ProjectSyncState.Batching or ProjectSyncState.Busy or ProjectSyncState.Disabled
+            or ProjectSyncState.NoWorker or ProjectSyncState.NoRemote => "bg-[#fbbf24]",
         ProjectSyncState.Blocked or ProjectSyncState.Failed => "bg-[#f87171]",
         _ => "bg-[#64748b]"
     };
@@ -629,11 +650,46 @@
     {
         ProjectSyncState.Published or ProjectSyncState.Superseded
             or ProjectSyncState.Synchronized or ProjectSyncState.UpToDate => "border-[#34d399]/30 bg-[#34d399]/10 text-[#6ee7b7]",
-        ProjectSyncState.Busy or ProjectSyncState.Disabled or ProjectSyncState.NoWorker
-            or ProjectSyncState.NoRemote => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        ProjectSyncState.Batching or ProjectSyncState.Busy or ProjectSyncState.Disabled
+            or ProjectSyncState.NoWorker or ProjectSyncState.NoRemote => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
         ProjectSyncState.Blocked or ProjectSyncState.Failed => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
         _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
     };
+
+    private static string PendingLabel(ProjectSyncReport sync)
+    {
+        var age = sync.OldestPendingCommitAt is { } oldest
+            ? string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.ProjectPanel.PublishOldestAge,
+                Math.Max(0, (int)Math.Floor((sync.OccurredAt - oldest).TotalMinutes)))
+            : UiText.ProjectPanel.PublishOldestUnknown;
+        return string.Format(
+            System.Globalization.CultureInfo.CurrentCulture,
+            UiText.ProjectPanel.PublishPending,
+            sync.PendingCommitCount,
+            age);
+    }
+
+    private static string WaitingLabel(ProjectSyncReport sync)
+    {
+        if (!string.IsNullOrWhiteSpace(sync.WaitingReason))
+        {
+            return sync.NextTriggerAt is { } next
+                ? sync.WaitingReason + " · " + string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.ProjectPanel.PublishNextTrigger,
+                    next.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))
+                : sync.WaitingReason;
+        }
+
+        return sync.NextTriggerAt is { } nextOnly
+            ? string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.ProjectPanel.PublishNextTrigger,
+                nextOnly.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))
+            : string.Empty;
+    }
 
     private static string FormatTime(DateTimeOffset value) =>
         value.ToLocalTime().ToString("HH:mm:ss");

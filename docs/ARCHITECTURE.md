@@ -206,15 +206,29 @@ the auth boundary lands.
 `ProjectSyncService` is a hosted background service (`ProjectSync:PollIntervalSeconds`, 60 s by
 default). It iterates active projects with a `DefaultWorkerId`, skips a project while an active run
 or an in-flight supervisor claim belongs to it, and inspects the worker-local integration checkout
-through `git.inspectCheckout`. It merges the remote default through `git.syncCheckout` and reuses or
-creates one fresh `chore/auto-sync-*` branch at the local head. It then pushes the branch through
-`forge.publishAutoSync` and opens the PR with the worker's authenticated `gh`; a stale
-`origin/chore/auto-sync-*` PR is backed up as `atrium-backup/*`, closed, and its remote branch deleted
-before a fresh branch and PR replace it. The PR body states that the branch is reviewer-approved
-local dev and that CI is the gate. Every result is a typed `ProjectSyncReport` in
-`ProjectSyncStateStore`, exposed at `GET /api/projects/{id}/sync-state`; a skipped, blocked or failed
-step is reported honestly and the checkout is never force-pushed or deleted without a backup. See
-`docs/CHECKOUT_SYNC.md`.
+through `git.inspectCheckout`. It merges the remote default through `git.syncCheckout`. Publication
+is controlled by the durable project `PublishPolicy`:
+
+- `Stable` (default) keeps the per-task behavior: it reuses or creates one fresh
+  `chore/auto-sync-*` branch at the local head, pushes it through `forge.publishAutoSync`, and opens
+  the PR with the worker's authenticated `gh`; a stale `origin/chore/auto-sync-*` PR is backed up as
+  `atrium-backup/*`, closed, and its remote branch deleted before a fresh branch and PR replace it.
+- `Rapid` still fetches/syncs the local default and records pending commits every tick, but does not
+  create, replace or close a PR until a batch trigger fires: `PublishBatchMinCommits` (default 5,
+  bounds 1–100), `PublishBatchMaxAgeMinutes` of the oldest pending commit (default 60, bounds
+  1–1440), deterministic idle flush (no active run/in-flight claim and no `Ready` queue), or an
+  explicit `Publish now` from the API/panel/settings. At that boundary only, it runs the same
+  supersede/backup and same auto-sync branch/PR path.
+
+Every result is a typed `ProjectSyncReport`, persisted durably in `ProjectSyncStates` with the batch
+state (policy, pending count, oldest commit time, waiting reason/next trigger, manual request and
+open PR refs); `ProjectSyncStateStore` is the in-memory fast path and reloads the durable row after
+restart. The API exposes `GET /api/projects/{id}/sync-state` and `POST /api/projects/{id}/publish-now`;
+the shared project panel/settings show the state, batch details and Publish now control, while the
+settings service validates and persists policy/thresholds. Local review, the reviewer gate, verify,
+autonomous local merge, CI/deploy gates, no-force-push and protected `main`/`master` rules are never
+changed by this policy. A skipped, blocked or failed step is reported honestly and the checkout is
+never force-pushed or deleted without a backup. See `docs/CHECKOUT_SYNC.md`.
 
 ### 3.7 Run executor (M2.10)
 

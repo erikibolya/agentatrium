@@ -2,6 +2,7 @@ using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Workers;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
@@ -1019,9 +1020,223 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.Contains("paused outside working hours", html, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task UpdateProjectAsync_PersistsPublishPolicyAndValidatesBounds()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+        var projectId = seed.Graph.Project.Id;
+
+        var saved = await service.UpdateProjectAsync(
+            projectId,
+            new ProjectSettingsUpdate
+            {
+                Name = seed.Graph.Project.Name,
+                RepoPath = seed.Graph.Project.RepoPath,
+                DefaultBranch = seed.Graph.Project.DefaultBranch,
+                ReviewerRoleName = "Reviewer",
+                PublishPolicy = PublishPolicy.Rapid,
+                PublishBatchMinCommits = 3,
+                PublishBatchMaxAgeMinutes = 90
+            });
+
+        Assert.True(saved.Succeeded, saved.Error);
+        Assert.Equal(PublishPolicy.Rapid, saved.Settings!.PublishPolicy);
+        Assert.Equal(3, saved.Settings.PublishBatchMinCommits);
+        Assert.Equal(90, saved.Settings.PublishBatchMaxAgeMinutes);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var persisted = await db.Projects.AsNoTracking().SingleAsync(row => row.Id == projectId);
+            Assert.Equal(PublishPolicy.Rapid, persisted.PublishPolicy);
+            Assert.Equal(3, persisted.PublishBatchMinCommits);
+            Assert.Equal(90, persisted.PublishBatchMaxAgeMinutes);
+        }
+
+        var invalidMin = await service.UpdateProjectAsync(
+            projectId,
+            new ProjectSettingsUpdate
+            {
+                Name = seed.Graph.Project.Name,
+                RepoPath = seed.Graph.Project.RepoPath,
+                DefaultBranch = seed.Graph.Project.DefaultBranch,
+                ReviewerRoleName = "Reviewer",
+                PublishPolicy = PublishPolicy.Rapid,
+                PublishBatchMinCommits = 0,
+                PublishBatchMaxAgeMinutes = 90
+            });
+        Assert.False(invalidMin.Succeeded);
+        Assert.Equal("publish_min_commits_invalid", invalidMin.Code);
+        Assert.Contains("between 1 and 100", invalidMin.Error);
+
+        var invalidAge = await service.UpdateProjectAsync(
+            projectId,
+            new ProjectSettingsUpdate
+            {
+                Name = seed.Graph.Project.Name,
+                RepoPath = seed.Graph.Project.RepoPath,
+                DefaultBranch = seed.Graph.Project.DefaultBranch,
+                ReviewerRoleName = "Reviewer",
+                PublishPolicy = PublishPolicy.Rapid,
+                PublishBatchMinCommits = 3,
+                PublishBatchMaxAgeMinutes = 1441
+            });
+        Assert.False(invalidAge.Succeeded);
+        Assert.Equal("publish_max_age_invalid", invalidAge.Code);
+
+        var invalidPolicy = await service.UpdateProjectAsync(
+            projectId,
+            new ProjectSettingsUpdate
+            {
+                Name = seed.Graph.Project.Name,
+                RepoPath = seed.Graph.Project.RepoPath,
+                DefaultBranch = seed.Graph.Project.DefaultBranch,
+                ReviewerRoleName = "Reviewer",
+                PublishPolicy = (PublishPolicy)99,
+                PublishBatchMinCommits = 3,
+                PublishBatchMaxAgeMinutes = 90
+            });
+        Assert.False(invalidPolicy.Succeeded);
+        Assert.Equal("publish_policy_invalid", invalidPolicy.Code);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var persisted = await db.Projects.AsNoTracking().SingleAsync(row => row.Id == projectId);
+            Assert.Equal(PublishPolicy.Rapid, persisted.PublishPolicy);
+            Assert.Equal(3, persisted.PublishBatchMinCommits);
+            Assert.Equal(90, persisted.PublishBatchMaxAgeMinutes);
+        }
+    }
+
+    [Fact]
+    public async Task SettingsPage_RendersBatchStatus_PersistsPolicy_AndPublishNowUpdatesDurableState()
+    {
+        var seed = await SeedAsync();
+        var now = new DateTimeOffset(2026, 12, 15, 10, 0, 0, TimeSpan.Zero);
+        var oldest = now.AddMinutes(-4);
+        var worker = new WorkerNode
+        {
+            Name = "settings-publish-worker",
+            TokenHash = WorkerTokens.Hash(Guid.NewGuid().ToString("N")),
+            LastSeenAt = now
+        };
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Workers.Add(worker);
+            var project = await db.Projects.SingleAsync(row => row.Id == seed.Graph.Project.Id);
+            project.DefaultWorkerId = worker.Id;
+            project.PublishPolicy = PublishPolicy.Rapid;
+            project.PublishBatchMinCommits = 5;
+            project.PublishBatchMaxAgeMinutes = 60;
+            db.ProjectSyncStates.Add(new ProjectSyncStateRecord
+            {
+                ProjectId = project.Id,
+                WorkerId = worker.Id,
+                State = ProjectSyncState.Batching,
+                Message = "Rapid batch is waiting.",
+                OccurredAt = now,
+                PublishPolicy = PublishPolicy.Rapid,
+                PendingCommitCount = 3,
+                OldestPendingCommitAt = oldest,
+                WaitingReason = "Rapid batch is waiting: 3/5 unpublished commit(s).",
+                NextTriggerAt = oldest.AddMinutes(60),
+                UpdatedAt = now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var before = new ProjectCheckoutStatus(
+            ProjectCheckoutState.Ready,
+            "dev",
+            "dev",
+            "1111111111111111111111111111111111111111",
+            "refs/remotes/origin/dev",
+            "2222222222222222222222222222222222222222",
+            1,
+            0,
+            null,
+            oldest);
+        var checkout = new SettingsFakeCheckout(before);
+        checkout.Results.Enqueue(SettingsResult(ProjectSyncOutcome.UpToDate, before));
+        checkout.Results.Enqueue(SettingsResult(
+            ProjectSyncOutcome.AutoSyncBranchReplaced,
+            before,
+            created: ["chore/auto-sync-settings"],
+            active: ["chore/auto-sync-settings"]));
+        var forge = new SettingsFakeForge();
+        forge.PublishResults.Enqueue(new WorkerAutoSyncPublishResult(
+            "chore/auto-sync-settings",
+            "https://example.test/pr/88",
+            88,
+            CreatedPullRequest: true,
+            Pushed: true));
+        var factory = Database.CreateFactory();
+        var syncService = new ProjectSyncService(
+            factory,
+            checkout,
+            forge,
+            new ProjectSyncStateStore(),
+            new ManualTimeProvider(now),
+            Options.Create(new ProjectSyncOptions { Enabled = true }),
+            NullLogger<ProjectSyncService>.Instance);
+
+        await using var provider = CreateSettingsPageProvider(sync: syncService);
+        await using var renderer = new ComponentTestRenderer(provider);
+        var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            ["ProjectId"] = seed.Graph.Project.Id
+        });
+        var component = await renderer.RenderAsync<ProjectSettings>(parameters);
+        var html = renderer.GetHtml(component.ComponentId);
+
+        Assert.Contains("data-testid=\"settings-publish-policy\"", html);
+        Assert.Contains("data-testid=\"settings-publish-min-commits\"", html);
+        Assert.Contains("data-testid=\"settings-publish-max-age\"", html);
+        Assert.Contains("data-testid=\"settings-publish-batch\"", html);
+        Assert.Contains("data-publish-policy=\"Rapid\"", html);
+        Assert.Contains("data-pending=\"3\"", html);
+        Assert.Contains("data-sync-state=\"Batching\"", html);
+        Assert.Contains("Rapid batch is waiting: 3/5 unpublished commit(s).", html);
+        Assert.Contains("data-testid=\"settings-publish-now\"", WebUtility.HtmlDecode(html));
+        Assert.Contains("Publish now", WebUtility.HtmlDecode(html));
+
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            component.Component.ProjectDraft.PublishPolicy = PublishPolicy.Rapid;
+            component.Component.ProjectDraft.PublishBatchMinCommits = 4;
+            component.Component.ProjectDraft.PublishBatchMaxAgeMinutes = 45;
+            await component.Component.SaveProjectAsync();
+            await component.Component.PublishNowAsync();
+            await component.Component.RefreshUiAsync();
+        });
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.AsNoTracking()
+                .SingleAsync(row => row.Id == seed.Graph.Project.Id);
+            Assert.Equal(PublishPolicy.Rapid, project.PublishPolicy);
+            Assert.Equal(4, project.PublishBatchMinCommits);
+            Assert.Equal(45, project.PublishBatchMaxAgeMinutes);
+
+            var row = await db.ProjectSyncStates.AsNoTracking()
+                .SingleAsync(state => state.ProjectId == project.Id);
+            Assert.Equal(ProjectSyncState.Published, row.State);
+            Assert.Equal(PublishBatchTrigger.Manual, row.LastTrigger);
+            Assert.NotNull(row.ManualPublishCompletedAt);
+            Assert.Equal("https://example.test/pr/88", row.PullRequestUrl);
+        }
+
+        Assert.Equal(1, forge.PublishCalls);
+        var rendered = WebUtility.HtmlDecode(renderer.GetHtml(component.ComponentId));
+        Assert.Contains("data-testid=\"settings-publish-state\"", rendered);
+        Assert.Contains("data-sync-state=\"Published\"", rendered);
+        Assert.Contains("https://example.test/pr/88", rendered);
+    }
+
     private ServiceProvider CreateSettingsPageProvider(
         IProjectDirectory? directory = null,
-        IProjectAccess? access = null)
+        IProjectAccess? access = null,
+        ProjectSyncService? sync = null)
     {
         var factory = Database.CreateFactory();
         var services = new ServiceCollection();
@@ -1037,6 +1252,11 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         if (access is not null)
         {
             services.AddSingleton(access);
+        }
+
+        if (sync is not null)
+        {
+            services.AddSingleton(sync);
         }
 
         services.AddSingleton<ProjectSettingsService>();
@@ -1102,6 +1322,63 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     private sealed record SettingsSeed(TaskGraph Graph, Role Reviewer);
+
+    private static ProjectSyncResult SettingsResult(
+        ProjectSyncOutcome outcome,
+        ProjectCheckoutStatus checkout,
+        IReadOnlyList<string>? created = null,
+        IReadOnlyList<string>? active = null) =>
+        new(
+            outcome,
+            ProjectSyncBlocker.None,
+            null,
+            checkout,
+            checkout,
+            [],
+            created ?? [],
+            [],
+            [],
+            [],
+            active ?? []);
+
+    private sealed class SettingsFakeCheckout(ProjectCheckoutStatus inspect) : IProjectCheckoutSyncService
+    {
+        public Queue<ProjectSyncResult> Results { get; } = new();
+
+        public Task<ProjectCheckoutStatus> InspectAsync(
+            Project project,
+            Guid? workerId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(inspect);
+
+        public Task<ProjectSyncResult> SynchronizeAsync(
+            Project project,
+            bool replaceStaleAutoSyncBranches,
+            Guid? workerId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(Results.Dequeue());
+    }
+
+    private sealed class SettingsFakeForge : IAutoSyncForge
+    {
+        public Queue<WorkerAutoSyncPublishResult> PublishResults { get; } = new();
+        public int PublishCalls { get; private set; }
+
+        public Task<WorkerAutoSyncPublishResult> PublishAsync(
+            Guid workerId,
+            WorkerAutoSyncPublishRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            PublishCalls++;
+            return Task.FromResult(PublishResults.Dequeue());
+        }
+
+        public Task<WorkerAutoSyncSupersedeResult> SupersedeAsync(
+            Guid workerId,
+            WorkerAutoSyncSupersedeRequest request,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Supersede was not expected in this test.");
+    }
 
     /// <summary>Adds the seeded role library names the production seed installs on first start.</summary>
     private async Task SeedRoleLibraryAsync()

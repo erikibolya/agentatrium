@@ -1070,6 +1070,15 @@ public class ProjectPanelText
     public virtual string TeamNoAgents => "No agents in this team.";
     public virtual string TeamToggle => "Show or hide team {0}";
     public virtual string TeamArchived => "Archived team";
+    public virtual string PublishNow => "Publish now";
+    public virtual string PublishPolicyLabel => "Publish policy";
+    public virtual string PublishPending => "{0} unpublished · {1}";
+    public virtual string PublishOldestAge => "oldest {0} min old";
+    public virtual string PublishOldestUnknown => "oldest age unknown";
+    public virtual string PublishNextTrigger => "Next: {0}";
+    public virtual string PublishWaiting => "Waiting: {0}";
+    public virtual string PublishOpenPullRequest => "Open auto-sync pull request";
+    public virtual string PublishPublished => "Published in open PR {0}";
 }
 
 public class AutonomyText
@@ -1573,6 +1582,30 @@ public class SettingsText
     public virtual string MemberReviewNo => "Read and submit only";
     public virtual string AdminOnlyPage => "This page is available to administrators only.";
     public virtual string ProjectAccessDenied => "You do not have access to this project.";
+    public virtual string PublishPolicy => "Auto-sync publish policy";
+    public virtual string PublishPolicyStable => "Stable (per-task publish)";
+    public virtual string PublishPolicyRapid => "Rapid (batched PR)";
+    public virtual string PublishMinCommits => "Rapid minimum unpublished commits";
+    public virtual string PublishMaxAgeMinutes => "Rapid maximum oldest-commit age (minutes)";
+    public virtual string PublishBoundsHint => "Rapid bounds: minimum 1–100 commits, maximum age 1–1440 minutes. Defaults: 5 commits, 60 minutes. Rapid also flushes when the queue is empty and no run is active; Publish now always works.";
+    public virtual string PublishPolicyInvalid => "Choose Stable or Rapid as the auto-sync publish policy.";
+    public virtual string PublishMinCommitsInvalid => "Rapid minimum unpublished commits must be between {0} and {1}.";
+    public virtual string PublishMaxAgeInvalid => "Rapid maximum oldest-commit age must be between {0} and {1} minutes.";
+    public virtual string PublishBatchHeading => "Auto-sync publish batch";
+    public virtual string PublishBatchSubtitle => "Durable publish policy and pending batch state from the last platform sync.";
+    public virtual string PublishBatchPolicy => "Policy";
+    public virtual string PublishBatchPending => "Pending unpublished commits";
+    public virtual string PublishBatchOldest => "Oldest unpublished commit";
+    public virtual string PublishBatchWaiting => "Next trigger / why publication waits";
+    public virtual string PublishBatchNone => "No platform synchronization has been recorded for this project yet.";
+    public virtual string PublishBatchState => "Last state";
+    public virtual string PublishBatchLastSync => "Last sync";
+    public virtual string PublishNow => "Publish now";
+    public virtual string PublishNowBusy => "Publishing…";
+    public virtual string PublishNowRequested => "Publish now requested.";
+    public virtual string PublishNowUnavailable => "The platform project sync service is not available in this host.";
+    public virtual string PublishNowFailed => "Publish now failed.";
+    public virtual string Never => "never";
 }
 
 public class ProjectsText

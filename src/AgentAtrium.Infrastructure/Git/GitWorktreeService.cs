@@ -1426,6 +1426,10 @@ public sealed class GitWorktreeService : IWorktreeService
         }
 
         var (ahead, behind) = ParseLeftRightCounts(counts.StandardOutput);
+        var unpublished = ahead > 0
+            ? await ReadUnpublishedCommitsAsync(repositoryPath, upstreamRef, cancellationToken)
+            : [];
+        DateTimeOffset? oldestUnpublishedAt = unpublished.Count > 0 ? unpublished[0].CommittedAt : null;
         if (behind == 0)
         {
             return new ProjectCheckoutStatus(
@@ -1439,7 +1443,9 @@ public sealed class GitWorktreeService : IWorktreeService
                 0,
                 ahead == 0
                     ? null
-                    : $"The project checkout '{repositoryPath}' is ahead of '{upstreamRef}' by {ahead} commit(s); local work is not pushed yet.");
+                    : $"The project checkout '{repositoryPath}' is ahead of '{upstreamRef}' by {ahead} commit(s); local work is not pushed yet.",
+                oldestUnpublishedAt,
+                unpublished);
         }
 
         var state = ahead == 0
@@ -1459,7 +1465,58 @@ public sealed class GitWorktreeService : IWorktreeService
             upstreamSha,
             ahead,
             behind,
-            detail);
+            detail,
+            oldestUnpublishedAt,
+            unpublished);
+    }
+
+    /// <summary>
+    /// Lists the commits in <paramref name="upstreamRef"/>..HEAD oldest first with their committer
+    /// time, so the publish policy can measure the oldest unpublished commit durably from git.
+    /// A log failure degrades to an empty list rather than hiding the checkout state.
+    /// </summary>
+    private async Task<IReadOnlyList<UnpublishedCommitInfo>> ReadUnpublishedCommitsAsync(
+        string repositoryPath,
+        string upstreamRef,
+        CancellationToken cancellationToken)
+    {
+        var log = await RunGitAsync(
+            repositoryPath,
+            ["log", "--reverse", "--format=%H%x09%ct", $"{upstreamRef}..HEAD"],
+            cancellationToken);
+        if (!log.Succeeded)
+        {
+            return [];
+        }
+
+        var commits = new List<UnpublishedCommitInfo>();
+        foreach (var line in log.StandardOutput.Split(
+                     '\n',
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var separator = line.IndexOf('\t');
+            if (separator <= 0 || separator == line.Length - 1)
+            {
+                continue;
+            }
+
+            var sha = line[..separator].Trim();
+            if (sha.Length == 0 ||
+                !long.TryParse(
+                    line[(separator + 1)..].Trim(),
+                    System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out var seconds))
+            {
+                continue;
+            }
+
+            commits.Add(new UnpublishedCommitInfo(
+                sha,
+                DateTimeOffset.FromUnixTimeSeconds(seconds)));
+        }
+
+        return commits;
     }
 
     /// <summary>
