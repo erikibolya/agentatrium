@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using AgentAtrium.Core.Domain;
 
 namespace AgentAtrium.Web.Localization;
@@ -19,6 +19,7 @@ public sealed class CzechText : EnglishText
     public override BoardText Board { get; } = new CzechBoardText();
     public override TaskText Task { get; } = new CzechTaskText();
     public override DesignText Design { get; } = new CzechDesignText();
+    public override AuditText Audit { get; } = new CzechAuditText();
     public override PriorityText Priority { get; } = new CzechPriorityText();
     public override SearchText Search { get; } = new CzechSearchText();
     public override IntakeText Intake { get; } = new CzechIntakeText();
@@ -26,6 +27,7 @@ public sealed class CzechText : EnglishText
     public override LoopText Loop { get; } = new CzechLoopText();
     public override ProjectPanelText ProjectPanel { get; } = new CzechProjectPanelText();
     public override AutonomyText Autonomy { get; } = new CzechAutonomyText();
+    public override WorkingHoursText WorkingHours { get; } = new CzechWorkingHoursText();
     public override OfficeText Office { get; } = new CzechOfficeText();
     public override DeskText Desk { get; } = new CzechDeskText();
     public override RunsText Runs { get; } = new CzechRunsText();
@@ -38,10 +40,15 @@ public sealed class CzechText : EnglishText
     public override StatusText Status { get; } = new CzechStatusText();
     public override RoleText Roles { get; } = new CzechRoleText();
     public override TeamText Team { get; } = new CzechTeamText();
+    public override KnowledgeText Knowledge { get; } = new CzechKnowledgeText();
     public override MessagesText Messages { get; } = new CzechMessagesText();
     public override FailureText Failure { get; } = new CzechFailureText();
     public override RemediationChatText RemediationChat { get; } = new CzechRemediationChatText();
+    public override RoleAssistantText RoleAssistant { get; } = new CzechRoleAssistantText();
     public override AdminText Admin { get; } = new CzechAdminText();
+    public override AccountText Account { get; } = new CzechAccountText();
+    public override PreferencesText Preferences { get; } = new CzechPreferencesText();
+    public override InstanceAdminText InstanceAdmin { get; } = new CzechInstanceAdminText();
 }
 
 public sealed class CzechFailureText : FailureText
@@ -67,6 +74,8 @@ public sealed class CzechFailureText : FailureText
     public override string SummaryVerifyFailedNoExit => "Běh selhal při ověření bez zaznamenaného návratového kódu, takže kontrola neprošla.";
     public override string SummaryReviewRejected => "Recenzent běh odmítl: {0}";
     public override string SummaryReviewError => "Recenzent nedokázal vytvořit verdikt, takže branou recenze běh neprošel.";
+    public override string SummaryReviewFeedbackSplit => "Recenzent stále vracel stejnou zpětnou vazbu, takže se úkol rozdělil na menší dílčí práci.";
+    public override string SummaryReviewFeedbackStalled => "Recenzent stále vracel stejnou zpětnou vazbu a úkol nešlo bezpečně rozdělit, takže se supervisor zastavil.";
     public override string SummaryBranchNotReady => "Checkout není připraven ke sloučení: {0}";
     public override string SummaryMergeFailed => "Schválenou větev nešlo sloučit do {0}.";
     public override string SummaryWorktreeFailed => "Pracovní strom běhu nešlo vytvořit ani znovu použít.";
@@ -95,6 +104,8 @@ public sealed class CzechFailureText : FailureText
     public override string EvidenceReviewerFeedback => "Zpětná vazba recenzenta: {0}";
     public override string EvidenceReviewerSummary => "Shrnutí recenzenta: {0}";
     public override string EvidenceReviewerFindings => "Nálezy recenzenta: {0}";
+    public override string EvidenceReviewFeedbackSignature => "Podpis zpětné vazby recenzenta {0} · opakování {1}× · {2} různých";
+    public override string EvidenceReviewSplitReason => "Důvod rozdělení: {0}";
     public override string EvidenceDecisionError => "Chyba rozhodnutí recenze: {0}";
     public override string EvidenceBranch => "Větev běhu {0} · výchozí větev projektu {1}";
     public override string EvidenceWorktree => "Pracovní strom: {0}";
@@ -136,6 +147,7 @@ public sealed class CzechFailureText : FailureText
     public override string ActionFixConfiguration => "Opravte roli, prompt nebo ověřovací příkaz a zkuste to znovu.";
     public override string ActionInspect => "Před opakováním projděte důkazy běhu.";
     public override string ActionRetry => "Zkuste úkol znovu, až bude příčina vyřešená.";
+    public override string ActionReviewChildren => "Projděte dílčí úkoly vytvořené rozdělením; původní větev zůstává pro referenci.";
 
     public override string ResolveDialogTitle => "Vyřešit blokovaný úkol";
     public override string ResolveDialogHint => "Orchestrátor už u tohoto úkolu zastavil automatickou práci. Vyberte zbývající krok člověka; nic se nespustí, dokud nepotvrdíte.";
@@ -152,6 +164,20 @@ public sealed class CzechFailureText : FailureText
     public override string ResolveBranchValue => "{0} · výchozí {1}";
     public override string ResolveLatestRunValue => "{0} · pokus {1}";
     public override string ResolveWhatHappened => "Co se stalo";
+    public override string ResolveReviewFeedbackTitle => "Zpětná vazba recenzenta napříč pokusy";
+    public override string ResolveReviewFeedbackSignature => "Podpis {0} · opakování {1}× napříč {2} různými podpisy";
+    public override string ResolveReviewFeedbackExplanation => "Supervisor hashuje verdikt recenzenta, typovanou chybu, shrnutí, zpětnou vazbu a nálezy úrovně blocker/major. Nový podpis znamená, že se zpětná vazba změnila; stejný podpis znamená, že builder uvízl na stejném požadavku.";
+    public override string ResolveReviewFeedbackStalled => "Stejná zpětná vazba recenzenta se opakovala nad nakonfigurovaný limit, takže se úkol zastavil, místo aby se slepě opakoval.";
+    public override string ResolveSplitTitle => "Rozděleno na menší úkoly";
+    public override string ResolveSplitReviewer => "Recenzent stále požadoval: {0}";
+    public override string ResolveSplitGoal => "Cíl orchestrace pro nápravu je '{0}' ({1}).";
+    public override string ResolveSplitChildren => "Dílčí úkoly: {0}";
+    public override string ResolveSplitNoChildren => "Cíl orchestrace zatím plánuje; jeho dílčí úkoly se zde objeví.";
+    public override string ResolveSplitOriginalWork => "Původní větev {0} a její pracovní strom zůstávají pro referenci.";
+    public override string ResolveSplitReason => "Důvod rozdělení: {0}";
+    public override string ResolveSplitReasonSameSignature => "recenzent opakoval stejnou zpětnou vazbu";
+    public override string ResolveSplitReasonMultipleBlockers => "recenzent nahlásil několik nezávislých blokátorů";
+    public override string ResolveSplitReasonDistinctLimit => "recenzent stále nacházel novou práci";
     public override string ResolveHistoryMergeFailed => "Recenzent kód schválil, ale automatické sloučení do {0} nedokázalo vytvořit build, který projde. Orchestrátor se zastavil po {1} z {2} pokusů agenta, místo aby sloučení vynutil. Obvykle to znamená, že {0} změnil stejné soubory, nebo že větev potřebuje sloučení, které zachová obě změny.";
     public override string ResolveHistoryBranch => "Větev úkolu nebo její checkout nešlo připravit k recenzi, takže se orchestrátor zastavil po {0} z {1} pokusů. Bez rozhodnutí člověka nemůže větev bezpečně obnovit.";
     public override string ResolveHistoryVerify => "Ověřovací příkaz projektu selhal, takže se orchestrátor zastavil po {0} z {1} pokusů agenta. Stejný kód už sám znovu nezkusí.";
@@ -160,6 +186,24 @@ public sealed class CzechFailureText : FailureText
     public override string ResolveHistoryBudget => "Rozpočet úkolu, projektu nebo dne je vyčerpán. Opakování bez zvýšení limitu by dál utrácelo, takže se orchestrátor zastavil.";
     public override string ResolveHistoryInfrastructure => "Worker nebo OpenCode lane selhaly dřív, než agent mohl dokončit práci. Orchestrátor se zastavil; před dalším během zkontrolujte lane.";
     public override string ResolveHistoryReview => "Recenzent běh odmítl a úkol dosáhl limitu pokusů. Orchestrátor se zastavil po {0} z {1} pokusů; další běh musí odpovědět na nálezy recenzenta.";
+
+    public override string ResolveNarrativeGoal => "Úkol měl: {0}";
+    public override string ResolveNarrativeTried => "Zkusilo se {0} z {1} pokusů; poslední běh je {2} (pokus {3}).";
+    public override string ResolveNarrativeWorktreeBranch => "Checkout úkolu je na branchi '{0}', ale úkol potřebuje '{1}'; supervisor ho znovu nepoužije ani nezahodí, protože může obsahovat práci jiného tasku.";
+    public override string ResolveNarrativeWorktreeGeneric => "Checkout úkolu nešlo připravit, takže agent vůbec nezačal. Supervisor se zastavil, místo aby riskoval práci na jiné branchi.";
+    public override string ResolveNarrativeMerge => "Recenzent to schválil, ale sloučení do '{0}' po {1} automatickém pokusu nevedlo k buildu, který projde.";
+    public override string ResolveNarrativeVerify => "Ověřovací příkaz projektu selhal s exit kódem {0}.";
+    public override string ResolveNarrativeVerifyNoExit => "Ověřovací příkaz projektu selhal.";
+    public override string ResolveNarrativeReview => "Recenzent poslední pokus odmítl. Hlavní blokery byly: {0}";
+    public override string ResolveNarrativeReviewNoBlockers => "Recenzent poslední pokus odmítl, ale neuvedl konkrétní blocker.";
+    public override string ResolveNarrativeUnknown => "Supervisor se zastavil s neklasifikovanou chybou; surové důkazy jsou v technických detailech.";
+    public override string ResolveNarrativeNoGoal => "Úkol nemá název.";
+    public override string ResolveTaskGoal => "Cíl úkolu";
+    public override string ResolveInstructionsTitle => "Technické zadání úkolu";
+    public override string ResolveInstructionsHint => "Původní popis a acceptance criteria pro referenci. Krátká verze je shrnutí výše.";
+    public override string ResolveHistoryReviewSplit => "Recenzent stále vracel stejnou zpětnou vazbu po {0} z {1} pokusů. Supervisor tento úkol zastavil a vytvořil menší cíl orchestrace; práci nesou jeho dílčí úkoly.";
+    public override string ResolveHistoryReviewStalled => "Recenzent stále vracel stejnou zpětnou vazbu po {0} z {1} pokusů a úkol nešlo bezpečně rozdělit. Supervisor se zastavil, místo aby slepě opakoval.";
+
     public override string ResolveHistoryTimeout => "Běh vypršel a orchestrátor se zastavil po {0} z {1} pokusů. Stejný příliš velký krok už sám znovu nezkusí.";
     public override string ResolveHistoryCancelled => "Běh byl zrušen, než se stihl dokončit. Orchestrátor se zastavil a nechal úkol na rozhodnutí člověka.";
     public override string ResolveHistoryUnknown => "Záznamy neuvádějí jedinou příčinu, takže se orchestrátor zastavil, místo aby hádal. Před volbou opakování projděte technické podrobnosti nebo si o tom promluvte.";
@@ -171,6 +215,8 @@ public sealed class CzechFailureText : FailureText
     public override string ResolveCardHistoryBudget => "Nelze opravit automaticky: limit rozpočtu je vyčerpán.";
     public override string ResolveCardHistoryInfrastructure => "Automatické opakování se zastavilo: worker nebo OpenCode lane selhaly.";
     public override string ResolveCardHistoryReview => "Recenzent ho odmítl na limitu pokusů; je potřeba rozhodnutí člověka.";
+    public override string ResolveCardHistoryReviewSplit => "Recenzent stále vracel stejnou zpětnou vazbu; úkol se rozdělil na dílčí práci.";
+    public override string ResolveCardHistoryReviewStalled => "Recenzent stále vracel stejnou zpětnou vazbu a rozdělení nebylo možné; je potřeba rozhodnutí člověka.";
     public override string ResolveCardHistoryTimeout => "Automatické opakování se zastavilo po {0} z {1} pokusů.";
     public override string ResolveCardHistoryCancelled => "Běh byl zrušen; je potřeba rozhodnutí člověka.";
     public override string ResolveCardHistoryUnknown => "Je potřeba rozhodnutí člověka; záznamy neuvádějí příčinu.";
@@ -252,6 +298,54 @@ public sealed class CzechRemediationChatText : RemediationChatText
     public override string UnassignedRole => "Nepřiřazeno";
 }
 
+/// <summary>The Czech AI role authoring dialog.</summary>
+public sealed class CzechRoleAssistantText : RoleAssistantText
+{
+    public override string Title => "Navrhnout pomocí AI";
+    public override string Subtitle => "Jedna relace jen pro čtení · nic se neuloží, dokud nepotvrdíte";
+    public override string Brief => "Krátké zadání";
+    public override string BriefHint => "Popište roli jednou nebo dvěma větami. Nejvýše {0} znaků.";
+    public override string BriefCounter => "{0} / {1}";
+    public override string Context => "Kontext projektu a týmu";
+    public override string ContextProject => "Projekt: {0} · větev {1} · {2}";
+    public override string ContextTeam => "Tým: {0}";
+    public override string ContextLanguage => "Jazyk rozhraní: {0}";
+    public override string ContextRoles => "Existující role: {0}";
+    public override string ContextAgents => "Existující agenti: {0}";
+    public override string Generate => "Navrhnout roli";
+    public override string Generating => "Navrhuji…";
+    public override string Idle => "Napište krátké zadání a nechte navrhnout jednu roli. Asistent nemůže upravovat soubory, spouštět příkazy ani nic ukládat.";
+    public override string Preview => "Náhled návrhu";
+    public override string DisplayName => "Zobrazovaný název";
+    public override string AgentName => "Název agenta v OpenCode";
+    public override string Model => "Model (nepovinné)";
+    public override string Prompt => "Systémový prompt";
+    public override string Permissions => "Oprávnění JSON";
+    public override string Apply => "Použít tento návrh";
+    public override string Discard => "Zahodit";
+    public override string Cancel => "Zrušit";
+    public override string Applied => "Návrh je ve formuláři nové role. Zkontrolujte každé pole a pak roli vytvořte.";
+    public override string Error => "Asistent role nedokázal připravit návrh.";
+    public override string Unavailable => "Asistent role není dostupný.";
+    public override string ReadOnlyNotice => "Jen pro čtení a s omezeními. Zadání i kontext jsou redigované a návrh se neuloží, dokud nestisknete Vytvořit roli.";
+    public override string BriefRequired => "Zadejte krátké zadání.";
+    public override string BriefTooLong => "Zadání je příliš dlouhé. Zkraťte ho a zkuste to znovu.";
+    public override string Busy => "Už běží jiný návrh role. Počkejte na jeho dokončení a zkuste to znovu.";
+    public override string Disabled => "Asistent role je vypnutý.";
+    public override string RoleMissing => "Nakonfigurovaná role asistenta chybí nebo její agent není nainstalovaný. Nic nebylo uloženo.";
+    public override string RoleUnsafe => "Nakonfigurovaná role asistenta není jen pro čtení. Nic nebylo uloženo.";
+    public override string ModelInvalid => "Nakonfigurovaná role asistenta má neplatný model. Nic nebylo uloženo.";
+    public override string Timeout => "Asistent role neodpověděl do časového limitu. Nic nebylo uloženo.";
+    public override string Cancelled => "Návrh byl zrušen. Nic nebylo uloženo.";
+    public override string ProtocolError => "Asistenta role nešlo oslovit. Nic nebylo uloženo.";
+    public override string EmptyOutput => "Asistent role vrátil prázdnou odpověď. Nic nebylo uloženo.";
+    public override string OutputTooLarge => "Odpověď asistenta role byla příliš velká. Nic nebylo uloženo.";
+    public override string InvalidOutput => "Odpověď asistenta role nebyla platná role. Nic nebylo uloženo.";
+    public override string AdminOnly => "Role mohou navrhovat jen administrátoři.";
+    public override string ProjectGone => "Projekt neexistuje; nic nebylo uloženo.";
+    public override string TryAgain => "Zkusit znovu";
+}
+
 public sealed class CzechCommonText : CommonText
 {
     public override string Close => "Zavřít";
@@ -323,7 +417,10 @@ public sealed class CzechNavText : NavText
     public override string Board => "Nástěnka";
     public override string Office => "Kancelář";
     public override string Designs => "Designy";
+    public override string Audits => "Audity";
     public override string Runs => "Běhy";
+    public override string Knowledge => "Znalosti";
+    public override string Metrics => "Metriky";
     public override string Projects => "Projekty";
     public override string Settings => "Nastavení";
     public override string Workers => "Workeři";
@@ -358,17 +455,20 @@ public sealed class CzechBoardText : BoardText
     public override string Floor => "Patro 01 / Provoz";
     public override string Subtitle => "Živé provozní patro pro autonomní agenty. Nejprve nástěnka, potom kancelář, pod tím skutečné relace OpenCode.";
     public override string Search => "Hledat";
-    public override string SearchTitle => "Hledat úkoly ve frontě a v průběhu · Ctrl/Cmd+K";
+    public override string SearchTitle => "Hledat úkoly ve frontě, v průběhu a selhané · Ctrl/Cmd+K";
     public override string NewTask => "Nový úkol";
     public override string QueuedTab => "Ve frontě";
     public override string ProgressTab => "V průběhu";
+    public override string FailedTab => "Selhané";
     public override string DoneTab => "Hotové";
     public override string QueuedHint => "Backlog a připravené · nejprve priorita";
-    public override string ProgressHint => "Nejprve revize a blokované · potom běžící";
+    public override string ProgressHint => "Nejprve revize · potom běžící";
+    public override string FailedHint => "Zablokovaná práce · zkusit znovu nebo vyřešit";
     public override string DoneHint => "Nejnovější první · dokončeno v tomto cyklu";
     public override string BoardTasksAria => "Úkoly nástěnky";
     public override string EmptyQueued => "Zatím nic nečeká ve frontě.";
     public override string EmptyProgress => "Nic není v průběhu.";
+    public override string EmptyFailed => "Nic se nezaseklo.";
     public override string EmptyDone => "Zatím nic nebylo dokončeno.";
     public override string SelectedTask => "Vybraný úkol";
     public override string PartOfGoal => "Součást cíle · ";
@@ -376,7 +476,7 @@ public sealed class CzechBoardText : BoardText
     public override string RunEvidence => "Důkazy běhu";
     public override string NoRunSelected => "Není vybrán žádný běh.";
     public override string NoPersistedRun => "Tento úkol zatím nemá uložený běh. Panel zobrazuje pouze řádky z historie běhů.";
-    public override string AttemptHash => "Pokus #";
+    public override string AttemptHash => "Běh #";
     public override string CommitAndBranch => "Commit a větev";
     public override string Stdout => "stdout";
     public override string Stderr => "stderr";
@@ -482,6 +582,10 @@ public sealed class CzechTaskText : TaskText
     public override string RetryGuidancePendingTitle => "Poznámka čeká na další běh";
     public override string RetryGuidancePendingHint => "Lidská poznámka se přidá do promptu dalšího běhu jako rada. Kritéria, revize, ověření a rozpočty platí dál.";
     public override string AgentAttemptsUsed => "pokusy agenta {0} / {1}";
+    public override string AgentAttemptLabel => "Pokus agenta {0}/{1}";
+    public override string InfraRetriesLabel => "{0} pokusů infrastruktury";
+    public override string TotalRunsLabel => "{0} běhů celkem";
+    public override string RunNumber => "běh #{0}";
     public override string GoalBadge => "Cíl {0}/{1}";
     public override string GoalDone => "Cíl · hotovo {0}/{1}";
     public override string RunBadge => "běh {0}";
@@ -505,6 +609,26 @@ public sealed class CzechTaskText : TaskText
     public override string WaitingAt => "Zahájeno {0}; běh čeká na schválení — uplynulo {1} (běh #{2})";
     public override string WorkedFrom => "Odpracováno {0} od {1} do {2} (běh #{3})";
     public override string EndedNoTime => "Běh #{0} skončil, ale čas ukončení nebyl zaznamenán";
+    public override string RunNow => "Spustit teď";
+    public override string RunNowTitle => "Spustit tento úkol teď";
+    public override string RunNowHint => "Supervizor stále přebírá práci přes trvalou frontu. Spustit teď jen posune úkol na první místo a probudí worker; neobchází brief, rozpočet, revizi ani stavový automat.";
+    public override string RunNowFreeCapacity => "Použít volnou kapacitu pro {0}";
+    public override string RunNowBoost => "Navýšit externistu pro tento úkol";
+    public override string RunNowApproveBrief => "Schválit brief a spustit";
+    public override string RunNowResolve => "Nejprve vyřešit";
+    public override string RunNowRecommended => "Doporučeno: volný agent role {0} je k dispozici.";
+    public override string RunNowBusy => "Úkol už běží nebo je v revizi; Spustit teď nespustí duplicitní běh.";
+    public override string RunNowTerminal => "Úkol je hotový nebo zrušený a nelze ho znovu spustit.";
+    public override string RunNowBlocked => "Úkol je blokovaný; před dalším spuštěním ho vyřešte.";
+    public override string RunNowBriefRequired => "Před spuštěním tohoto úkolu schvalte designový brief.";
+    public override string RunNowNeedsBoost => "Pro roli {0} není volný agent ani volný slot builderu. Navýšete externistu nebo počkejte na slot.";
+    public override string RunNowQueued => "Úkol je na začátku fronty; supervizor ho hned převezme.";
+    public override string RunNowBoosted => "Pro tento úkol byl spuštěn dočasný externista.";
+    public override string RunNowUnavailable => "Spustit teď není pro tento úkol dostupné.";
+    public override string RunNowNoRole => "Úkol nemá roli, takže k němu nelze přiřadit agenta.";
+    public override string RunNowWaitingForEarlier => "Úkol čeká na závislost nebo na dřívější úkol ve stejném pracovním rozsahu.";
+    public override string RunNowExhausted => "Úkolu došly pokusy agenta; místo spuštění ho vyřešte.";
+    public override string RunNowError => "Spustit teď se nepodařilo.";
 }
 
 public sealed class CzechDesignText : DesignText
@@ -586,10 +710,36 @@ public sealed class CzechDesignText : DesignText
     public override string ViewportDesktop => "Desktop";
     public override string ViewportTablet => "Tablet";
     public override string ViewportMobile => "Mobil";
+    public override string ViewportPhone => "Telefon";
+    public override string VariantTabsAria => "Varianty designu";
+    public override string VariantIndexLabel => "Varianta {0}";
+    public override string ResizerAria => "Šířka náhledu v pixelech";
+    public override string ResizerHint => "Tažením za úchyt nebo šipkami změníte šířku. Šipky mění šířku o 10 px; Shift+šipka o 1 px; Home a End skočí na limity.";
+    public override string PreviewWidthValue => "{0} px";
+    public override string OpenInNewWindow => "Otevřít v novém okně";
+    public override string OpenInNewWindowAria => "Otevřít {0} v novém okně";
+    public override string EnterFullScreenAria => "Zobrazit {0} na celou obrazovku";
+    public override string ExitFullScreen => "Ukončit celou obrazovku";
+    public override string StudioPanels => "Panely studia";
+    public override string ClosePanels => "Zavřít panely";
+    public override string CommentScopeAria => "Rozsah komentářů";
+    public override string CommentScopeVariant => "Tato varianta";
+    public override string CommentScopeStudy => "Studie";
+    public override string SelectedVariantLabel => "Vybráno ke schválení: {0}";
+    public override string NoVariantSelected => "Žádná varianta není vybrána ke schválení.";
+    public override string PreviewMissingTitle => "Soubor náhledu chybí";
+    public override string PreviewMissingBody => "Vykreslený náhled není v úložišti artefaktů. Data varianty zůstávají dostupná.";
+    public override string RebuildPreviewAria => "Znovu vykreslit náhled varianty {0}";
+    public override string RebuildMemberNotice => "Chybějící náhled může znovu vykreslit jen správce projektu.";
     public override string FullScreen => "Celá obrazovka";
     public override string FullScreenTitle => "Náhled {0} na celou obrazovku";
     public override string ClosePreview => "Zavřít náhled";
     public override string PreviewUnavailable => "Tato varianta ještě nebyla vykreslena.";
+    public override string PreviewMissing => "Uložený soubor náhledu chybí. Obnovte ho ze zachovaného zdroje návrhu.";
+    public override string RebuildPreview => "Znovu vykreslit náhled";
+    public override string RebuildingPreview => "Vykresluji náhled…";
+    public override string RebuildPreviewSucceeded => "Náhled byl znovu vykreslen.";
+    public override string RebuildPreviewFailed => "Náhled se nepodařilo znovu vykreslit. Zkuste to znovu.";
     public override string PreviewFrameTitle => "Náhled {0}, kolo {1}";
     public override string SelectForApproval => "Vybrat ke schválení";
     public override string SelectedForApproval => "Vybráno ke schválení";
@@ -724,20 +874,20 @@ public sealed class CzechPriorityText : PriorityText
 public sealed class CzechSearchText : SearchText
 {
     public override string FindWork => "Najít práci";
-    public override string Title => "Hledat úkoly ve frontě a v průběhu";
+    public override string Title => "Hledat úkoly ve frontě, v průběhu a selhané";
     public override string Description => "Název, popis, kritéria přijetí, role, agent nebo nadřazený cíl. Hotová a zrušená práce se nezobrazuje.";
-    public override string Placeholder => "Hledat úkoly ve frontě a v průběhu…";
-    public override string SuggestionsAria => "Návrhy úkolů ve frontě a v průběhu";
+    public override string Placeholder => "Hledat úkoly ve frontě, v průběhu a selhané…";
+    public override string SuggestionsAria => "Návrhy úkolů ve frontě, v průběhu a selhaných";
     public override string Results => "Výsledky";
     public override string Enter => "Enter";
     public override string Esc => "Esc";
     public override string TitlePrefix => "Začátek názvu";
     public override string MatchedField => "Nalezené pole";
-    public override string NoResults => "Žádný úkol ve frontě ani v průběhu neodpovídá.";
+    public override string NoResults => "Žádný úkol ve frontě, v průběhu ani selhaný neodpovídá.";
     public override string Hint => "↑/↓ pohyb · Enter výběr · Esc zavřít";
     public override string ResultCount(int count) => count == 1 ? "1 výsledek" : $"{count} výsledků";
-    public override string EmptyHint => "Začněte psát a hledejte úkoly ve frontě a v průběhu. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.";
-    public override string NoResultsQuery => "Žádný úkol ve frontě ani v průběhu neodpovídá \"{0}\". Hotové a zrušené úkoly se nikdy neprohledávají.";
+    public override string EmptyHint => "Začněte psát a hledejte úkoly ve frontě, v průběhu a selhané. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.";
+    public override string NoResultsQuery => "Žádný úkol ve frontě, v průběhu ani selhaný neodpovídá \"{0}\". Hotové a zrušené úkoly se nikdy neprohledávají.";
     public override string Navigate => "pohyb";
     public override string Select => "výběr";
     public override string CloseHint => "zavřít";
@@ -824,6 +974,7 @@ public sealed class CzechLoopText : LoopText
     public override string PausedByHuman => "Pozastaveno člověkem";
     public override string StoppedByHuman => "Zastaveno člověkem";
     public override string PausedForDeploy => "Pozastaveno kvůli nasazení";
+    public override string PausedBySchedule => "Pozastaveno pracovní dobou";
     public override string NoProgress => "Bez pokroku";
     public override string HumansOnly => "Lidské schválení";
     public override string FullAutonomy => "Plná autonomie";
@@ -906,6 +1057,7 @@ public sealed class CzechLoopText : LoopText
         "PausedByHuman" => PausedByHuman,
         "StoppedByHuman" => StoppedByHuman,
         "PausedForDeploy" => PausedForDeploy,
+        "PausedBySchedule" => PausedBySchedule,
         "NoProgress" => NoProgress,
         "OpenCodeUnavailable" => OpenCodeUnavailable,
         "UnexpectedError" => UnexpectedError,
@@ -926,11 +1078,56 @@ public sealed class CzechLoopText : LoopText
     };
 }
 
+public sealed class CzechWorkingHoursText : WorkingHoursText
+{
+    public override string Heading => "Pracovní doba";
+    public override string Subtitle => "Spouštět supervizora tohoto projektu jen v nastavených místních časových oknech.";
+    public override string Enabled => "Zapnout pracovní dobu";
+    public override string EnabledHint => "V okně supervizor spustí zastavenou smyčku, pokud čeká práce. Mimo všechna okna pozastaví běžící smyčku; již spuštěné běhy a recenze se dokončí.";
+    public override string TimeZone => "Časové pásmo";
+    public override string Windows => "Okna";
+    public override string AddWindow => "Přidat okno";
+    public override string RemoveWindow => "Odebrat";
+    public override string Start => "Začátek";
+    public override string End => "Konec";
+    public override string Monday => "Po";
+    public override string Tuesday => "Út";
+    public override string Wednesday => "St";
+    public override string Thursday => "Čt";
+    public override string Friday => "Pá";
+    public override string Saturday => "So";
+    public override string Sunday => "Ne";
+    public override string FinishInProgress => "Dokončit rozdělanou práci";
+    public override string FinishInProgressHint => "Běhy a recenze, které už běží, se na konci okna dokončí. Tvrdé zastavení ani zrušení zatím není k dispozici.";
+    public override string SafetyNote => "Pracovní doba nikdy nepřekoná lidské pozastavení ani zastavení, nasazovací drain, rozpočet, opakované selhání ani zastavení kvůli absenci pokroku. Zastavenou smyčku spustí jen tehdy, když existuje přidělitelná práce.";
+    public override string NextStart => "Další začátek";
+    public override string NextStop => "Další konec";
+    public override string NotScheduled => "není naplánováno";
+    public override string ManualOverride => "Ruční výjimka do {0}: pracovní doba smyčku do vypršení nepozastaví.";
+    public override string PausedBySchedule => "Smyčka je pozastavena mimo pracovní dobu. Rozdělané běhy se dokončí a pracovní doba ji spustí v dalším okně.";
+    public override string NoRow => "Záznam pracovní doby zatím není uložen. Uložením se vytvoří.";
+    public override string LastSaved => "Naposledy uloženo {0}, autor {1}.";
+    public override string Saved => "Pracovní doba uložena.";
+    public override string ValidationMsg(SupervisorScheduleError error) => error switch
+    {
+        SupervisorScheduleError.NoWindows => "Když je pracovní doba zapnutá, přidejte alespoň jedno okno.",
+        SupervisorScheduleError.TooManyWindows => $"Nejvýše {SupervisorScheduleLimits.MaxWindows} oken.",
+        SupervisorScheduleError.InvalidDayMask => "Každé okno potřebuje alespoň jeden platný den.",
+        SupervisorScheduleError.InvalidStartTime => "Začátek zapište ve tvaru HH:mm.",
+        SupervisorScheduleError.InvalidEndTime => "Konec zapište ve tvaru HH:mm.",
+        SupervisorScheduleError.StartNotBeforeEnd => "Okno musí končit po začátku; okna přes půlnoc nejsou podporována.",
+        SupervisorScheduleError.InvalidTimeZone => "Vyberte platné IANA časové pásmo.",
+        SupervisorScheduleError.HardStopNotSupported => "Tvrdé zastavení ani zrušení zatím není k dispozici; rozdělané běhy se vždy dokončí.",
+        _ => "Pracovní doba nebyla uložena."
+    };
+}
+
 public sealed class CzechProjectPanelText : ProjectPanelText
 {
     public override string Project => "Projekt";
     public override string Agents => "Agenti";
     public override string Tasks => "Úkoly";
+    public override string RailMeta => "{0} agentů · {1} úkolů";
     public override string Team => "Tým";
     public override string HireAgent => "Přijmout agenta";
     public override string StatusRings => "Stavové prstence";
@@ -981,6 +1178,19 @@ public sealed class CzechProjectPanelText : ProjectPanelText
     public override string TeamNoAgents => "V tomto týmu nejsou žádní agenti.";
     public override string TeamToggle => "Zobrazit nebo skrýt tým {0}";
     public override string TeamArchived => "Archivovaný tým";
+    public override string PublishNow => "Publikovat teď";
+    public override string PublishPolicyLabel => "Politika publikování";
+    public override string PublishPending => "{0} nepublikováno · {1}";
+    public override string PublishOldestAge => "nejstarší {0} min";
+    public override string PublishOldestUnknown => "stáří nejstaršího neznámé";
+    public override string PublishNextTrigger => "Další: {0}";
+    public override string PublishWaiting => "Čeká: {0}";
+    public override string PublishOpenPullRequest => "Otevřít auto-sync pull request";
+    public override string PublishPublished => "Publikováno v otevřeném PR {0}";
+    public override string SupervisorOpen => "Supervizor / OpenCode";
+    public override string SupervisorOpenHint => "Živý stav smyčky supervizora a relací OpenCode pro tento projekt.";
+    public override string CloseProjectPanel => "Zavřít panel projektu";
+    public override string ProjectPanelToggle => "Projekt";
 }
 
 public sealed class CzechAutonomyText : AutonomyText
@@ -1411,6 +1621,18 @@ public sealed class CzechSettingsText : SettingsText
     public override string SystemPrompt => "Systémový prompt";
     public override string PermissionsJson => "Oprávnění JSON";
     public override string SaveRole => "Uložit roli";
+    public override string NewRole => "Nová role";
+    public override string DraftWithAi => "Navrhnout pomocí AI";
+    public override string NewRoleSubtitle => "Vytvořit znovupoužitelnou roli";
+    public override string NewRoleHint => "Asistent AI navrhne celou roli z krátkého zadání. Nic se neuloží, dokud pole nezkontrolujete a nestisknete Vytvořit roli.";
+    public override string CreateRole => "Vytvořit roli";
+    public override string RoleCreated => "Role vytvořena.";
+    public override string RoleName => "Název role";
+    public override string RoleNamePlaceholder => "Například Release manager";
+    public override string RoleNameRequired => "Název role je povinný.";
+    public override string RoleNameTooLong => "Název role může mít nejvýše {0} znaků.";
+    public override string RoleNameTaken => "Role s názvem '{0}' už existuje. Zvolte jiný název.";
+    public override string RolePromptTooLong => "Systémový prompt role může mít nejvýše {0} znaků.";
     public override string Lifecycle => "Životní cyklus";
     public override string DangerZone => "Nebezpečná zóna";
     public override string RestoreProject => "Obnovit projekt";
@@ -1472,6 +1694,30 @@ public sealed class CzechSettingsText : SettingsText
     public override string MemberReviewNo => "Jen čtení a zadávání";
     public override string AdminOnlyPage => "Tato stránka je dostupná pouze administrátorům.";
     public override string ProjectAccessDenied => "K tomuto projektu nemáte přístup.";
+    public override string PublishPolicy => "Politika auto-sync publikování";
+    public override string PublishPolicyStable => "Stabilní (publikovat po úkolu)";
+    public override string PublishPolicyRapid => "Rychlá (dávkové PR)";
+    public override string PublishMinCommits => "Rychlé minimum nepublikovaných commitů";
+    public override string PublishMaxAgeMinutes => "Rychlé maximum stáří nejstaršího commitu (minuty)";
+    public override string PublishBoundsHint => "Rychlé meze: minimum 1–100 commitů, maximum stáří 1–1440 minut. Výchozí: 5 commitů, 60 minut. Rychlá politika také publikuje, když je fronta prázdná a neběží žádný běh; Publikovat teď funguje vždy.";
+    public override string PublishPolicyInvalid => "Zvolte Stabilní nebo Rychlou politiku auto-sync publikování.";
+    public override string PublishMinCommitsInvalid => "Rychlé minimum nepublikovaných commitů musí být mezi {0} a {1}.";
+    public override string PublishMaxAgeInvalid => "Rychlé maximum stáří nejstaršího commitu musí být mezi {0} a {1} minutami.";
+    public override string PublishBatchHeading => "Dávka auto-sync publikování";
+    public override string PublishBatchSubtitle => "Trvalá politika publikování a stav čekající dávky z poslední synchronizace platformy.";
+    public override string PublishBatchPolicy => "Politika";
+    public override string PublishBatchPending => "Čekající nepublikované commity";
+    public override string PublishBatchOldest => "Nejstarší nepublikovaný commit";
+    public override string PublishBatchWaiting => "Další spouštěč / proč publikování čeká";
+    public override string PublishBatchNone => "Pro tento projekt zatím není zaznamenána žádná synchronizace platformy.";
+    public override string PublishBatchState => "Poslední stav";
+    public override string PublishBatchLastSync => "Poslední synchronizace";
+    public override string PublishNow => "Publikovat teď";
+    public override string PublishNowBusy => "Publikuji…";
+    public override string PublishNowRequested => "Publikovat teď vyžádáno.";
+    public override string PublishNowUnavailable => "Služba synchronizace projektu není v tomto hostu dostupná.";
+    public override string PublishNowFailed => "Publikovat teď selhalo.";
+    public override string Never => "nikdy";
 }
 
 public sealed class CzechProjectsText : ProjectsText
@@ -1513,7 +1759,7 @@ public sealed class CzechProjectsText : ProjectsText
     public override string ArchivedHidden => "Archivované projekty jsou historie jen pro čtení.";
     public override string Subtitle => "Každý projekt vlastní repozitář, přiřazení workera, soupisku agentů a vlastní zásady revize. Otevřete projekt na nástěnce nebo vytvořte nový níže.";
     public override string EmptyArchived => "Žádné archivované projekty. Archivované projekty zachovávají úkoly, běhy a pracovní artefakty a lze je obnovit.";
-    public override string EmptyActive => "Žádné aktivní projekty. Vytvořte jeden níže nebo obnovte archivovaný projekt ve filtru Archivované.";
+    public override string EmptyActive => "Žádné aktivní projekty. Vytvořte jeden přes Nový projekt nebo obnovte archivovaný projekt v nastavení projektu.";
     public override string ActionsFor => "Akce projektu {0}";
     public override string ViewRunHistory => "Zobrazit historii běhů";
     public override string NewProjectHint => "Nový projekt dostane výchozí soupisku z globální knihovny rolí (Aria, Milo, Nova, Iris, Lina). Smyčka startuje zastavená; spusťte ji na nástěnce, až bude první úkol připraven.";
@@ -1521,6 +1767,13 @@ public sealed class CzechProjectsText : ProjectsText
     public override string ReviewerRoleMissingNoName => "Knihovna rolí nemá roli Recenzent.";
     public override string DefaultBranchNotSingle => "Výchozí větev je povinná a musí to být jediný název větve.";
     public override string WorkerRevoked => "Vybraný worker neexistuje nebo je odvolaný.";
+    public override string SwitcherAria => "Přepnout projekt";
+    public override string SwitcherCurrent => "Aktuální projekt";
+    public override string SwitcherSearch => "Hledat projekty";
+    public override string SwitcherEmpty => "Žádný odpovídající projekt.";
+    public override string SwitcherSwitchTo => "Přepnout na {0}";
+    public override string SwitcherNoProject => "Žádný projekt";
+    public override string SwitcherSettings => "Nastavení projektu";
 }
 
 public sealed class CzechLifecycleText : LifecycleText
@@ -1584,7 +1837,7 @@ public sealed class CzechLifecycleText : LifecycleText
     public override string ReplacementSelected => "Nástěnka po smazání otevře {0}.";
     public override string TypeConfirm => "Napište \"{0}\" pro potvrzení";
     public override string RestoreNote => "Smyčka zůstane zastavená, takže žádná práce nezačne, dokud nestisknete Start. Úkoly, běhy, agenti, důkazy, vstupní soubory, worktree a větve se nemění.";
-    public override string ArchivedNotice => "Projekt \"{0}\" byl archivován. Obnovte ho v Projekty › Archivované.";
+    public override string ArchivedNotice => "Projekt \"{0}\" byl archivován. Obnovte ho v nastavení projektu.";
     public override string DeletedNotice => "Projekt \"{0}\" byl smazán. Repozitář v {1} byl zachován.";
     public override string RestoredNotice => "Projekt \"{0}\" byl obnoven. Až budete chtít, aby smyčka běžela, stiskněte Start.";
     public override string RequestFailed => "Požadavek selhal dřív, než se dostal do databáze. Nic se nezměnilo.";
@@ -1636,6 +1889,11 @@ public sealed class CzechWorkersText : WorkersText
     public override string CapacityOverrideInvalid => "Operátorský strop musí být mezi {0} a {1} relacemi, nebo prázdný.";
     public override string CapacityNotReported => "zatím žádný hardwarový profil";
     public override string CapacityFormula => "Vzorec doporučení";
+    public override string TestSuiteCapacity => "Plné testovací sady";
+    public override string TestSuiteCapacityHint => "Doporučeny 2-4 plné sady. Tento limit je oddělený od kódovacích relací: jeho snížení nikdy nesníží počet spouštěných běhů.";
+    public override string TestSuiteCapacityLabel => "Strop sad";
+    public override string TestSuiteCapacitySaved => "Strop plných sad pro '{0}' byl upraven.";
+    public override string TestSuiteCapacityInvalid => "Strop plných sad musí být mezi {0} a {1}, nebo prázdný.";
     public override string ExpectedBuild => "očekáváno";
     public override string UpdateWorker => "Aktualizovat workera";
     public override string UpdateRequested => "Aktualizace zařazena pro '{0}' (očekávaný build {1}). Worker nahlásí nový commit při dalším srdečním tepu.";
@@ -1773,6 +2031,9 @@ public sealed class CzechStatusText : StatusText
     public override string StopAutonomySessionEnded => "Autonomní relace skončila";
     public override string StopReviewCheckoutNotReady => "Checkout není připraven";
     public override string StopReviewerConfigFailed => "Konfigurace recenze zablokována";
+    public override string StopReviewFeedbackSplit => "Zpětná vazba recenzenta uvízla - rozděleno";
+    public override string StopReviewFeedbackStalled => "Zpětná vazba recenzenta uvízla";
+    public override string StopSuperseded => "Nahrazeno";
     public override string StopNone => "Zastaveno";
     public override string StopOther => "Blokováno";
     public override string Stopped => "Zastaveno";
@@ -1949,6 +2210,387 @@ public sealed class CzechTeamText : TeamText
     };
 }
 
+public sealed class CzechKnowledgeText : KnowledgeText
+{
+    public override string ProjectPageTitle => "AgentAtrium — Znalosti projektu";
+    public override string RolePageTitle => "AgentAtrium — Znalosti role";
+    public override string InboxPageTitle => "AgentAtrium — Schránka návrhů";
+    public override string EntryPageTitle => "AgentAtrium — Záznam znalostí";
+    public override string ProposalPageTitle => "AgentAtrium — Návrh znalostí";
+    public override string ProjectHeading => "Znalosti projektu";
+    public override string RoleHeading => "Znalosti role";
+    public override string InboxHeading => "Schránka návrhů";
+    public override string ProjectSubtitle =>
+        "Kurátorovaná doporučení vkládaná do každého běhu v tomto projektu. Používají se jen schválené záznamy.";
+    public override string RoleSubtitle =>
+        "Doporučení vkládaná jen agentům s vybranou rolí.";
+    public override string InboxSubtitle =>
+        "Nové záznamy a úpravy čekající na rozhodnutí. Rozhodnutí nezmění živý záznam, dokud není schváleno.";
+    public override string Floor => "Podlaží 01 / Znalosti";
+    public override string ProjectContext => "Projekt";
+    public override string RoleKnowledgeFor => "Znalosti role: {0}";
+    public override string NavAria => "Sekce znalostí";
+    public override string NavProject => "Znalosti projektu";
+    public override string NavRoles => "Znalosti role";
+    public override string NavInbox => "Schránka návrhů";
+    public override string BackToProject => "Zpět na znalosti projektu";
+    public override string BackToInbox => "Zpět do schránky návrhů";
+
+    public override string NewEntry => "Nový záznam";
+    public override string NewRoleEntry => "Nový záznam role";
+    public override string OpenInbox => "Schránka návrhů";
+    public override string SubmitProposal => "Odeslat k revizi";
+    public override string SaveAndApprove => "Uložit a schválit";
+    public override string ProposeEdit => "Navrhnout úpravu";
+    public override string EditProposal => "Upravit návrh";
+    public override string Approve => "Schválit";
+    public override string Reject => "Odmítnout";
+    public override string Withdraw => "Stáhnout";
+    public override string Pin => "Připnout";
+    public override string Unpin => "Odepnout";
+    public override string ConfirmReview => "Potvrdit revizi";
+    public override string Archive => "Archivovat";
+    public override string Restore => "Obnovit";
+    public override string Supersede => "Nahradit";
+    public override string Review => "Zkontrolovat";
+    public override string OpenEntry => "Otevřít záznam";
+    public override string OpenSource => "Otevřít zdroj";
+    public override string ClearFilters => "Zrušit filtry";
+    public override string Retry => "Zkusit znovu";
+    public override string BackToCurrent => "Zpět na aktuální verzi";
+    public override string UpdateProposal => "Aktualizovat návrh";
+    public override string CreateNewProposal => "Vytvořit nový návrh";
+
+    public override string StatusApproved => "Schváleno";
+    public override string StatusReviewDue => "K revizi";
+    public override string StatusArchived => "Archivováno";
+    public override string StatusSuperseded => "Nahrazeno";
+    public override string StatusPinned => "Připnuto";
+    public override string StatusPending => "Čeká na revizi";
+    public override string StatusRejected => "Odmítnuto";
+    public override string StatusWithdrawn => "Staženo";
+    public override string StatusStale => "Zastaralé";
+    public override string StatusNew => "Nový záznam";
+    public override string StatusEdit => "Úprava";
+    public override string ActorHuman => "Člověk";
+    public override string ActorAgent => "Agent";
+
+    public override string SearchPlaceholder => "Hledat v názvu, textu, štítcích nebo zdroji";
+    public override string SearchAria => "Hledat znalosti";
+    public override string ClearSearch => "Vymazat hledání";
+    public override string FilterStatus => "Stav";
+    public override string FilterScope => "Rozsah";
+    public override string FilterRole => "Role";
+    public override string FilterSort => "Řadit";
+    public override string FilterAll => "Vše";
+    public override string FilterClear => "Zrušit";
+    public override string Filters => "Filtry";
+    public override string ShowFilters => "Zobrazit filtry";
+    public override string HideFilters => "Skrýt filtry";
+    public override string SortDefault => "Připnuté, pak k revizi, pak nejnovější";
+    public override string SortReviewDue => "Nejprve k revizi";
+    public override string SortUpdated => "Nedávno upravené";
+    public override string SortTitle => "Název A–Z";
+    public override string SortOldest => "Nejstarší první";
+    public override string SortNewest => "Nejnovější první";
+    public override string ResultsCount => "Výsledky: {0}";
+    public override string PageOf => "Strana {0} z {1}";
+    public override string Previous => "Předchozí";
+    public override string Next => "Další";
+    public override string RoleSelectorAria => "Vyberte roli";
+    public override string RoleAgentCount => "Agentů: {0}";
+    public override string StatApproved => "Schváleno";
+    public override string StatReviewDue => "K revizi";
+    public override string StatPinned => "Připnuto";
+    public override string StatPending => "Čekající";
+    public override string StatProposals => "Čeká na revizi";
+    public override string StatProposalsHint => "Návrhy projektu i role";
+    public override string StatNew => "Nové záznamy";
+    public override string StatEdits => "Úpravy";
+    public override string StatStale => "Zastaralé";
+
+    public override string EmptyProject =>
+        "Zatím žádné znalosti projektu. Přidejte první záznam, aby každý běh začínal se stejným kontextem.";
+    public override string EmptyRole => "Pro roli {0} zatím nejsou žádné znalosti.";
+    public override string EmptyFiltered => "Žádné záznamy neodpovídají filtrům.";
+    public override string EmptyArchived => "Žádné archivované záznamy.";
+    public override string EmptyReviewDue => "Nic k revizi.";
+    public override string EmptyInbox => "Žádné návrhy nečekají na rozhodnutí.";
+    public override string EmptyInboxFiltered => "Žádné návrhy neodpovídají filtrům.";
+    public override string EmptyVersions => "Zatím žádné schválené verze.";
+    public override string EmptySource => "Zdroj není zaznamenán.";
+    public override string EmptyCitations => "Do tohoto běhu nebyly vloženy žádné uložené znalosti.";
+    public override string CitationNotRecorded => "Citace pro tento běh nebyly zaznamenány.";
+    public override string EmptyHistory => "Nejsou zaznamenány žádné návrhy.";
+    public override string LoadFailed => "Znalosti se nepodařilo načíst.";
+    public override string LoadFailedDb => "Znalosti se nepodařilo načíst z databáze.";
+    public override string EntryNotFound =>
+        "Tento záznam znalostí neexistuje nebo k němu nemáte přístup.";
+    public override string ProposalNotFound =>
+        "Tento návrh neexistuje nebo k němu nemáte přístup.";
+    public override string RoleNotFound => "Tato role v projektu neexistuje.";
+    public override string ProjectNotFound =>
+        "Tento projekt neexistuje nebo k němu nemáte přístup.";
+    public override string SaveFailed => "Návrh se nepodařilo uložit.";
+    public override string DecisionFailed => "Rozhodnutí se nepodařilo uložit.";
+    public override string ActionFailed => "Akci se nepodařilo dokončit.";
+    public override string ConflictReload => "Někdo jiný změnil tento záznam. Načtěte stránku znovu a zkuste to.";
+    public override string StaleProposal =>
+        "Tento záznam se změnil po napsání návrhu. Před rozhodnutím návrh aktualizujte.";
+    public override string Forbidden => "K této akci nemáte oprávnění.";
+    public override string Curation => "Kurátorství";
+    public override string AdminOnly => "Tuto akci může provést jen administrátor.";
+    public override string ReviewerOnly => "O návrzích může rozhodnout jen recenzent nebo administrátor.";
+    public override string AgentNoDecision
+ => "Agenti nemohou schvalovat ani odmítat návrhy znalostí.";
+    public override string RefreshFailed => "Obnovení selhalo. Zobrazuji poslední platný výsledek.";
+    public override string CitationLoadFailed => "Vložené znalosti se nepodařilo načíst.";
+    public override string CitationRetry => "Znovu načtěte běh a zkuste to znovu.";
+    public override string ProjectArchived =>
+        "Tento projekt je archivovaný. Znalosti jsou až do obnovení projektu jen pro čtení.";
+    public override string NoProject =>
+        "Zatím není uložen žádný projekt. Znalosti jsou dostupné po vytvoření prvního projektu.";
+    public override string AccessDenied => "K tomuto projektu nemáte přístup.";
+
+    public override string EntryEyebrow => "Záznam znalostí";
+    public override string Scope => "Rozsah";
+    public override string ScopeProject => "Projekt";
+    public override string ScopeRole => "Role";
+    public override string Version => "Verze";
+    public override string VersionNumber => "Verze {0}";
+    public override string CurrentVersion => "Aktuální verze";
+    public override string ViewingVersion => "Prohlížíte verzi {0} z {1}. Toto není živá verze.";
+    public override string Body => "Text";
+    public override string MissingBody => "Tato verze nemá text.";
+    public override string Source => "Zdroj";
+    public override string SourceKind => "Druh zdroje";
+    public override string SourceManual => "Ručně";
+    public override string SourceTask => "Úkol";
+    public override string SourceRun => "Běh";
+    public override string SourceTaskLink => "Úkol: {0}";
+    public override string SourceRunLink => "Běh: {0}";
+    public override string SourceTaskMissing => "Zdrojový úkol už neexistuje.";
+    public override string SourceRunMissing => "Zdrojový běh už neexistuje.";
+    public override string Tags => "Štítky";
+    public override string NoTags => "Bez štítků.";
+    public override string ReviewAfter => "Revize po";
+    public override string ReviewDueBanner =>
+        "Revize je splatná {0}. Potvrďte, že záznam je stále správný, nebo navrhněte úpravu.";
+    public override string ReviewDueShort => "K revizi {0}";
+    public override string ReviewNoDate => "Revize není naplánována.";
+    public override string ReviewConfirmed => "Revize potvrzena. Další revize: {0}.";
+    public override string ReviewConfirmedNoDate => "Revize potvrzena. Další revize není naplánována.";
+    public override string ConfirmReviewTitle => "Potvrďte, že záznam je stále správný";
+    public override string ConfirmReviewBody =>
+        "Tímto se zaznamená lidská revize v aktuálním čase. Nastavte datum další revize, nebo jej nechte prázdné.";
+    public override string NextReviewDate => "Datum další revize (nepovinné)";
+    public override string ReviewNote => "Poznámka k revizi (nepovinné)";
+    public override string Confirm => "Potvrdit";
+    public override string VersionHistory => "Historie verzí";
+    public override string VersionHistoryHint =>
+        "Schválené verze jsou neměnné. Každé rozhodnutí si zachovává autora a čas.";
+    public override string VersionApprovedAt => "Schváleno {0}, {1}";
+    public override string VersionView => "Zobrazit verzi";
+    public override string VersionCurrentBadge => "Aktuální";
+    public override string ProposalHistory => "Historie návrhů";
+    public override string ProposalHistoryHint => "Odeslané a rozhodnuté návrhy tohoto záznamu.";
+    public override string SubmittedAt => "Odesláno {0}, {1}";
+    public override string DecidedAt => "Rozhodnuto {0}, {1}";
+    public override string DecisionNote => "Poznámka k rozhodnutí";
+    public override string SupersededBy => "Nahrazeno záznamem {0}";
+    public override string Supersedes => "Nahrazuje {0}";
+    public override string ArchivedAt => "Archivováno {0}, {1}";
+    public override string PinnedAt => "Připnuto {0}, {1}";
+    public override string CreatedAt => "Vytvořeno {0}";
+    public override string UpdatedAt => "Upraveno {0}";
+    public override string CreatedBy => "Vytvořil {0}";
+    public override string ApprovedBy => "Schválil {0}";
+    public override string CreatedLabel => "Vytvořeno";
+    public override string ApprovedLabel => "Schválil";
+
+    public override string EditorNewTitle => "Nový záznam znalostí";
+    public override string EditorEditTitle => "Upravit záznam znalostí";
+    public override string EditorProposalTitle => "Navrhnout úpravu";
+    public override string TitleLabel => "Název";
+    public override string TitlePlaceholder => "Krátké a konkrétní doporučení";
+    public override string BodyLabel => "Text (Markdown)";
+    public override string BodyHint =>
+        "Pouze Markdown. Surové HTML, obrázky a vložený obsah se nevykreslují.";
+    public override string WriteTab => "Psát";
+    public override string PreviewTab => "Náhled";
+    public override string PreviewEmpty => "Zatím není co zobrazit.";
+    public override string ScopeHint =>
+        "Znalosti projektu se vkládají do každého běhu. Znalosti role se vkládají jen agentům s vybranou rolí.";
+    public override string ScopeImmutable =>
+        "Rozsah a roli nelze po schválení změnit. Vytvořte nový záznam a tento nahraďte.";
+    public override string RoleHint =>
+        "Znalosti role sdílí každý agent s touto rolí v tomto projektu.";
+    public override string TagsHint => "Nejvýše 10 štítků. Malá písmena, čísla a pomlčky.";
+    public override string AddTag => "Přidat štítek";
+    public override string RemoveTag => "Odebrat štítek {0}";
+    public override string TagPlaceholder => "např. nasazení";
+    public override string SourceHint =>
+        "Odkud tyto znalosti pocházejí. Zdroj zůstane na záznamu propojený.";
+    public override string SelectTask => "Vyberte úkol";
+    public override string SelectRun => "Vyberte běh";
+    public override string NoTasks => "Tento projekt nemá žádné úkoly.";
+    public override string NoTaskMatches => "Žádné úkoly neodpovídají.";
+    public override string NoRuns => "Tento úkol nemá žádné běhy.";
+    public override string TaskFilterPlaceholder => "Hledat úkoly";
+    public override string ReviewAfterHint =>
+        "Datum revize připomíná člověku, aby záznam znovu zkontroloval. Stav se tím automaticky nemění.";
+    public override string Review90 => "90 dní";
+    public override string ReviewYear => "1 rok";
+    public override string ReviewNone => "Bez revize";
+    public override string ValidationTitle => "Název je povinný a může mít nejvýše 120 znaků.";
+    public override string ValidationBody => "Text je povinný a může mít nejvýše 20 000 znaků.";
+    public override string ValidationTags =>
+        "Použijte nejvýše 10 štítků o délce 1–32 znaků: malá písmena, čísla nebo pomlčky.";
+    public override string ValidationTask => "Vyberte úkol pro zdroj typu úkol.";
+    public override string ValidationRun => "Vyberte běh pro zdroj typu běh.";
+    public override string ValidationReviewAfter => "Datum revize musí být dnešní nebo pozdější.";
+    public override string ValidationRole => "Vyberte roli pro znalosti role.";
+    public override string UnsavedTitle => "Zahodit změny?";
+    public override string UnsavedBody => "Tento záznam má neuložené změny.";
+    public override string UnsavedReasonBody => "Důvod odmítnutí nebyl uložen.";
+    public override string Discard => "Zahodit";
+    public override string KeepEditing => "Pokračovat v úpravách";
+
+    public override string ProposalNewTitle => "Návrh nového záznamu";
+    public override string ProposalEditTitle => "Návrh úpravy záznamu {0}";
+    public override string ProposalEyebrow => "Návrh znalostí";
+    public override string ProposedBy => "Navrhl {0}";
+    public override string CurrentContent => "Aktuální";
+    public override string ProposedContent => "Navržené";
+    public override string MetadataChanges => "Změny metadat";
+    public override string NoMetadataChanges => "Žádné změny metadat.";
+    public override string ProposalStaleBanner =>
+        "Tento záznam se změnil po napsání návrhu. Návrh nelze schválit, dokud nebude aktualizován.";
+    public override string ProposalDecidedApproved => "Tento návrh byl schválen. Záznam je živý.";
+    public override string ProposalDecidedRejected => "Tento návrh byl odmítnut. Živý záznam se nezměnil.";
+    public override string ProposalDecidedWithdrawn => "Tento návrh byl stažen. Živý záznam se nezměnil.";
+    public override string ApproveProposalTitle => "Schválit návrh";
+    public override string ApproveProposalBody =>
+        "Tím se použije navržený obsah a vytvoří se verze {0}.";
+    public override string RejectProposalTitle => "Odmítnout návrh";
+    public override string RejectProposalBody => "Návrh zůstane v historii. Živý záznam se nezmění.";
+    public override string RejectReason => "Důvod odmítnutí";
+    public override string RejectReasonHint => "3–500 znaků. Navrhovatel tento důvod uvidí.";
+    public override string RejectReasonRequired => "Zadejte důvod o délce 3–500 znaků.";
+    public override string WithdrawProposalTitle => "Stáhnout návrh";
+    public override string WithdrawProposalBody =>
+        "Návrh nebude zkontrolován. Můžete odeslat nový.";
+    public override string UpdateProposalTitle => "Aktualizovat návrh";
+    public override string UpdateProposalBody =>
+        "Aktuální návrh bude nahrazen novým návrhem vycházejícím z aktuálního záznamu.";
+
+    public override string ArchiveTitle => "Archivovat záznam znalostí";
+    public override string ArchiveBody =>
+        "Záznam se přestane vkládat do nových běhů. Existující citace a historie zůstanou čitelné. Administrátor jej může obnovit.";
+    public override string ArchiveConfirmLabel => "Pro potvrzení napište název záznamu: {0}";
+    public override string ArchiveConfirm => "Archivovat záznam";
+    public override string ArchiveDone => "Záznam byl archivován.";
+    public override string RestoreTitle => "Obnovit záznam znalostí";
+    public override string RestoreBody => "Záznam bude znovu živý a bude se vkládat do nových běhů.";
+    public override string RestoreConfirm => "Obnovit záznam";
+    public override string RestoreDone => "Záznam byl obnoven.";
+    public override string SupersedeTitle => "Nahradit záznam znalostí";
+    public override string SupersedeBody =>
+        "Vyberte schválený záznam, který tento nahradí. Starý záznam se přestane vkládat, ale zůstane v historii.";
+    public override string Successor => "Nástupnický záznam";
+    public override string NoSuccessor =>
+        "V tomto rozsahu není žádný schválený záznam. Nejprve schvalte náhradu.";
+    public override string SupersedeReason => "Důvod (nepovinné)";
+    public override string SupersedeConfirmLabel => "Pro potvrzení napište název záznamu: {0}";
+    public override string SupersedeConfirm => "Nahradit záznam";
+    public override string SupersedeDone => "Záznam byl nahrazen.";
+    public override string ArchivedBanner =>
+        "Archivováno {0}, {1}. Tento záznam se nevkládá do nových běhů.";
+    public override string SupersededBanner =>
+        "Nahrazeno záznamem {0} dne {1}. Historické citace stále ukazují sem.";
+
+    public override string CitationsHeading => "Znalosti použité v tomto běhu";
+    public override string CitationsHint =>
+        "Citace jsou snímky. Pozdější úprava nebo archivace tento běh nepřepíše.";
+    public override string CitationsCount => "Citace: {0}";
+    public override string CitationMarker => "Citace {0}";
+    public override string CitationVersion => "v{0}";
+    public override string CitationStale => "Revize byla splatná {0}";
+    public override string CitationSuperseded => "Od tohoto běhu nahrazeno záznamem {0}";
+    public override string CitationArchived => "Od tohoto běhu archivováno";
+    public override string CitationChanged => "Záznam se od tohoto běhu změnil";
+    public override string SettingsRoleLink => "Znalosti";
+    public override string SettingsRoleLinkAria => "Otevřít znalosti role {0}";
+    public override string SettingsRoleCount => "Schváleno: {0}";
+    public override string SettingsRolePending => "Čeká: {0}";
+    public override string BoardButton => "Znalosti";
+    public override string BoardButtonAria => "Otevřít znalosti projektu";
+    public override string BoardProposalCount => "Návrhy: {0}";
+    public override string TaskKnowledgeHeading => "Znalosti z tohoto úkolu";
+    public override string TaskKnowledgeCount => "Záznamy: {0}";
+    public override string TaskKnowledgeEmpty => "Z tohoto úkolu zatím nebyly zaznamenány žádné znalosti.";
+    public override string TaskKnowledgePropose => "Navrhnout znalost";
+
+    public override string ProposalSubmitted => "Návrh byl odeslán k revizi.";
+    public override string EntryApproved => "Záznam byl schválen.";
+    public override string ProposalRejected => "Návrh byl odmítnut.";
+    public override string ProposalWithdrawn => "Návrh byl stažen.";
+    public override string EntryPinned => "Záznam byl připnut.";
+    public override string EntryUnpinned => "Záznam byl odepnut.";
+    public override string EditProposed => "Úprava byla odeslána k revizi.";
+    public override string VersionApplied => "Verze {0} je nyní živá.";
+    public override string Loading => "Načítání znalostí…";
+    public override string LoadingInbox => "Načítání návrhů…";
+    public override string LoadingEntry => "Načítání záznamu…";
+    public override string LoadingCitations => "Načítání vložených znalostí…";
+    public override string SearchShortcut => "Stiskněte / pro hledání";
+
+    public override string PageTitle => "Znalosti";
+    public override string Kicker => "Patro 01 / Znalosti";
+    public override string Heading => "Směrnice znalostí";
+    public override string Subtitle => "Směrnice projektu a rolí, které se vkládají do každého běhu. Tyto dokumenty spravuje důvěryhodný auto-kurátor Orchestrátoru; člověk je může upravit nebo vypnout.";
+    public override string TabProject => "Projekt";
+    public override string Active => "Aktivní";
+    public override string Author => "Autor";
+    public override string Updated => "Aktualizováno";
+    public override string SourceAutoCurator => "Auto-kurátor Orchestrátoru";
+    public override string SourceHuman => "Úprava člověkem";
+    public override string Citations => "Citace";
+    public override string CitationCount => "Použito v {0} bězích";
+    public override string StableKey => "Klíč";
+    public override string LegacyApprovedByLabel => "Schválil";
+    public override string Stale => "Revize po termínu";
+    public override string Edit => "Upravit směrnici";
+    public override string Disable => "Vypnout";
+    public override string DisableHint => "Vypnutím se směrnice přestane vkládat do dalšího promptu. Řádek a jeho citace zůstávají jako historie.";
+    public override string EditTitle => "Název";
+    public override string EditBody => "Tělo";
+    public override string EditHint => "Pouze krátké odrážky: nejvýše 12 odrážek a 4 KB. Tělo s tajemstvím bude odmítnuto.";
+    public override string Save => "Uložit směrnici";
+    public override string Saving => "Ukládám…";
+    public override string Cancel => "Zrušit";
+    public override string Saved => "Směrnice uložena. Další běh použije nový text.";
+    public override string LegacySaveFailed => "Směrnici se nepodařilo uložit.";
+    public override string SecretRefused => "Směrnice obsahuje možná tajemství, a proto nebyla uložena.";
+    public override string Disabled => "Směrnice vypnuta. Další prompt ji už nevloží.";
+    public override string DisableFailed => "Směrnici se nepodařilo vypnout.";
+    public override string LegacyLoadFailed => "Směrnice znalostí se nepodařilo načíst.";
+    public override string NotFound => "Tento projekt nemá stránku znalostí, nebo ji nemůžete číst.";
+    public override string LegacyForbidden => "Pro tento projekt nemáte oprávnění měnit směrnice znalostí.";
+    public override string ReadOnlyArchived => "Tento projekt je archivovaný. Směrnice znalostí jsou pouze historie ke čtení.";
+    public override string RoleNotConfigured => "Tento projekt nemá v knihovně rolí roli {0}, takže zatím neexistuje směrnice role.";
+    public override string EmptyTitle => "Zatím žádná aktivní směrnice";
+    public override string EmptyHint => "Důvěryhodný auto-kurátor Orchestrátoru tento dokument zapíše po dokončení úkolu nebo po odmítnutí běhu recenzentem. Nikdy nezapisuje libovolné klíče ani neomezený text.";
+    public override string RecentRevisions => "Nedávné revize";
+    public override string NoRevisions => "Zatím nejsou zaznamenány žádné revize.";
+    public override string Proposals => "Navržené znalosti";
+    public override string ProposalsHint => "Lekce navržené programátory a recenzenty zde čekají na člověka. Do promptu se nevkládají.";
+    public override string NoProposals => "Žádné navržené znalosti nečekají.";
+    public override string OpenFromSettings => "Otevřít znalosti";
+    public override string ProposalsCount => "Čeká {0}";
+}
+
+
 public sealed class CzechMessagesText : MessagesText
 {
     public override string PriorityNoProject => "Prioritu nelze uložit, protože nástěnka nemá projekt.";
@@ -2103,6 +2745,57 @@ public sealed class CzechMessagesText : MessagesText
 }
 
 /// <summary>The Czech administrator user and access surface.</summary>
+public sealed class CzechAccountText : AccountText
+{
+    public override string MenuAria => "Nabídka účtu";
+    public override string TriggerTitle => "Účet";
+    public override string IdentityLabel => "Přihlášen jako";
+    public override string Profile => "Profil";
+    public override string Administration => "Správa";
+    public override string AdministrationHint => "Nastavení Atria";
+    public override string SignOut => "Odhlásit se";
+    public override string RoleAdmin => "Administrátor";
+    public override string RoleUser => "Uživatel";
+}
+
+public sealed class CzechPreferencesText : PreferencesText
+{
+    public override string Heading => "Předvolby";
+    public override string Subtitle => "Jazyk a vzhled se ukládají pro tento prohlížeč a zůstanou po obnovení stránky.";
+    public override string Language => "Jazyk";
+    public override string LanguageHint => "Okamžitě přepne texty rozhraní.";
+    public override string Theme => "Motiv";
+    public override string ThemeHint => "Vybere tmavou nebo světlou paletu.";
+    public override string Dark => "Tmavý";
+    public override string Light => "Světlý";
+}
+
+public sealed class CzechInstanceAdminText : InstanceAdminText
+{
+    public override string PageTitle => "AgentAtrium — Správa";
+    public override string Kicker => "Správa";
+    public override string Heading => "Nastavení Atria";
+    public override string Subtitle => "Nastavení celé instance Atria: workeři, mechanismus najímání a další možnosti celé instance.";
+    public override string BackToBoard => "Zpět na nástěnku";
+    public override string Forbidden => "Tato stránka je dostupná jen administrátorům.";
+    public override string JumpWorkers => "Workeři";
+    public override string JumpHiring => "Mechanismus najímání";
+    public override string JumpUsers => "Uživatelské účty";
+    public override string WorkersSection => "Správa workerů a nastavení workerů";
+    public override string WorkersHint => "Zaregistrujte počítače, spravujte tokeny workerů, limity kapacity a aktualizace.";
+    public override string HiringKicker => "Metriky a najímání";
+    public override string HiringHeading => "Mechanismus najímání";
+    public override string HiringSubtitle => "Stránka metrik doporučí najmout roli jen tehdy, když splní vzorek, udržené okno a práh vytížení nebo čekání při plné kapacitě. Backoff při opakování se nikdy nepočítá jako důkaz kapacity. Chybějící důkaz hlásí No hire needed nebo Not enough data; tyto hodnoty nikdy nevytvářejí práci.";
+    public override string OpenMetrics => "Otevřít metriky";
+    public override string UsersHeading => "Uživatelské účty";
+    public override string UsersHint => "Spravujte globální role, stav účtů a přístup k projektům.";
+    public override string UsersLink => "Otevřít uživatele a přístupy";
+    public override string CouldNotRead => "Nastavení instance se nepodařilo načíst z databáze.";
+    public override string HiringSaved => "Prahy najímání byly uloženy.";
+    public override string HiringSaveFailed => "Prahy najímání se nepodařilo uložit. Načtěte znovu a zkuste to.";
+    public override string HiringNotSaved => "Prahy nebyly uloženy.";
+}
+
 public sealed class CzechAdminText : AdminText
 {
     public override string PageTitle => "AgentAtrium — Uživatelé";

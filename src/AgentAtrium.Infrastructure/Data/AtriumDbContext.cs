@@ -19,6 +19,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AgentInstance> Agents => Set<AgentInstance>();
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
     public DbSet<ProjectLoop> ProjectLoops => Set<ProjectLoop>();
+    public DbSet<ProjectSyncStateRecord> ProjectSyncStates => Set<ProjectSyncStateRecord>();
+    public DbSet<ProjectSupervisorSchedule> ProjectSupervisorSchedules => Set<ProjectSupervisorSchedule>();
     public DbSet<Run> Runs => Set<Run>();
     public DbSet<RunReviewCost> RunReviewCosts => Set<RunReviewCost>();
     public DbSet<ReviewAttempt> ReviewAttempts => Set<ReviewAttempt>();
@@ -54,6 +56,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<DesignPreviewSession> DesignPreviewSessions => Set<DesignPreviewSession>();
     public DbSet<DesignComment> DesignComments => Set<DesignComment>();
     public DbSet<DesignDecision> DesignDecisions => Set<DesignDecision>();
+    public DbSet<ProjectAudit> ProjectAudits => Set<ProjectAudit>();
+    public DbSet<AuditFinding> AuditFindings => Set<AuditFinding>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -137,6 +141,17 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.ReviewerRoleName).HasMaxLength(120).IsRequired();
             entity.Property(x => x.AutoRecoveryEnabled).HasDefaultValue(true).IsRequired();
             entity.Property(x => x.RecoveryDailyCap).HasDefaultValue(2).IsRequired();
+            entity.Property(x => x.PublishPolicy)
+                .HasConversion<string>()
+                .HasMaxLength(16)
+                .HasDefaultValue(PublishPolicy.Stable)
+                .IsRequired();
+            entity.Property(x => x.PublishBatchMinCommits)
+                .HasDefaultValue(PublishPolicyRules.DefaultBatchMinCommits)
+                .IsRequired();
+            entity.Property(x => x.PublishBatchMaxAgeMinutes)
+                .HasDefaultValue(PublishPolicyRules.DefaultBatchMaxAgeMinutes)
+                .IsRequired();
             entity.HasIndex(x => x.Name).IsUnique();
             entity.HasIndex(x => x.DefaultWorkerId);
 
@@ -156,6 +171,67 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany()
                 .HasForeignKey(x => x.OwnerAccountId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint(
+                    "ck_projects_publish_batch_min_commits",
+                    $"\"PublishBatchMinCommits\" BETWEEN {PublishPolicyRules.MinBatchMinCommits} AND {PublishPolicyRules.MaxBatchMinCommits}");
+                table.HasCheckConstraint(
+                    "ck_projects_publish_batch_max_age",
+                    $"\"PublishBatchMaxAgeMinutes\" BETWEEN {PublishPolicyRules.MinBatchMaxAgeMinutes} AND {PublishPolicyRules.MaxBatchMaxAgeMinutes}");
+            });
+        });
+
+        modelBuilder.Entity<ProjectSyncStateRecord>(entity =>
+        {
+            entity.HasKey(x => x.ProjectId);
+            entity.Property(x => x.Message).IsRequired();
+            entity.Property(x => x.State).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CheckoutState).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.CheckoutDefaultBranch).HasMaxLength(120);
+            entity.Property(x => x.CheckoutCurrentBranch).HasMaxLength(120);
+            entity.Property(x => x.CheckoutHeadSha).HasMaxLength(64);
+            entity.Property(x => x.CheckoutUpstreamRef).HasMaxLength(200);
+            entity.Property(x => x.CheckoutUpstreamSha).HasMaxLength(64);
+            entity.Property(x => x.Branch).HasMaxLength(200);
+            entity.Property(x => x.CommitSha).HasMaxLength(64);
+            entity.Property(x => x.PullRequestUrl).HasMaxLength(500);
+            entity.Property(x => x.Error).HasMaxLength(2000);
+            entity.Property(x => x.PublishPolicy).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.WaitingReason).HasMaxLength(2000);
+            entity.Property(x => x.LastTrigger).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.ManualPublishRequestedBy).HasMaxLength(200);
+            entity.Property(x => x.OccurredAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            var stringList = new ValueConverter<List<string>, string>(
+                values => JsonSerializer.Serialize(values, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<string>>(json, DependsOnJsonOptions) ?? new List<string>());
+            var stringListComparer = new ValueComparer<List<string>>(
+                (left, right) => left != null && right != null && left.SequenceEqual(right),
+                values => values.Aggregate(0, (hash, value) => HashCode.Combine(hash, value)),
+                values => values.ToList());
+            entity.Property(x => x.SupersededBranches)
+                .HasColumnType("jsonb")
+                .HasConversion(stringList, stringListComparer)
+                .HasDefaultValueSql("'[]'::jsonb")
+                .IsRequired();
+            entity.Property(x => x.BackupBranches)
+                .HasColumnType("jsonb")
+                .HasConversion(stringList, stringListComparer)
+                .HasDefaultValueSql("'[]'::jsonb")
+                .IsRequired();
+            entity.Property(x => x.SupersededPullRequests)
+                .HasColumnType("jsonb")
+                .HasConversion(stringList, stringListComparer)
+                .HasDefaultValueSql("'[]'::jsonb")
+                .IsRequired();
+
+            entity.HasOne(x => x.Project)
+                .WithOne()
+                .HasForeignKey<ProjectSyncStateRecord>(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Role>(entity =>
@@ -521,6 +597,51 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<ProjectSupervisorSchedule>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Enabled).HasDefaultValue(false);
+            entity.Property(x => x.TimeZoneId)
+                .HasMaxLength(SupervisorScheduleLimits.MaxTimeZoneIdLength)
+                .HasDefaultValue(SupervisorScheduleLimits.DefaultTimeZoneId)
+                .IsRequired();
+            entity.Property(x => x.FinishInProgress).HasDefaultValue(true);
+            entity.Property(x => x.UpdatedBy).HasMaxLength(200).IsRequired();
+            entity.HasIndex(x => x.ProjectId)
+                .IsUnique()
+                .HasDatabaseName("ux_project_supervisor_schedules_project");
+
+            // Overlapping windows are allowed and merged by the calculator. The comparer is
+            // structural so an in-place list edit is noticed by EF.
+            var windows = new ValueConverter<List<SupervisorWorkingWindow>, string>(
+                value => JsonSerializer.Serialize(value, SupervisorScheduleJson.Options),
+                json => JsonSerializer.Deserialize<List<SupervisorWorkingWindow>>(
+                    json,
+                    SupervisorScheduleJson.Options) ?? new List<SupervisorWorkingWindow>());
+            var windowsComparer = new ValueComparer<List<SupervisorWorkingWindow>>(
+                (left, right) => left != null && right != null && left.SequenceEqual(right),
+                value => value.Aggregate(
+                    0,
+                    (hash, window) => HashCode.Combine(
+                        hash,
+                        window.Days,
+                        window.Start,
+                        window.End)),
+                value => value.ToList());
+
+            entity.Property(x => x.Windows)
+                .HasColumnName("WindowsJson")
+                .HasColumnType("jsonb")
+                .HasConversion(windows, windowsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<Run>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -537,6 +658,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.CostUsd).HasPrecision(18, 4);
             entity.Property(x => x.ReviewCostUsd).HasPrecision(18, 4);
             entity.Property(x => x.Summary);
+            entity.Property(x => x.KnowledgeCitationsRecorded).HasDefaultValue(false);
             entity.HasIndex(x => new { x.TaskId, x.StartedAt });
             entity.HasIndex(x => x.OpenCodeSessionId);
             entity.HasIndex(x => x.WorkerId);
@@ -1052,6 +1174,21 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.EmbeddingContentHash).HasMaxLength(64);
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.Property(x => x.UpdatedAt).IsRequired();
+            entity.Property(x => x.Pinned).HasDefaultValue(false);
+
+            var documentTagsConverter = new ValueConverter<List<string>, string>(
+                tags => JsonSerializer.Serialize(tags, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<string>>(json, DependsOnJsonOptions) ?? new List<string>());
+            var documentTagsComparer = new ValueComparer<List<string>>(
+                (left, right) => left!.SequenceEqual(right!, StringComparer.Ordinal),
+                tags => tags.Aggregate(0, (hash, tag) => HashCode.Combine(hash, tag)),
+                tags => tags.ToList());
+
+            entity.Property(x => x.Tags)
+                .HasColumnType("jsonb")
+                .HasConversion(documentTagsConverter, documentTagsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
 
             entity.HasIndex(x => new { x.ProjectId, x.Scope, x.RoleId, x.Key })
                 .HasDatabaseName("ix_knowledge_documents_scope_key");
@@ -1087,6 +1224,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Scope).HasConversion<string>().HasMaxLength(16).IsRequired();
             entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
             entity.Property(x => x.Excerpt).IsRequired();
+            entity.Property(x => x.Marker).HasMaxLength(32).IsRequired().HasDefaultValue(string.Empty);
+            entity.Property(x => x.EntryVersion).HasDefaultValue(1);
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.HasIndex(x => new { x.RunId, x.DocumentId })
                 .IsUnique()
@@ -1103,6 +1242,11 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Citations)
                 .HasForeignKey(x => x.DocumentId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Entry)
+                .WithMany()
+                .HasForeignKey(x => x.EntryId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<KnowledgeEntry>(entity =>
@@ -1117,6 +1261,15 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Author).HasMaxLength(KnowledgeLimits.MaxAuthorLength).IsRequired();
             entity.Property(x => x.ApprovedBy).HasMaxLength(KnowledgeLimits.MaxApprovedByLength);
             entity.Property(x => x.ContentHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.EmbeddingVector).HasColumnType("real[]");
+            entity.Property(x => x.EmbeddingModel).HasMaxLength(200);
+            entity.Property(x => x.EmbeddingStatus)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired()
+                .HasDefaultValue("NotRequested");
+            entity.Property(x => x.EmbeddingFailure).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.EmbeddingError).HasMaxLength(2000);
             entity.Property(x => x.Pinned).HasDefaultValue(false);
             entity.Property(x => x.Version).HasDefaultValue(1);
             entity.Property(x => x.CreatedAt).IsRequired();
@@ -1381,6 +1534,90 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany()
                 .HasForeignKey(x => x.VariantId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProjectAudit>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Scope).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Mode).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Summary).IsRequired();
+            entity.Property(x => x.FocusNote).HasMaxLength(2000);
+            entity.Property(x => x.AutoThreshold).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CreatedBy).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.FindingCount).HasDefaultValue(0);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // One audit task owns exactly one report. The unique index is the durable fence behind
+            // the start action and a retried run; a second row for the same task is never valid.
+            entity.HasIndex(x => x.AuditTaskId)
+                .IsUnique()
+                .HasDatabaseName("ux_project_audits_audit_task");
+
+            entity.HasIndex(x => new { x.ProjectId, x.CreatedAt })
+                .HasDatabaseName("ix_project_audits_project_created");
+
+            entity.HasOne(x => x.Project)
+                .WithMany(x => x.Audits)
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.AuditTask)
+                .WithOne(x => x.AuditReport)
+                .HasForeignKey<ProjectAudit>(x => x.AuditTaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.CreatedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.CreatedByAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<AuditFinding>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Severity).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Area).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Evidence).IsRequired();
+            entity.Property(x => x.Impact).IsRequired();
+            entity.Property(x => x.SuggestedFix).IsRequired();
+            entity.Property(x => x.TestGap).IsRequired();
+            entity.Property(x => x.SuggestedRole).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Priority).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.DismissReason).HasMaxLength(2000);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            entity.HasIndex(x => new { x.ProjectAuditId, x.Severity, x.Status })
+                .HasDatabaseName("ix_audit_findings_audit_severity_status");
+            entity.HasIndex(x => new { x.ProjectId, x.CreatedAt })
+                .HasDatabaseName("ix_audit_findings_project_created");
+
+            // A remediation task belongs to one finding. The unique nullable index is the durable
+            // fence behind the service's transaction and makes a duplicate link impossible.
+            entity.HasIndex(x => x.RemediationTaskId)
+                .IsUnique()
+                .HasDatabaseName("ux_audit_findings_remediation_task");
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.ProjectAudit)
+                .WithMany(x => x.Findings)
+                .HasForeignKey(x => x.ProjectAuditId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.RemediationTask)
+                .WithMany()
+                .HasForeignKey(x => x.RemediationTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
     }
 }

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Guidance;
+using AgentAtrium.Core.Knowledge;
 
 namespace AgentAtrium.Core.Prompts;
 
@@ -58,7 +59,7 @@ public static class TaskPromptRenderer
         Add(lines, OrPlaceholder(input.AcceptanceCriteria, "(not provided)"));
         Add(lines);
 
-        AddKnowledge(lines, input.KnowledgeContext);
+        AddKnowledge(lines, input);
         AddOutputLanguage(lines, input.OutputLanguage);
         AddHumanGuidance(lines, input);
 
@@ -88,9 +89,16 @@ public static class TaskPromptRenderer
         return string.Join("\n", lines);
     }
 
-    private static void AddKnowledge(List<string> lines, string? knowledge)
+    private static void AddKnowledge(List<string> lines, TaskPromptInput input)
     {
-        var cleaned = Clean(knowledge);
+        var structured = KnowledgePromptLayout.Render(input.RoleKnowledge, input.ProjectKnowledge);
+        if (structured.Count > 0)
+        {
+            lines.AddRange(structured);
+            return;
+        }
+
+        var cleaned = Clean(input.KnowledgeContext);
         if (cleaned.Length == 0)
         {
             return;
@@ -215,10 +223,12 @@ public static class TaskPromptRenderer
         Add(lines);
         Add(lines, "This is a design task. You produce visual variants for a human decision; the platform renders them and never merges this branch.");
         Add(lines);
+        var manifestPath = $"{designLab.StudyFolder}/{DesignStudioLayout.ManifestFileName}";
         Add(lines, $"- Adapter: `{designLab.AdapterKey}`; the project builds your real Razor components and copies the real stylesheet next to every rendered variant.");
         Add(lines, $"- Variants this round: at most {designLab.VariantCount}.");
         Add(lines, $"- The only folder you may add or change is `{designLab.StudyFolder}/`.");
-        Add(lines, $"- Add `{designLab.StudyFolder}/manifest.json` with `study` = `{designLab.StudyId}`, `kind` = `{designLab.AdapterKey}`, and one entry per variant:");
+        Add(lines, $"- **Mandatory manifest:** `{manifestPath}` must exist before you finish. The design validation fails with `VerifyFailed` when the manifest is missing, invalid, or does not list every variant.");
+        Add(lines, $"- The manifest must set `study` to `{designLab.StudyId}` (or `{Path.GetFileName(designLab.StudyFolder)}`), `kind` to `{designLab.AdapterKey}`, and one entry per variant you write:");
         Add(lines);
         Add(lines, "```json");
         Add(lines, $$"""{"study":"{{designLab.StudyId}}","kind":"{{designLab.AdapterKey}}","variants":[{"id":"a","name":"Compact rail","rationale":"Why this direction works.","component":"Components/DesignLab/{{Path.GetFileName(designLab.StudyFolder)}}/VariantA.razor","viewports":["desktop"]}]}""");
@@ -226,6 +236,14 @@ public static class TaskPromptRenderer
         Add(lines);
         Add(lines, "A variant component must be self-contained: mock data only, no production services, no database, no JavaScript, no external images or fonts, and no scripts, forms or frames. The rendered HTML is validated; any script, external URL or production path fails the run with the exact reason.");
         Add(lines, "- Do not change production pages, services, migrations, configuration or the project verify command. The platform renders your variants instead of running verify.");
+        Add(lines);
+        Add(lines, "### Design Lab finish checklist");
+        Add(lines);
+        Add(lines, $"1. `{manifestPath}` exists.");
+        Add(lines, $"2. It lists every variant component you wrote (one entry per variant, at most {designLab.VariantCount}); each `component` points inside the study folder.");
+        Add(lines, $"3. `study` is `{designLab.StudyId}` and `kind` is `{designLab.AdapterKey}`.");
+        Add(lines, $"4. `git status --short` shows only files under `{designLab.StudyFolder}/`.");
+        Add(lines, $"- Before you report done, run `test -f {manifestPath}` and inspect the file. A missing or incomplete manifest fails the design validation with `VerifyFailed`; the supervisor requeues the task and the next attempt gets this exact failure. Do not finish without it.");
         Add(lines);
     }
 
@@ -272,15 +290,17 @@ public static class TaskPromptRenderer
 
         if (command.Length == 0)
         {
-            Add(lines, "No verify command is configured for this project. Build and test the change before reporting done.");
+            Add(lines, "No verify command is configured for this project. The supervisor does not invent one. Run only targeted checks for the files you changed; do not start a full project suite in this session.");
             return;
         }
 
-        Add(lines, "Run this command in the worktree before you report done:");
+        Add(lines, "The supervisor runs the official verify after this run, in this worktree:");
         Add(lines);
         Add(lines, "```");
         Add(lines, command);
         Add(lines, "```");
+        Add(lines);
+        Add(lines, "Do not run that full project verify yourself in this session. If you need feedback before finishing, run only targeted tests for the files you changed. The supervisor owns the official run, its output and the lock failure classification.");
     }
 
     private static void AddConstraints(List<string> lines, string worktree, bool designTask)
@@ -293,7 +313,8 @@ public static class TaskPromptRenderer
         Add(lines, "- Do not run destructive commands.");
         Add(lines, designTask
             ? "- Do not run the project verify command; the platform builds and renders the design variants instead."
-            : "- If a verify command is configured, run it and make it pass.");
+            : "- Do not run the full project verify command yourself; the supervisor runs the official verify after the run. Run only targeted tests for the files you changed.");
+        Add(lines, "- Never kill testhosts or any process outside your own worktree. Never run a global process kill; the supervisor sweeps only this worktree before verify.");
         Add(lines, "- Commit your work with a conventional commit message.");
         Add(lines, "- End with a short summary: what changed, files touched, tests run, and anything left open.");
     }

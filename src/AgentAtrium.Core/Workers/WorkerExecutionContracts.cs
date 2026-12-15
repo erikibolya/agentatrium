@@ -27,12 +27,16 @@ public sealed record WorkerTaskRef(
 /// <summary>Project/task pair for resolve/ensure.</summary>
 public sealed record WorkerWorktreeRequest(
     WorkerProjectRef Project,
-    WorkerTaskRef Task);
+    WorkerTaskRef Task,
+    string? ExpectedCommitSha = null);
 
 /// <summary>Result of ensure, including how the worktree was obtained.</summary>
 public sealed record WorkerWorktreeEnsure(
     WorktreeHandle Handle,
     WorktreeEnsureKind Kind);
+
+/// <summary>Asks the worker whether one commit is already an ancestor of its default branch.</summary>
+public sealed record WorkerAncestryRequest(WorkerProjectRef Project, string CommitSha);
 
 /// <summary>Commit request for a worker worktree.</summary>
 public sealed record WorkerCommitRequest(
@@ -131,6 +135,14 @@ public sealed record WorkerProcessRequest(
     /// workers ignore the field; they simply keep the old behaviour.
     /// </summary>
     public bool SweepStaleTestHosts { get; init; }
+
+    /// <summary>
+    /// True when the command is a full project test/verify suite. The worker routes it through its
+    /// separate <see cref="WorkerCommandLane.TestSuite"/> lane, whose width is the worker's
+    /// full-suite cap (recommended 2-4), instead of sharing the ordinary command lane. A coding run
+    /// is never slowed down by this limit; only the suite lane queues under it.
+    /// </summary>
+    public bool FullTestSuite { get; init; }
 }
 
 /// <summary>Write one attachment into a worker-local path.</summary>

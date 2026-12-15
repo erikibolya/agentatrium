@@ -45,6 +45,25 @@ The live preview is agent-authored code, so it must not run with the platform se
 The proxy only accepts a loopback `http` instance address; a stored foreign URL is refused with
 `502`.
 
+## Static preview availability and recovery
+
+The static preview is a filesystem fact, not just row state. `DesignService.GetStudioAsync`
+checks `index.html` through `IDesignArtifactStore` for every rendered/selected variant; the read
+model exposes `DesignVariantView.PreviewAvailable` and `IsPreviewable` is true only when the file
+actually exists. A study whose artifact folder was lost therefore renders the "preview missing"
+card instead of an iframe that would answer with `variant_not_rendered` JSON.
+
+`POST /api/designs/{studyId}/variants/{variantId}/rebuild` requires `ManageProject` (a member gets
+`403`, a non-member `404`). It re-renders the retained design worktree, or checks out the retained
+design branch/commit into a temporary detached worktree when the original worktree was pruned,
+through the existing `DesignRenderEngine`, writes `index.html`, `app.css`, `component/` and
+`manifest.json` through `IDesignArtifactStore`, and persists the new `RenderPath`, `CssPath` and
+`ContentHash`. The studio read model then probes the new file again, and any active live preview
+session for the study is stopped because its bind mount points at the replaced variant folder.
+A variant whose source is genuinely gone returns a typed error (`design_branch_missing` or
+`variant_rebuild_failed`, `409`) instead of a fake preview. The static preview response keeps the
+strict CSP and headers documented above.
+
 ## Isolation
 
 `DockerDesignPreviewHost` starts a preview-only container. Its plan is deliberately inspectable
@@ -91,6 +110,12 @@ secret store, never in the repository or an `.env` file that is committed. `Prev
 optional; without it the signed URL is relative to the current origin.
 
 ## Studio UI
+
+The preview-first studio layout contract — variant tabs, maximal preview stage, viewport presets,
+free-range resizer, fullscreen, open-in-new-window, the collapsible inspector for Brief / Comments /
+Decision / Live preview, and missing-preview/rebuild states — is specified in
+[`DESIGN_STUDIO_LAYOUT.md`](DESIGN_STUDIO_LAYOUT.md). The live preview below is one panel in that
+inspector.
 
 The `Live preview` section is rendered **only when the feature and host are configured**. A project
 administrator sees:
@@ -161,9 +186,13 @@ store without changing the approval contract.
 | `DS-18` | `DesignPreviewHostTests.DS18_AStopFailureIsReportedSoTheReaperCanRetry` |
 | `DS-18` | `DesignPreviewSchemaTests.FreshDatabase_AppliesPreviewMigrationWithoutPendingMigrations` (no `Url` column, `StopFailed` fence) |
 | `DS-18` | `DesignPreviewSchemaTests.PreviewMigration_RollsBackToTheD4SchemaAndReapplies` |
-| `DS-18` | `DesignStudioUiTests.DS18_LivePreviewIsHiddenWhenDisabledAndShownOnlyWhenEnabled` |
+| `DS-18` | `DesignStudioUiTests.DS18_LivePreviewIsHiddenWhenDisabledAndShownOnlyInItsInspectorPanel` |
 | `DS-18` | `DesignStudioUiTests.DS18_MemberSeesTheLivePreviewButCannotStartOrStopIt` |
 | `DS-18` | `DesignStudioUiTests.DS18_KnowledgeNoticeIsShownOnlyWhenTheProposalExistsAndReflectsItsStatus` |
+| `DS-22` | `DesignPreviewRecoveryTests.DS22_DeletedIndexHtmlIsHiddenFromStudioAndManagerRebuildRestoresPreview` (deleted index.html is non-previewable, manager rebuild restores HTML with strict CSP, member gets 403) |
+| `DS-22` | `DesignPreviewRecoveryTests.DS22_RebuildChecksOutTheRetainedDesignCommitWhenTheWorktreeWasPruned` |
+| `DS-22` | `DesignPreviewRecoveryTests.DS22_RebuildReturnsATypedErrorWhenTheRetainedSourceIsGone` |
+| `DS-22` | `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice` |
 
 ### Focused run evidence
 

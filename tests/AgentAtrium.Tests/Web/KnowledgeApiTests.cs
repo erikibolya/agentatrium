@@ -121,6 +121,91 @@ public sealed class KnowledgeApiTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task EntryRetrievalEndpoint_UsesHybridServiceAndDegradesToFullTextWhenEmbeddingsAreDisabled()
+    {
+        var admin = await CreateAccountAsync(
+            "Retrieval Admin",
+            "knowledge-retrieval-admin@example.test",
+            AccountRole.Admin);
+        var project = await SeedProjectAsync("Knowledge retrieval project");
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var curation = scope.ServiceProvider.GetRequiredService<IKnowledgeCurationService>();
+            var proposal = await curation.ProposeAsync(new KnowledgeProposeRequest
+            {
+                ProjectId = project.ProjectId,
+                Scope = KnowledgeScope.Project,
+                Title = "Deployment runbook",
+                Body = "Use the deploy pipeline and verify the health endpoint.",
+                Tags = ["ops"],
+                Actor = KnowledgeActor.System("agent-writer")
+            });
+            await curation.ApproveAsync(
+                project.ProjectId,
+                proposal.Entry.Id,
+                new KnowledgeActor(admin.DisplayName, admin.Id));
+        }
+
+        using var client = await SignInAsync("knowledge-retrieval-admin@example.test");
+        var result = await client.GetFromJsonAsync<KnowledgeRetrievalResponse>(
+            $"/api/knowledge/{project.ProjectId}/entries/hybrid-search?q=deployment&tags=ops");
+
+        Assert.NotNull(result);
+        Assert.Equal("full-text", result!.Mode);
+        Assert.Equal("Disabled", result.EmbeddingCondition);
+        var hit = Assert.Single(result.Hits);
+        Assert.Equal("Deployment runbook", hit.Title);
+        Assert.True(hit.MatchedFullText);
+        Assert.False(hit.MatchedVector);
+    }
+
+    [Fact]
+    public async Task HumanCanDisableAnActiveGuideline_AndAnonymousCallsAreRefused()
+    {
+        var admin = await CreateAccountAsync("Admin", "knowledge-disable@example.test", AccountRole.Admin);
+        _ = admin;
+        var project = await SeedProjectAsync("Knowledge disable project");
+
+        using var client = await SignInAsync("knowledge-disable@example.test");
+        var proposed = await client.PostAsJsonAsync(
+            $"/api/knowledge/{project.ProjectId}/proposals",
+            new
+            {
+                title = "Disable this guideline",
+                body = "It should stop reaching the next prompt.",
+                scope = "Project"
+            });
+        var document = await proposed.Content.ReadFromJsonAsync<KnowledgeDocumentResponse>();
+        Assert.NotNull(document);
+
+        var approved = await client.PostAsync(
+            $"/api/knowledge/{project.ProjectId}/proposals/{document!.Id}/approve",
+            content: null);
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+
+        var disabled = await client.PostAsync(
+            $"/api/knowledge/{project.ProjectId}/documents/{document.Id}/disable",
+            content: null);
+        Assert.Equal(HttpStatusCode.OK, disabled.StatusCode);
+        var disabledDocument = await disabled.Content.ReadFromJsonAsync<KnowledgeDocumentResponse>();
+        Assert.Equal("Archived", disabledDocument!.Status);
+
+        await using (var db = _fixture.CreateDbContext())
+        {
+            Assert.Equal(KnowledgeStatus.Archived,
+                (await db.KnowledgeDocuments.SingleAsync(row => row.Id == document.Id)).Status);
+        }
+
+        using var anonymous = _factory.CreateNoRedirectClient();
+        Assert.Equal(
+            HttpStatusCode.Unauthorized,
+            (await anonymous.PostAsync(
+                $"/api/knowledge/{project.ProjectId}/documents/{document.Id}/disable",
+                content: null)).StatusCode);
+    }
+
+    [Fact]
     public async Task CrossProjectDocumentIdsAndAnonymousCalls_AreRefused()
     {
         var admin = await CreateAccountAsync("Admin", "knowledge-admin2@example.test", AccountRole.Admin);

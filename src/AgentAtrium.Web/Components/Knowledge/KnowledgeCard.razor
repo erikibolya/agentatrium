@@ -1,0 +1,111 @@
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Localization
+@using AgentAtrium.Web.Models
+
+@* The whole entry card is one anchor. There are no nested buttons inside it. *@
+<a data-testid="knowledge-card"
+   data-entry-id="@Entry.Id"
+   data-scope="@Entry.ScopeValue"
+   data-status="@Entry.DisplayStatus"
+   data-review-due="@(Entry.IsStale ? "true" : "false")"
+   href="@($"/knowledge/{Entry.ProjectId}/entries/{Entry.Id}")"
+   class="@CardClass">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="flex min-w-0 items-center gap-2">
+            @if (Entry.Pinned)
+            {
+                <span data-testid="knowledge-card-pin" aria-hidden="true" class="text-[#7dd3fc]">
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M9.5 1.5 14.5 6.5 12 7 9 10 9 14 7 14 7 10 4 7 2 7 1.5 4.5 6.5 1.5z" /></svg>
+                </span>
+            }
+            <span class="truncate text-[15px] font-semibold text-white" title="@Entry.Title">@Entry.Title</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-1">
+            @if (Entry.IsApproved)
+            {
+                <KnowledgeStatusChip Kind="approved" TestId="knowledge-card-status" />
+                @if (Entry.IsStale)
+                {
+                    <KnowledgeStatusChip Kind="review-due" TestId="knowledge-card-status" />
+                }
+            }
+            else if (Entry.IsArchived)
+            {
+                <KnowledgeStatusChip Kind="archived" TestId="knowledge-card-status" />
+            }
+            else if (Entry.IsSuperseded)
+            {
+                <KnowledgeStatusChip Kind="superseded" TestId="knowledge-card-status" />
+            }
+            @if (Entry.Pinned && Entry.IsApproved)
+            {
+                <KnowledgeStatusChip Kind="pinned" />
+            }
+        </div>
+    </div>
+
+    <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#94a3b8]">
+        <span data-testid="knowledge-card-scope" class="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full @(Entry.Scope == KnowledgeScope.Role ? "bg-[#f472b6]" : "bg-[#38bdf8]")"></span>
+            @(Entry.Scope == KnowledgeScope.Role ? UiText.Knowledge.ScopeRole : UiText.Knowledge.ScopeProject)
+        </span>
+        @if (Entry.Scope == KnowledgeScope.Role && !string.IsNullOrWhiteSpace(Entry.RoleName))
+        {
+            <span data-testid="knowledge-card-role">@UiText.Roles.Display(Entry.RoleName)</span>
+        }
+        @if (Entry.Tags.Count > 0)
+        {
+            <span data-testid="knowledge-card-tags" class="inline-flex flex-wrap items-center gap-1">
+                @foreach (var tag in Entry.Tags.Take(3))
+                {
+                    <span class="rounded-full border border-[#334155] bg-[#0f172a] px-2 py-0.5 font-mono text-[10px] text-[#cbd5e1]">@tag</span>
+                }
+                @if (Entry.Tags.Count > 3)
+                {
+                    <span class="rounded-full border border-[#334155] bg-[#0f172a] px-2 py-0.5 font-mono text-[10px] text-[#94a3b8]">+@(Entry.Tags.Count - 3)</span>
+                }
+            </span>
+        }
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(Entry.Excerpt))
+    {
+        <p class="mt-2 line-clamp-2 text-[13px] leading-5 text-[#94a3b8]">@Entry.Excerpt</p>
+    }
+
+    @if (Entry.IsSuperseded && !string.IsNullOrWhiteSpace(Entry.SupersededByTitle))
+    {
+        <p class="mt-2 text-[11px] text-[#fbcfe8]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SupersededBy, Entry.SupersededByTitle)</p>
+    }
+
+    <div class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#243044] pt-2 text-[11px] text-[#64748b]">
+        <span data-testid="knowledge-card-source" class="@(Entry.SourceKind == KnowledgeSourceKind.Manual ? string.Empty : "text-[#94a3b8]")">
+            @SourceLabel
+        </span>
+        <span data-testid="knowledge-card-updated" class="font-mono">
+            @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.VersionNumber, Entry.Version)
+            · @string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.UpdatedAt, KnowledgeDisplay.Date(Entry.UpdatedAt))
+        </span>
+    </div>
+</a>
+
+@code {
+    [Parameter, EditorRequired] public KnowledgeEntryView Entry { get; set; } = default!;
+
+    private string CardClass =>
+        "block rounded-2xl border border-[#334155] bg-[#172033] p-4 transition hover:border-[#38bdf8]/50 " +
+        (Entry.IsStale ? "border-l-4 border-l-[#fbbf24] " : string.Empty) +
+        (Entry.IsSuperseded ? "opacity-80 " : string.Empty);
+
+    private string SourceLabel => Entry.SourceKind switch
+    {
+        KnowledgeSourceKind.Task => Entry.SourceTaskTitle is { Length: > 0 } task
+            ? string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SourceTaskLink, task)
+            : UiText.Knowledge.SourceTaskMissing,
+        KnowledgeSourceKind.Run => Entry.SourceRunId is { } run
+            ? string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SourceRunLink, run.ToString("N")[..8])
+            : UiText.Knowledge.SourceRunMissing,
+        _ => UiText.Knowledge.SourceManual
+    };
+}

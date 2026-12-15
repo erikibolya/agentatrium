@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Text.RegularExpressions;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
@@ -28,7 +28,7 @@ namespace AgentAtrium.Tests.Database;
 /// inherits it, and the settings, board and office counts agree on the active roster while an
 /// expired retained externalist stays out of the capacity badge.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class TemporaryBoostTeamTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]

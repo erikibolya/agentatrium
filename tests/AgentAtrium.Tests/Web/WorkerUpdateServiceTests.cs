@@ -108,6 +108,16 @@ public sealed class WorkerUpdateServiceTests(PostgresFixture fixture) : Database
         // The queue sets TaskItems.Status = Running and ClaimedAgentId in the claim transaction;
         // the Run row and the first bridge command only appear afterwards. This window must count
         // as busy, otherwise an update queued here would restart the worker mid-claim.
+        // The queue runs on wall time here; the test's manual clock is for the update service.
+        // Keep the worker online on the queue's clock so this test still exercises the
+        // claimed-but-not-yet-running window rather than the new presence gate.
+        await using (var presence = Database.CreateDbContext())
+        {
+            var worker = await presence.Workers.SingleAsync(row => row.Id == workerId);
+            worker.LastSeenAt = DateTimeOffset.UtcNow;
+            await presence.SaveChangesAsync();
+        }
+
         var queue = new DapperTaskQueue(Database.CreateFactory());
         Assert.NotNull(await queue.TryClaimAsync(
             graph.Project.Id,

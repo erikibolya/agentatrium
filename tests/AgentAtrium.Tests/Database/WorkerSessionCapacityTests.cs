@@ -15,7 +15,7 @@ namespace AgentAtrium.Tests.Database;
 /// The claim never starts more sessions than a worker's effective capacity, a second worker adds
 /// its own independent room, and the pool width is the roster capped by the cluster's capacity.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private ITaskQueue Queue => new DapperTaskQueue(Database.CreateFactory());

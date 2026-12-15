@@ -109,6 +109,9 @@ public sealed class ProcessCommandRunner : ICommandRunner
         var stopwatch = Stopwatch.StartNew();
         var started = false;
         ProcessContainment? containment = null;
+        WindowsJobObject.Prepared? preparedWindowsJob = OperatingSystem.IsWindows()
+            ? WindowsJobObject.TryPrepare(_options.KillBackgroundChildrenOnExit)
+            : null;
 
         try
         {
@@ -136,10 +139,18 @@ public sealed class ProcessCommandRunner : ICommandRunner
             }
 
             // Attach the OS container immediately: a descendant created after this point inherits
-            // it. On Windows the shell may already have run part of the command line; the job is
-            // still the closest attach point ProcessStartInfo allows (documented race). On Unix
-            // the attachment waits for setsid to take effect inside the child.
-            containment = await ProcessContainment
+            // it. On Windows the job was already created and configured before the process
+            // started, so only the assignment itself remains here (the documented race is between
+            // CreateProcess returning and this call). On Unix the attachment waits for setsid to
+            // take effect inside the child.
+            if (preparedWindowsJob is not null)
+            {
+                containment = preparedWindowsJob.TryAssign(process);
+                preparedWindowsJob.Dispose();
+                preparedWindowsJob = null;
+            }
+
+            containment ??= await ProcessContainment
                 .CreateAsync(process, _options, launch.UsesSetSid)
                 .ConfigureAwait(false);
 
@@ -216,6 +227,8 @@ public sealed class ProcessCommandRunner : ICommandRunner
         }
         finally
         {
+            preparedWindowsJob?.Dispose();
+
             if (started && !process.HasExited)
             {
                 await KillShellAsync(process, containment).ConfigureAwait(false);
@@ -313,6 +326,12 @@ public sealed class ProcessCommandRunner : ICommandRunner
             }
         }
 
+        // .NET SDK first-run appends <DOTNET_CLI_HOME>\.dotnet\tools to the persistent Windows user
+        // PATH for every new home directory (dotnet/sdk#56512). Isolated worktree/temp homes would
+        // otherwise grow HKCU\Environment\Path until Windows cannot start processes at all. Every
+        // child command is isolated from the host user PATH, so never persist global tools there.
+        startInfo.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
+
         if (environment is null)
         {
             return;
@@ -327,6 +346,10 @@ public sealed class ProcessCommandRunner : ICommandRunner
 
             startInfo.Environment[key] = value;
         }
+
+        // Enforced after the caller's environment too: an agent-controlled verify command cannot
+        // re-enable the global tools PATH write for its isolated DOTNET_CLI_HOME.
+        startInfo.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
     }
 
     private static async Task<(CapturedOutput Stdout, CapturedOutput Stderr)> DrainOutputAsync(
@@ -492,38 +515,67 @@ public sealed class ProcessCommandRunner : ICommandRunner
         }
     }
 
+    /// <summary>
+    /// Keeps the most recent <c>cap</c> bytes of a stream. A build can emit tens of thousands of
+    /// NuGet audit warnings before the failing test, so keeping the first bytes would hide the real
+    /// error. The ring buffer drops the oldest bytes, sets <see cref="CapturedOutput.Truncated"/>
+    /// and leaves the caller free to filter warnings from the retained tail.
+    /// </summary>
     private sealed class OutputCapture
     {
-        private readonly MemoryStream _buffer;
+        private readonly byte[] _buffer;
         private readonly Encoding _encoding;
         private readonly int _cap;
         private readonly object _gate = new();
+        private int _start;
+        private int _count;
         private bool _truncated;
 
         public OutputCapture(int cap, Encoding encoding)
         {
             _cap = cap;
             _encoding = encoding;
-            _buffer = new MemoryStream(Math.Min(cap, 64 * 1024));
+            _buffer = new byte[cap];
         }
 
         public void Append(ReadOnlySpan<byte> bytes)
         {
             lock (_gate)
             {
-                var remaining = _cap - (int)_buffer.Length;
-                if (remaining <= 0)
+                if (bytes.Length == 0)
                 {
-                    _truncated |= bytes.Length > 0;
                     return;
                 }
 
-                if (bytes.Length > remaining)
+                if (bytes.Length >= _cap)
                 {
+                    // The latest chunk alone fills the window; everything before it is gone.
+                    bytes[^_cap..].CopyTo(_buffer);
+                    _start = 0;
+                    _count = _cap;
+                    _truncated = true;
+                    return;
+                }
+
+                var free = _cap - _count;
+                if (bytes.Length > free)
+                {
+                    // Drop just enough of the oldest bytes so the newest chunk fits.
+                    var drop = bytes.Length - free;
+                    _start = (_start + drop) % _cap;
+                    _count -= drop;
                     _truncated = true;
                 }
 
-                _buffer.Write(bytes[..Math.Min(remaining, bytes.Length)]);
+                var write = (_start + _count) % _cap;
+                var first = Math.Min(bytes.Length, _cap - write);
+                bytes[..first].CopyTo(_buffer.AsSpan(write));
+                if (first < bytes.Length)
+                {
+                    bytes[first..].CopyTo(_buffer);
+                }
+
+                _count += bytes.Length;
             }
         }
 
@@ -531,10 +583,30 @@ public sealed class ProcessCommandRunner : ICommandRunner
         {
             lock (_gate)
             {
-                return new CapturedOutput(
-                    _encoding.GetString(_buffer.GetBuffer(), 0, (int)_buffer.Length),
-                    _truncated);
+                if (_count == 0)
+                {
+                    return new CapturedOutput(string.Empty, _truncated);
+                }
+
+                var text = _count == _cap && _start == 0
+                    ? _encoding.GetString(_buffer, 0, _count)
+                    : ReadInOrder();
+                return new CapturedOutput(text, _truncated);
             }
+        }
+
+        private string ReadInOrder()
+        {
+            if (_start + _count <= _cap)
+            {
+                return _encoding.GetString(_buffer, _start, _count);
+            }
+
+            var tail = _cap - _start;
+            var bytes = new byte[_count];
+            _buffer.AsSpan(_start, tail).CopyTo(bytes);
+            _buffer.AsSpan(0, _count - tail).CopyTo(bytes.AsSpan(tail));
+            return _encoding.GetString(bytes);
         }
     }
 

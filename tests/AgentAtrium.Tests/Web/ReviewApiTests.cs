@@ -30,7 +30,7 @@ namespace AgentAtrium.Tests.Web;
 /// the durable rows and the real git checkout; an invalid or stale transition returns 409 and
 /// changes nothing.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]

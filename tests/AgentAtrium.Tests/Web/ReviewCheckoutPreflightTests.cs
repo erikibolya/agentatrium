@@ -20,7 +20,7 @@ namespace AgentAtrium.Tests.Web;
 /// project checkout is a typed refusal, and an automatic retry of the exact same stale merge is
 /// blocked until the default branch is repaired.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class ReviewCheckoutPreflightTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly DateTimeOffset ClockNow =
@@ -301,12 +301,14 @@ public sealed class ReviewCheckoutPreflightTests(PostgresFixture fixture) : Data
             ReviewerRoleName = "Reviewer",
             IntegrationAttempts = 1,
             // This test pins the block-only path; the auto-repair policy is covered separately.
-            AutoRepairSameFailureLimit = 0
+            AutoRepairSameFailureLimit = 0,
+            MaxIntegrationRemediations = 0
         };
         var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
 
         // The integration merge succeeds and the verify command fails; the task blocks instead of
-        // requeueing the same reviewed branch against the same stale base.
+        // requeueing the same reviewed branch against the same stale base. Remediation is disabled
+        // so this test isolates the repeated-base guard.
         var first = await coordinator.ApplyGateResultAsync(
             scenario.Run.Id,
             scenario.Task.Id,

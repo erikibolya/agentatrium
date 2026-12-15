@@ -1,6 +1,7 @@
 ﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Localization;
@@ -309,6 +310,7 @@ public sealed class DashboardService(
                 t.Attempts,
                 t.AgentAttempts,
                 t.MaxAttempts,
+                t.InfrastructureAttempts,
                 t.Kind,
                 t.SourceDesignStudyId,
                 DesignStudyId = t.Kind == TaskKind.DesignStudy
@@ -320,6 +322,8 @@ public sealed class DashboardService(
                 DesignStudyStatus = t.Kind == TaskKind.DesignStudy
                     ? (t.DesignStudy != null ? t.DesignStudy.Status : (DesignStudyStatus?)null)
                     : (t.SourceDesignStudy != null ? t.SourceDesignStudy.Status : (DesignStudyStatus?)null),
+                AuditId = t.AuditReport != null ? t.AuditReport.Id : (Guid?)null,
+                AuditStatus = t.AuditReport != null ? t.AuditReport.Status : (ProjectAuditStatus?)null,
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
@@ -542,7 +546,10 @@ public sealed class DashboardService(
                 t.DesignStudyStatus,
                 TeamIdOfTask(t.RoleId),
                 TeamNameOf(TeamIdOfTask(t.RoleId)),
-                TeamColorOf(TeamIdOfTask(t.RoleId)))));
+                TeamColorOf(TeamIdOfTask(t.RoleId)),
+                t.AuditId,
+                t.AuditStatus,
+                t.InfrastructureAttempts)));
 
         var activeWorkers = tasks
             .Where(t => t.LatestRun is { } run &&
@@ -564,6 +571,20 @@ public sealed class DashboardService(
         var canSubmitTask = access is null ||
             (await access.CheckAsync(project.Id, ProjectCapability.SubmitTask, cancellationToken)).Allowed;
 
+        // The durable row survives a process restart; the in-memory store is only a fast path.
+        var syncReport = syncState?.Get(project.Id);
+        if (syncReport is null)
+        {
+            var durable = await db.ProjectSyncStates
+                .AsNoTracking()
+                .SingleOrDefaultAsync(state => state.ProjectId == project.Id, cancellationToken);
+            if (durable is not null)
+            {
+                syncReport = durable.ToReport();
+                syncState?.Record(syncReport);
+            }
+        }
+
         return (new DashboardSnapshot(
             project.Id,
             project.Name,
@@ -578,7 +599,7 @@ public sealed class DashboardService(
             TemporaryBoosts: boostSummaries,
             CanManage: canManage,
             CanReview: canReview,
-            ProjectSync: syncState?.Get(project.Id),
+            ProjectSync: syncReport,
             CanSubmitTask: canSubmitTask,
             Teams: teamCards),
             activeWorkers);

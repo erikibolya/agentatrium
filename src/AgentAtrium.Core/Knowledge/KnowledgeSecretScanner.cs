@@ -53,6 +53,28 @@ public static partial class KnowledgeSecretScanner
         return null;
     }
 
+    /// <summary>
+    /// Replaces every credential-shaped match with a short redaction marker. The scanner is
+    /// intentionally conservative; redacting a private URL may make evidence less specific, but a
+    /// persisted secret is never acceptable. The result is rescanned by the caller when it must be
+    /// proven clean.
+    /// </summary>
+    public static string Redact(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        var redacted = text;
+        foreach (var (name, pattern) in Patterns)
+        {
+            redacted = pattern.Replace(redacted, $"[redacted {name}]");
+        }
+
+        return redacted;
+    }
+
     /// <summary>Throws <see cref="KnowledgeSecretException"/> when any field carries a finding.</summary>
     public static void EnsureSafe(params string?[] fields)
     {
@@ -155,6 +177,41 @@ public static class KnowledgeText
             {
                 builder.Append(character);
             }
+        }
+
+        return builder.ToString().Trim();
+    }
+
+    /// <summary>
+    /// Collapses every control character and run of whitespace to a single space. Prompt headings
+    /// use this so a stored title can never open a new markdown section or impersonate an
+    /// instruction block.
+    /// </summary>
+    public static string SingleLine(string? value)
+    {
+        var cleaned = Clean(value);
+        if (cleaned.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var builder = new StringBuilder(cleaned.Length);
+        var pendingSpace = false;
+        foreach (var character in cleaned)
+        {
+            if (char.IsWhiteSpace(character))
+            {
+                pendingSpace = builder.Length > 0;
+                continue;
+            }
+
+            if (pendingSpace)
+            {
+                builder.Append(' ');
+                pendingSpace = false;
+            }
+
+            builder.Append(character);
         }
 
         return builder.ToString().Trim();

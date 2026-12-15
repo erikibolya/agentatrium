@@ -44,7 +44,9 @@ public sealed class KnowledgeSchemaTests(PostgresFixture fixture) : DatabaseTest
                      "ProjectId", "Scope", "RoleId", "Title", "NormalizedTitle", "Body", "Tags",
                      "Status", "Pinned", "SourceKind", "SourceTaskId", "SourceRunId", "Author",
                      "AuthorAccountId", "CreatedAt", "UpdatedAt", "ApprovedBy", "ApprovedAt",
-                     "SupersededById", "RevisionOfEntryId", "ReviewAfter", "ContentHash", "Version"
+                     "SupersededById", "RevisionOfEntryId", "ReviewAfter", "ContentHash", "Version",
+                     "EmbeddingVector", "EmbeddingModel", "EmbeddingStatus", "EmbeddingFailure",
+                     "EmbeddingError", "EmbeddedAt"
                  })
         {
             Assert.True(
@@ -61,6 +63,9 @@ public sealed class KnowledgeSchemaTests(PostgresFixture fixture) : DatabaseTest
         Assert.Equal(
             "uuid",
             await SchemaCatalog.ColumnDataTypeAsync(temp.ConnectionString, "KnowledgeEntries", "ProjectId"));
+        Assert.Equal(
+            "_float4",
+            await SchemaCatalog.ColumnUdtNameAsync(temp.ConnectionString, "KnowledgeEntries", "EmbeddingVector"));
 
         Assert.True(await SchemaCatalog.ForeignKeyExistsAsync(
             temp.ConnectionString, "KnowledgeEntries", "Projects"));

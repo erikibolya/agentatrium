@@ -51,6 +51,18 @@ internal sealed class ManualTimeProvider : TimeProvider
         }
     }
 
+    /// <summary>How many timers have been created, including timers that already fired.</summary>
+    public int TimerCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _timerCount;
+            }
+        }
+    }
+
     public DateTimeOffset UtcNow
     {
         get
@@ -812,6 +824,7 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
     private readonly object _gate = new();
     private int _recoveryCalls;
     private int _unstaffedCalls;
+    private int _claimableProbeCalls;
     private int _failuresRemaining;
 
     /// <summary>Number of <see cref="RecoverExpiredAsync"/> attempts, including failed ones.</summary>
@@ -819,6 +832,9 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
 
     /// <summary>Number of <see cref="GetUnstaffedReadyAsync"/> reads, including diagnostic reads.</summary>
     public int UnstaffedCalls => Volatile.Read(ref _unstaffedCalls);
+
+    /// <summary>Number of the pool's bounded new-work probes (the exact claim predicate).</summary>
+    public int ClaimableProbeCalls => Volatile.Read(ref _claimableProbeCalls);
 
     /// <summary>When positive, that many recovery attempts throw before reaching the real queue.</summary>
     public int FailuresRemaining
@@ -890,8 +906,11 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
 
     public Task<bool> HasClaimableWorkAsync(
         Guid projectId,
-        CancellationToken cancellationToken = default) =>
-        inner.HasClaimableWorkAsync(projectId, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _claimableProbeCalls);
+        return inner.HasClaimableWorkAsync(projectId, cancellationToken);
+    }
 
     public Task<DateTimeOffset?> GetNextReadyAtAsync(
         Guid projectId,

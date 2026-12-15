@@ -1533,6 +1533,9 @@ public sealed class TemporaryBoostService(
                 || !ready.Any(earlier =>
                     earlier.Id != task.Id
                     && earlier.WorkScope == task.WorkScope
+                    // A dependency is explicit scope order: an earlier-sorting dependent must
+                    // not defer its own prerequisite, or the pair can never become claimable.
+                    && !earlier.DependsOnTaskIds.Contains(task.Id)
                     && (earlier.CreatedAt < task.CreatedAt
                         || (earlier.CreatedAt == task.CreatedAt && earlier.Id.CompareTo(task.Id) < 0))))
             .Select(task => task.Id)

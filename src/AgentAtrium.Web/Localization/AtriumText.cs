@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Localization;
 
@@ -19,6 +19,7 @@ public abstract class AtriumText
     public abstract BoardText Board { get; }
     public abstract TaskText Task { get; }
     public abstract DesignText Design { get; }
+    public abstract AuditText Audit { get; }
     public abstract PriorityText Priority { get; }
     public abstract SearchText Search { get; }
     public abstract IntakeText Intake { get; }
@@ -26,6 +27,7 @@ public abstract class AtriumText
     public abstract LoopText Loop { get; }
     public abstract ProjectPanelText ProjectPanel { get; }
     public abstract AutonomyText Autonomy { get; }
+    public abstract WorkingHoursText WorkingHours { get; }
     public abstract OfficeText Office { get; }
     public abstract DeskText Desk { get; }
     public abstract RunsText Runs { get; }
@@ -38,10 +40,15 @@ public abstract class AtriumText
     public abstract StatusText Status { get; }
     public abstract RoleText Roles { get; }
     public abstract TeamText Team { get; }
+    public abstract KnowledgeText Knowledge { get; }
     public abstract MessagesText Messages { get; }
     public abstract FailureText Failure { get; }
     public abstract RemediationChatText RemediationChat { get; }
+    public abstract RoleAssistantText RoleAssistant { get; }
     public abstract AdminText Admin { get; }
+    public abstract AccountText Account { get; }
+    public abstract PreferencesText Preferences { get; }
+    public abstract InstanceAdminText InstanceAdmin { get; }
 
     /// <summary>The catalog for a culture; anything unknown falls back to English.</summary>
     public static AtriumText For(CultureInfo? culture) =>
@@ -62,6 +69,7 @@ public static class UiText
     public static BoardText Board => Current.Board;
     public static TaskText Task => Current.Task;
     public static DesignText Design => Current.Design;
+    public static AuditText Audit => Current.Audit;
     public static PriorityText Priority => Current.Priority;
     public static SearchText Search => Current.Search;
     public static IntakeText Intake => Current.Intake;
@@ -69,6 +77,7 @@ public static class UiText
     public static LoopText Loop => Current.Loop;
     public static ProjectPanelText ProjectPanel => Current.ProjectPanel;
     public static AutonomyText Autonomy => Current.Autonomy;
+    public static WorkingHoursText WorkingHours => Current.WorkingHours;
     public static OfficeText Office => Current.Office;
     public static DeskText Desk => Current.Desk;
     public static RunsText Runs => Current.Runs;
@@ -81,10 +90,15 @@ public static class UiText
     public static StatusText Status => Current.Status;
     public static RoleText Roles => Current.Roles;
     public static TeamText Team => Current.Team;
+    public static KnowledgeText Knowledge => Current.Knowledge;
     public static MessagesText Messages => Current.Messages;
     public static FailureText Failure => Current.Failure;
     public static RemediationChatText RemediationChat => Current.RemediationChat;
+    public static RoleAssistantText RoleAssistant => Current.RoleAssistant;
     public static AdminText Admin => Current.Admin;
+    public static AccountText Account => Current.Account;
+    public static PreferencesText Preferences => Current.Preferences;
+    public static InstanceAdminText InstanceAdmin => Current.InstanceAdmin;
 }
 
 public class CommonText
@@ -159,7 +173,10 @@ public class NavText
     public virtual string Board => "Board";
     public virtual string Office => "Office";
     public virtual string Designs => "Designs";
+    public virtual string Audits => "Audits";
     public virtual string Runs => "Runs";
+    public virtual string Knowledge => "Knowledge";
+    public virtual string Metrics => "Metrics";
     public virtual string Projects => "Projects";
     public virtual string Settings => "Settings";
     public virtual string Workers => "Workers";
@@ -194,17 +211,20 @@ public class BoardText
     public virtual string Floor => "Floor 01 / Operations";
     public virtual string Subtitle => "A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.";
     public virtual string Search => "Search";
-    public virtual string SearchTitle => "Search queued and in-progress tasks · Ctrl/Cmd+K";
+    public virtual string SearchTitle => "Search queued, in-progress and failed tasks · Ctrl/Cmd+K";
     public virtual string NewTask => "New task";
     public virtual string QueuedTab => "Queued";
     public virtual string ProgressTab => "In progress";
+    public virtual string FailedTab => "Failed";
     public virtual string DoneTab => "Done";
     public virtual string QueuedHint => "Backlog and ready work · priority first";
-    public virtual string ProgressHint => "Review and blocked first · then running";
+    public virtual string ProgressHint => "Review first · then running";
+    public virtual string FailedHint => "Blocked work · retry or resolve";
     public virtual string DoneHint => "Newest first · shipped this cycle";
     public virtual string BoardTasksAria => "Board tasks";
     public virtual string EmptyQueued => "Nothing queued yet.";
     public virtual string EmptyProgress => "Nothing in progress.";
+    public virtual string EmptyFailed => "Nothing is stuck right now.";
     public virtual string EmptyDone => "Nothing has shipped yet.";
     public virtual string SelectedTask => "Selected task";
     public virtual string PartOfGoal => "Part of goal · ";
@@ -212,7 +232,7 @@ public class BoardText
     public virtual string RunEvidence => "Run evidence";
     public virtual string NoRunSelected => "No run selected.";
     public virtual string NoPersistedRun => "This task has no persisted run yet. The panel only shows rows from the run history.";
-    public virtual string AttemptHash => "Attempt #";
+    public virtual string AttemptHash => "Run #";
     public virtual string CommitAndBranch => "Commit and branch";
     public virtual string Stdout => "stdout";
     public virtual string Stderr => "stderr";
@@ -318,6 +338,10 @@ public class TaskText
     public virtual string RetryGuidancePendingTitle => "Guidance pending for the next run";
     public virtual string RetryGuidancePendingHint => "A human note will be added to the next run prompt as advice. Acceptance, review, verify and budgets still apply.";
     public virtual string AgentAttemptsUsed => "agent attempts {0} / {1}";
+    public virtual string AgentAttemptLabel => "Agent attempt {0}/{1}";
+    public virtual string InfraRetriesLabel => "{0} infra retries";
+    public virtual string TotalRunsLabel => "{0} total runs";
+    public virtual string RunNumber => "run #{0}";
     public virtual string GoalBadge => "Goal {0}/{1}";
     public virtual string GoalDone => "Goal · {0}/{1} done";
     public virtual string RunBadge => "run {0}";
@@ -341,6 +365,26 @@ public class TaskText
     public virtual string WaitingAt => "Started {0}; the run is waiting for approval — {1} elapsed (run #{2})";
     public virtual string WorkedFrom => "Worked {0} from {1} to {2} (run #{3})";
     public virtual string EndedNoTime => "Run #{0} ended but no end time was recorded";
+    public virtual string RunNow => "Run now";
+    public virtual string RunNowTitle => "Run this task now";
+    public virtual string RunNowHint => "The supervisor still claims through the durable queue. Run now makes this task first in line and wakes the worker; it never bypasses the brief, budget, review or state machine.";
+    public virtual string RunNowFreeCapacity => "Use free capacity for {0}";
+    public virtual string RunNowBoost => "Boost an external for this task";
+    public virtual string RunNowApproveBrief => "Approve brief and run";
+    public virtual string RunNowResolve => "Resolve first";
+    public virtual string RunNowRecommended => "Recommended: an idle {0} agent is available.";
+    public virtual string RunNowBusy => "This task is already running or in review; Run now does not start a duplicate run.";
+    public virtual string RunNowTerminal => "This task is Done or Cancelled and cannot run again.";
+    public virtual string RunNowBlocked => "This task is blocked; resolve it before running it again.";
+    public virtual string RunNowBriefRequired => "Approve the design brief before running this task.";
+    public virtual string RunNowNeedsBoost => "No idle {0} agent or free builder slot is available. Boost an external or wait for a slot.";
+    public virtual string RunNowQueued => "Task queued at the top of the queue; the supervisor will claim it now.";
+    public virtual string RunNowBoosted => "A temporary externalist was started for this task.";
+    public virtual string RunNowUnavailable => "Run now is not available for this task.";
+    public virtual string RunNowNoRole => "This task has no role, so no agent can be matched to it.";
+    public virtual string RunNowWaitingForEarlier => "This task is waiting for a dependency or an earlier task in its work scope.";
+    public virtual string RunNowExhausted => "This task has no agent attempts left; resolve it instead.";
+    public virtual string RunNowError => "Run now could not start this task.";
 }
 
 public class DesignText
@@ -422,10 +466,36 @@ public class DesignText
     public virtual string ViewportDesktop => "Desktop";
     public virtual string ViewportTablet => "Tablet";
     public virtual string ViewportMobile => "Mobile";
+    public virtual string ViewportPhone => "Phone";
+    public virtual string VariantTabsAria => "Design variants";
+    public virtual string VariantIndexLabel => "Variant {0}";
+    public virtual string ResizerAria => "Preview width in pixels";
+    public virtual string ResizerHint => "Drag the handle or use the arrow keys. Arrow keys change width by 10 px; Shift+Arrow by 1 px; Home and End jump to the limits.";
+    public virtual string PreviewWidthValue => "{0} px";
+    public virtual string OpenInNewWindow => "Open in new window";
+    public virtual string OpenInNewWindowAria => "Open {0} in a new window";
+    public virtual string EnterFullScreenAria => "Enter full screen for {0}";
+    public virtual string ExitFullScreen => "Exit full screen";
+    public virtual string StudioPanels => "Studio panels";
+    public virtual string ClosePanels => "Close panels";
+    public virtual string CommentScopeAria => "Comment scope";
+    public virtual string CommentScopeVariant => "This variant";
+    public virtual string CommentScopeStudy => "Study";
+    public virtual string SelectedVariantLabel => "Selected for approval: {0}";
+    public virtual string NoVariantSelected => "No variant is selected for approval.";
+    public virtual string PreviewMissingTitle => "Preview file is missing";
+    public virtual string PreviewMissingBody => "The rendered preview is not in the artifact store. The variant data is still available.";
+    public virtual string RebuildPreviewAria => "Rebuild preview for {0}";
+    public virtual string RebuildMemberNotice => "Only a project administrator can rebuild a missing preview.";
     public virtual string FullScreen => "Full screen";
     public virtual string FullScreenTitle => "Full-screen preview of {0}";
     public virtual string ClosePreview => "Close preview";
     public virtual string PreviewUnavailable => "This variant has not been rendered yet.";
+    public virtual string PreviewMissing => "The stored preview file is missing. Rebuild it from the retained design source.";
+    public virtual string RebuildPreview => "Rebuild preview";
+    public virtual string RebuildingPreview => "Rebuilding preview…";
+    public virtual string RebuildPreviewSucceeded => "Preview rebuilt.";
+    public virtual string RebuildPreviewFailed => "The preview could not be rebuilt. Try again.";
     public virtual string PreviewFrameTitle => "Preview of {0}, round {1}";
     public virtual string SelectForApproval => "Select for approval";
     public virtual string SelectedForApproval => "Selected for approval";
@@ -553,6 +623,158 @@ public class DesignText
     };
 }
 
+public class AuditText
+{
+    public virtual string RunAudit => "Run audit";
+    public virtual string RunAuditTitle => "Run a read-only audit of this project";
+    public virtual string DialogTitle => "Run a read-only audit";
+    public virtual string DialogHint => "The audit reads the project and returns findings. It never changes code, tasks or knowledge. Findings are proposals.";
+    public virtual string Scope => "Scope";
+    public virtual string Mode => "Mode";
+    public virtual string Threshold => "Auto-create at or above";
+    public virtual string MaxTasks => "Maximum auto tasks";
+    public virtual string Budget => "Audit budget (USD, optional)";
+    public virtual string Focus => "Focus note (optional)";
+    public virtual string FocusPlaceholder => "For example: authentication and the deploy gate";
+    public virtual string Start => "Start audit";
+    public virtual string Starting => "Starting…";
+    public virtual string Cancel => "Cancel";
+    public virtual string StartFailed => "The audit could not be started.";
+    public virtual string OrchestratorMissing => "This project has no Orchestrator agent. Staff the Orchestrator role before running an audit.";
+    public virtual string Archived => "An archived project cannot start an audit.";
+    public virtual string SecretRefused => "The focus note looks like it contains a credential. Remove it and try again.";
+    public virtual string DialogMaxHint => "1 to 20; findings beyond the maximum stay Open for manual selection.";
+    public virtual string DialogAutoHint => "Auto-create only creates tasks at or above the selected severity.";
+
+    public virtual string ListPageTitle => "AgentAtrium — Audits";
+    public virtual string ListKicker => "Project audits";
+    public virtual string ListHeading => "Read-only findings, human decisions";
+    public virtual string ListDescription => "Audits inspect the project without changing it. Review the findings, then create ordinary remediation tasks or dismiss them.";
+    public virtual string ListEmptyTitle => "No audits yet";
+    public virtual string ListEmptyHeading => "Run the first read-only audit";
+    public virtual string ListEmptyHint => "Choose code, docs or both. The report appears here; nothing is created until you select findings.";
+    public virtual string ListLoading => "Loading the audit history…";
+    public virtual string ListLoadFailed => "The audit history could not be read.";
+    public virtual string History => "Audit history";
+    public virtual string OpenReport => "Open report";
+    public virtual string FindingCount => "{0} finding(s)";
+    public virtual string CreatedAt => "Started";
+    public virtual string CompletedAt => "Completed";
+    public virtual string AutoSummary => "Auto-create: {0} and above, max {1}";
+    public virtual string CreatedTasksSummary => "{0} task(s) created";
+
+    public virtual string ReportPageTitle => "Audit report";
+    public virtual string ReportKicker => "Read-only audit report";
+    public virtual string BackToList => "All audits";
+    public virtual string ReportLoading => "Loading the audit report…";
+    public virtual string ReportNotFound => "The audit report was not found or you cannot read it.";
+    public virtual string ReportLoadFailed => "The audit report could not be read.";
+    public virtual string ReadOnlyBannerTitle => "This audit is read-only";
+    public virtual string ReadOnlyBanner => "The audit only read the project. It did not change code, tasks, knowledge or configuration. Findings are proposals, not actions.";
+    public virtual string ProposalNote => "Creating a task makes it an ordinary Ready task. It will be built, reviewed and merged through the normal pipeline; it is not an automatic approval.";
+    public virtual string AutoNote => "Auto-create created tasks for findings at or above the configured threshold. Findings beyond the maximum remain Open for manual selection.";
+    public virtual string Summary => "Summary";
+    public virtual string FocusNote => "Focus note";
+    public virtual string ThresholdLabel => "Auto-create threshold";
+    public virtual string MaxTasksLabel => "Auto maximum";
+    public virtual string AuditTask => "Audit task";
+    public virtual string AuditTaskLink => "Open the audit task on the board";
+    public virtual string LatestRun => "Latest audit run";
+    public virtual string ErrorLabel => "Audit error";
+    public virtual string RawReport => "Raw agent report";
+    public virtual string RawReportHint => "Collapsed by default. The structured findings above are the primary surface.";
+    public virtual string NoRawReport => "No raw run summary is stored.";
+    public virtual string Findings => "Findings";
+    public virtual string FindingsHint => "Select Open findings to create ordinary remediation tasks. A finding with a task is never duplicated.";
+    public virtual string FindingsTable => "Findings";
+    public virtual string NoFindings => "No findings were reported.";
+    public virtual string NoFindingsHint => "The audit completed without a structured finding. No task was created.";
+    public virtual string Severity => "Severity";
+    public virtual string Area => "Area";
+    public virtual string TitleColumn => "Title";
+    public virtual string Evidence => "Evidence";
+    public virtual string Impact => "Impact";
+    public virtual string SuggestedFix => "Suggested fix";
+    public virtual string TestGap => "Test gap";
+    public virtual string SuggestedRole => "Suggested role";
+    public virtual string Priority => "Priority";
+    public virtual string Status => "Status";
+    public virtual string Task => "Task";
+    public virtual string Select => "Select";
+    public virtual string SelectAllAbove => "Select all at or above";
+    public virtual string SelectNone => "Clear selection";
+    public virtual string SelectedCount => "{0} selected";
+    public virtual string CreateSelected => "Create selected tasks";
+    public virtual string Creating => "Creating…";
+    public virtual string CreateSucceeded => "{0} task(s) created, {1} already existed, {2} skipped, {3} role(s) unresolved.";
+    public virtual string CreateFailed => "The selected tasks could not all be created; the findings remain Open.";
+    public virtual string DismissSelected => "Dismiss selected";
+    public virtual string Dismissing => "Dismissing…";
+    public virtual string DismissReason => "Dismiss reason (optional)";
+    public virtual string DismissReasonPlaceholder => "Why is this finding not being actioned?";
+    public virtual string DismissSucceeded => "{0} finding(s) dismissed.";
+    public virtual string DismissFailed => "The selected findings could not be dismissed.";
+    public virtual string DismissHint => "Only Open findings can be dismissed. A finding with a task keeps its task.";
+    public virtual string ManagerOnly => "Only a project manager can create or dismiss findings. You can read the report.";
+    public virtual string NoSelection => "Select at least one Open finding.";
+    public virtual string RoleUnresolved => "No eligible role";
+    public virtual string TaskCreated => "Task created";
+    public virtual string ViewTask => "Open task";
+    public virtual string DismissedReason => "Dismissed: {0}";
+
+    public virtual string AuditBadge => "Audit report";
+    public virtual string AuditTaskBadge => "Audit";
+    public virtual string AuditReportLink => "Open audit report";
+    public virtual string AuditStatusTitle => "Audit status: {0}";
+
+    public virtual string ScopeLabel(AuditScope scope) => scope switch
+    {
+        AuditScope.Code => "Code",
+        AuditScope.Docs => "Docs",
+        AuditScope.All => "All (code and docs)",
+        _ => scope.ToString()
+    };
+
+    public virtual string ModeLabel(AuditMode mode) => mode switch
+    {
+        AuditMode.ReportOnly => "Report only",
+        AuditMode.AutoCreate => "Auto-create tasks",
+        _ => mode.ToString()
+    };
+
+    public virtual string SeverityLabel(AuditSeverity severity) => severity switch
+    {
+        AuditSeverity.Critical => "Critical",
+        AuditSeverity.High => "High",
+        AuditSeverity.Medium => "Medium",
+        AuditSeverity.Low => "Low",
+        AuditSeverity.Info => "Info",
+        _ => severity.ToString()
+    };
+
+    public virtual string StatusLabel(ProjectAuditStatus status) => status switch
+    {
+        ProjectAuditStatus.Queued => "Queued",
+        ProjectAuditStatus.Running => "Running",
+        ProjectAuditStatus.ReportReady => "Report ready",
+        ProjectAuditStatus.Completed => "Completed",
+        ProjectAuditStatus.Failed => "Failed",
+        ProjectAuditStatus.Cancelled => "Cancelled",
+        _ => status.ToString()
+    };
+
+    public virtual string FindingStatusLabel(AuditFindingStatus status) => status switch
+    {
+        AuditFindingStatus.Open => "Open",
+        AuditFindingStatus.Created => "Task created",
+        AuditFindingStatus.Dismissed => "Dismissed",
+        _ => status.ToString()
+    };
+
+    public virtual string SeverityCounts(int critical, int high, int medium, int low, int info) =>
+        $"{critical} critical · {high} high · {medium} medium · {low} low · {info} info";
+}
+
 public class PriorityText
 {
     public virtual string Title => "Priority";
@@ -571,20 +793,20 @@ public class PriorityText
 public class SearchText
 {
     public virtual string FindWork => "Find work";
-    public virtual string Title => "Search queued and in-progress tasks";
+    public virtual string Title => "Search queued, in-progress and failed tasks";
     public virtual string Description => "Title, description, acceptance criteria, role, agent or parent goal. Done and cancelled work stays out.";
-    public virtual string Placeholder => "Search queued and in-progress tasks…";
-    public virtual string SuggestionsAria => "Queued and in-progress task suggestions";
+    public virtual string Placeholder => "Search queued, in-progress and failed tasks…";
+    public virtual string SuggestionsAria => "Queued, in-progress and failed task suggestions";
     public virtual string Results => "Results";
     public virtual string Enter => "Enter";
     public virtual string Esc => "Esc";
     public virtual string TitlePrefix => "Title prefix";
     public virtual string MatchedField => "Matched field";
-    public virtual string NoResults => "No queued or in-progress task matches.";
+    public virtual string NoResults => "No queued, in-progress or failed task matches.";
     public virtual string Hint => "↑/↓ move · Enter select · Esc close";
     public virtual string ResultCount(int count) => count == 1 ? "1 result" : $"{count} results";
-    public virtual string EmptyHint => "Type to search queued and in-progress tasks. Try a task title, an agent name or a word from the acceptance criteria.";
-    public virtual string NoResultsQuery => "No queued or in-progress task matches \"{0}\". Done and cancelled tasks are never searched.";
+    public virtual string EmptyHint => "Type to search queued, in-progress and failed tasks. Try a task title, an agent name or a word from the acceptance criteria.";
+    public virtual string NoResultsQuery => "No queued, in-progress or failed task matches \"{0}\". Done and cancelled tasks are never searched.";
     public virtual string Navigate => "navigate";
     public virtual string Select => "select";
     public virtual string CloseHint => "close";
@@ -671,6 +893,7 @@ public class LoopText
     public virtual string PausedByHuman => "Paused by human";
     public virtual string StoppedByHuman => "Stopped by human";
     public virtual string PausedForDeploy => "Paused for deploy";
+    public virtual string PausedBySchedule => "Paused by working hours";
     public virtual string NoProgress => "No progress";
     public virtual string HumansOnly => "Human approval";
     public virtual string FullAutonomy => "Full autonomy";
@@ -756,6 +979,7 @@ public class LoopText
         "PausedByHuman" => PausedByHuman,
         "StoppedByHuman" => StoppedByHuman,
         "PausedForDeploy" => PausedForDeploy,
+        "PausedBySchedule" => PausedBySchedule,
         "NoProgress" => NoProgress,
         "OpenCodeUnavailable" => OpenCodeUnavailable,
         "UnexpectedError" => UnexpectedError,
@@ -777,11 +1001,56 @@ public class LoopText
     };
 }
 
+public class WorkingHoursText
+{
+    public virtual string Heading => "Working hours";
+    public virtual string Subtitle => "Run this project's supervisor only inside configured local time windows.";
+    public virtual string Enabled => "Enable working hours";
+    public virtual string EnabledHint => "Inside a window the supervisor starts a stopped loop with claimable work. Outside every window it pauses a running loop; already-running runs and reviews finish.";
+    public virtual string TimeZone => "Time zone";
+    public virtual string Windows => "Windows";
+    public virtual string AddWindow => "Add window";
+    public virtual string RemoveWindow => "Remove";
+    public virtual string Start => "Start";
+    public virtual string End => "End";
+    public virtual string Monday => "Mon";
+    public virtual string Tuesday => "Tue";
+    public virtual string Wednesday => "Wed";
+    public virtual string Thursday => "Thu";
+    public virtual string Friday => "Fri";
+    public virtual string Saturday => "Sat";
+    public virtual string Sunday => "Sun";
+    public virtual string FinishInProgress => "Finish in progress";
+    public virtual string FinishInProgressHint => "Runs and reviews already in flight finish at the window end. A hard stop or cancel is not available yet.";
+    public virtual string SafetyNote => "The schedule never overrides a human pause or stop, a deployment drain, a budget, repeated-failure or no-progress stop. It only starts a stopped loop when claimable work exists.";
+    public virtual string NextStart => "Next start";
+    public virtual string NextStop => "Next stop";
+    public virtual string NotScheduled => "not scheduled";
+    public virtual string ManualOverride => "Manual override until {0}: the schedule will not pause the loop until it expires.";
+    public virtual string PausedBySchedule => "The loop is paused outside working hours. In-flight runs finish and the schedule resumes it at the next window.";
+    public virtual string NoRow => "No working-hours row is stored yet. Saving creates one.";
+    public virtual string LastSaved => "Last saved {0} by {1}.";
+    public virtual string Saved => "Working hours saved.";
+    public virtual string ValidationMsg(SupervisorScheduleError error) => error switch
+    {
+        SupervisorScheduleError.NoWindows => "Add at least one window when working hours are enabled.",
+        SupervisorScheduleError.TooManyWindows => $"At most {SupervisorScheduleLimits.MaxWindows} windows are allowed.",
+        SupervisorScheduleError.InvalidDayMask => "Every window needs at least one valid day.",
+        SupervisorScheduleError.InvalidStartTime => "A start time must be written as HH:mm.",
+        SupervisorScheduleError.InvalidEndTime => "An end time must be written as HH:mm.",
+        SupervisorScheduleError.StartNotBeforeEnd => "A window must end after it starts; overnight windows are not supported.",
+        SupervisorScheduleError.InvalidTimeZone => "Choose a valid IANA time zone.",
+        SupervisorScheduleError.HardStopNotSupported => "A hard stop or cancel is not available yet; in-progress runs always finish.",
+        _ => "The working hours were not saved."
+    };
+}
+
 public class ProjectPanelText
 {
     public virtual string Project => "Project";
     public virtual string Agents => "Agents";
     public virtual string Tasks => "Tasks";
+    public virtual string RailMeta => "{0} agents · {1} tasks";
     public virtual string Team => "Team";
     public virtual string HireAgent => "Hire agent";
     public virtual string StatusRings => "Status rings";
@@ -832,6 +1101,19 @@ public class ProjectPanelText
     public virtual string TeamNoAgents => "No agents in this team.";
     public virtual string TeamToggle => "Show or hide team {0}";
     public virtual string TeamArchived => "Archived team";
+    public virtual string PublishNow => "Publish now";
+    public virtual string PublishPolicyLabel => "Publish policy";
+    public virtual string PublishPending => "{0} unpublished · {1}";
+    public virtual string PublishOldestAge => "oldest {0} min old";
+    public virtual string PublishOldestUnknown => "oldest age unknown";
+    public virtual string PublishNextTrigger => "Next: {0}";
+    public virtual string PublishWaiting => "Waiting: {0}";
+    public virtual string PublishOpenPullRequest => "Open auto-sync pull request";
+    public virtual string PublishPublished => "Published in open PR {0}";
+    public virtual string SupervisorOpen => "Supervisor / OpenCode";
+    public virtual string SupervisorOpenHint => "Live supervisor loop and OpenCode session state for this project.";
+    public virtual string CloseProjectPanel => "Close project panel";
+    public virtual string ProjectPanelToggle => "Project";
 }
 
 public class AutonomyText
@@ -1262,6 +1544,18 @@ public class SettingsText
     public virtual string SystemPrompt => "System prompt";
     public virtual string PermissionsJson => "Permissions JSON";
     public virtual string SaveRole => "Save role";
+    public virtual string NewRole => "New role";
+    public virtual string DraftWithAi => "Draft with AI";
+    public virtual string NewRoleSubtitle => "Create a reusable role";
+    public virtual string NewRoleHint => "The AI assistant drafts a complete role from a short brief. Nothing is saved until you review the fields and press Create role.";
+    public virtual string CreateRole => "Create role";
+    public virtual string RoleCreated => "Role created.";
+    public virtual string RoleName => "Role name";
+    public virtual string RoleNamePlaceholder => "For example Release manager";
+    public virtual string RoleNameRequired => "Role name is required.";
+    public virtual string RoleNameTooLong => "Role name must be at most {0} characters.";
+    public virtual string RoleNameTaken => "A role named '{0}' already exists. Pick another name.";
+    public virtual string RolePromptTooLong => "The role system prompt must be at most {0} characters.";
     public virtual string Lifecycle => "Lifecycle";
     public virtual string DangerZone => "Danger zone";
     public virtual string RestoreProject => "Restore project";
@@ -1323,6 +1617,30 @@ public class SettingsText
     public virtual string MemberReviewNo => "Read and submit only";
     public virtual string AdminOnlyPage => "This page is available to administrators only.";
     public virtual string ProjectAccessDenied => "You do not have access to this project.";
+    public virtual string PublishPolicy => "Auto-sync publish policy";
+    public virtual string PublishPolicyStable => "Stable (per-task publish)";
+    public virtual string PublishPolicyRapid => "Rapid (batched PR)";
+    public virtual string PublishMinCommits => "Rapid minimum unpublished commits";
+    public virtual string PublishMaxAgeMinutes => "Rapid maximum oldest-commit age (minutes)";
+    public virtual string PublishBoundsHint => "Rapid bounds: minimum 1–100 commits, maximum age 1–1440 minutes. Defaults: 5 commits, 60 minutes. Rapid also flushes when the queue is empty and no run is active; Publish now always works.";
+    public virtual string PublishPolicyInvalid => "Choose Stable or Rapid as the auto-sync publish policy.";
+    public virtual string PublishMinCommitsInvalid => "Rapid minimum unpublished commits must be between {0} and {1}.";
+    public virtual string PublishMaxAgeInvalid => "Rapid maximum oldest-commit age must be between {0} and {1} minutes.";
+    public virtual string PublishBatchHeading => "Auto-sync publish batch";
+    public virtual string PublishBatchSubtitle => "Durable publish policy and pending batch state from the last platform sync.";
+    public virtual string PublishBatchPolicy => "Policy";
+    public virtual string PublishBatchPending => "Pending unpublished commits";
+    public virtual string PublishBatchOldest => "Oldest unpublished commit";
+    public virtual string PublishBatchWaiting => "Next trigger / why publication waits";
+    public virtual string PublishBatchNone => "No platform synchronization has been recorded for this project yet.";
+    public virtual string PublishBatchState => "Last state";
+    public virtual string PublishBatchLastSync => "Last sync";
+    public virtual string PublishNow => "Publish now";
+    public virtual string PublishNowBusy => "Publishing…";
+    public virtual string PublishNowRequested => "Publish now requested.";
+    public virtual string PublishNowUnavailable => "The platform project sync service is not available in this host.";
+    public virtual string PublishNowFailed => "Publish now failed.";
+    public virtual string Never => "never";
 }
 
 public class ProjectsText
@@ -1364,7 +1682,7 @@ public class ProjectsText
     public virtual string ArchivedHidden => "Archived projects are read-only history.";
     public virtual string Subtitle => "Every project owns a repository, a worker assignment, an agent roster and its own review policy. Open a project on the board, or create a new one below.";
     public virtual string EmptyArchived => "No archived projects. Archived projects keep their tasks, runs and workspace artifacts and can be restored.";
-    public virtual string EmptyActive => "No active projects. Create one below, or restore an archived project from the Archived filter.";
+    public virtual string EmptyActive => "No active projects. Create one with New project, or restore an archived project from Project settings.";
     public virtual string ActionsFor => "Project actions for {0}";
     public virtual string ViewRunHistory => "View run history";
     public virtual string NewProjectHint => "A new project gets the default roster from the global role library (Aria, Milo, Nova, Iris, Lina). The loop starts stopped; start it on the board when the first task is ready.";
@@ -1372,6 +1690,13 @@ public class ProjectsText
     public virtual string ReviewerRoleMissingNoName => "The role library has no Reviewer role.";
     public virtual string DefaultBranchNotSingle => "Default branch is required and must be a single branch name.";
     public virtual string WorkerRevoked => "The selected worker does not exist or is revoked.";
+    public virtual string SwitcherAria => "Switch project";
+    public virtual string SwitcherCurrent => "Current project";
+    public virtual string SwitcherSearch => "Search projects";
+    public virtual string SwitcherEmpty => "No matching project.";
+    public virtual string SwitcherSwitchTo => "Switch to {0}";
+    public virtual string SwitcherNoProject => "No project";
+    public virtual string SwitcherSettings => "Project settings";
 }
 
 public class LifecycleText
@@ -1438,7 +1763,7 @@ public class LifecycleText
     public virtual string ArchiveProject => "Archive project";
     public virtual string DeleteProject => "Delete project permanently";
     public virtual string RestoreProject => "Restore project";
-    public virtual string ArchivedNotice => "Project \"{0}\" archived. Restore it from Projects › Archived.";
+    public virtual string ArchivedNotice => "Project \"{0}\" archived. Restore it from Project settings.";
     public virtual string DeletedNotice => "Project \"{0}\" deleted. The repository checkout at {1} was kept.";
     public virtual string RestoredNotice => "Project \"{0}\" restored. Press Start when you want the loop to run.";
     public virtual string RequestFailed => "The request failed before it reached the database. Nothing was changed.";
@@ -1487,6 +1812,11 @@ public class WorkersText
     public virtual string CapacityOverrideInvalid => "The operator cap must be between {0} and {1} sessions, or empty.";
     public virtual string CapacityNotReported => "no hardware profile yet";
     public virtual string CapacityFormula => "Recommendation formula";
+    public virtual string TestSuiteCapacity => "Full test suites";
+    public virtual string TestSuiteCapacityHint => "Recommended 2-4 full suites. This limit is separate from coding sessions: lowering it never reduces how many runs may start.";
+    public virtual string TestSuiteCapacityLabel => "Suite cap";
+    public virtual string TestSuiteCapacitySaved => "Full-suite cap for '{0}' updated.";
+    public virtual string TestSuiteCapacityInvalid => "The full-suite cap must be between {0} and {1}, or empty.";
     public virtual string ExpectedBuild => "expected";
     public virtual string UpdateWorker => "Update worker";
     public virtual string UpdateRequested => "Update queued for '{0}' (expected build {1}). The worker reports its new commit on the next heartbeat.";
@@ -1627,6 +1957,9 @@ public class StatusText
     public virtual string StopReviewCheckoutNotReady => "Checkout not ready";
     public virtual string StopReviewerConfigFailed => "Reviewer configuration blocked";
     public virtual string StopAutonomySessionEnded => "Autonomy session ended";
+    public virtual string StopReviewFeedbackSplit => "Reviewer feedback stalled - split";
+    public virtual string StopReviewFeedbackStalled => "Reviewer feedback stalled";
+    public virtual string StopSuperseded => "Superseded";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";
@@ -1792,6 +2125,395 @@ public class TeamText
     public virtual string RetainedAgents(int count) =>
         count == 1 ? "1 retained temporary agent" : $"{count} retained temporary agents";
 }
+
+/// <summary>
+/// Project and role knowledge curation: the list pages, the proposal inbox, entry and proposal
+/// detail, the editor, the curation dialogs and the run citation block.
+/// </summary>
+public class KnowledgeText
+{
+    public virtual string ProjectPageTitle => "AgentAtrium — Project knowledge";
+    public virtual string RolePageTitle => "AgentAtrium — Role knowledge";
+    public virtual string InboxPageTitle => "AgentAtrium — Proposal inbox";
+    public virtual string EntryPageTitle => "AgentAtrium — Knowledge entry";
+    public virtual string ProposalPageTitle => "AgentAtrium — Knowledge proposal";
+    public virtual string ProjectHeading => "Project knowledge";
+    public virtual string RoleHeading => "Role knowledge";
+    public virtual string InboxHeading => "Proposal inbox";
+    public virtual string ProjectSubtitle =>
+        "Curated guidance injected into every run in this project. Only approved entries are used.";
+    public virtual string RoleSubtitle =>
+        "Guidance injected only for agents with the selected role.";
+    public virtual string InboxSubtitle =>
+        "New entries and edits waiting for a decision. A decision never changes the live entry until it is approved.";
+    public virtual string Floor => "Floor 01 / Knowledge";
+    public virtual string ProjectContext => "Project";
+    public virtual string RoleKnowledgeFor => "Role knowledge: {0}";
+    public virtual string NavAria => "Knowledge sections";
+    public virtual string NavProject => "Project knowledge";
+    public virtual string NavRoles => "Role knowledge";
+    public virtual string NavInbox => "Proposal inbox";
+    public virtual string BackToProject => "Back to project knowledge";
+    public virtual string BackToInbox => "Back to proposal inbox";
+
+    public virtual string NewEntry => "New entry";
+    public virtual string NewRoleEntry => "New role entry";
+    public virtual string OpenInbox => "Proposal inbox";
+    public virtual string SubmitProposal => "Submit for review";
+    public virtual string SaveAndApprove => "Save and approve";
+    public virtual string ProposeEdit => "Propose edit";
+    public virtual string EditProposal => "Edit proposal";
+    public virtual string Approve => "Approve";
+    public virtual string Reject => "Reject";
+    public virtual string Withdraw => "Withdraw";
+    public virtual string Pin => "Pin";
+    public virtual string Unpin => "Unpin";
+    public virtual string ConfirmReview => "Confirm review";
+    public virtual string Archive => "Archive";
+    public virtual string Restore => "Restore";
+    public virtual string Supersede => "Supersede";
+    public virtual string Review => "Review";
+    public virtual string OpenEntry => "Open entry";
+    public virtual string OpenSource => "Open source";
+    public virtual string ClearFilters => "Clear filters";
+    public virtual string Retry => "Retry";
+    public virtual string BackToCurrent => "Back to current version";
+    public virtual string UpdateProposal => "Update proposal";
+    public virtual string CreateNewProposal => "Create new proposal";
+
+    public virtual string StatusApproved => "Approved";
+    public virtual string StatusReviewDue => "Review due";
+    public virtual string StatusArchived => "Archived";
+    public virtual string StatusSuperseded => "Superseded";
+    public virtual string StatusPinned => "Pinned";
+    public virtual string StatusPending => "Waiting for review";
+    public virtual string StatusRejected => "Rejected";
+    public virtual string StatusWithdrawn => "Withdrawn";
+    public virtual string StatusStale => "Stale";
+    public virtual string StatusNew => "New entry";
+    public virtual string StatusEdit => "Edit";
+    public virtual string ActorHuman => "Human";
+    public virtual string ActorAgent => "Agent";
+
+    public virtual string SearchPlaceholder => "Search title, body, tags or source";
+    public virtual string SearchAria => "Search knowledge";
+    public virtual string ClearSearch => "Clear search";
+    public virtual string FilterStatus => "Status";
+    public virtual string FilterScope => "Scope";
+    public virtual string FilterRole => "Role";
+    public virtual string FilterSort => "Sort";
+    public virtual string FilterAll => "All";
+    public virtual string FilterClear => "Clear";
+    public virtual string Filters => "Filters";
+    public virtual string ShowFilters => "Show filters";
+    public virtual string HideFilters => "Hide filters";
+    public virtual string SortDefault => "Pinned, then review due, then newest";
+    public virtual string SortReviewDue => "Review due first";
+    public virtual string SortUpdated => "Recently updated";
+    public virtual string SortTitle => "Title A–Z";
+    public virtual string SortOldest => "Oldest first";
+    public virtual string SortNewest => "Newest first";
+    public virtual string ResultsCount => "Results: {0}";
+    public virtual string PageOf => "Page {0} of {1}";
+    public virtual string Previous => "Previous";
+    public virtual string Next => "Next";
+    public virtual string RoleSelectorAria => "Choose a role";
+    public virtual string RoleAgentCount => "Agents: {0}";
+    public virtual string StatApproved => "Approved";
+    public virtual string StatReviewDue => "Review due";
+    public virtual string StatPinned => "Pinned";
+    public virtual string StatPending => "Pending";
+    public virtual string StatProposals => "Waiting for review";
+    public virtual string StatProposalsHint => "Project and role proposals";
+    public virtual string StatNew => "New entries";
+    public virtual string StatEdits => "Edits";
+    public virtual string StatStale => "Stale";
+
+    public virtual string EmptyProject =>
+        "No project knowledge yet. Add the first entry so every run starts with the same context.";
+    public virtual string EmptyRole => "No role knowledge for {0} yet.";
+    public virtual string EmptyFiltered => "No entries match these filters.";
+    public virtual string EmptyArchived => "No archived entries.";
+    public virtual string EmptyReviewDue => "Nothing needs a review.";
+    public virtual string EmptyInbox => "No proposals are waiting for a decision.";
+    public virtual string EmptyInboxFiltered => "No proposals match these filters.";
+    public virtual string EmptyVersions => "No approved versions yet.";
+    public virtual string EmptySource => "No source recorded.";
+    public virtual string EmptyCitations => "No persisted knowledge was injected into this run.";
+    public virtual string CitationNotRecorded => "Citations were not recorded for this run.";
+    public virtual string EmptyHistory => "No proposals recorded.";
+    public virtual string LoadFailed => "Knowledge could not be read.";
+    public virtual string LoadFailedDb => "Knowledge could not be read from the database.";
+    public virtual string EntryNotFound =>
+        "This knowledge entry does not exist or you do not have access.";
+    public virtual string ProposalNotFound =>
+        "This proposal does not exist or you do not have access.";
+    public virtual string RoleNotFound => "This role does not exist in the project.";
+    public virtual string ProjectNotFound =>
+        "This project does not exist or you do not have access.";
+    public virtual string SaveFailed => "The proposal could not be saved.";
+    public virtual string DecisionFailed => "The decision could not be recorded.";
+    public virtual string ActionFailed => "The action could not be completed.";
+    public virtual string ConflictReload => "Someone else changed this entry. Reload and try again.";
+    public virtual string StaleProposal =>
+        "This entry changed after the proposal was written. Update the proposal before deciding.";
+    public virtual string Forbidden => "You do not have permission to do that.";
+    public virtual string Curation => "Curation";
+    public virtual string AdminOnly => "Only an administrator can do that.";
+    public virtual string ReviewerOnly => "Only a reviewer or administrator can decide proposals.";
+    public virtual string AgentNoDecision => "Agents cannot approve or reject knowledge proposals.";
+    public virtual string RefreshFailed => "Refresh failed. Showing the last good result.";
+    public virtual string CitationLoadFailed => "Injected knowledge could not be read.";
+    public virtual string CitationRetry => "Reload this run to retry.";
+    public virtual string ProjectArchived =>
+        "This project is archived. Knowledge is read-only until the project is restored.";
+    public virtual string NoProject =>
+        "No project is persisted yet. Knowledge is available after the first project exists.";
+    public virtual string AccessDenied => "You do not have access to this project.";
+
+    public virtual string EntryEyebrow => "Knowledge entry";
+    public virtual string Scope => "Scope";
+    public virtual string ScopeProject => "Project";
+    public virtual string ScopeRole => "Role";
+    public virtual string Version => "Version";
+    public virtual string VersionNumber => "Version {0}";
+    public virtual string CurrentVersion => "Current version";
+    public virtual string ViewingVersion => "Viewing version {0} of {1}. This is not the live version.";
+    public virtual string Body => "Body";
+    public virtual string MissingBody => "This version has no body.";
+    public virtual string Source => "Source";
+    public virtual string SourceKind => "Source kind";
+    public virtual string SourceManual => "Manual";
+    public virtual string SourceTask => "Task";
+    public virtual string SourceRun => "Run";
+    public virtual string SourceTaskLink => "Task: {0}";
+    public virtual string SourceRunLink => "Run: {0}";
+    public virtual string SourceTaskMissing => "The source task no longer exists.";
+    public virtual string SourceRunMissing => "The source run no longer exists.";
+    public virtual string Tags => "Tags";
+    public virtual string NoTags => "No tags.";
+    public virtual string ReviewAfter => "Review after";
+    public virtual string ReviewDueBanner =>
+        "Review due on {0}. Confirm this entry is still accurate or propose an edit.";
+    public virtual string ReviewDueShort => "Review due {0}";
+    public virtual string ReviewNoDate => "No review scheduled.";
+    public virtual string ReviewConfirmed => "Review confirmed. Next review: {0}.";
+    public virtual string ReviewConfirmedNoDate => "Review confirmed. No next review scheduled.";
+    public virtual string ConfirmReviewTitle => "Confirm this entry is still accurate";
+    public virtual string ConfirmReviewBody =>
+        "This records a human review at the current time. Set the next review date or leave it empty.";
+    public virtual string NextReviewDate => "Next review date (optional)";
+    public virtual string ReviewNote => "Review note (optional)";
+    public virtual string Confirm => "Confirm";
+    public virtual string VersionHistory => "Version history";
+    public virtual string VersionHistoryHint =>
+        "Approved versions are immutable. Every decision keeps its author and time.";
+    public virtual string VersionApprovedAt => "Approved {0} by {1}";
+    public virtual string VersionView => "View version";
+    public virtual string VersionCurrentBadge => "Current";
+    public virtual string ProposalHistory => "Proposal history";
+    public virtual string ProposalHistoryHint => "Submitted and decided proposals for this entry.";
+    public virtual string SubmittedAt => "Submitted {0} by {1}";
+    public virtual string DecidedAt => "Decided {0} by {1}";
+    public virtual string DecisionNote => "Decision note";
+    public virtual string SupersededBy => "Superseded by {0}";
+    public virtual string Supersedes => "Supersedes {0}";
+    public virtual string ArchivedAt => "Archived {0} by {1}";
+    public virtual string PinnedAt => "Pinned {0} by {1}";
+    public virtual string CreatedAt => "Created {0}";
+    public virtual string UpdatedAt => "Updated {0}";
+    public virtual string CreatedBy => "Created by {0}";
+    public virtual string ApprovedBy => "Approved by {0}";
+    public virtual string CreatedLabel => "Created";
+    public virtual string ApprovedLabel => "Approved by";
+
+    public virtual string EditorNewTitle => "New knowledge entry";
+    public virtual string EditorEditTitle => "Edit knowledge entry";
+    public virtual string EditorProposalTitle => "Propose a change";
+    public virtual string TitleLabel => "Title";
+    public virtual string TitlePlaceholder => "Short, specific guidance";
+    public virtual string BodyLabel => "Body (Markdown)";
+    public virtual string BodyHint =>
+        "Markdown only. Raw HTML, images and embedded content are not rendered.";
+    public virtual string WriteTab => "Write";
+    public virtual string PreviewTab => "Preview";
+    public virtual string PreviewEmpty => "Nothing to preview yet.";
+    public virtual string ScopeHint =>
+        "Project entries are injected into every run. Role entries are injected only for agents with the selected role.";
+    public virtual string ScopeImmutable =>
+        "Scope and role cannot change after approval. Create a new entry and supersede this one.";
+    public virtual string RoleHint =>
+        "Role knowledge is shared by every agent with this role in this project.";
+    public virtual string TagsHint => "Up to 10 tags. Lowercase letters, numbers and hyphens.";
+    public virtual string AddTag => "Add tag";
+    public virtual string RemoveTag => "Remove tag {0}";
+    public virtual string TagPlaceholder => "e.g. deployment";
+    public virtual string SourceHint =>
+        "Where this knowledge came from. The source stays linked on the entry.";
+    public virtual string SelectTask => "Select a task";
+    public virtual string SelectRun => "Select a run";
+    public virtual string NoTasks => "This project has no tasks.";
+    public virtual string NoTaskMatches => "No tasks match.";
+    public virtual string NoRuns => "This task has no runs.";
+    public virtual string TaskFilterPlaceholder => "Search tasks";
+    public virtual string ReviewAfterHint =>
+        "A due date reminds a human to re-check the entry. It never changes the status automatically.";
+    public virtual string Review90 => "90 days";
+    public virtual string ReviewYear => "1 year";
+    public virtual string ReviewNone => "No review";
+    public virtual string ValidationTitle => "Title is required and must be at most 120 characters.";
+    public virtual string ValidationBody =>
+        "Body is required and must be at most 20,000 characters.";
+    public virtual string ValidationTags =>
+        "Use at most 10 tags of 1–32 lowercase letters, numbers or hyphens.";
+    public virtual string ValidationTask => "Choose a task for a task source.";
+    public virtual string ValidationRun => "Choose a run for a run source.";
+    public virtual string ValidationReviewAfter => "The review date must be today or later.";
+    public virtual string ValidationRole => "Choose a role for role knowledge.";
+    public virtual string UnsavedTitle => "Discard changes?";
+    public virtual string UnsavedBody => "This entry has unsaved changes.";
+    public virtual string UnsavedReasonBody => "The rejection reason has not been saved.";
+    public virtual string Discard => "Discard";
+    public virtual string KeepEditing => "Keep editing";
+
+    public virtual string ProposalNewTitle => "New entry proposal";
+    public virtual string ProposalEditTitle => "Edit proposal for {0}";
+    public virtual string ProposalEyebrow => "Knowledge proposal";
+    public virtual string ProposedBy => "Proposed by {0}";
+    public virtual string CurrentContent => "Current";
+    public virtual string ProposedContent => "Proposed";
+    public virtual string MetadataChanges => "Metadata changes";
+    public virtual string NoMetadataChanges => "No metadata changes.";
+    public virtual string ProposalStaleBanner =>
+        "This entry changed after the proposal was written. The proposal cannot be approved until it is updated.";
+    public virtual string ProposalDecidedApproved => "This proposal was approved. The entry is live.";
+    public virtual string ProposalDecidedRejected =>
+        "This proposal was rejected. The live entry did not change.";
+    public virtual string ProposalDecidedWithdrawn =>
+        "This proposal was withdrawn. The live entry did not change.";
+    public virtual string ApproveProposalTitle => "Approve proposal";
+    public virtual string ApproveProposalBody =>
+        "This applies the proposed content and creates version {0}.";
+    public virtual string RejectProposalTitle => "Reject proposal";
+    public virtual string RejectProposalBody =>
+        "The proposal stays in history. The live entry does not change.";
+    public virtual string RejectReason => "Reason for rejection";
+    public virtual string RejectReasonHint => "3–500 characters. The proposer sees this reason.";
+    public virtual string RejectReasonRequired => "Enter a reason of 3–500 characters.";
+    public virtual string WithdrawProposalTitle => "Withdraw proposal";
+    public virtual string WithdrawProposalBody =>
+        "The proposal will not be reviewed. You can submit a new one.";
+    public virtual string UpdateProposalTitle => "Update proposal";
+    public virtual string UpdateProposalBody =>
+        "The current proposal will be replaced by a new proposal based on the current entry.";
+
+    public virtual string ArchiveTitle => "Archive knowledge entry";
+    public virtual string ArchiveBody =>
+        "The entry stops being injected into new runs. Existing citations and history stay readable. An administrator can restore it.";
+    public virtual string ArchiveConfirmLabel => "Type the entry title to confirm: {0}";
+    public virtual string ArchiveConfirm => "Archive entry";
+    public virtual string ArchiveDone => "Entry archived.";
+    public virtual string RestoreTitle => "Restore knowledge entry";
+    public virtual string RestoreBody =>
+        "The entry becomes live again and is injected into new runs.";
+    public virtual string RestoreConfirm => "Restore entry";
+    public virtual string RestoreDone => "Entry restored.";
+    public virtual string SupersedeTitle => "Supersede knowledge entry";
+    public virtual string SupersedeBody =>
+        "Choose the approved entry that replaces this one. The old entry stops being injected but stays in history.";
+    public virtual string Successor => "Successor entry";
+    public virtual string NoSuccessor =>
+        "No approved entry is available in the same scope. Approve a replacement first.";
+    public virtual string SupersedeReason => "Reason (optional)";
+    public virtual string SupersedeConfirmLabel => "Type the entry title to confirm: {0}";
+    public virtual string SupersedeConfirm => "Supersede entry";
+    public virtual string SupersedeDone => "Entry superseded.";
+    public virtual string ArchivedBanner =>
+        "Archived {0} by {1}. This entry is not injected into new runs.";
+    public virtual string SupersededBanner =>
+        "Superseded by {0} on {1}. Historical citations still point here.";
+
+    public virtual string CitationsHeading => "Knowledge used in this run";
+    public virtual string CitationsHint =>
+        "Citations are snapshots. A later edit or archive does not rewrite this run.";
+    public virtual string CitationsCount => "Citations: {0}";
+    public virtual string CitationMarker => "Citation {0}";
+    public virtual string CitationVersion => "v{0}";
+    public virtual string CitationStale => "Review was due {0}";
+    public virtual string CitationSuperseded => "Superseded since this run by {0}";
+    public virtual string CitationArchived => "Archived since this run";
+    public virtual string CitationChanged => "Entry changed since this run";
+    public virtual string SettingsRoleLink => "Knowledge";
+    public virtual string SettingsRoleLinkAria => "Open knowledge for role {0}";
+    public virtual string SettingsRoleCount => "Approved: {0}";
+    public virtual string SettingsRolePending => "Waiting: {0}";
+    public virtual string BoardButton => "Knowledge";
+    public virtual string BoardButtonAria => "Open project knowledge";
+    public virtual string BoardProposalCount => "Proposals: {0}";
+    public virtual string TaskKnowledgeHeading => "Knowledge from this task";
+    public virtual string TaskKnowledgeCount => "Entries: {0}";
+    public virtual string TaskKnowledgeEmpty => "No knowledge has been recorded from this task.";
+    public virtual string TaskKnowledgePropose => "Propose knowledge";
+
+    public virtual string ProposalSubmitted => "Proposal submitted for review.";
+    public virtual string EntryApproved => "Entry approved.";
+    public virtual string ProposalRejected => "Proposal rejected.";
+    public virtual string ProposalWithdrawn => "Proposal withdrawn.";
+    public virtual string EntryPinned => "Entry pinned.";
+    public virtual string EntryUnpinned => "Entry unpinned.";
+    public virtual string EditProposed => "Edit submitted for review.";
+    public virtual string VersionApplied => "Version {0} is now live.";
+    public virtual string Loading => "Loading knowledge…";
+    public virtual string LoadingInbox => "Loading proposals…";
+    public virtual string LoadingEntry => "Loading entry…";
+    public virtual string LoadingCitations => "Loading injected knowledge…";
+    public virtual string SearchShortcut => "Press / to search";
+
+    public virtual string PageTitle => "Knowledge";
+    public virtual string Kicker => "Floor 01 / Knowledge";
+    public virtual string Heading => "Knowledge guidelines";
+    public virtual string Subtitle => "Project and role guidance injected into every run. The trusted Orchestrator auto-curator maintains these documents; a human can edit or disable them.";
+    public virtual string TabProject => "Project";
+    public virtual string Active => "Active";
+    public virtual string Author => "Author";
+    public virtual string Updated => "Updated";
+    public virtual string SourceAutoCurator => "Orchestrator auto-curator";
+    public virtual string SourceHuman => "Human edit";
+    public virtual string Citations => "Citations";
+    public virtual string CitationCount => "Used in {0} run(s)";
+    public virtual string StableKey => "Key";
+    public virtual string LegacyApprovedByLabel => "Approved by";
+    public virtual string Stale => "Review due";
+    public virtual string Edit => "Edit guideline";
+    public virtual string Disable => "Disable";
+    public virtual string DisableHint => "Disabling removes the guideline from the next prompt. The row and its citations stay as history.";
+    public virtual string EditTitle => "Title";
+    public virtual string EditBody => "Body";
+    public virtual string EditHint => "Short bullets only: at most 12 bullets and 4 KB. A secret-bearing body is refused.";
+    public virtual string Save => "Save guideline";
+    public virtual string Saving => "Saving…";
+    public virtual string Cancel => "Cancel";
+    public virtual string Saved => "Guideline saved. The next run uses the new text.";
+    public virtual string LegacySaveFailed => "The guideline could not be saved.";
+    public virtual string SecretRefused => "The guideline contains a possible secret and was not saved.";
+    public virtual string Disabled => "Guideline disabled. The next prompt no longer injects it.";
+    public virtual string DisableFailed => "The guideline could not be disabled.";
+    public virtual string LegacyLoadFailed => "Knowledge guidelines could not be loaded.";
+    public virtual string NotFound => "This project has no knowledge page, or you cannot read it.";
+    public virtual string LegacyForbidden => "You do not have permission to change knowledge guidelines for this project.";
+    public virtual string ReadOnlyArchived => "This project is archived. Knowledge guidelines are read-only history.";
+    public virtual string RoleNotConfigured => "This project has no {0} role in its role library, so there is no role guideline yet.";
+    public virtual string EmptyTitle => "No active guideline yet";
+    public virtual string EmptyHint => "The trusted Orchestrator auto-curator writes this document after a task completes or a reviewer rejects a run. It never writes arbitrary keys or unbounded text.";
+    public virtual string RecentRevisions => "Recent revisions";
+    public virtual string NoRevisions => "No revisions recorded yet.";
+    public virtual string Proposals => "Proposed knowledge";
+    public virtual string ProposalsHint => "Lessons proposed by builders and reviewers wait here for a human. They are not injected.";
+    public virtual string NoProposals => "No proposed knowledge is waiting.";
+    public virtual string OpenFromSettings => "Open knowledge";
+    public virtual string ProposalsCount => "{0} waiting";
+}
+
 
 public class MessagesText
 {
@@ -1974,6 +2696,8 @@ public class FailureText
     public virtual string SummaryVerifyFailedNoExit => "The run failed at verify without a recorded exit code, so the check did not pass.";
     public virtual string SummaryReviewRejected => "The reviewer rejected the run: {0}";
     public virtual string SummaryReviewError => "The reviewer could not produce a verdict, so the review gate never passed.";
+    public virtual string SummaryReviewFeedbackSplit => "The reviewer kept returning the same feedback, so the task was split into smaller child work.";
+    public virtual string SummaryReviewFeedbackStalled => "The reviewer kept returning the same feedback, and the task could not be split safely, so the supervisor stopped.";
     public virtual string SummaryBranchNotReady => "The merge checkout is not ready: {0}";
     public virtual string SummaryMergeFailed => "The approved branch could not be merged into {0}.";
     public virtual string SummaryWorktreeFailed => "The run worktree could not be created or reused.";
@@ -2002,6 +2726,8 @@ public class FailureText
     public virtual string EvidenceReviewerFeedback => "Reviewer feedback: {0}";
     public virtual string EvidenceReviewerSummary => "Reviewer summary: {0}";
     public virtual string EvidenceReviewerFindings => "Reviewer findings: {0}";
+    public virtual string EvidenceReviewFeedbackSignature => "Reviewer feedback signature {0} · repeated {1}× · {2} distinct";
+    public virtual string EvidenceReviewSplitReason => "Split reason: {0}";
     public virtual string EvidenceDecisionError => "Review decision error: {0}";
     public virtual string EvidenceBranch => "Run branch {0} · project default {1}";
     public virtual string EvidenceWorktree => "Worktree: {0}";
@@ -2043,6 +2769,7 @@ public class FailureText
     public virtual string ActionFixConfiguration => "Fix the role, prompt or verify command, then retry.";
     public virtual string ActionInspect => "Inspect the run evidence before retrying.";
     public virtual string ActionRetry => "Retry the task when the cause is addressed.";
+    public virtual string ActionReviewChildren => "Review the child tasks created for the split; the original branch is kept for reference.";
 
     public virtual string ResolveDialogTitle => "Resolve blocked task";
     public virtual string ResolveDialogHint => "The orchestrator already stopped automatic work on this task. Choose the remaining human action; nothing runs until you confirm.";
@@ -2059,6 +2786,20 @@ public class FailureText
     public virtual string ResolveBranchValue => "{0} · default {1}";
     public virtual string ResolveLatestRunValue => "{0} · attempt {1}";
     public virtual string ResolveWhatHappened => "What happened";
+    public virtual string ResolveReviewFeedbackTitle => "Reviewer feedback across attempts";
+    public virtual string ResolveReviewFeedbackSignature => "Signature {0} · repeated {1}× across {2} distinct signature(s)";
+    public virtual string ResolveReviewFeedbackExplanation => "The supervisor hashes the reviewer verdict, typed error, summary, feedback and blocker/major findings. A new signature means the feedback changed; the same signature means the builder is stuck on the same requirement.";
+    public virtual string ResolveReviewFeedbackStalled => "The same reviewer feedback repeated beyond the configured limit, so the task was stopped instead of retried blindly.";
+    public virtual string ResolveSplitTitle => "Split into smaller tasks";
+    public virtual string ResolveSplitReviewer => "The reviewer kept requiring: {0}";
+    public virtual string ResolveSplitGoal => "The Orchestrator remediation goal is '{0}' ({1}).";
+    public virtual string ResolveSplitChildren => "Child tasks: {0}";
+    public virtual string ResolveSplitNoChildren => "The Orchestrator goal is still planning; its child tasks will appear here.";
+    public virtual string ResolveSplitOriginalWork => "The original branch {0} and its worktree are kept for reference.";
+    public virtual string ResolveSplitReason => "Split reason: {0}";
+    public virtual string ResolveSplitReasonSameSignature => "the reviewer repeated the same feedback";
+    public virtual string ResolveSplitReasonMultipleBlockers => "the reviewer reported several independent blockers";
+    public virtual string ResolveSplitReasonDistinctLimit => "the reviewer kept finding new work";
     public virtual string ResolveHistoryMergeFailed => "The reviewer approved the code, but the automatic merge into {0} could not produce a passing build. The orchestrator stopped after {1} of {2} agent attempts instead of forcing the merge. This usually means {0} changed the same files, or the branch needs a merge that keeps both changes.";
     public virtual string ResolveHistoryBranch => "The task branch or its checkout could not be prepared for review, so the orchestrator stopped after {0} of {1} attempts. It cannot safely rebuild the branch without a human decision.";
     public virtual string ResolveHistoryVerify => "The project verify command failed, so the orchestrator stopped after {0} of {1} agent attempts. It will not retry the same code by itself.";
@@ -2067,6 +2808,8 @@ public class FailureText
     public virtual string ResolveHistoryBudget => "A task, project or daily budget is exhausted. Retrying without raising the limit would keep spending, so the orchestrator stopped.";
     public virtual string ResolveHistoryInfrastructure => "The worker or OpenCode lane failed before the agent could finish. The orchestrator stopped; check the lane before asking for another run.";
     public virtual string ResolveHistoryReview => "The reviewer rejected the run and the task reached its attempt limit. The orchestrator stopped after {0} of {1} attempts; the next run must answer the reviewer's findings.";
+    public virtual string ResolveHistoryReviewSplit => "The reviewer kept returning the same feedback after {0} of {1} attempts. The supervisor stopped this task and created a smaller Orchestrator goal; its child tasks carry the work.";
+    public virtual string ResolveHistoryReviewStalled => "The reviewer kept returning the same feedback after {0} of {1} attempts, and the task could not be split safely. The supervisor stopped instead of retrying blindly.";
     public virtual string ResolveHistoryTimeout => "The run timed out and the orchestrator stopped after {0} of {1} attempts. It will not retry the same oversized step by itself.";
     public virtual string ResolveHistoryCancelled => "The run was cancelled before it finished. The orchestrator stopped and left the task for a human decision.";
     public virtual string ResolveHistoryUnknown => "The records do not name a single cause, so the orchestrator stopped instead of guessing. Inspect the technical details or talk it through before choosing a retry.";
@@ -2078,9 +2821,25 @@ public class FailureText
     public virtual string ResolveCardHistoryBudget => "Not repairable automatically: a budget limit is exhausted.";
     public virtual string ResolveCardHistoryInfrastructure => "Automatic retry stopped: the worker or OpenCode lane failed.";
     public virtual string ResolveCardHistoryReview => "The reviewer rejected it at the attempt limit; a human decision is needed.";
+    public virtual string ResolveCardHistoryReviewSplit => "The reviewer kept returning the same feedback; the task was split into child work.";
+    public virtual string ResolveCardHistoryReviewStalled => "The reviewer kept returning the same feedback and the split was not possible; a human decision is needed.";
     public virtual string ResolveCardHistoryTimeout => "Automatic retry stopped after {0} of {1} attempts.";
     public virtual string ResolveCardHistoryCancelled => "The run was cancelled; a human decision is needed.";
     public virtual string ResolveCardHistoryUnknown => "A human decision is needed; the records do not name a cause.";
+    public virtual string ResolveNarrativeGoal => "The task was: {0}";
+    public virtual string ResolveNarrativeTried => "It was tried {0} of {1} times; the last run is {2} (attempt {3}).";
+    public virtual string ResolveNarrativeWorktreeBranch => "The task checkout is on branch '{0}', but the task needs '{1}'; the supervisor will not reuse or discard it because it may contain another task's work.";
+    public virtual string ResolveNarrativeWorktreeGeneric => "The task checkout could not be prepared, so the agent never started. The supervisor stopped instead of risking another branch's work.";
+    public virtual string ResolveNarrativeMerge => "The reviewer approved it, but merging into '{0}' did not produce a passing build after {1} automatic attempt(s).";
+    public virtual string ResolveNarrativeVerify => "The project verify command failed with exit code {0}.";
+    public virtual string ResolveNarrativeVerifyNoExit => "The project verify command failed.";
+    public virtual string ResolveNarrativeReview => "The reviewer rejected the latest attempt. The main blockers were: {0}";
+    public virtual string ResolveNarrativeReviewNoBlockers => "The reviewer rejected the latest attempt without naming a specific blocker.";
+    public virtual string ResolveNarrativeUnknown => "The supervisor stopped with an unclassified failure; the technical details hold the raw evidence.";
+    public virtual string ResolveNarrativeNoGoal => "The task has no title.";
+    public virtual string ResolveTaskGoal => "Task goal";
+    public virtual string ResolveInstructionsTitle => "Technical task instructions";
+    public virtual string ResolveInstructionsHint => "The original description and acceptance criteria, kept for reference. The plain-language summary above is the short version.";
     public virtual string ResolveChoose => "Choose a resolution";
     public virtual string ResolveChooseHint => "The selected action is applied only after Resolve.";
     public virtual string ResolveRecommended => "Recommended";
@@ -2160,6 +2919,59 @@ public class RemediationChatText
     public virtual string UnassignedRole => "Unassigned";
 }
 
+/// <summary>The AI role authoring dialog: one brief, one draft, human confirmation always.</summary>
+public class RoleAssistantText
+{
+    public virtual string Title => "Draft with AI";
+    public virtual string Subtitle => "One read-only session · nothing is saved until you confirm";
+    public virtual string Brief => "Short brief";
+    public virtual string BriefHint => "Describe the role in a sentence or two. At most {0} characters.";
+    public virtual string BriefCounter => "{0} / {1}";
+    public virtual string Context => "Project and team context";
+    public virtual string ContextProject => "Project: {0} · branch {1} · {2}";
+    public virtual string ContextTeam => "Team: {0}";
+    public virtual string ContextLanguage => "UI language: {0}";
+    public virtual string ContextRoles => "Existing roles: {0}";
+    public virtual string ContextAgents => "Existing agents: {0}";
+    public virtual string Generate => "Draft role";
+    public virtual string Generating => "Drafting…";
+    public virtual string Idle => "Write a short brief, then draft one role. The assistant cannot edit files, run commands or save anything.";
+    public virtual string Preview => "Draft preview";
+    public virtual string DisplayName => "Display name";
+    public virtual string AgentName => "OpenCode agent name";
+    public virtual string Model => "Model (optional)";
+    public virtual string Prompt => "System prompt";
+    public virtual string Permissions => "Permissions JSON";
+    public virtual string Apply => "Use this draft";
+    public virtual string Discard => "Discard";
+    public virtual string Cancel => "Cancel";
+    public virtual string Applied => "The draft is in the new-role form. Review every field, then create the role.";
+    public virtual string Error => "The role assistant could not produce a draft.";
+    public virtual string Unavailable => "The role assistant is not available.";
+    public virtual string ReadOnlyNotice => "Read-only and bounded. The brief and context are redacted, and the draft is never persisted until you press Create role.";
+    public virtual string BriefRequired => "Enter a short brief.";
+    public virtual string BriefTooLong => "The brief is too long. Shorten it and try again.";
+    public virtual string Busy => "Another role draft is already running. Wait for it to finish, then try again.";
+    public virtual string Disabled => "The role assistant is switched off.";
+    public virtual string RoleMissing => "The configured role assistant role is missing or its agent is not installed. Nothing was saved.";
+    public virtual string RoleUnsafe => "The configured role assistant role is not read-only. Nothing was saved.";
+    public virtual string ModelInvalid => "The configured role assistant role has an invalid model. Nothing was saved.";
+    public virtual string Timeout => "The role assistant did not answer before the deadline. Nothing was saved.";
+    public virtual string Cancelled => "The draft was cancelled. Nothing was saved.";
+    public virtual string ProtocolError => "The role assistant could not be reached. Nothing was saved.";
+    public virtual string EmptyOutput => "The role assistant returned an empty answer. Nothing was saved.";
+    public virtual string OutputTooLarge => "The role assistant answer was too large. Nothing was saved.";
+    public virtual string InvalidOutput => "The role assistant answer was not a valid role. Nothing was saved.";
+    public virtual string AdminOnly => "Only administrators can draft roles.";
+    public virtual string ProjectGone => "The project does not exist; nothing was saved.";
+    public virtual string TryAgain => "Try again";
+    public virtual string CharacterCount(int count, int max) => string.Format(
+        System.Globalization.CultureInfo.CurrentCulture,
+        BriefCounter,
+        count,
+        max);
+}
+
 /// <summary>The administrator's user and project-access surface.</summary>
 public class AdminText
 {
@@ -2202,4 +3014,57 @@ public class AdminText
     public virtual string UserListReadFailed => "The user list could not be read from the database.";
     public virtual string RoleChangeFailed => "The role change failed. Reload and try again.";
     public virtual string AccountChangeFailed => "The account change failed. Reload and try again.";
+}
+
+/// <summary>The top-right account menu and profile identity copy.</summary>
+public class AccountText
+{
+    public virtual string MenuAria => "Account menu";
+    public virtual string TriggerTitle => "Account";
+    public virtual string IdentityLabel => "Signed in as";
+    public virtual string Profile => "Profile";
+    public virtual string Administration => "Administration";
+    public virtual string AdministrationHint => "Atrium settings";
+    public virtual string SignOut => "Sign out";
+    public virtual string RoleAdmin => "Administrator";
+    public virtual string RoleUser => "User";
+}
+
+public class PreferencesText
+{
+    public virtual string Heading => "Preferences";
+    public virtual string Subtitle => "Language and appearance are stored for this browser and persist after reload.";
+    public virtual string Language => "Language";
+    public virtual string LanguageHint => "Switches the interface copy immediately.";
+    public virtual string Theme => "Theme";
+    public virtual string ThemeHint => "Chooses the dark or light chrome palette.";
+    public virtual string Dark => "Dark";
+    public virtual string Light => "Light";
+}
+
+/// <summary>The instance-wide administration and Atrium settings surface.</summary>
+public class InstanceAdminText
+{
+    public virtual string PageTitle => "AgentAtrium — Administration";
+    public virtual string Kicker => "Administration";
+    public virtual string Heading => "Atrium settings";
+    public virtual string Subtitle => "Instance-wide controls for workers, the hiring mechanism and the whole Atrium instance.";
+    public virtual string BackToBoard => "Back to board";
+    public virtual string Forbidden => "This page is available to administrators only.";
+    public virtual string JumpWorkers => "Workers";
+    public virtual string JumpHiring => "Hiring mechanism";
+    public virtual string JumpUsers => "User accounts";
+    public virtual string WorkersSection => "Worker management and worker settings";
+    public virtual string WorkersHint => "Register computers, manage worker tokens, capacity caps and self-updates.";
+    public virtual string HiringKicker => "Metrics & hiring";
+    public virtual string HiringHeading => "Hiring mechanism";
+    public virtual string HiringSubtitle => "The metrics page recommends a hire only when a role clears the sample, the sustained window and the utilization or at-capacity-wait threshold. Retry backoff is never counted as capacity evidence. A missing evidence case says No hire needed or Not enough data; these values never create work.";
+    public virtual string OpenMetrics => "Open metrics";
+    public virtual string UsersHeading => "User accounts";
+    public virtual string UsersHint => "Manage global roles, account status and project access.";
+    public virtual string UsersLink => "Open users and access";
+    public virtual string CouldNotRead => "Instance settings could not be read from the database.";
+    public virtual string HiringSaved => "Hiring thresholds saved.";
+    public virtual string HiringSaveFailed => "The hiring thresholds could not be saved. Reload and try again.";
+    public virtual string HiringNotSaved => "The thresholds were not saved.";
 }

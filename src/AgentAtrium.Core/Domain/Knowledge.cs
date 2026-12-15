@@ -1,3 +1,5 @@
+using AgentAtrium.Core.Knowledge;
+
 namespace AgentAtrium.Core.Domain;
 
 /// <summary>
@@ -45,7 +47,8 @@ public enum KnowledgeVersionKind
     Rejected = 3,
     Archived = 4,
     Superseded = 5,
-    RevisionProposed = 6
+    RevisionProposed = 6,
+    Restored = 7
 }
 
 /// <summary>Every state-changing action is recorded in an immutable audit row.</summary>
@@ -59,7 +62,9 @@ public enum KnowledgeAuditAction
     Unpinned = 5,
     Archived = 6,
     Superseded = 7,
-    RevisionProposed = 8
+    RevisionProposed = 8,
+    Restored = 9,
+    ReviewConfirmed = 10
 }
 
 public static class KnowledgeLimits
@@ -137,6 +142,28 @@ public sealed class KnowledgeEntry
 
     /// <summary>SHA-256 of the normalized title, sanitized body and normalized tags.</summary>
     public string ContentHash { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Portable vector stored as PostgreSQL <c>real[]</c>. It is written only for active entries
+    /// whose current content hash matches the content the provider embedded; null means the
+    /// retrieval degrades to full text for this entry.
+    /// </summary>
+    public float[]? EmbeddingVector { get; set; }
+
+    /// <summary>The model that produced <see cref="EmbeddingVector"/>.</summary>
+    public string? EmbeddingModel { get; set; }
+
+    /// <summary><c>NotRequested</c>, <c>Ready</c> or the typed failure name.</summary>
+    public string EmbeddingStatus { get; set; } = "NotRequested";
+
+    /// <summary>The typed reason the last embedding attempt failed, or null after success.</summary>
+    public EmbeddingFailureKind? EmbeddingFailure { get; set; }
+
+    /// <summary>Human-readable detail for <see cref="EmbeddingFailure"/>.</summary>
+    public string? EmbeddingError { get; set; }
+
+    /// <summary>When <see cref="EmbeddingVector"/> was last refreshed.</summary>
+    public DateTimeOffset? EmbeddedAt { get; set; }
 
     /// <summary>Current content version. Starts at 1 and grows with every appended version row.</summary>
     public int Version { get; set; } = 1;

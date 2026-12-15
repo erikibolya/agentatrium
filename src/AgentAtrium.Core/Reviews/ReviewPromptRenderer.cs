@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using AgentAtrium.Core.Design;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Prompts;
 
 namespace AgentAtrium.Core.Reviews;
@@ -27,6 +28,18 @@ public sealed record ReviewPromptInput
 
     /// <summary>The bounded, ordered knowledge block for this project and reviewer role.</summary>
     public string? KnowledgeContext { get; init; }
+
+    /// <summary>
+    /// The project knowledge section, including any review failure patterns tagged for the
+    /// project. Already capped by the knowledge service.
+    /// </summary>
+    public string? ProjectKnowledge { get; init; }
+
+    /// <summary>The reviewer role guideline section, already capped by the knowledge service.</summary>
+    public string? RoleKnowledge { get; init; }
+
+    /// <summary>The entries that produced the two sections, for run evidence.</summary>
+    public IReadOnlyList<KnowledgePromptCitation> Citations { get; init; } = [];
     public string? BranchName { get; init; }
     public string? DiffStat { get; init; }
     public string? RunSummary { get; init; }
@@ -145,7 +158,12 @@ public static class ReviewPromptRenderer
         };
 
         var outputLanguage = PromptOutputLanguage.Directive(input.OutputLanguage);
-        if (!string.IsNullOrWhiteSpace(input.KnowledgeContext))
+        var knowledge = KnowledgePromptLayout.Render(input.RoleKnowledge, input.ProjectKnowledge);
+        if (knowledge.Count > 0)
+        {
+            lines.AddRange(knowledge);
+        }
+        else if (!string.IsNullOrWhiteSpace(input.KnowledgeContext))
         {
             lines.Add(input.KnowledgeContext.Trim());
             lines.Add(string.Empty);

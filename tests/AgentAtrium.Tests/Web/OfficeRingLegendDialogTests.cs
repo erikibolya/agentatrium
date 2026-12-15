@@ -32,8 +32,10 @@ public sealed class OfficeRingLegendDialogTests
 
         var panel = PanelMarkup(host.Html);
         Assert.Contains("data-testid=\"project-panel-team\"", panel);
-        Assert.Contains("data-testid=\"project-panel-supervisor\"", panel);
-        Assert.Contains("data-testid=\"project-panel-opencode\"", panel);
+        Assert.Contains("data-testid=\"boost-button-sidebar\"", panel);
+        Assert.Contains("data-testid=\"autonomy-open\"", panel);
+        Assert.DoesNotContain("data-testid=\"project-panel-supervisor\"", panel);
+        Assert.DoesNotContain("data-testid=\"project-panel-opencode\"", panel);
         Assert.DoesNotContain("data-testid=\"project-panel-rings\"", panel);
         Assert.DoesNotContain("data-ring-state", panel);
         Assert.DoesNotContain("The chip label is the state; the ring is a glance aid", panel);

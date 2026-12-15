@@ -73,8 +73,11 @@ public sealed class WorkerCommandRunner(
                 new WorkerProcessRequest(commandLine, workingDirectory, timeoutMs, environment)
                 {
                     // Run worktrees (verify builds) must not inherit test hosts an agent session
-                    // left behind. Shared checkouts and project-level reads are not swept.
-                    SweepStaleTestHosts = isRunWorktree
+                    // left behind. Shared checkouts and project-level reads are not swept. A run
+                    // worktree command is the project's full verify suite, so the worker routes it
+                    // to the separate suite lane and its 2-4 cap instead of a coding slot.
+                    SweepStaleTestHosts = isRunWorktree,
+                    FullTestSuite = isRunWorktree
                 },
                 WorkerCommandTimeouts.CommandRun(timeoutMs),
                 cancellationToken);

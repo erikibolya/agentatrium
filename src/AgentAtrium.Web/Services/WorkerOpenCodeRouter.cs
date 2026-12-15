@@ -88,7 +88,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi, IRecoveredRunSession
                 title,
                 timeoutMilliseconds = CommandTimeoutMilliseconds,
                 reviewer = sessionKind == OpenCodeSessionKind.Review,
-                chat = sessionKind == OpenCodeSessionKind.Chat
+                chat = sessionKind == OpenCodeSessionKind.Chat,
+                roleAssistant = sessionKind == OpenCodeSessionKind.RoleAssistant
             },
             _serverTimeout,
             cancellationToken);
@@ -355,6 +356,10 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi, IRecoveredRunSession
         else if (kind == OpenCodeSessionKind.Chat)
         {
             node["chat"] = true;
+        }
+        else if (kind == OpenCodeSessionKind.RoleAssistant)
+        {
+            node["roleAssistant"] = true;
         }
 
         return node;

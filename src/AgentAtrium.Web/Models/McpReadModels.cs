@@ -386,3 +386,30 @@ public sealed record TaskTransitionRead(
 
 // Metrics reads return the existing MetricsDashboard read model from MetricsModels.cs, so the
 // MCP surface and the /metrics page share one definition and one set of formulas.
+
+/// <summary>
+/// One curated knowledge entry as the MCP surface exposes it. There is no account id, embedding
+/// vector or audit payload here: only the content a reader needs plus the source links.
+/// </summary>
+public sealed record KnowledgeEntryRead(
+    Guid Id,
+    Guid ProjectId,
+    string Scope,
+    Guid? RoleId,
+    string Title,
+    string Body,
+    string Status,
+    bool Pinned,
+    IReadOnlyList<string> Tags,
+    string SourceKind,
+    Guid? SourceTaskId,
+    Guid? SourceRunId,
+    string Author,
+    string? ApprovedBy,
+    DateTimeOffset? ApprovedAt,
+    Guid? RevisionOfEntryId,
+    Guid? SupersededById,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? ReviewAfter,
+    int Version);

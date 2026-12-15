@@ -2,6 +2,7 @@ using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,7 +27,8 @@ public enum DesignError
     ProgrammerUnavailable,
     DesignBranchMissing,
     PreviewUnavailable,
-    PreviewStopFailed
+    PreviewStopFailed,
+    VariantRebuildFailed
 }
 
 public static class DesignErrorCodes
@@ -50,6 +52,7 @@ public static class DesignErrorCodes
         DesignError.DesignBranchMissing => "design_branch_missing",
         DesignError.PreviewUnavailable => "preview_unavailable",
         DesignError.PreviewStopFailed => "preview_stop_failed",
+        DesignError.VariantRebuildFailed => "variant_rebuild_failed",
         _ => "unknown"
     };
 }
@@ -96,6 +99,14 @@ public sealed record DesignListItem(
     Guid? SelectedVariantId,
     DateTimeOffset UpdatedAt);
 
+/// <summary>Whether a variant's static preview artifact can be embedded right now.</summary>
+public enum DesignPreviewAvailability
+{
+    Available,
+    NotRendered,
+    Missing
+}
+
 /// <summary>One rendered variant as the studio card reads it.</summary>
 public sealed record DesignVariantView(
     Guid Id,
@@ -105,12 +116,34 @@ public sealed record DesignVariantView(
     string Rationale,
     DesignVariantStatus Status,
     string? RenderPath,
-    string? ContentHash)
+    string? ContentHash,
+    bool PreviewAvailable = false)
 {
-    /// <summary>Only a rendered or approved variant has a static preview to embed.</summary>
+    /// <summary>
+    /// Only a rendered or approved variant whose stored <c>index.html</c> actually exists under
+    /// the artifact root has a static preview to embed. The studio never points an iframe at a
+    /// missing artifact that would answer with JSON.
+    /// </summary>
     public bool IsPreviewable =>
-        Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected
+        PreviewAvailable
+        && Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected
         && !string.IsNullOrWhiteSpace(RenderPath);
+
+    /// <summary>A rendered variant whose stored artifacts are missing can be rebuilt from source.</summary>
+    public bool CanRebuild => Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected;
+
+    /// <summary>
+    /// Server-reported availability: <see cref="DesignPreviewAvailability.Available"/> has the
+    /// static artifact, <see cref="DesignPreviewAvailability.Missing"/> was rendered but its file
+    /// disappeared (rebuildable), and <see cref="DesignPreviewAvailability.NotRendered"/> has no
+    /// preview yet. Default when callers do not supply PreviewAvailable: NotRendered.
+    /// </summary>
+    public DesignPreviewAvailability PreviewAvailability =>
+        IsPreviewable
+            ? DesignPreviewAvailability.Available
+            : CanRebuild
+                ? DesignPreviewAvailability.Missing
+                : DesignPreviewAvailability.NotRendered;
 }
 
 /// <summary>One persisted comment with the author label the studio displays.</summary>
@@ -305,7 +338,10 @@ public sealed class DesignService(
     IDbContextFactory<AtriumDbContext> factory,
     TimeProvider time,
     IProjectAccess? access = null,
-    IDesignDecisionService? decisions = null) : IDesignService
+    IDesignDecisionService? decisions = null,
+    SupervisorSignal? signal = null,
+    SupervisorEvents? supervisorEvents = null,
+    IDesignArtifactStore? artifacts = null) : IDesignService
 {
     public const int DefaultMaxRounds = 3;
     public const int DefaultVariantCount = 3;
@@ -424,6 +460,10 @@ public sealed class DesignService(
         db.DesignStudies.Add(study);
         await db.SaveChangesAsync(cancellationToken);
 
+        // Creation is not claimable yet (the study is a Draft and its task is Backlog), but the
+        // signal keeps the board and any waiting supervisor pass in sync with the new row.
+        NotifySupervisor();
+
         return DesignOperationResult.Ok(ToView(study));
     }
 
@@ -521,6 +561,11 @@ public sealed class DesignService(
         study.Task.AvailableAt = now;
         study.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
+
+        // The approval is what makes the design task claimable. A busy supervisor pool may be
+        // waiting for an in-flight pipeline with a free slot; the signal (and the worker's own
+        // claim probe) starts the Designer in the same pass, and the live board re-reads at once.
+        NotifySupervisor();
 
         return DesignOperationResult.Ok(ToView(study));
     }
@@ -626,6 +671,10 @@ public sealed class DesignService(
         study.Task.AvailableAt = now;
         study.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
+
+        // A revision round is claimable immediately; it must not wait for an unrelated in-flight
+        // pipeline to finish before the Designer is woken.
+        NotifySupervisor();
 
         return DesignOperationResult.Ok(ToView(study));
     }
@@ -966,10 +1015,29 @@ public sealed class DesignService(
                 .Select(account => new { account.Id, account.DisplayName })
                 .ToDictionaryAsync(row => row.Id, row => row.DisplayName, cancellationToken);
 
-        var variants = study.Variants
-            .OrderBy(variant => variant.Round)
-            .ThenBy(variant => variant.Index)
-            .Select(variant => new DesignVariantView(
+        // Preview availability is a filesystem fact, not just row state: an old study can still
+        // say Rendered while its stored artifact files are gone. Probe index.html through the
+        // store so the studio never embeds an iframe that answers with JSON.
+        var variants = new List<DesignVariantView>();
+        foreach (var variant in study.Variants
+                     .OrderBy(row => row.Round)
+                     .ThenBy(row => row.Index))
+        {
+            var previewAvailable = false;
+            if (artifacts is not null
+                && variant.Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected
+                && !string.IsNullOrWhiteSpace(variant.RenderPath))
+            {
+                previewAvailable = await artifacts.OpenAsync(
+                    study.ProjectId,
+                    study.Id,
+                    variant.Round,
+                    variant.Id,
+                    "index.html",
+                    cancellationToken) is not null;
+            }
+
+            variants.Add(new DesignVariantView(
                 variant.Id,
                 variant.Round,
                 variant.Index,
@@ -977,8 +1045,9 @@ public sealed class DesignService(
                 variant.Rationale,
                 variant.Status,
                 variant.RenderPath,
-                variant.ContentHash))
-            .ToArray();
+                variant.ContentHash,
+                previewAvailable));
+        }
 
         var comments = study.Comments
             .OrderBy(comment => comment.CreatedAt)
@@ -1004,7 +1073,7 @@ public sealed class DesignService(
             .Select(document => (KnowledgeStatus?)document.Status)
             .FirstOrDefaultAsync(cancellationToken);
 
-        return new DesignStudioView(ToView(study), variants, comments, knowledgeStatus);
+        return new DesignStudioView(ToView(study), variants.ToArray(), comments, knowledgeStatus);
     }
 
     public async Task<DesignOperationResult> AddCommentAsync(
@@ -1130,6 +1199,17 @@ public sealed class DesignService(
         await db.SaveChangesAsync(cancellationToken);
 
         return DesignOperationResult.Ok(ToView(study));
+    }
+
+    /// <summary>
+    /// Wakes the supervisor and the live board after a persisted design transition that can make
+    /// work claimable. The optional dependencies keep a host-only or test slice working without a
+    /// supervisor; the supervisor's own probe is the fallback while a pool pass is busy.
+    /// </summary>
+    private void NotifySupervisor()
+    {
+        signal?.Signal();
+        supervisorEvents?.NotifyChanged();
     }
 
     private async Task<Guid?> ResolveActorAsync(Guid? actorAccountId, CancellationToken cancellationToken) =>

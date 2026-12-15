@@ -64,7 +64,7 @@ public sealed class WorkerEvidenceCommandTests
     public async Task Capture_WithoutAFolder_ReturnsAnEmptySnapshot()
     {
         using var directory = new TemporaryDirectory();
-        var executor = new WorkerGitExecutor(new WorkerConfig());
+        var executor = new WorkerGitExecutor(new WorkerConfig { RepoRoot = directory.Path });
         var missing = Path.Combine(directory.Path, "missing", ".agentatrium", "evidence");
 
         var json = await executor.ExecuteAsync(

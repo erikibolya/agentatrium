@@ -1,0 +1,159 @@
+@page "/audits"
+@using System.Globalization
+@using AgentAtrium.Web.Components.Audits
+@inject IAuditService Audits
+@inject IProjectDirectory Directory
+@inject IProjectAccess Access
+@inject NavigationManager Navigation
+
+@* The project audit history. A report is the doorway to its findings; the list never invents a
+   result and never offers a create action before a report exists. *@
+<PageTitle>@UiText.Audit.ListPageTitle</PageTitle>
+
+<div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]" data-testid="audit-list-page">
+    <AppHeader Current="audits" ProjectId="Project" />
+
+    <main class="mx-auto w-full max-w-[1500px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
+        <section class="rounded-2xl border border-[#f59e0b]/25 bg-[#111827] p-5 lg:p-6">
+            <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+                <div>
+                    <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#f59e0b]">@UiText.Audit.ListKicker</p>
+                    <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@UiText.Audit.ListHeading</h1>
+                    <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">@UiText.Audit.ListDescription</p>
+                </div>
+                @if (Project is { } projectId && _projectName is not null)
+                {
+                    <RunAuditDialog ProjectId="projectId"
+                                    CanManage="_canManage"
+                                    OnStarted="OpenAuditAsync" />
+                }
+            </div>
+            @if (_projectName is not null)
+            {
+                <p data-testid="audit-list-project" class="mt-3 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@_projectName</p>
+            }
+        </section>
+
+        @if (_error is not null)
+        {
+            <p data-testid="audit-list-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/10 px-3 py-2 text-[12px] text-[#fecaca]">@UiText.Audit.ListLoadFailed @_error</p>
+        }
+
+        @if (Project is null)
+        {
+            <section data-testid="audit-list-no-project" class="mt-6 rounded-2xl border border-dashed border-[#334155] bg-[#111827]/60 px-6 py-16 text-center">
+                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#94a3b8]">@UiText.Board.EmptyAtrium</p>
+                <h2 class="mt-3 text-[22px] font-semibold text-white">@UiText.Board.NoProject</h2>
+                <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@UiText.Board.ReadOnlyHint</p>
+            </section>
+        }
+        else if (_audits is null)
+        {
+            <p data-testid="audit-list-loading" class="mt-6 rounded-2xl border border-[#334155] bg-[#111827] p-6 text-[14px] text-[#94a3b8]">@UiText.Audit.ListLoading</p>
+        }
+        else if (_audits.Count == 0)
+        {
+            <section data-testid="audit-list-empty" class="mt-6 rounded-2xl border border-dashed border-[#f59e0b]/30 bg-[#111827]/60 px-6 py-16 text-center">
+                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#f59e0b]/80">@UiText.Audit.ListEmptyTitle</p>
+                <h2 class="mt-3 text-[22px] font-semibold text-white">@UiText.Audit.ListEmptyHeading</h2>
+                <p class="mx-auto mt-2 max-w-xl text-[13px] leading-5 text-[#94a3b8]">@UiText.Audit.ListEmptyHint</p>
+            </section>
+        }
+        else
+        {
+            <section class="mt-6 space-y-3" aria-label="@UiText.Audit.History">
+                @foreach (var audit in _audits)
+                {
+                    <article data-testid="audit-list-item"
+                             data-audit-id="@audit.Id"
+                             data-status="@audit.Status"
+                             class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-4 transition hover:border-[#f59e0b]/40 lg:p-5">
+                        <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                            <div class="min-w-0">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span data-testid="audit-list-status"
+                                          data-status="@audit.Status"
+                                          class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] @StatusTone(audit.Status)">@UiText.Audit.StatusLabel(audit.Status)</span>
+                                    <span data-testid="audit-list-scope" class="rounded-full border border-[#f59e0b]/25 bg-[#f59e0b]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#fcd34d]">@UiText.Audit.ScopeLabel(audit.Scope)</span>
+                                    <span data-testid="audit-list-mode" class="rounded-full border border-[#334155] px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#94a3b8]">@UiText.Audit.ModeLabel(audit.Mode)</span>
+                                </div>
+                                <h2 class="mt-2 truncate text-[16px] font-semibold text-white" title="@audit.Title">@audit.Title</h2>
+                                <p data-testid="audit-list-severities" class="mt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8]">@UiText.Audit.SeverityCounts(audit.Counts.Critical, audit.Counts.High, audit.Counts.Medium, audit.Counts.Low, audit.Counts.Info)</p>
+                                <p class="mt-1 text-[11px] text-[#64748b]">@string.Format(CultureInfo.CurrentCulture, UiText.Audit.AutoSummary, UiText.Audit.SeverityLabel(audit.AutoThreshold), audit.AutoMaxTasks)</p>
+                                @if (!string.IsNullOrWhiteSpace(audit.Error))
+                                {
+                                    <p data-testid="audit-list-error-detail" class="mt-2 line-clamp-2 break-words text-[11px] leading-4 text-[#fca5a5]">@audit.Error</p>
+                                }
+                            </div>
+                            <div class="flex shrink-0 flex-col items-start gap-2 lg:items-end">
+                                <p class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">@UiText.Audit.CreatedAt @audit.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)</p>
+                                @if (audit.CompletedAt is { } completed)
+                                {
+                                    <p class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">@UiText.Audit.CompletedAt @completed.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)</p>
+                                }
+                                <a data-testid="audit-open"
+                                   href="@($"/audits/{audit.Id}")"
+                                   class="inline-flex items-center gap-1.5 rounded-xl border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-3 py-1.5 text-[11px] font-semibold text-[#fcd34d] transition hover:border-[#f59e0b]/75 hover:text-white">
+                                    @UiText.Audit.OpenReport
+                                    <span class="font-mono text-[10px] text-[#94a3b8]">@string.Format(CultureInfo.CurrentCulture, UiText.Audit.FindingCount, audit.FindingCount)</span>
+                                </a>
+                            </div>
+                        </div>
+                    </article>
+                }
+            </section>
+        }
+    </main>
+</div>
+
+@code {
+    [Parameter, SupplyParameterFromQuery(Name = "project")] public Guid? Project { get; set; }
+
+    private IReadOnlyList<AuditSummaryView>? _audits;
+    private string? _projectName;
+    private string? _error;
+    private bool _canManage;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _audits = null;
+        _projectName = null;
+        _error = null;
+        _canManage = false;
+
+        if (Project is not { } projectId)
+        {
+            return;
+        }
+
+        try
+        {
+            var project = await Directory.GetBasicAsync(projectId);
+            if (project is null)
+            {
+                return;
+            }
+
+            _projectName = project.Name;
+            _canManage = (await Access.CheckAsync(projectId, ProjectCapability.ManageProject)).Allowed;
+            _audits = await Audits.ListAsync(projectId);
+        }
+        catch (Exception exception)
+        {
+            _error = exception.Message;
+        }
+    }
+
+    private void OpenAuditAsync(Guid auditId) =>
+        Navigation.NavigateTo($"/audits/{auditId}");
+
+    private static string StatusTone(ProjectAuditStatus status) => status switch
+    {
+        ProjectAuditStatus.ReportReady => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        ProjectAuditStatus.Completed => "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#7dd3fc]",
+        ProjectAuditStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
+        ProjectAuditStatus.Failed => "border-[#f87171]/35 bg-[#f87171]/10 text-[#fecaca]",
+        ProjectAuditStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+        _ => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]"
+    };
+}

@@ -50,20 +50,7 @@ else
                    ProjectId="Snapshot.ProjectId"
                    OnSelectProject="SelectProjectByIdAsync"
                    OnBoard="ShowBoardAsync"
-                   OnOffice="ShowOfficeAsync">
-            <Actions>
-                @if (CanManage)
-                {
-                    <button type="button"
-                            data-testid="boost-button-header"
-                            aria-label="Temporary boost"
-                            title="Add temporary externalists that expire and never change the permanent roster"
-                            class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
-                            @onclick="OpenBoostAsync"><span class="hidden sm:inline">Temporary boost</span><span class="sm:hidden">Boost</span></button>
-                    <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
-                }
-            </Actions>
-        </AppHeader>
+                   OnOffice="ShowOfficeAsync" />
 
         @if (_refreshError is not null)
         {
@@ -82,16 +69,40 @@ else
            nothing when the project has no session, so the board never invents one. *@
         <AutonomySessionBanner ProjectId="Snapshot.ProjectId" CanManage="CanManage" RefreshToken="_autonomyRefreshToken" />
 
+        @if (_view != "desk")
+        {
+            <button type="button"
+                    data-testid="project-panel-toggle"
+                    aria-controls="project-panel"
+                    aria-expanded="@(_projectPanelOpen ? "true" : "false")"
+                    aria-label="@UiText.ProjectPanel.ProjectPanelToggle"
+                    class="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 rounded-full border border-[#334155] bg-[#111827]/95 px-4 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-[0.1em] text-[#cbd5e1] shadow-[0_12px_36px_rgba(2,6,23,0.55)] backdrop-blur transition hover:border-[#38bdf8]/60 hover:text-white lg:hidden"
+                    @onclick="ToggleProjectPanelAsync">
+                <span class="h-2 w-2 shrink-0 rounded-full bg-[#38bdf8]"></span>
+                @UiText.ProjectPanel.ProjectPanelToggle
+            </button>
+            @if (_projectPanelOpen)
+            {
+                <div data-testid="project-panel-backdrop"
+                     class="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm lg:hidden"
+                     @onclick="CloseProjectPanelAsync"></div>
+            }
+        }
+
         <div class="flex flex-1 overflow-hidden">
             @if (_view != "desk")
             {
                 <ProjectPanel Snapshot="Snapshot"
                               ProjectId="Snapshot.ProjectId"
+                              Projects="Snapshot.Projects"
                               SelectedAgentId="_selectedAgentId"
                               CanManage="CanManage"
                               OnSelectAgent="SelectAgentFromPanel"
                               OnHire="OpenHireAsync"
                               OnBoost="OpenBoostAsync"
+                              OnPublishNow="PublishNowAsync"
+                              NarrowOpen="_projectPanelOpen"
+                              OnCloseNarrow="CloseProjectPanelAsync"
                               LiveState="@LiveState"
                               LiveText="@LiveText"
                               LiveTitle="@LiveTitle" />
@@ -99,7 +110,7 @@ else
 
             @if (_view == "board")
             {
-                <main class="flex-1 overflow-y-auto scrollbar-thin">
+                <main data-testid="board-main" class="min-w-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-thin">
                 <div class="mx-auto max-w-[1700px] p-4 lg:p-6">
                     <section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
                         <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
@@ -119,6 +130,7 @@ else
                                     <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> @UiText.Board.Search
                                     <span class="hidden rounded border border-[#334155] px-1 py-0.5 font-mono text-[9px] text-[#64748b] sm:inline">Ctrl K</span>
                                 </button>
+                                <BoardKnowledgeButton ProjectId="@Snapshot.ProjectId" />
                                 @if (CanSubmitTask)
                                 {
                                     <button type="button"
@@ -188,10 +200,10 @@ else
                         </div>
                     }
 
-                    @* A retry with a note moves the task out of Blocked, so the needs-attention
-                       panel disappears. This banner is the pending state's real home: it follows
-                       the task while it is Ready (or running) and clears only when the next claim
-                       has rendered the note into the prompt. *@
+                    @* A retry with a note moves the task out of Blocked (off the Failed tab and out
+                       of the needs-attention panel), so the banner becomes the pending state's real
+                       home: it follows the task while it is Ready (or running) and clears only when
+                       the next claim has rendered the note into the prompt. *@
                     @if (PendingGuidanceTasks.Count > 0)
                     {
                         <section data-testid="retry-guidance-pending"
@@ -231,7 +243,7 @@ else
 
                     <section class="mt-4 space-y-2" data-testid="board">
                         <div class="flex flex-wrap items-end justify-between gap-3 px-1">
-                            <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" data-testid="board-tabs" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
+                            <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" data-testid="board-tabs" class="flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
                                 <button type="button"
                                         role="tab"
                                         id="board-tab-queued"
@@ -259,6 +271,20 @@ else
                                     <span>@UiText.Board.ProgressTab</span>
                                     <span data-testid="board-tab-progress-count"
                                           class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("progress") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@ProgressTasks.Count</span>
+                                </button>
+                                <button type="button"
+                                        role="tab"
+                                        id="board-tab-failed"
+                                        data-testid="board-tab-failed"
+                                        data-board-tab="failed"
+                                        aria-selected="@(IsBoardTab("failed") ? "true" : "false")"
+                                        aria-controls="board-panel"
+                                        class="@BoardTabClass("failed")"
+                                        @onclick='() => SelectBoardTab("failed")'>
+                                    <span aria-hidden="true" class="h-2 w-2 rounded-full bg-[#f87171]"></span>
+                                    <span>@UiText.Board.FailedTab</span>
+                                    <span data-testid="board-tab-failed-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("failed") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@FailedTasks.Count</span>
                                 </button>
                                 <button type="button"
                                         role="tab"
@@ -371,12 +397,26 @@ else
                                                          AlignLeft="true"
                                                          OnRequested="ChangePriorityAsync" />
                                 </div>
+                                <div data-testid="sidebar-task-attempts" class="mt-2">
+                                    <TaskAttemptsView Task="selectedTask" />
+                                </div>
                             </div>
                             @if (selectedTask.AgentInitials is not null)
                             {
                                 <AgentAvatar Initials="@(selectedTask.AgentInitials ?? "?")" Color="@(selectedTask.AgentColor ?? "#64748b")" Size="32" />
                             }
                         </div>
+                        @if (CanSubmitTask)
+                        {
+                            <button type="button"
+                                    data-testid="task-run-now"
+                                    title="@UiText.Task.RunNowHint"
+                                    class="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-1.5 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/75 hover:text-white"
+                                    @onclick="() => OpenRunNow(selectedTask)">
+                                <span aria-hidden="true">▶</span>
+                                @UiText.Task.RunNow
+                            </button>
+                        }
                         @if (!string.IsNullOrWhiteSpace(selectedTask.Description))
                         {
                             <p class="mt-3 text-[13px] leading-5 text-[#94a3b8]">@selectedTask.Description</p>
@@ -429,6 +469,10 @@ else
                         }
                     </div>
 
+                    <TaskKnowledgeCard ProjectId="@(Snapshot.ProjectId ?? Guid.Empty)"
+                                       TaskId="@selectedTask.Id"
+                                       CanCreate="@(CanSubmitTask && Snapshot.ProjectId is not null)" />
+
                     <div class="p-5" data-testid="task-run-panel" data-run-id="@(_runDetail?.Id)">
                         <div class="flex items-center justify-between gap-2">
                             <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Board.RunEvidence</p>
@@ -449,7 +493,7 @@ else
                         {
                             <div data-testid="run-detail" data-run-id="@detail.Id">
                                 <div class="mt-2 flex items-center justify-between gap-2">
-                                    <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.AttemptHash@detail.Attempt</p>
+                                    <p data-testid="run-attempt-label" class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.AttemptHash@detail.Attempt</p>
                                     <RunStatusPill Status="detail.Status" />
                                 </div>
                                 <p class="mt-2 font-mono text-[11px] leading-5 text-[#94a3b8]">
@@ -565,9 +609,11 @@ else
             }
         </div>
 
-        @* Below lg the project sidebar (and its loop panel) is hidden. This drawer is the
-           narrow-screen doorway to the same LoopPanel and therefore the same durable state. *@
-        <LoopPanelDrawer ProjectId="Snapshot.ProjectId" CanManage="CanManage" />
+        @* Supervisor and OpenCode are one fixed bottom-left modal on Board and Office alike, so
+           the same live values are reachable at every viewport width. *@
+        <SupervisorModal Snapshot="Snapshot"
+                         ProjectId="Snapshot.ProjectId"
+                         CanManage="CanManage" />
 
         @if (_showNewTask)
         {
@@ -754,6 +800,21 @@ else
                                       OnClose="CloseResolveDialog" />
         }
 
+        @if (_showRunNow && _runNowTask is not null)
+        {
+            <TaskRunNowDialog Task="_runNowTask"
+                              CanManage="CanManage"
+                              IdleRoleAgentAvailable="RunNowIdleAgentAvailable"
+                              Busy="_runNowBusy"
+                              Error="@_runNowError"
+                              Message="@_runNowMessage"
+                              OnUseFreeCapacity="RunNowUseFreeCapacityAsync"
+                              OnBoost="RunNowBoostAsync"
+                              OnApproveBriefAndRun="RunNowApproveBriefAsync"
+                              OnResolve="RunNowResolveAsync"
+                              OnClose="CloseRunNow" />
+        }
+
         @if (_boostMessage is not null)
         {
             <p data-testid="boost-success" role="status" class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-amber-300/35 bg-[#111827]/95 px-4 py-2 text-[12px] text-amber-100 shadow-2xl">@_boostMessage</p>
@@ -791,6 +852,7 @@ else
     private string _boardTab = "queued";
     private Guid? _selectedAgentId;
     private Guid? _deskAgentId;
+    private bool _projectPanelOpen;
     private Guid? _selectedTaskId;
     private RunDetail? _runDetail;
     private Guid? _loadedRunId;
@@ -835,6 +897,11 @@ else
     private Guid? _priorityBusyTaskId;
     private string? _boardError;
     private bool _resolveBusy;
+    private bool _showRunNow;
+    private TaskCard? _runNowTask;
+    private bool _runNowBusy;
+    private string? _runNowError;
+    private string? _runNowMessage;
     private IReadOnlyDictionary<Guid, TaskFailureExplanation> _failureExplanations =
         new Dictionary<Guid, TaskFailureExplanation>();
     private string? _failureExplanationError;
@@ -885,6 +952,14 @@ else
 
     private TaskCard? SelectedTask =>
         _snapshot?.Tasks.FirstOrDefault(t => t.Id == _selectedTaskId);
+
+    /// <summary>
+    /// The recommendation shown in Run now. The service re-checks the exact queue predicate; this
+    /// only decides which choice to highlight when the dialog opens.
+    /// </summary>
+    private bool RunNowIdleAgentAvailable =>
+        _runNowTask is { } task &&
+        _snapshot?.Agents.Any(agent => agent.Role == task.Role && agent.State == AgentState.Idle) == true;
 
     private int ActiveAgents => _snapshot?.Agents.Count(a =>
         a.State is AgentState.Working or AgentState.Thinking or AgentState.WaitingForApproval) ?? 0;
@@ -1484,11 +1559,19 @@ else
         BoardOrdering.Sort(TopLevelTasks("queued"), _ => 0);
 
     /// <summary>
-    /// Live work: Review and Blocked first, then Running. A goal's own status is already the
-    /// reconciled projection of its children, so the goal needs no special band.
+    /// Live work: Review first, then Running. Blocked work belongs to the Failed tab; a goal's own
+    /// status is already the reconciled projection of its children, so the goal needs no special
+    /// band.
     /// </summary>
     private IReadOnlyList<TaskCard> ProgressTasks =>
         BoardOrdering.Sort(TopLevelTasks("progress"), ProgressRank);
+
+    /// <summary>
+    /// Blocked top-level work: the persisted state of a task that attempted a run and got stuck.
+    /// Ordered like the queue by priority, creation time and id; the row pill stays Blocked.
+    /// </summary>
+    private IReadOnlyList<TaskCard> FailedTasks =>
+        BoardOrdering.Sort(TopLevelTasks("failed"), _ => 0);
 
     /// <summary>Finished work, newest first by the run end time, then creation and id.</summary>
     private IReadOnlyList<TaskCard> DoneTasks =>
@@ -1503,6 +1586,7 @@ else
     {
         "queued" => QueuedTasks,
         "progress" => ProgressTasks,
+        "failed" => FailedTasks,
         _ => DoneTasks
     };
 
@@ -1540,6 +1624,7 @@ else
     {
         "queued" => UiText.Board.EmptyQueued,
         "progress" => UiText.Board.EmptyProgress,
+        "failed" => UiText.Board.EmptyFailed,
         _ => UiText.Board.EmptyDone
     };
 
@@ -1547,6 +1632,7 @@ else
     {
         "queued" => UiText.Board.QueuedHint,
         "progress" => UiText.Board.ProgressHint,
+        "failed" => UiText.Board.FailedHint,
         _ => UiText.Board.DoneHint
     };
 
@@ -1567,7 +1653,8 @@ else
         return task.Status switch
         {
             WorkItemStatus.Backlog or WorkItemStatus.Ready => "queued",
-            WorkItemStatus.Running or WorkItemStatus.Review or WorkItemStatus.Blocked => "progress",
+            WorkItemStatus.Running or WorkItemStatus.Review => "progress",
+            WorkItemStatus.Blocked => "failed",
             _ => "done"
         };
     }
@@ -1580,9 +1667,9 @@ else
                     string.Equals(TabOf(task), tab, StringComparison.Ordinal))
                 .ToArray();
 
-    /// <summary>Band 0 is human-attention work; band 1 is a plain Running row.</summary>
+    /// <summary>Band 0 is the open review gate; band 1 is a plain Running row.</summary>
     private static int ProgressRank(TaskCard task) =>
-        task.Status is WorkItemStatus.Review or WorkItemStatus.Blocked ? 0 : 1;
+        task.Status == WorkItemStatus.Review ? 0 : 1;
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 
@@ -1633,6 +1720,22 @@ else
         return null;
     }
 
+    /// <summary>Opens or closes the narrow-screen project/team drawer.</summary>
+    public Task ToggleProjectPanelAsync()
+    {
+        _projectPanelOpen = !_projectPanelOpen;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Closes the narrow-screen project/team drawer.</summary>
+    public Task CloseProjectPanelAsync()
+    {
+        _projectPanelOpen = false;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
     /// <summary>Switches the board to another persisted project and reloads it.</summary>
     public async Task SelectProjectAsync(ChangeEventArgs args)
     {
@@ -1654,6 +1757,24 @@ else
         _taskMessage = null;
         ClearRunDetail();
         await ReplaceUrlAsync(projectId);
+        await RefreshAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// Explicit Publish now from the shared project panel. Runs the platform auto-sync publish
+    /// path for the current pending batch and refreshes the snapshot from durable state.
+    /// </summary>
+    public async Task PublishNowAsync(Guid projectId)
+    {
+        var sync = Services.GetService<ProjectSyncService>();
+        if (sync is null)
+        {
+            return;
+        }
+
+        var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+        await sync.PublishNowAsync(projectId, actor, CancellationToken.None);
         await RefreshAsync();
         StateHasChanged();
     }
@@ -1993,8 +2114,9 @@ else
 
     /// <summary>
     /// Applies a search selection: switches back to the board, opens the owning top-level task's
-    /// tab, expands the goal that owns the step, selects the task and asks the browser to scroll
-    /// its row into view. A stale dialog result leaves the board untouched.
+    /// tab (Queued, In progress or Failed), expands the goal that owns the step, selects the task
+    /// and asks the browser to scroll its row into view. A stale dialog result leaves the board
+    /// untouched.
     /// </summary>
     public async Task SelectTaskFromSearchAsync(TaskCard task)
     {
@@ -2511,6 +2633,159 @@ else
     }
 
     /// <summary>
+    /// Opens the task-level Run now choices. The dialog only offers an action the backend can
+    /// honour; the service still re-checks the queue, role and worker capacity.
+    /// </summary>
+    public void OpenRunNow(TaskCard task)
+    {
+        _runNowTask = task;
+        _runNowBusy = false;
+        _runNowError = null;
+        _runNowMessage = null;
+        _showRunNow = true;
+    }
+
+    public Task CloseRunNow()
+    {
+        if (_runNowBusy)
+        {
+            return Task.CompletedTask;
+        }
+
+        _showRunNow = false;
+        _runNowTask = null;
+        _runNowError = null;
+        _runNowMessage = null;
+        return Task.CompletedTask;
+    }
+
+    public Task RunNowUseFreeCapacityAsync() =>
+        ExecuteRunNowAsync(TaskRunNowMode.UseFreeCapacity);
+
+    public Task RunNowBoostAsync() =>
+        ExecuteRunNowAsync(TaskRunNowMode.BoostExternal);
+
+    private async Task ExecuteRunNowAsync(TaskRunNowMode mode)
+    {
+        if (_runNowBusy || _runNowTask is not { } task || Snapshot.ProjectId is null)
+        {
+            return;
+        }
+
+        _runNowBusy = true;
+        _runNowError = null;
+        _runNowMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var service = Services.GetService<ITaskRunNowService>()
+                ?? throw new InvalidOperationException("Run now is not registered.");
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.RunNowAsync(task.Id, mode, actor);
+            if (!result.Succeeded)
+            {
+                _runNowError = result.Message ?? UiText.Task.RunNowError;
+                _runNowMessage = null;
+                return;
+            }
+
+            _runNowMessage = result.Message;
+            _taskMessage = result.Message;
+            _showRunNow = false;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _runNowError = $"{UiText.Task.RunNowError} {Describe(ex)}";
+        }
+        finally
+        {
+            _runNowBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// The Draft design path: the human clicks the explicit approval, then the same Run now path
+    /// queues the now-claimable task. The backend still returns BriefApprovalRequired for a direct
+    /// Run now; this action never implies the approval on its own.
+    /// </summary>
+    public async Task RunNowApproveBriefAsync()
+    {
+        if (_runNowBusy ||
+            !CanManage ||
+            _runNowTask is not { } task ||
+            Snapshot.ProjectId is not { } projectId)
+        {
+            return;
+        }
+
+        _runNowBusy = true;
+        _runNowError = null;
+        _runNowMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var designs = Services.GetService<IDesignService>()
+                ?? throw new InvalidOperationException("Design Studio is not registered.");
+            var study = await designs.GetByTaskAsync(projectId, task.Id);
+            if (study is null)
+            {
+                _runNowError = UiText.Design.NotFound;
+                return;
+            }
+
+            var approval = await designs.ApproveBriefAsync(projectId, study.Id);
+            if (!approval.Succeeded)
+            {
+                _runNowError = approval.Message ?? UiText.Design.ApproveFailed;
+                return;
+            }
+
+            var service = Services.GetService<ITaskRunNowService>()
+                ?? throw new InvalidOperationException("Run now is not registered.");
+            var actor = await Services.ResolveActorIdAsync(CancellationToken.None);
+            var result = await service.RunNowAsync(task.Id, TaskRunNowMode.UseFreeCapacity, actor);
+            if (!result.Succeeded)
+            {
+                _runNowError = result.Message ?? UiText.Task.RunNowError;
+                return;
+            }
+
+            _taskMessage = result.Message;
+            _showRunNow = false;
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _runNowError = $"{UiText.Task.RunNowError} {Describe(ex)}";
+        }
+        finally
+        {
+            _runNowBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Blocked has no run action: close Run now and hand the task to the Resolve dialog.</summary>
+    public Task RunNowResolveAsync()
+    {
+        var task = _runNowTask;
+        _showRunNow = false;
+        _runNowTask = null;
+        _runNowError = null;
+        _runNowMessage = null;
+        if (task is not null)
+        {
+            OpenResolveDialog(task);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
     /// Opens the resolution dialog with the same typed explanation the Needs Attention card uses.
     /// </summary>
     public void OpenResolveDialog(TaskCard task)
@@ -2634,13 +2909,16 @@ else
     /// <summary>Switches to the board and keeps the address bar addressable.</summary>
     public Task ShowBoardAsync() => SetViewAsync("board");
 
+    /// <summary>Opens the new audit report after the start dialog creates its task and report.</summary>
+    public void OpenAuditAsync(Guid auditId) => Navigation.NavigateTo($"/audits/{auditId}");
+
     /// <summary>Switches to the office and keeps the address bar addressable.</summary>
     public Task ShowOfficeAsync() => SetViewAsync("office");
 
     /// <summary>
     /// The approval desk's one navigation action. It opens the board on In progress, where Review
-    /// and Blocked tasks sort first, and deliberately does not select a task: with zero or several
-    /// review tasks any choice would be invented.
+    /// tasks sort first, and deliberately does not select a task: with zero or several review tasks
+    /// any choice would be invented.
     /// </summary>
     public async Task OpenBoardReviewAsync()
     {
@@ -2650,13 +2928,16 @@ else
     }
 
     /// <summary>
-    /// Switches the board panel between Queued, In progress and Done. Selection, run evidence and
-    /// expanded goals are component state, so they survive the switch; only the drawn list changes.
+    /// Switches the board panel between Queued, In progress, Failed and Done. Selection, run
+    /// evidence and expanded goals are component state, so they survive the switch; only the drawn
+    /// list changes. Values outside the four canonical tabs, including the legacy active/blocked
+    /// aliases, are ignored.
     /// </summary>
     public void SelectBoardTab(string tab)
     {
         if (!string.Equals(tab, "queued", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(tab, "progress", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(tab, "failed", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(tab, "done", StringComparison.OrdinalIgnoreCase))
         {
             return;

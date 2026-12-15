@@ -10,6 +10,35 @@ public sealed class DatabaseCollection : ICollectionFixture<PostgresFixture>
     public const string Name = "postgres";
 }
 
+// The heaviest database classes run in their own collections, each with a private database on
+// the shared PostgreSQL container. This keeps the serial critical path of a full suite short
+// enough that two concurrent full suites fit inside the CI verify budget. Tests inside each
+// collection still run sequentially against that collection's database and reset it per test.
+
+[CollectionDefinition(Name)]
+public sealed class DatabaseCollectionA : ICollectionFixture<PostgresFixture>
+{
+    public const string Name = "postgres-a";
+}
+
+[CollectionDefinition(Name)]
+public sealed class DatabaseCollectionB : ICollectionFixture<PostgresFixture>
+{
+    public const string Name = "postgres-b";
+}
+
+[CollectionDefinition(Name)]
+public sealed class DatabaseCollectionC : ICollectionFixture<PostgresFixture>
+{
+    public const string Name = "postgres-c";
+}
+
+[CollectionDefinition(Name)]
+public sealed class DatabaseCollectionD : ICollectionFixture<PostgresFixture>
+{
+    public const string Name = "postgres-d";
+}
+
 /// <summary>
 /// A deliberately separate collection used to prove that another collection running in parallel
 /// gets its own database on the same container and cannot interfere with <see cref="DatabaseCollection"/>.

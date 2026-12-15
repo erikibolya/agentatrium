@@ -26,6 +26,12 @@ public sealed record KnowledgeProposeRequest
     public Guid? SourceRunId { get; init; }
     public DateTimeOffset? ReviewAfter { get; init; }
     public required KnowledgeActor Actor { get; init; }
+
+    /// <summary>
+    /// When set, the new proposal is an edit of this approved entry. Approval replaces the entry
+    /// through the normal supersede path instead of creating a second live entry.
+    /// </summary>
+    public Guid? RevisionOfEntryId { get; init; }
 }
 
 /// <summary>Input for appending a new version to an existing entry.</summary>
@@ -105,11 +111,31 @@ public interface IKnowledgeCurationService
         KnowledgeActor actor,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Returns an archived entry to the active state. The caller enforces admin-only.</summary>
+    Task<KnowledgeEntry> RestoreAsync(
+        Guid projectId,
+        Guid entryId,
+        KnowledgeActor actor,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Records a human review of an active entry and optionally moves the next review date. It
+    /// never writes a content version; the audit row is the review record.
+    /// </summary>
+    Task<KnowledgeEntry> ConfirmReviewAsync(
+        Guid projectId,
+        Guid entryId,
+        DateTimeOffset? reviewAfter,
+        string? note,
+        KnowledgeActor actor,
+        CancellationToken cancellationToken = default);
+
     Task<KnowledgeEntry> SupersedeAsync(
         Guid projectId,
         Guid entryId,
         Guid replacementEntryId,
         KnowledgeActor actor,
+        string? reason = null,
         CancellationToken cancellationToken = default);
 
     Task<KnowledgeHistory> GetHistoryAsync(
@@ -131,6 +157,16 @@ public interface IKnowledgeCurationService
 
     /// <summary>Active entries only, pinned first, newest first.</summary>
     Task<IReadOnlyList<KnowledgeEntry>> ListActiveAsync(
+        Guid projectId,
+        KnowledgeScope? scope = null,
+        Guid? roleId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The curation inbox: proposed entries only, newest first. A proposed row is never returned by
+    /// active or injection reads; this is the only list that shows it.
+    /// </summary>
+    Task<IReadOnlyList<KnowledgeEntry>> ListProposedAsync(
         Guid projectId,
         KnowledgeScope? scope = null,
         Guid? roleId = null,

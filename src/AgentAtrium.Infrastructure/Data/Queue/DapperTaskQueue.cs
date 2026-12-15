@@ -98,6 +98,11 @@ public sealed class DapperTaskQueue(
                   WHERE earlier."ProjectId" = t."ProjectId"
                     AND earlier."WorkScope" = t."WorkScope"
                     AND earlier."Id" <> t."Id"
+                    -- An explicit dependency outranks the scope's oldest-first order. Without
+                    -- this, two same-scope tasks created in the same instant can deadlock when
+                    -- the dependent's UUID sorts first: it waits for its dependency while the
+                    -- dependency is deferred to it as the scope head.
+                    AND NOT (earlier."DependsOnTaskIds" ? t."Id"::text)
                     AND (
                         earlier."CreatedAt" < t."CreatedAt"
                         OR (
@@ -259,6 +264,28 @@ public sealed class DapperTaskQueue(
                   FROM "Projects"
                   WHERE "Id" = @projectId
                     AND "ArchivedAt" IS NULL
+              )
+              AND (
+                  COALESCE(
+                      a."WorkerId",
+                      (SELECT live_project."DefaultWorkerId"
+                       FROM "Projects" AS live_project
+                       WHERE live_project."Id" = t."ProjectId")) IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM "Workers" AS live_worker
+                      WHERE live_worker."Id" = COALESCE(
+                                a."WorkerId",
+                                (SELECT live_project."DefaultWorkerId"
+                                 FROM "Projects" AS live_project
+                                 WHERE live_project."Id" = t."ProjectId"))
+                        AND live_worker."RevokedAt" IS NULL
+                        AND live_worker."LastSeenAt" IS NOT NULL
+                        AND live_worker."LastSeenAt" >= @now - make_interval(
+                            secs => GREATEST(
+                                180,
+                                COALESCE(live_worker."HeartbeatSeconds", 60) * 3))
+                  )
               )
               AND {WorkerCapacityPredicateSql}
             ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC, a."DeskIndex" ASC, a."Id" ASC

@@ -3,6 +3,7 @@ using AgentAtrium.Core.Design;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Design;
@@ -34,6 +35,8 @@ public sealed record DesignRunOutcome(bool Succeeded, string? Feedback, bool Inf
 /// Runs the design phase of one design task: prove the allowed paths, validate the manifest, run
 /// the adapter, store the variants with hashes and move the study to Review. It never runs the
 /// project verify command, never starts the code reviewer and never merges.
+/// A server-local run (<c>Run.WorkerId == null</c>) reads its worktree directly. A worker-owned run
+/// sends <c>design.render</c> to the worker and never opens the server path.
 /// </summary>
 public interface IDesignRunService
 {
@@ -51,15 +54,18 @@ public sealed class DesignRunService(
     IRunEventSink events,
     IOptions<DesignStudioOptions> options,
     TimeProvider time,
-    ILogger<DesignRunService> logger) : IDesignRunService
+    ILogger<DesignRunService> logger,
+    DesignRenderEngine? renderEngine = null,
+    IDesignWorkerRenderer? workerRenderer = null) : IDesignRunService
 {
     public const string VariantsReadyEventType = "design.variants_ready";
     public const string RenderFailedEventType = "design.render_failed";
 
     private const int MaxFeedbackBytes = 4 * 1024;
-    private static readonly TimeSpan ChangedPathsTimeout = TimeSpan.FromSeconds(60);
 
     private readonly DesignStudioOptions _options = options.Value;
+    private readonly DesignRenderEngine _renderEngine =
+        renderEngine ?? new DesignRenderEngine(adapters, options);
 
     public async Task<DesignRunOutcome> RunAsync(
         DesignRunContext context,
@@ -123,82 +129,148 @@ public sealed class DesignRunService(
 
         await SetStudyStatusAsync(study.Id, DesignStudyStatus.Generating, cancellationToken);
 
-        var changedPaths = await ReadChangedPathsAsync(context, cancellationToken);
-        if (changedPaths.Failure is not null)
-        {
-            return await FailAsync(
-                context,
-                study,
-                changedPaths.Failure,
-                DesignStudyStatus.BriefApproved,
-                cancellationToken,
-                changedPaths.Infrastructure);
-        }
-
-        var validation = new DesignValidationContext(
-            context.Handle.Path,
-            context.Project.Id,
-            study.Id,
-            study.Round,
-            changedPaths.Paths);
-
         var stopwatch = Stopwatch.StartNew();
-        var validationResult = await adapter.ValidateAsync(validation, cancellationToken);
-        if (!validationResult.Succeeded)
-        {
-            return await FailAsync(
-                context,
-                study,
-                "The design variant failed validation: " + validationResult.Describe(),
-                DesignStudyStatus.BriefApproved,
-                cancellationToken);
-        }
+        IReadOnlyList<DesignRenderedVariant> renderedVariants;
+        IReadOnlyDictionary<string, string>? expectedHashes = null;
 
-        var outputRoot = Path.Combine(
-            Path.GetTempPath(),
-            "atrium-design",
-            context.Run.Id.ToString("N"),
-            Guid.NewGuid().ToString("N"));
+        if (context.Run.WorkerId is { } workerId)
+        {
+            if (workerRenderer is null)
+            {
+                return await FailAsync(
+                    context,
+                    study,
+                    "No worker design renderer is configured, so the worker-owned design run cannot render. Register IDesignWorkerRenderer in the Web host.",
+                    DesignStudyStatus.BriefApproved,
+                    cancellationToken,
+                    infrastructure: true);
+            }
 
-        DesignRenderResult render;
-        try
+            WorkerDesignRenderResult workerResult;
+            try
+            {
+                workerResult = await workerRenderer.RenderAsync(
+                    new DesignWorkerRenderRequest(
+                        workerId,
+                        new WorkerDesignRenderPayload(
+                            context.Project.Id,
+                            study.Id,
+                            context.Handle.Path,
+                            adapter.Key,
+                            study.Round,
+                            study.VariantCount,
+                            context.Handle.BaseRef,
+                            context.CommitSha,
+                            context.Run.Id,
+                            context.Task.Id)),
+                    cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(
+                    ex,
+                    "The worker design render for study {StudyId} round {Round} failed on worker {WorkerId}.",
+                    study.Id,
+                    study.Round,
+                    workerId);
+                return await FailAsync(
+                    context,
+                    study,
+                    ex.Message,
+                    DesignStudyStatus.BriefApproved,
+                    cancellationToken,
+                    infrastructure: true);
+            }
+
+            if (!workerResult.Succeeded)
+            {
+                return await FailAsync(
+                    context,
+                    study,
+                    string.IsNullOrWhiteSpace(workerResult.Error)
+                        ? "The worker design render failed without a message."
+                        : workerResult.Error,
+                    DesignStudyStatus.BriefApproved,
+                    cancellationToken,
+                    workerResult.InfrastructureFailure);
+            }
+
+            try
+            {
+                renderedVariants = workerResult.Variants
+                    .Select(variant => variant.ToRenderedVariant())
+                    .ToArray();
+                expectedHashes = workerResult.Variants.ToDictionary(
+                    variant => variant.Id,
+                    variant => variant.ContentHash,
+                    StringComparer.Ordinal);
+            }
+            catch (Exception ex) when (ex is FormatException or ArgumentException or InvalidOperationException)
+            {
+                return await FailAsync(
+                    context,
+                    study,
+                    "The worker returned an invalid design render result: " + ex.Message,
+                    DesignStudyStatus.BriefApproved,
+                    cancellationToken);
+            }
+        }
+        else
         {
-            render = await adapter.RenderAsync(
-                new DesignRenderContext(validation, outputRoot),
+            var changedPaths = await DesignChangedPathsReader.ReadAsync(
+                commands,
+                context.Handle.Path,
+                context.Handle.BaseRef,
+                context.CommitSha,
                 cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(
-                ex,
-                "Design adapter {Adapter} threw while rendering study {StudyId} round {Round}.",
-                adapter.Key,
-                study.Id,
-                study.Round);
-            render = DesignRenderResult.Failed(
-            [
-                new DesignValidationIssue(
-                    "render_failed",
-                    "The design renderer failed unexpectedly: " + ex.GetType().Name + ": " + ex.Message)
-            ]);
-        }
-        finally
-        {
-            TryDelete(outputRoot);
+            if (changedPaths.Failure is not null)
+            {
+                return await FailAsync(
+                    context,
+                    study,
+                    changedPaths.Failure,
+                    DesignStudyStatus.BriefApproved,
+                    cancellationToken,
+                    changedPaths.Infrastructure);
+            }
+
+            var engineResult = await _renderEngine.RenderAsync(
+                new DesignEngineRequest(
+                    context.Handle.Path,
+                    context.Project.Id,
+                    study.Id,
+                    study.Round,
+                    study.VariantCount,
+                    adapter.Key,
+                    changedPaths.Paths),
+                cancellationToken);
+
+            if (!engineResult.Succeeded)
+            {
+                return await FailAsync(
+                    context,
+                    study,
+                    engineResult.Failure ?? "The design variant could not be rendered.",
+                    DesignStudyStatus.BriefApproved,
+                    cancellationToken,
+                    engineResult.Infrastructure);
+            }
+
+            renderedVariants = engineResult.Variants;
         }
 
         stopwatch.Stop();
 
-        if (!render.Succeeded)
+        if (renderedVariants.Count == 0)
         {
             return await FailAsync(
                 context,
                 study,
-                "The design variant failed to render: " + render.Describe(),
+                "The design render produced no variants.",
                 DesignStudyStatus.BriefApproved,
                 cancellationToken);
         }
@@ -206,9 +278,9 @@ public sealed class DesignRunService(
         var stored = new List<(DesignVariant Row, Guid Id, DesignStoredVariant Artifact)>();
         try
         {
-            for (var index = 0; index < render.Variants.Count; index++)
+            for (var index = 0; index < renderedVariants.Count; index++)
             {
-                var variant = render.Variants[index];
+                var variant = renderedVariants[index];
                 var variantId = Guid.NewGuid();
                 var artifact = await artifacts.SaveAsync(
                     context.Project.Id,
@@ -217,6 +289,15 @@ public sealed class DesignRunService(
                     variantId,
                     variant,
                     cancellationToken);
+
+                if (expectedHashes is not null
+                    && expectedHashes.TryGetValue(variant.Id, out var expectedHash)
+                    && !string.Equals(expectedHash, artifact.ContentHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new DesignArtifactStoreException(
+                        $"The worker content hash for variant '{variant.Id}' does not match the stored artifact.");
+                }
+
                 var row = new DesignVariant
                 {
                     Id = variantId,
@@ -316,66 +397,6 @@ public sealed class DesignRunService(
         return DesignRunOutcome.Ok();
     }
 
-    private async Task<(IReadOnlyList<string> Paths, string? Failure, bool Infrastructure)> ReadChangedPathsAsync(
-        DesignRunContext context,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(context.Handle.BaseRef))
-        {
-            return ([], "The worktree has no base ref, so the allowed-path contract cannot be checked.", false);
-        }
-
-        // --no-renames makes a move show its old and new path, so a production file cannot leave
-        // the allowlist inside a rename record.
-        var commandLine = $"git diff --name-only --no-renames \"{context.Handle.BaseRef}...{context.CommitSha}\"";
-        CommandResult result;
-        try
-        {
-            result = await commands.RunAsync(
-                commandLine,
-                context.Handle.Path,
-                ChangedPathsTimeout,
-                environment: null,
-                cancellationToken);
-        }
-        catch (CommandExecutionException ex)
-        {
-            return ([], $"The changed paths could not be read: {ex.Message}", false);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-
-        if (result.InfrastructureFailure)
-        {
-            return (
-                [],
-                "The changed paths could not be read through the worker lane: " + result.Stderr,
-                true);
-        }
-
-        if (result.TimedOut)
-        {
-            return ([], "Reading the changed paths timed out.", true);
-        }
-
-        if (!result.Succeeded)
-        {
-            return (
-                [],
-                $"git diff failed with code {result.ExitCode}: {result.Stderr}",
-                false);
-        }
-
-        var paths = result.Stdout
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(path => path.Length > 0)
-            .ToArray();
-
-        return (paths, null, false);
-    }
-
     private async Task<DesignRunOutcome> FailAsync(
         DesignRunContext context,
         DesignStudy? study,
@@ -453,21 +474,6 @@ public sealed class DesignRunService(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "The design event {EventType} for run {RunId} could not be written.", type, runId);
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                Directory.Delete(path, recursive: true);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // A failed temp cleanup must not hide the render result.
         }
     }
 

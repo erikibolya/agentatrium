@@ -37,7 +37,7 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
     private string? _resumedBy;
     private bool _restarted;
     private bool _aborted;
-    private long _statusBlackoutUntilUtcTicks;
+    private long _statusBlackoutsRemaining;
 
     private FakeMaintenanceApp(
         WebApplication app,
@@ -71,8 +71,10 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
 
     public string BaseUrl { get; private set; } = string.Empty;
 
-    private bool StatusBlackedOut =>
-        Interlocked.Read(ref _statusBlackoutUntilUtcTicks) > DateTime.UtcNow.Ticks;
+    /// <summary>Whether the fake schema readiness probe reports a current migration set.</summary>
+    public bool Ready { get; set; } = true;
+
+    private bool StatusBlackedOut => Interlocked.Read(ref _statusBlackoutsRemaining) > 0;
 
     public IReadOnlyList<string> Calls
     {
@@ -150,11 +152,15 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
 
         // Models the window during a container restart when the old process has stopped accepting
         // connections and the new one is not listening yet. Kestrel aborts the connection, so curl
-        // reports a transport failure (HTTP 000) exactly like an unreachable app.
+        // reports a transport failure (HTTP 000) exactly like an unreachable app. The window is
+        // counted in status polls, not wall-clock time: a fixed duration can expire before a loaded
+        // runner's first poll, which made the deploy-gate test flaky instead of deterministic.
         app.Use(async (context, next) =>
         {
             if (context.Request.Path == "/api/maintenance/status" && fake.StatusBlackedOut)
             {
+                fake.Record("GET /api/maintenance/status (blackout)");
+                Interlocked.Decrement(ref fake._statusBlackoutsRemaining);
                 context.Abort();
                 return;
             }
@@ -200,6 +206,16 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
             return Results.Json(fake.StatusBody());
         });
 
+        app.MapGet("/api/health/ready", () =>
+        {
+            fake.Record("GET /api/health/ready");
+            return fake.Ready
+                ? Results.Json(new { status = "ok", database = "ok", migrations = 46, pending = 0 })
+                : Results.Json(
+                    new { status = "migrations-pending", database = "ok", migrations = 45, pending = 1 },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+        });
+
         app.MapPost("/api/maintenance/abort", () =>
         {
             fake.Record("POST /api/maintenance/abort");
@@ -237,13 +253,11 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
         app.MapPost("/blackout", (HttpRequest request) =>
         {
             fake.Record("POST /blackout");
-            var raw = request.Query["seconds"].ToString();
-            if (double.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
-                && seconds > 0)
+            var raw = request.Query["polls"].ToString();
+            if (int.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, out var polls)
+                && polls > 0)
             {
-                Interlocked.Exchange(
-                    ref fake._statusBlackoutUntilUtcTicks,
-                    DateTime.UtcNow.AddSeconds(seconds).Ticks);
+                Interlocked.Exchange(ref fake._statusBlackoutsRemaining, polls);
             }
 
             return Results.Ok();

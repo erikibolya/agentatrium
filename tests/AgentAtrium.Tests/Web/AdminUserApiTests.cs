@@ -15,7 +15,7 @@ namespace AgentAtrium.Tests.Web;
 /// email, toggle CanReview and revoke. The rendered page is checked through the same host so the
 /// navigation and the management rows are real markup, not a service shortcut.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class AdminUserApiTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private const string Password = "Atrium-Admin-Password-1!";
@@ -218,16 +218,19 @@ public sealed class AdminUserApiTests(PostgresFixture fixture) : IAsyncLifetime
         var userHtml = await userResponse.Content.ReadAsStringAsync();
         Assert.Contains("data-testid=\"admin-users-forbidden\"", userHtml);
         Assert.DoesNotContain("data-testid=\"admin-user-row\"", userHtml);
+        Assert.DoesNotContain("data-testid=\"admin-user-name\"", userHtml);
         Assert.DoesNotContain("data-testid=\"nav-admin\"", userHtml);
-        Assert.DoesNotContain("Una User", userHtml);
         Assert.DoesNotContain("ada@example.test", userHtml);
+        Assert.DoesNotContain("data-testid=\"admin-user-email\"", userHtml);
 
         using var adminClient = await SignInAsync(admin.Email);
         var adminResponse = await adminClient.GetAsync("/admin/users");
         Assert.Equal(HttpStatusCode.OK, adminResponse.StatusCode);
         var adminHtml = await adminResponse.Content.ReadAsStringAsync();
         Assert.Contains("data-testid=\"admin-users-page\"", adminHtml);
-        Assert.Contains("data-testid=\"nav-admin\"", adminHtml);
+        Assert.DoesNotContain("data-testid=\"nav-admin\"", adminHtml);
+        Assert.Contains("data-testid=\"admin-users-back-settings\"", adminHtml);
+        Assert.Contains("data-testid=\"app-account\"", adminHtml);
         Assert.Contains("data-testid=\"admin-user-row\"", adminHtml);
         Assert.Contains("Una User", adminHtml);
         Assert.Contains("una@example.test", adminHtml);

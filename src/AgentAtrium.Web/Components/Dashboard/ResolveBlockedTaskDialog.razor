@@ -59,34 +59,96 @@
                         </dd>
                     </div>
                     <div class="sm:col-span-2">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveTaskGoal</dt>
+                        <dd data-testid="resolve-task-goal" class="mt-0.5 break-words text-[#e2e8f0]">@Goal</dd>
+                    </div>
+                </dl>
+            </section>
+
+            <details data-testid="resolve-task-instructions"
+                     class="rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2">
+                <summary class="cursor-pointer font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Failure.ResolveInstructionsTitle</summary>
+                <p class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.Failure.ResolveInstructionsHint</p>
+                <dl class="mt-2 grid gap-2 text-[11px] leading-5">
+                    <div>
                         <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveDescriptionLabel</dt>
-                        <dd data-testid="resolve-context-description" class="mt-0.5 break-words text-[#e2e8f0]">
-                            @(TaskResolutionPlan.Excerpt(Task.Description, 240) is { Length: > 0 } description
+                        <dd data-testid="resolve-context-description" class="mt-0.5 whitespace-pre-wrap break-words text-[#e2e8f0]">
+                            @(TaskResolutionPlan.Excerpt(Task.Description, DescriptionExcerptChars) is { Length: > 0 } description
                                 ? description
                                 : UiText.Failure.ResolveNoDescription)
                         </dd>
                     </div>
-                    <div class="sm:col-span-2">
+                    <div>
                         <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Failure.ResolveAcceptanceLabel</dt>
-                        <dd data-testid="resolve-context-acceptance" class="mt-0.5 break-words text-[#e2e8f0]">
-                            @(TaskResolutionPlan.Excerpt(Task.AcceptanceCriteria, 160) is { Length: > 0 } acceptance
+                        <dd data-testid="resolve-context-acceptance" class="mt-0.5 whitespace-pre-wrap break-words text-[#e2e8f0]">
+                            @(TaskResolutionPlan.Excerpt(Task.AcceptanceCriteria, AcceptanceExcerptChars) is { Length: > 0 } acceptance
                                 ? acceptance
                                 : UiText.Failure.ResolveNoAcceptance)
                         </dd>
                     </div>
                 </dl>
-            </section>
+            </details>
 
             <section data-testid="resolve-what-happened"
                      class="rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.06] px-3 py-3">
                 <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fecaca]">@UiText.Failure.ResolveWhatHappened</p>
-                <p data-testid="resolve-what-happened-summary" class="mt-1.5 text-[12px] leading-5 text-[#f1f5f9]">
-                    @(string.IsNullOrWhiteSpace(Explanation?.Summary) ? UiText.Failure.DialogNoExplanation : Explanation.Summary)
-                </p>
-                <p data-testid="resolve-what-happened-history" class="mt-1.5 text-[11px] leading-5 text-[#fca5a5]">
-                    @HistoryText
+                <p data-testid="resolve-what-happened-narrative" class="mt-1.5 text-[12px] leading-5 text-[#f1f5f9]">
+                    @Narrative
                 </p>
             </section>
+
+            @if (FeedbackSignature is not null)
+            {
+                <section data-testid="resolve-review-feedback"
+                         class="rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-3">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#bae6fd]">@UiText.Failure.ResolveReviewFeedbackTitle</p>
+                    <p data-testid="resolve-review-feedback-signature" class="mt-1.5 font-mono text-[11px] leading-5 text-[#e0f2fe]">
+                        @string.Format(
+                            CultureInfo.CurrentCulture,
+                            UiText.Failure.ResolveReviewFeedbackSignature,
+                            ReviewFeedbackSignature.Shorten(FeedbackSignature),
+                            FeedbackRepeat,
+                            FeedbackDistinct)
+                    </p>
+                    <p class="mt-1.5 text-[11px] leading-5 text-slate-400">@UiText.Failure.ResolveReviewFeedbackExplanation</p>
+                    @if (Explanation?.StopReason == TaskStopReason.ReviewFeedbackStalled)
+                    {
+                        <p data-testid="resolve-review-feedback-stalled" class="mt-1.5 text-[11px] leading-5 text-[#fca5a5]">
+                            @UiText.Failure.ResolveReviewFeedbackStalled
+                        </p>
+                    }
+                </section>
+            }
+
+            @if (Split is { } split)
+            {
+                <section data-testid="resolve-split"
+                         class="rounded-xl border border-[#fbbf24]/25 bg-[#fbbf24]/[0.06] px-3 py-3">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fde68a]">@UiText.Failure.ResolveSplitTitle</p>
+                    <p data-testid="resolve-split-reviewer" class="mt-1.5 text-[12px] leading-5 text-[#f1f5f9]">
+                        @string.Format(CultureInfo.CurrentCulture, UiText.Failure.ResolveSplitReviewer, ReviewerRequiredText)
+                    </p>
+                    <p data-testid="resolve-split-goal" class="mt-1.5 text-[11px] leading-5 text-[#e2e8f0]">
+                        @string.Format(
+                            CultureInfo.CurrentCulture,
+                            UiText.Failure.ResolveSplitGoal,
+                            string.IsNullOrWhiteSpace(split.GoalTitle) ? "—" : split.GoalTitle,
+                            split.GoalStatus is { } goalStatus ? UiText.Status.TaskLabel(goalStatus) : "—")
+                    </p>
+                    <p data-testid="resolve-split-children" class="mt-1.5 text-[11px] leading-5 text-[#e2e8f0]">
+                        @ChildrenText
+                    </p>
+                    <p data-testid="resolve-split-original" class="mt-1.5 text-[11px] leading-5 text-slate-400">
+                        @string.Format(CultureInfo.CurrentCulture, UiText.Failure.ResolveSplitOriginalWork, RunBranch)
+                    </p>
+                    @if (SplitReasonText is { Length: > 0 } splitReason)
+                    {
+                        <p data-testid="resolve-split-reason" class="mt-1.5 text-[11px] leading-5 text-slate-400">
+                            @string.Format(CultureInfo.CurrentCulture, UiText.Failure.ResolveSplitReason, splitReason)
+                        </p>
+                    }
+                </section>
+            }
 
             <section data-testid="resolve-options">
                 <div class="flex flex-wrap items-baseline justify-between gap-2">
@@ -209,11 +271,11 @@
 @code {
     public const int MaxGuidanceChars = 1000;
 
-    /// <summary>The longest task description excerpt shown in the context block.</summary>
-    public const int DescriptionExcerptChars = 240;
+    /// <summary>The longest task description excerpt shown in the collapsed technical instructions.</summary>
+    public const int DescriptionExcerptChars = 1200;
 
-    /// <summary>The longest acceptance-criteria excerpt shown in the context block.</summary>
-    public const int AcceptanceExcerptChars = 160;
+    /// <summary>The longest acceptance-criteria excerpt shown in the collapsed technical instructions.</summary>
+    public const int AcceptanceExcerptChars = 800;
 
     [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
 
@@ -264,7 +326,9 @@
 
     private IReadOnlyList<TaskResolutionOption> Options => TaskResolutionPlan.Options(Explanation);
 
-    private string HistoryText => TaskResolutionPlan.History(Explanation);
+    private string Goal => TaskResolutionPlan.Goal(Task);
+
+    private string Narrative => TaskResolutionPlan.Narrative(Task, Explanation);
 
     private string RunBranch =>
         Explanation?.Branch.RunBranch
@@ -305,6 +369,77 @@
                 : UiText.Failure.ResolveNoVerdict;
         }
     }
+
+    private string? FeedbackSignature =>
+        Explanation?.LatestRun?.DecisionFeedbackSignature ?? Explanation?.Split?.Signature;
+
+    private int FeedbackRepeat => Explanation?.LatestRun?.DecisionFeedbackRepeat ?? Explanation?.Split?.RepeatCount ?? 1;
+
+    private int FeedbackDistinct => Explanation?.LatestRun?.DecisionFeedbackDistinct ?? 1;
+
+    private FailureSplitEvidence? Split => Explanation?.Split;
+
+    private string ReviewerRequiredText
+    {
+        get
+        {
+            var review = Explanation?.LatestRun?.Review;
+            var required = review?.Feedback;
+            if (string.IsNullOrWhiteSpace(required))
+            {
+                required = review?.Summary;
+            }
+
+            if (string.IsNullOrWhiteSpace(required))
+            {
+                required = Explanation?.LatestRun?.DecisionFeedback;
+            }
+
+            if (string.IsNullOrWhiteSpace(required))
+            {
+                var finding = review?.Findings.FirstOrDefault();
+                required = finding is null
+                    ? null
+                    : string.IsNullOrWhiteSpace(finding.Location)
+                        ? finding.Message
+                        : finding.Location + " · " + finding.Message;
+            }
+
+            return string.IsNullOrWhiteSpace(required)
+                ? UiText.Failure.NoReviewerFeedback
+                : TaskResolutionPlan.Excerpt(required, 240);
+        }
+    }
+
+    private string ChildrenText
+    {
+        get
+        {
+            if (Split is null)
+            {
+                return string.Empty;
+            }
+
+            if (Split.Children.Count == 0)
+            {
+                return UiText.Failure.ResolveSplitNoChildren;
+            }
+
+            var children = string.Join(
+                ", ",
+                Split.Children.Select(child =>
+                    $"{child.Title} ({UiText.Status.TaskLabel(child.Status)})"));
+            return string.Format(CultureInfo.CurrentCulture, UiText.Failure.ResolveSplitChildren, children);
+        }
+    }
+
+    private string? SplitReasonText => Split?.Reason switch
+    {
+        ReviewFeedbackPolicy.ReasonSameSignature => UiText.Failure.ResolveSplitReasonSameSignature,
+        ReviewFeedbackPolicy.ReasonMultipleBlockers => UiText.Failure.ResolveSplitReasonMultipleBlockers,
+        ReviewFeedbackPolicy.ReasonDistinctLimit => UiText.Failure.ResolveSplitReasonDistinctLimit,
+        _ => null
+    };
 
     private string ConfirmLabel => _selectedKind switch
     {

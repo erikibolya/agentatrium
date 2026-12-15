@@ -92,6 +92,141 @@
     border-color: color-mix(in srgb, var(--color-atrium-cyan) 55%, var(--color-atrium-line));
     color: #ffffff;
   }
+
+  /* Sanitized Markdown body for the knowledge pages. Rendered server-side only; raw HTML is
+     escaped before it ever reaches this class. */
+  .atrium-prose {
+    color: var(--color-atrium-text);
+    font-size: 14px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+
+  .atrium-prose h1,
+  .atrium-prose h2 {
+    margin-top: 1.25rem;
+    margin-bottom: 0.5rem;
+    font-size: 21px;
+    font-weight: 600;
+    color: #ffffff;
+  }
+
+  .atrium-prose h3,
+  .atrium-prose h4 {
+    margin-top: 1rem;
+    margin-bottom: 0.35rem;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--color-atrium-text);
+  }
+
+  .atrium-prose p,
+  .atrium-prose li {
+    font-size: 14px;
+    line-height: 1.7;
+    color: #cbd5e1;
+  }
+
+  .atrium-prose p + p {
+    margin-top: 0.6rem;
+  }
+
+  .atrium-prose ul {
+    margin-top: 0.4rem;
+    padding-left: 1.25rem;
+    list-style: disc;
+  }
+
+  .atrium-prose ol {
+    margin-top: 0.4rem;
+    padding-left: 1.25rem;
+    list-style: decimal;
+  }
+
+  .atrium-prose li + li {
+    margin-top: 0.35rem;
+  }
+
+  .atrium-prose a {
+    color: #7dd3fc;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .atrium-prose a:hover {
+    color: #ffffff;
+  }
+
+  .atrium-prose a:focus-visible {
+    border-radius: 2px;
+    outline: none;
+    box-shadow: 0 0 0 2px var(--color-atrium-cyan);
+  }
+
+  .atrium-prose code {
+    border: 1px solid var(--color-atrium-line);
+    border-radius: 6px;
+    background: rgb(0 0 0 / 0.3);
+    padding: 0.1rem 0.3rem;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--color-atrium-text);
+  }
+
+  .atrium-prose pre {
+    margin-top: 0.6rem;
+    overflow-x: auto;
+    border: 1px solid var(--color-atrium-line);
+    border-radius: 12px;
+    background: rgb(0 0 0 / 0.3);
+    padding: 0.75rem;
+  }
+
+  .atrium-prose pre code {
+    border: 0;
+    background: transparent;
+    padding: 0;
+  }
+
+  .atrium-prose blockquote {
+    margin-top: 0.6rem;
+    border-left: 2px solid var(--color-atrium-cyan);
+    padding-left: 0.75rem;
+    color: var(--color-atrium-muted);
+  }
+
+  .atrium-prose table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 0.6rem;
+  }
+
+  .atrium-prose th,
+  .atrium-prose td {
+    border: 1px solid var(--color-atrium-line);
+    padding: 0.35rem 0.5rem;
+    text-align: left;
+  }
+
+  .atrium-prose th {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--color-atrium-muted);
+  }
+
+  .atrium-prose hr {
+    margin: 1rem 0;
+    border: 0;
+    border-top: 1px solid var(--color-atrium-line-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse {
+    animation: none !important;
+  }
 }
 
 @layer utilities {
@@ -116,6 +251,15 @@
 
   .scrollbar-thin::-webkit-scrollbar-thumb:hover {
     background: #475569;
+  }
+
+  .scrollbar-hide {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
   }
 
   .grid-bg {
@@ -286,4 +430,84 @@ html.light .text-\[\#fbcfe8\],
 html.light .text-\[\#fed7aa\],
 html.light .text-\[\#fca5a5\] {
   color: #0f172a !important;
+}
+/* Narrow-screen project panel drawer. The same ProjectPanel renders as an overlay below lg
+   and collapses back to the fixed 320 px column at 1024 px and above. */
+.project-panel-drawer-open {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 50;
+  display: flex;
+  height: 100%;
+  max-width: calc(100vw - 2rem);
+  box-shadow: 0 24px 60px rgba(2, 6, 23, 0.55);
+}
+@media (min-width: 64rem) {
+  .project-panel-drawer-open {
+    position: static;
+    z-index: auto;
+    width: 320px;
+    max-width: 320px;
+    box-shadow: none;
+    background-color: rgba(15, 23, 42, 0.7);
+  }
+}
+/* The shared header gives the primary navigation its own full-width row below md and lets it
+   take the remaining desktop row space from md up. */
+@media (min-width:48rem){.md\:flex-1{flex:1}}
+/* Keep the xl block utility in the compiled stylesheet: shell layout verification and
+   downstream header tweaks rely on the shared breakpoint utility being present. */
+@media (min-width:80rem){.xl\:block{display:block}}
+
+/* Design Studio preview surface: native fullscreen stage and the pointer resizer handle. */
+.design-preview-stage:fullscreen {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100dvh;
+  background: #000;
+  padding: 0 12px 12px;
+}
+
+.design-preview-stage::backdrop {
+  background: #000;
+}
+
+.design-preview-resizer {
+  touch-action: none;
+  user-select: none;
+  cursor: col-resize;
+}
+
+.design-preview-resizer-line {
+  display: block;
+  width: 2px;
+  height: 100%;
+  margin: 0 auto;
+  border-radius: 999px;
+  background: #475569;
+  transition: background-color 120ms ease;
+}
+
+.design-preview-resizer:hover .design-preview-resizer-line,
+.design-preview-resizer:focus-visible .design-preview-resizer-line,
+.design-preview-resizer.is-dragging .design-preview-resizer-line {
+  background: #c084fc;
+}
+
+.design-preview-resizer:focus-visible {
+  outline: 2px solid #c084fc;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .design-preview-resizer-line,
+  .design-preview-stage,
+  [data-testid="design-inspector"],
+  [data-testid="design-fullscreen-preview"] {
+    transition: none !important;
+    animation: none !important;
+  }
 }

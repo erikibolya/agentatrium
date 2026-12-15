@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Threading.RateLimiting;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Reviews;
@@ -44,6 +45,8 @@ builder.Services.AddAuthorization(options =>
     options.FallbackPolicy = new AuthorizationPolicyBuilder()
         .RequireAuthenticatedUser()
         .Build();
+    options.AddPolicy(AtriumPolicies.InstanceAdmin, policy =>
+        policy.RequireRole(AccountRole.Admin.ToString()));
 });
 
 var securityOptions = builder.Configuration
@@ -197,21 +200,30 @@ builder.Services.AddScoped<IAutonomySessionReviewService>(
     services => services.GetRequiredService<AutonomySessionReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<TeamSettingsService>();
+builder.Services.AddScoped<KnowledgeQueryService>();
+builder.Services.AddScoped<KnowledgeAccessService>();
+builder.Services.AddScoped<KnowledgeCurationUiService>();
 builder.Services.AddScoped<TemporaryBoostService>();
 builder.Services.AddSingleton<TemporaryBoostAutoScheduler>();
 builder.Services.AddSingleton<AgentAtrium.Supervisor.IAutoBoostScheduler>(
     services => services.GetRequiredService<TemporaryBoostAutoScheduler>());
 builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
+builder.Services.AddScoped<KnowledgePageService>();
+builder.Services.AddScoped<IKnowledgePageService>(services => services.GetRequiredService<KnowledgePageService>());
 builder.Services.AddScoped<DesignDecisionService>();
 builder.Services.AddScoped<IDesignDecisionService>(services => services.GetRequiredService<DesignDecisionService>());
 builder.Services.AddScoped<IDesignService>(services => new DesignService(
     services.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<AtriumDbContext>>(),
     services.GetRequiredService<TimeProvider>(),
     services.GetService<IProjectAccess>(),
-    services.GetRequiredService<IDesignDecisionService>()));
+    services.GetRequiredService<IDesignDecisionService>(),
+    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorSignal>(),
+    services.GetRequiredService<AgentAtrium.Supervisor.SupervisorEvents>(),
+    services.GetRequiredService<AgentAtrium.Core.Design.IDesignArtifactStore>()));
 builder.Services.AddScoped<DesignPreviewService>();
 builder.Services.AddScoped<IDesignPreviewService>(services => services.GetRequiredService<DesignPreviewService>());
+builder.Services.AddScoped<IDesignVariantRecoveryService, DesignVariantRecoveryService>();
 builder.Services.AddScoped<IDesignMetricsService, DesignMetricsService>();
 builder.Services.AddHostedService<DesignPreviewReaper>();
 builder.Services.AddHttpClient(AgentAtrium.Web.Api.DesignLivePreviewApi.HttpClientName, client =>
@@ -221,7 +233,9 @@ builder.Services.AddHttpClient(AgentAtrium.Web.Api.DesignLivePreviewApi.HttpClie
     client.Timeout = TimeSpan.FromSeconds(20);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<ITaskService, TaskService>();
+builder.Services.AddScoped<IAuditService, AuditService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
+builder.Services.AddScoped<ITaskRunNowService, TaskRunNowService>();
 builder.Services.AddScoped<TaskRecoveryCoordinator>();
 builder.Services.AddScoped<ITaskRecoveryService>(services =>
     services.GetRequiredService<TaskRecoveryCoordinator>());
@@ -234,6 +248,11 @@ builder.Services.Configure<RemediationChatOptions>(
 builder.Services.AddSingleton<IRemediationChatAgent, OpenCodeRemediationChatAgent>();
 builder.Services.AddSingleton<IRemediationChatWorktreeGuard, WorktreeRemediationChatGuard>();
 builder.Services.AddScoped<IRemediationChatService, RemediationChatService>();
+builder.Services.Configure<RolePromptAssistantOptions>(
+    builder.Configuration.GetSection(RolePromptAssistantOptions.SectionName));
+builder.Services.AddSingleton<IRolePromptAssistantAgent, OpenCodeRolePromptAssistantAgent>();
+// Singleton so MaxConcurrentDrafts bounds the whole application instance, not one Blazor circuit.
+builder.Services.AddSingleton<IRolePromptAssistantService, RolePromptAssistantService>();
 builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();
@@ -244,6 +263,7 @@ builder.Services.AddScoped<WorkerUpdateService>();
 builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveService>();
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<AgentAtrium.Core.Workers.IWorkerDesignFiles, WorkerCommandDesignFiles>();
+builder.Services.AddSingleton<AgentAtrium.Core.Design.IDesignWorkerRenderer, WorkerDesignRenderer>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
 builder.Services.AddSingleton<AgentAtrium.Core.Queue.IRecoveredRunSessionInterrupter>(
@@ -263,6 +283,22 @@ builder.Services.AddOptions<PlatformMaintenanceOptions>()
     .ValidateOnStart();
 builder.Services.AddSingleton<PlatformMaintenanceCoordinator>();
 builder.Services.AddHostedService<PlatformMaintenanceService>();
+
+// Per-project working hours: a deterministic DB poll that starts/pauses loops at the window
+// boundaries. It never cancels an in-flight run and never overrides a human or safety stop.
+builder.Services.AddOptions<SupervisorScheduleOptions>()
+    .Bind(builder.Configuration.GetSection(SupervisorScheduleOptions.SectionName))
+    .Validate(
+        options => options.PollSeconds > 0,
+        "SupervisorSchedule:PollSeconds must be positive.")
+    .Validate(
+        options => options.InitialDelaySeconds >= 0,
+        "SupervisorSchedule:InitialDelaySeconds must not be negative.")
+    .Validate(
+        options => options.ManualOverrideMinutes > 0,
+        "SupervisorSchedule:ManualOverrideMinutes must be positive.")
+    .ValidateOnStart();
+builder.Services.AddHostedService<SupervisorScheduleService>();
 
 // Read-only MCP surface for external AI clients. It reuses the dashboard, run, task, queue and
 // metrics read services and is guarded by the bearer-token/loopback middleware below.
@@ -399,6 +435,25 @@ app.UseAntiforgery();
 app.MapStaticAssets().AllowAnonymous();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agentatrium" }))
     .AllowAnonymous();
+app.MapGet("/api/health/ready", async (
+        DatabaseReadinessProbe readinessProbe,
+        CancellationToken cancellationToken) =>
+    {
+        var readiness = await readinessProbe.CheckAsync(cancellationToken);
+        var payload = new
+        {
+            status = readiness.Status,
+            database = readiness.Status == DatabaseReadinessProbe.MigrationsPending
+                ? "ok"
+                : readiness.Status,
+            migrations = readiness.AppliedMigrations,
+            pending = readiness.PendingMigrations
+        };
+        return readiness.Ready
+            ? Results.Ok(payload)
+            : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
+    })
+    .AllowAnonymous();
 
 app.MapAuthApi();
 
@@ -419,6 +474,7 @@ app.MapProjectSyncApi();
 // call; the project page only renders the same controls after the same check.
 app.MapProjectMembershipApi();
 app.MapTaskApi();
+app.MapAuditApi();
 
 // Administrator-only account administration: paginated users, global role changes and
 // deactivation. A regular user is refused by the same server-side check on every call.
@@ -430,6 +486,7 @@ app.MapDesignPreviewApi();
 app.MapDesignLivePreviewApi();
 app.MapAutonomyReportApi();
 app.MapKnowledgeApi();
+app.MapKnowledgeCurationApi();
 
 // The autonomy session review page is the only human decision surface: it reads the persisted
 // report and posts approve / request changes / reject for one feature at a time. It sits behind

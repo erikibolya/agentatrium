@@ -2,6 +2,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace AgentAtrium.Infrastructure.Knowledge;
 
@@ -13,7 +14,9 @@ namespace AgentAtrium.Infrastructure.Knowledge;
 /// </summary>
 public sealed class KnowledgeCurationService(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider timeProvider) : IKnowledgeCurationService
+    TimeProvider timeProvider,
+    IEmbeddingClient? embeddings = null,
+    ILogger<KnowledgeCurationService>? logger = null) : IKnowledgeCurationService
 {
     private const float SearchTitleSimilarityThreshold = 0.3f;
 
@@ -38,16 +41,19 @@ public sealed class KnowledgeCurationService(
         await EnsureProjectWriteAccessAsync(db, request.ProjectId, actor, cancellationToken);
         await EnsureRoleExistsAsync(db, request.Scope, request.RoleId, cancellationToken);
 
-        var duplicate = await FindDuplicateAsync(
-            db,
-            request.ProjectId,
-            request.Scope,
-            request.RoleId,
-            normalizedTitle,
-            excludeEntryId: null,
-            cancellationToken);
+        var duplicate = request.RevisionOfEntryId is { } revisionOfId
+            ? await LoadRevisionTargetAsync(db, request, revisionOfId, cancellationToken)
+            : await FindDuplicateAsync(
+                db,
+                request.ProjectId,
+                request.Scope,
+                request.RoleId,
+                normalizedTitle,
+                excludeEntryId: null,
+                cancellationToken);
 
-        if (duplicate is not null &&
+        if (request.RevisionOfEntryId is null &&
+            duplicate is not null &&
             duplicate.Status == KnowledgeStatus.Proposed &&
             string.Equals(duplicate.NormalizedTitle, normalizedTitle, StringComparison.Ordinal) &&
             string.Equals(duplicate.ContentHash, contentHash, StringComparison.Ordinal))
@@ -126,8 +132,9 @@ public sealed class KnowledgeCurationService(
         }
 
         // Role scope is unique by project and role, not by title: editing the pending revision of
-        // the role's one entry is allowed. Project scope keeps title dedupe on every edit.
-        if (entry.Scope == KnowledgeScope.Project)
+        // the role's one entry is allowed. An edit proposal keeps the entry identity its approval
+        // will supersede, so it is not checked against the live row's title either.
+        if (entry.Scope == KnowledgeScope.Project && entry.RevisionOfEntryId is null)
         {
             var duplicate = await FindDuplicateAsync(
                 db,
@@ -144,19 +151,44 @@ public sealed class KnowledgeCurationService(
             }
         }
 
+        var newContentHash = KnowledgeContent.ComputeHash(normalizedTitle, body, tags);
+        var contentChanged = !string.Equals(entry.ContentHash, newContentHash, StringComparison.Ordinal);
+
         entry.Title = title;
         entry.NormalizedTitle = normalizedTitle;
         entry.Body = body;
         entry.Tags = tags;
         entry.ReviewAfter = request.ReviewAfter;
         entry.UpdatedAt = now;
-        entry.ContentHash = KnowledgeContent.ComputeHash(normalizedTitle, body, tags);
+        entry.ContentHash = newContentHash;
         entry.Version += 1;
+
+        if (contentChanged)
+        {
+            // Drop the old vector in the same transaction as the new body. If the process stops
+            // before the post-commit embedding follow-up runs, retrieval sees no vector for this
+            // entry and uses full text instead of scoring the old vector against the new content.
+            entry.EmbeddingVector = null;
+            entry.EmbeddingModel = null;
+            entry.EmbeddingStatus = "NotRequested";
+            entry.EmbeddingFailure = null;
+            entry.EmbeddingError = null;
+            entry.EmbeddedAt = null;
+        }
 
         AppendVersion(db, entry, KnowledgeVersionKind.Edited, actor.Name, now);
         AppendAudit(db, entry, KnowledgeAuditAction.Edited, actor, now);
 
         await db.SaveChangesAsync(cancellationToken);
+
+        // Only an active entry is retrievable, and only changed content invalidates its vector.
+        // An unchanged edit keeps the existing vector and does not call the provider again. The
+        // refresh runs after the edit is durable, so a slow provider can neither delay nor undo it.
+        if (entry.Status == KnowledgeStatus.Active && contentChanged)
+        {
+            await TryEmbedPersistedAsync(request.ProjectId, entry.Id, cancellationToken);
+        }
+
         return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
     }
 
@@ -172,16 +204,20 @@ public sealed class KnowledgeCurationService(
         // The supersede and activate steps use two saves inside one transaction. The first save
         // frees the active role/title uniqueness slot before the replacement becomes active, and
         // a failure after the first save rolls the supersede back.
+        var activated = false;
         await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
         var strategy = strategyDb.Database.CreateExecutionStrategy();
         await strategy.ExecuteAsync(async ct =>
         {
+            activated = false;
             await using var db = await factory.CreateDbContextAsync(ct);
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
             var entry = await LoadEntryAsync(db, projectId, entryId, ct);
             if (entry.Status == KnowledgeStatus.Active)
             {
+                // Repeating an approval is idempotent. It must not call the provider again or
+                // replace an already-stored vector with a failure condition.
                 await transaction.RollbackAsync(ct);
                 return;
             }
@@ -212,7 +248,17 @@ public sealed class KnowledgeCurationService(
 
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            activated = true;
         }, cancellationToken);
+
+        // Activation is durable before the provider is called. A slow or unavailable embedding
+        // host must never hold the approval transaction open or roll the approval back; the
+        // follow-up records the typed condition on the active row instead. Only the transition
+        // from Proposed to Active embeds; an already-active row is left exactly as it was.
+        if (activated)
+        {
+            await TryEmbedPersistedAsync(projectId, entryId, cancellationToken);
+        }
 
         await using var resultDb = await factory.CreateDbContextAsync(cancellationToken);
         return await LoadHistoryTreeAsync(resultDb, entryId, cancellationToken, projectId);
@@ -311,11 +357,80 @@ public sealed class KnowledgeCurationService(
         return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
     }
 
-    public async Task<KnowledgeEntry> SupersedeAsync(
+    public async Task<KnowledgeEntry> RestoreAsync(
         Guid projectId,
+        Guid entryId,
+        KnowledgeActor actor,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var now = timeProvider.GetUtcNow();
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var entry = await LoadEntryAsync(db, projectId, entryId, cancellationToken);
+        await EnsureProjectWriteAccessAsync(db, projectId, actor, cancellationToken);
+
+        if (entry.Status == KnowledgeStatus.Active)
+        {
+            return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
+        }
+
+        if (entry.Status != KnowledgeStatus.Archived || entry.ApprovedAt is null)
+        {
+            throw new KnowledgeConflictException(
+                "Only an archived approved entry can be restored.");
+        }
+
+        entry.Status = KnowledgeStatus.Active;
+        entry.UpdatedAt = now;
+        entry.Version += 1;
+        AppendVersion(db, entry, KnowledgeVersionKind.Restored, actor.Name, now);
+        AppendAudit(db, entry, KnowledgeAuditAction.Restored, actor, now);
+
+        await db.SaveChangesAsync(cancellationToken);
+        return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
+    }
+
+    public async Task<KnowledgeEntry> ConfirmReviewAsync(
+        Guid projectId,
+        Guid entryId,
+        DateTimeOffset? reviewAfter,
+        string? note,
+        KnowledgeActor actor,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var now = timeProvider.GetUtcNow();
+
+        if (reviewAfter is { } due && due < new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero))
+        {
+            throw new KnowledgeValidationException(
+                "The next review date must be today or later.");
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var entry = await LoadEntryAsync(db, projectId, entryId, cancellationToken);
+        await EnsureProjectWriteAccessAsync(db, projectId, actor, cancellationToken);
+
+        if (entry.Status != KnowledgeStatus.Active)
+        {
+            throw new KnowledgeConflictException(
+                "Only an approved entry can be reviewed.");
+        }
+
+        entry.ReviewAfter = reviewAfter;
+        entry.UpdatedAt = now;
+        AppendAudit(db, entry, KnowledgeAuditAction.ReviewConfirmed, actor, now, TruncateDetail(note));
+
+        await db.SaveChangesAsync(cancellationToken);
+        return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
+    }
+
+    public async Task<KnowledgeEntry> SupersedeAsync(        Guid projectId,
         Guid entryId,
         Guid replacementEntryId,
         KnowledgeActor actor,
+        string? reason = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(actor);
@@ -342,7 +457,15 @@ public sealed class KnowledgeCurationService(
             return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
         }
 
-        SupersedeRow(db, entry, replacement, actor, now, $"Superseded by {replacement.Id}");
+        SupersedeRow(
+            db,
+            entry,
+            replacement,
+            actor,
+            now,
+            string.IsNullOrWhiteSpace(reason)
+                ? $"Superseded by {replacement.Id}"
+                : $"Superseded by {replacement.Id}: {reason.Trim()}");
         await db.SaveChangesAsync(cancellationToken);
         return await LoadHistoryTreeAsync(db, entry.Id, cancellationToken);
     }
@@ -404,6 +527,33 @@ public sealed class KnowledgeCurationService(
         return await query
             .OrderByDescending(x => x.Pinned)
             .ThenByDescending(x => x.UpdatedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<KnowledgeEntry>> ListProposedAsync(
+        Guid projectId,
+        KnowledgeScope? scope = null,
+        Guid? roleId = null,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var query = db.KnowledgeEntries
+            .AsNoTracking()
+            .Where(x => x.ProjectId == projectId && x.Status == KnowledgeStatus.Proposed);
+
+        if (scope is { } selectedScope)
+        {
+            query = query.Where(x => x.Scope == selectedScope);
+        }
+
+        if (roleId is { } selectedRole)
+        {
+            query = query.Where(x => x.RoleId == selectedRole);
+        }
+
+        return await query
+            .OrderByDescending(x => x.UpdatedAt)
+            .ThenByDescending(x => x.Id)
             .ToListAsync(cancellationToken);
     }
 
@@ -515,6 +665,35 @@ public sealed class KnowledgeCurationService(
             """).ToListAsync(cancellationToken);
     }
 
+    private static async Task<KnowledgeEntry?> LoadRevisionTargetAsync(
+        AtriumDbContext db,
+        KnowledgeProposeRequest request,
+        Guid revisionOfId,
+        CancellationToken cancellationToken)
+    {
+        var target = await db.KnowledgeEntries
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                entry => entry.Id == revisionOfId && entry.ProjectId == request.ProjectId,
+                cancellationToken)
+            ?? throw new KnowledgeNotFoundException(
+                $"Knowledge entry {revisionOfId} was not found in project {request.ProjectId}.");
+
+        if (target.Status != KnowledgeStatus.Active)
+        {
+            throw new KnowledgeConflictException(
+                "An edit proposal can only target an approved entry.");
+        }
+
+        if (target.Scope != request.Scope || target.RoleId != request.RoleId)
+        {
+            throw new KnowledgeValidationException(
+                "An edit proposal must keep the entry scope and role.");
+        }
+
+        return target;
+    }
+
     private async Task<KnowledgeEntry?> FindDuplicateAsync(
         AtriumDbContext db,
         Guid projectId,
@@ -607,6 +786,179 @@ public sealed class KnowledgeCurationService(
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Embeds an already-active entry in its own context after the write committed. Any failure is
+    /// logged and persisted as a typed condition; it can never fail the approval or the edit.
+    /// </summary>
+    private async Task TryEmbedPersistedAsync(
+        Guid projectId,
+        Guid entryId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            var entry = await db.KnowledgeEntries.FirstOrDefaultAsync(
+                row => row.Id == entryId && row.ProjectId == projectId,
+                cancellationToken);
+            if (entry is null || entry.Status != KnowledgeStatus.Active)
+            {
+                return;
+            }
+
+            await TryEmbedAsync(entry, cancellationToken);
+
+            // Write the vector only while the row still carries the content hash that was
+            // embedded. A concurrent edit that lands first keeps its own (newer) content and the
+            // stale vector is discarded instead of being attached to the wrong body.
+            var affected = await db.KnowledgeEntries
+                .Where(row => row.Id == entryId &&
+                              row.ProjectId == projectId &&
+                              row.Status == KnowledgeStatus.Active &&
+                              row.ContentHash == entry.ContentHash)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(row => row.EmbeddingVector, entry.EmbeddingVector)
+                        .SetProperty(row => row.EmbeddingModel, entry.EmbeddingModel)
+                        .SetProperty(row => row.EmbeddingStatus, entry.EmbeddingStatus)
+                        .SetProperty(row => row.EmbeddingFailure, entry.EmbeddingFailure)
+                        .SetProperty(row => row.EmbeddingError, entry.EmbeddingError)
+                        .SetProperty(row => row.EmbeddedAt, entry.EmbeddedAt),
+                    cancellationToken);
+            if (affected == 0)
+            {
+                logger?.LogDebug(
+                    "Knowledge entry {EntryId} changed while it was being embedded; the stale vector was discarded.",
+                    entryId);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(
+                ex,
+                "Knowledge entry {EntryId} was saved but its embedding follow-up failed; retrieval falls back to full text.",
+                entryId);
+        }
+    }
+
+    private async Task<bool> TryEmbedAsync(
+        KnowledgeEntry entry,
+        CancellationToken cancellationToken)
+    {
+        if (embeddings is null)
+        {
+            ApplyEmbeddingFailure(
+                entry,
+                EmbeddingFailureKind.Disabled,
+                "No embedding client is configured.");
+            return false;
+        }
+
+        if (!embeddings.Enabled)
+        {
+            ApplyEmbeddingFailure(
+                entry,
+                EmbeddingFailureKind.Disabled,
+                "The embedding provider is disabled.");
+            return false;
+        }
+
+        var text = BuildEmbeddingText(entry);
+        try
+        {
+            var result = await embeddings.EmbedAsync(text, cancellationToken);
+            if (!result.Succeeded)
+            {
+                var failure = result.Failure ?? new EmbeddingFailure(
+                    EmbeddingFailureKind.InvalidResponse,
+                    "The embedding provider returned no result.");
+                ApplyEmbeddingFailure(entry, failure.Kind, failure.Message);
+                return false;
+            }
+
+            if (result.Vectors.Count != 1)
+            {
+                ApplyEmbeddingFailure(
+                    entry,
+                    EmbeddingFailureKind.InvalidResponse,
+                    $"The embedding provider returned {result.Vectors.Count} vectors for one entry.");
+                return false;
+            }
+
+            var vector = result.Vectors[0].ToArray();
+            if (vector.Length == 0)
+            {
+                ApplyEmbeddingFailure(
+                    entry,
+                    EmbeddingFailureKind.InvalidResponse,
+                    "The embedding provider returned an empty vector.");
+                return false;
+            }
+
+            if (embeddings.Dimensions > 0 && vector.Length != embeddings.Dimensions)
+            {
+                ApplyEmbeddingFailure(
+                    entry,
+                    EmbeddingFailureKind.DimensionMismatch,
+                    $"The embedding provider returned {vector.Length} dimensions; {embeddings.Dimensions} are configured.");
+                return false;
+            }
+
+            entry.EmbeddingVector = vector;
+            entry.EmbeddingModel = embeddings.Model;
+            entry.EmbeddingStatus = "Ready";
+            entry.EmbeddingFailure = null;
+            entry.EmbeddingError = null;
+            entry.EmbeddedAt = timeProvider.GetUtcNow();
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(
+                ex,
+                "Knowledge entry {EntryId} could not be embedded; the entry stays stored and retrieval falls back to full text.",
+                entry.Id);
+            ApplyEmbeddingFailure(
+                entry,
+                EmbeddingFailureKind.Unreachable,
+                "The embedding provider failed: " + ex.Message);
+            return false;
+        }
+    }
+
+    private void ApplyEmbeddingFailure(
+        KnowledgeEntry entry,
+        EmbeddingFailureKind kind,
+        string message)
+    {
+        entry.EmbeddingVector = null;
+        entry.EmbeddingModel = null;
+        entry.EmbeddedAt = null;
+        entry.EmbeddingStatus = kind.ToString();
+        entry.EmbeddingFailure = kind;
+        entry.EmbeddingError = message;
+
+        logger?.LogWarning(
+            "Knowledge entry {EntryId} embedding is {Kind}: {Message}. The entry stays stored and retrieval falls back to full text.",
+            entry.Id,
+            kind,
+            message);
+    }
+
+    private static string BuildEmbeddingText(KnowledgeEntry entry)
+    {
+        var tags = entry.Tags.Count == 0 ? string.Empty : "\n" + string.Join(", ", entry.Tags);
+        return entry.Title + "\n\n" + entry.Body + tags;
+    }
+
     private static void SupersedeRow(
         AtriumDbContext db,
         KnowledgeEntry superseded,
@@ -643,45 +995,31 @@ public sealed class KnowledgeCurationService(
                 "Knowledge approval requires an authenticated human account.");
         }
 
-        if (entry.Scope == KnowledgeScope.Project && IsAuthor(entry, actor))
-        {
-            throw new KnowledgeAccessDeniedException(
-                "The author of a project knowledge entry cannot approve or reject it.");
-        }
-
         if (account.Role == AccountRole.Admin)
         {
             return;
         }
 
-        if (entry.Scope == KnowledgeScope.Role)
-        {
-            var canReview = await db.ProjectMemberships
-                .AsNoTracking()
-                .AnyAsync(
-                    membership => membership.ProjectId == entry.ProjectId &&
-                                  membership.AccountId == account.Id &&
-                                  membership.CanReview,
-                    cancellationToken);
-            if (canReview)
-            {
-                return;
-            }
-
-            throw new KnowledgeAccessDeniedException(
-                "A role knowledge entry may only be approved by a review-capable project member or an administrator.");
-        }
-
-        var project = await db.Projects
+        // A human reviewer is a project member with CanReview. Both scopes use the same rule: the
+        // reviewer trust bit is on the project that owns the knowledge. A human reviewer may
+        // approve their own proposal (§8.4); only agents and members without CanReview are refused.
+        // The agent check already happened above, because an agent principal has no account.
+        var canReview = await db.ProjectMemberships
             .AsNoTracking()
-            .SingleAsync(project => project.Id == entry.ProjectId, cancellationToken);
-        if (project.OwnerAccountId == account.Id)
+            .AnyAsync(
+                membership => membership.ProjectId == entry.ProjectId &&
+                              membership.AccountId == account.Id &&
+                              membership.CanReview,
+                cancellationToken);
+        if (canReview)
         {
             return;
         }
 
         throw new KnowledgeAccessDeniedException(
-            "A project knowledge entry may only be approved by a project owner or an administrator.");
+            entry.Scope == KnowledgeScope.Role
+                ? "A role knowledge entry may only be approved by a review-capable project member or an administrator."
+                : "A project knowledge entry may only be approved by a review-capable project member or an administrator.");
     }
 
     private async Task EnsureProjectWriteAccessAsync(
@@ -740,16 +1078,6 @@ public sealed class KnowledgeCurationService(
         return await db.Accounts
             .AsNoTracking()
             .SingleOrDefaultAsync(account => account.Id == accountId, cancellationToken);
-    }
-
-    private static bool IsAuthor(KnowledgeEntry entry, KnowledgeActor actor)
-    {
-        if (entry.AuthorAccountId is { } authorId && actor.AccountId is { } actorId)
-        {
-            return authorId == actorId;
-        }
-
-        return string.Equals(entry.Author, actor.Name, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task EnsureProjectAsync(

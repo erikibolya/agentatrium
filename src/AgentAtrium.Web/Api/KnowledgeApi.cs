@@ -21,7 +21,9 @@ public sealed record KnowledgeDocumentResponse(
     DateTimeOffset? ReviewAfter,
     bool IsStale,
     string EmbeddingStatus,
-    bool HasEmbedding);
+    bool HasEmbedding,
+    bool Pinned,
+    string[] Tags);
 
 public sealed record KnowledgeProposalRequest(
     string Title,
@@ -29,12 +31,16 @@ public sealed record KnowledgeProposalRequest(
     string? Scope,
     Guid? RoleId,
     Guid? SupersedesDocumentId,
-    string? Key);
+    string? Key,
+    string[]? Tags = null,
+    bool Pinned = false);
 
 public sealed record KnowledgeUpdateRequest(
     string Title,
     string Body,
-    Guid? SupersedesDocumentId);
+    Guid? SupersedesDocumentId,
+    string[]? Tags = null,
+    bool? Pinned = null);
 
 public sealed record KnowledgeRejectRequest(string? Reason);
 
@@ -53,6 +59,21 @@ public sealed record KnowledgeHistoryResponse(
 public sealed record KnowledgeSearchHitResponse(Guid Id, string Title, double Score);
 
 public sealed record KnowledgeSearchResponse(string Mode, KnowledgeSearchHitResponse[] Hits);
+
+public sealed record KnowledgeRetrievalHitResponse(
+    Guid Id,
+    string Title,
+    double Score,
+    double FullTextScore,
+    double VectorScore,
+    bool MatchedFullText,
+    bool MatchedVector);
+
+public sealed record KnowledgeRetrievalResponse(
+    string Mode,
+    KnowledgeRetrievalHitResponse[] Hits,
+    string? EmbeddingCondition,
+    string? EmbeddingMessage);
 
 public sealed record KnowledgeErrorResponse(string Error, string Message);
 
@@ -118,7 +139,9 @@ public static class KnowledgeApi
                     identity is { IsMachine: true } ? "agent:mcp" : "human",
                     request.RoleId,
                     request.SupersedesDocumentId,
-                    request.Key),
+                    request.Key,
+                    request.Tags,
+                    request.Pinned),
                 cancellationToken);
 
             return await ToResult(result, knowledge, projectId, cancellationToken);
@@ -184,6 +207,33 @@ public static class KnowledgeApi
             return await ToResult(result, knowledge, projectId, cancellationToken);
         });
 
+        group.MapPost("/documents/{documentId:guid}/disable", async (
+            Guid projectId,
+            Guid documentId,
+            HttpContext context,
+            IKnowledgeService knowledge,
+            ICurrentAccount accounts,
+            CancellationToken cancellationToken) =>
+        {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.SubmitTask,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
+            var identity = await accounts.GetAsync(cancellationToken);
+            var actor = identity is null
+                ? string.Empty
+                : identity.IsMachine
+                    ? "agent:mcp"
+                    : KnowledgeActors.Human;
+
+            var result = await knowledge.DisableAsync(projectId, documentId, actor, cancellationToken);
+            return await ToResult(result, knowledge, projectId, cancellationToken);
+        });
+
         group.MapGet("/documents/{documentId:guid}", async (
             Guid projectId,
             Guid documentId,
@@ -228,7 +278,9 @@ public static class KnowledgeApi
                     request.Title,
                     request.Body,
                     identity is { IsMachine: true } ? "agent:mcp" : "human",
-                    request.SupersedesDocumentId),
+                    request.SupersedesDocumentId,
+                    request.Tags,
+                    request.Pinned),
                 cancellationToken);
 
             return await ToResult(result, knowledge, projectId, cancellationToken);
@@ -286,6 +338,52 @@ public static class KnowledgeApi
                 result.Hits
                     .Select(hit => new KnowledgeSearchHitResponse(hit.DocumentId, hit.Title, hit.Score))
                     .ToArray()));
+        });
+
+        group.MapGet("/entries/hybrid-search", async (
+            Guid projectId,
+            string? q,
+            string? tags,
+            int? limit,
+            HttpContext context,
+            IKnowledgeRetrievalService retrieval,
+            CancellationToken cancellationToken) =>
+        {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
+            var requestedTags = string.IsNullOrWhiteSpace(tags)
+                ? Array.Empty<string>()
+                : tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var result = await retrieval.SearchAsync(
+                new KnowledgeRetrievalRequest
+                {
+                    ProjectId = projectId,
+                    Query = q,
+                    Tags = requestedTags,
+                    Limit = limit ?? 10
+                },
+                cancellationToken);
+
+            return Results.Ok(new KnowledgeRetrievalResponse(
+                result.Mode,
+                result.Hits
+                    .Select(hit => new KnowledgeRetrievalHitResponse(
+                        hit.EntryId,
+                        hit.Title,
+                        hit.Score,
+                        hit.FullTextScore,
+                        hit.VectorScore,
+                        hit.MatchedFullText,
+                        hit.MatchedVector))
+                    .ToArray(),
+                result.EmbeddingCondition?.Kind.ToString(),
+                result.EmbeddingCondition?.Message));
         });
 
         return app;
@@ -353,5 +451,7 @@ public static class KnowledgeApi
             document.ReviewAfter,
             document.IsStale,
             document.EmbeddingStatus,
-            document.HasEmbedding);
+            document.HasEmbedding,
+            document.Pinned,
+            document.Tags?.ToArray() ?? []);
 }

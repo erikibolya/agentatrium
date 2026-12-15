@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Metrics;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Models;
@@ -9,8 +11,10 @@ using ModelContextProtocol.Server;
 namespace AgentAtrium.Web.Mcp;
 
 /// <summary>
-/// The complete, closed MCP tool catalog. Every method is read-only and every service it resolves
-/// is a query service; the supervisor remains the only writer in the product.
+/// The complete, closed MCP tool catalog. Every method is read-only except the single deliberate
+/// <c>knowledge.propose</c> exception, which can only create a Proposed entry and can never
+/// activate, approve or reject knowledge. The supervisor remains the only writer of task, run and
+/// project state.
 /// </summary>
 [McpServerToolType]
 public sealed class AtriumMcpTools(
@@ -23,7 +27,8 @@ public sealed class AtriumMcpTools(
     LoopQueryService loops,
     IMetricsService metrics,
     TimeProvider time,
-    SupervisorState supervisor)
+    SupervisorState supervisor,
+    IKnowledgeCurationService knowledge)
 {
     [McpServerTool(
         Name = "atrium_list_projects",
@@ -380,6 +385,230 @@ public sealed class AtriumMcpTools(
 
         return dashboard;
     }
+
+    /// <summary>
+    /// Lists active project knowledge. Proposed, rejected, archived and superseded rows are not
+    /// returned: the read surface never exposes an unapproved entry.
+    /// </summary>
+    [McpServerTool(
+        Name = "knowledge.list",
+        Title = "List active knowledge",
+        ReadOnly = true,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Lists active project- or role-scoped knowledge entries. Proposed entries are never returned. Read-only.")]
+    public async Task<PageResult<KnowledgeEntryRead>> ListKnowledge(
+        [Description("Project id (GUID).")] Guid projectId,
+        [Description("Optional scope: Project or Role.")] string? scope = null,
+        [Description("Optional role id (GUID) for role-scoped entries.")] Guid? roleId = null,
+        [Description("Page size, 1-200. Default 50.")] int limit = ReadPaging.DefaultLimit,
+        [Description("Zero-based row offset.")] int offset = 0,
+        CancellationToken cancellationToken = default)
+    {
+        await RequireProjectAsync(projectId, cancellationToken);
+        var parsedScope = ParseKnowledgeScope(scope);
+        var (normalizedLimit, normalizedOffset) = ReadPaging.Normalize(limit, offset);
+        var rows = await ReadAsync(() => knowledge.ListActiveAsync(
+            projectId,
+            parsedScope,
+            roleId,
+            cancellationToken));
+        return ToKnowledgePage(rows, normalizedLimit, normalizedOffset);
+    }
+
+    /// <summary>Searches active project knowledge; proposed entries are excluded by the service.</summary>
+    [McpServerTool(
+        Name = "knowledge.search",
+        Title = "Search active knowledge",
+        ReadOnly = true,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Searches active project- or role-scoped knowledge. Proposed entries are never returned. Read-only.")]
+    public async Task<PageResult<KnowledgeEntryRead>> SearchKnowledge(
+        [Description("Project id (GUID).")] Guid projectId,
+        [Description("Search text.")] string? query = null,
+        [Description("Optional scope: Project or Role.")] string? scope = null,
+        [Description("Optional role id (GUID) for role-scoped entries.")] Guid? roleId = null,
+        [Description("Page size, 1-200. Default 50.")] int limit = ReadPaging.DefaultLimit,
+        [Description("Zero-based row offset.")] int offset = 0,
+        CancellationToken cancellationToken = default)
+    {
+        await RequireProjectAsync(projectId, cancellationToken);
+        var parsedScope = ParseKnowledgeScope(scope);
+        var (normalizedLimit, normalizedOffset) = ReadPaging.Normalize(limit, offset);
+        var rows = await ReadAsync(() => knowledge.SearchAsync(
+            new KnowledgeSearchRequest
+            {
+                ProjectId = projectId,
+                Query = query,
+                Scope = parsedScope,
+                RoleId = roleId,
+                Limit = 200
+            },
+            cancellationToken));
+        return ToKnowledgePage(rows, normalizedLimit, normalizedOffset);
+    }
+
+    /// <summary>Reads one active entry. A proposed entry is reported as not found.</summary>
+    [McpServerTool(
+        Name = "knowledge.get",
+        Title = "Get active knowledge",
+        ReadOnly = true,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Reads one active project- or role-scoped knowledge entry. A proposed entry is not visible. Read-only.")]
+    public async Task<KnowledgeEntryRead> GetKnowledge(
+        [Description("Project id (GUID).")] Guid projectId,
+        [Description("Knowledge entry id (GUID).")] Guid entryId,
+        CancellationToken cancellationToken = default)
+    {
+        await RequireProjectAsync(projectId, cancellationToken);
+        var entry = await ReadAsync(() => knowledge.GetActiveAsync(projectId, entryId, cancellationToken));
+        return entry is null
+            ? throw new McpException(
+                $"Knowledge entry '{entryId}' was not found in project '{projectId}' or is not active.")
+            : ToKnowledgeRead(entry);
+    }
+
+    /// <summary>
+    /// The single deliberate write exception on the machine surface. It always stores a Proposed
+    /// entry; no actor, parameter or retry can approve, activate, reject or edit an existing row.
+    /// </summary>
+    [McpServerTool(
+        Name = "knowledge.propose",
+        Title = "Propose knowledge",
+        ReadOnly = false,
+        Destructive = false,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Proposes one knowledge entry for human curation. It is always stored as Proposed and can never activate or approve anything. The only write tool in the catalog.")]
+    public async Task<KnowledgeEntryRead> ProposeKnowledge(
+        [Description("Project id (GUID).")] Guid projectId,
+        [Description("Scope: Project or Role.")] string scope,
+        [Description("Knowledge title, at most 200 characters.")] string title,
+        [Description("Knowledge body in Markdown, at most 20000 characters.")] string body,
+        [Description("Role id (GUID); required for Role scope and rejected for Project scope.")] Guid? roleId = null,
+        [Description("Optional tags, at most 32.")] string[]? tags = null,
+        [Description("Optional source: Manual, Task, Run, Import or System. Default Manual.")] string? source = null,
+        CancellationToken cancellationToken = default)
+    {
+        await RequireProjectAsync(projectId, cancellationToken);
+
+        var parsedScope = ParseKnowledgeScope(scope)
+            ?? throw new McpException("scope must be 'Project' or 'Role'.");
+        if (parsedScope == KnowledgeScope.Role && roleId is null)
+        {
+            throw new McpException("A Role-scoped knowledge proposal requires roleId.");
+        }
+
+        if (parsedScope == KnowledgeScope.Project && roleId is not null)
+        {
+            throw new McpException("A Project-scoped knowledge proposal cannot carry roleId.");
+        }
+
+        if (!TryParseSourceKind(source, out var sourceKind))
+        {
+            // The MCP contract accepts a source label; a label that is not one of the enum names
+            // is recorded as a machine-source proposal instead of being silently dropped.
+            sourceKind = KnowledgeSourceKind.System;
+        }
+
+        try
+        {
+            var result = await knowledge.ProposeAsync(
+                new KnowledgeProposeRequest
+                {
+                    ProjectId = projectId,
+                    Scope = parsedScope,
+                    RoleId = parsedScope == KnowledgeScope.Role ? roleId : null,
+                    Title = title,
+                    Body = body,
+                    Tags = tags ?? [],
+                    SourceKind = sourceKind,
+                    Actor = KnowledgeActor.System("agent:mcp")
+                },
+                cancellationToken);
+            return ToKnowledgeRead(result.Entry);
+        }
+        catch (KnowledgeException exception)
+        {
+            throw new McpException(exception.Message, exception);
+        }
+    }
+
+    private async Task RequireProjectAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        var project = await projects.GetBasicAsync(projectId, cancellationToken);
+        if (project is null)
+        {
+            throw new McpException($"Project '{projectId}' was not found.");
+        }
+    }
+
+    private static KnowledgeScope? ParseKnowledgeScope(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return Enum.TryParse<KnowledgeScope>(value, ignoreCase: true, out var scope) &&
+               Enum.IsDefined(scope)
+            ? scope
+            : throw new McpException("scope must be 'Project' or 'Role'.");
+    }
+
+    private static bool TryParseSourceKind(string? value, out KnowledgeSourceKind sourceKind)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            sourceKind = KnowledgeSourceKind.Manual;
+            return true;
+        }
+
+        return Enum.TryParse(value, ignoreCase: true, out sourceKind) && Enum.IsDefined(sourceKind);
+    }
+
+    private static PageResult<KnowledgeEntryRead> ToKnowledgePage(
+        IReadOnlyList<KnowledgeEntry> rows,
+        int limit,
+        int offset) =>
+        new(
+            rows.Skip(offset).Take(limit).Select(ToKnowledgeRead).ToArray(),
+            rows.Count,
+            limit,
+            offset);
+
+    private static KnowledgeEntryRead ToKnowledgeRead(KnowledgeEntry entry) =>
+        new(
+            entry.Id,
+            entry.ProjectId,
+            entry.Scope.ToString(),
+            entry.RoleId,
+            entry.Title,
+            entry.Body,
+            entry.Status.ToString(),
+            entry.Pinned,
+            entry.Tags.ToArray(),
+            entry.SourceKind.ToString(),
+            entry.SourceTaskId,
+            entry.SourceRunId,
+            entry.Author,
+            entry.ApprovedBy,
+            entry.ApprovedAt,
+            entry.RevisionOfEntryId,
+            entry.SupersededById,
+            entry.CreatedAt,
+            entry.UpdatedAt,
+            entry.ReviewAfter,
+            entry.Version);
 
     /// <summary>
     /// Maps the MCP window (an inclusive number of local days ending today) onto the metrics

@@ -1,0 +1,95 @@
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Core.Knowledge
+@using AgentAtrium.Web.Localization
+@using AgentAtrium.Web.Models
+
+@* The card has sibling action buttons, so the title is the only anchor. *@
+<article data-testid="knowledge-proposal-card"
+         data-proposal-id="@Proposal.Id"
+         data-kind="@(Proposal.RevisionOfEntryId is null ? "new" : "edit")"
+         data-status="@Proposal.DisplayStatus"
+         data-stale="@(Proposal.IsStale ? "true" : "false")"
+         class="rounded-2xl border border-[#334155] bg-[#172033] p-4">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+                <KnowledgeStatusChip Kind="@(Proposal.RevisionOfEntryId is null ? "new" : "edit")" TestId="knowledge-proposal-kind" />
+                <a data-testid="knowledge-proposal-open"
+                   href="@($"/knowledge/{Proposal.ProjectId}/proposals/{Proposal.Id}")"
+                   class="text-[15px] font-semibold text-white underline-offset-2 transition hover:text-[#7dd3fc] hover:underline">@Proposal.Title</a>
+            </div>
+            <p data-testid="knowledge-proposal-submitter" class="mt-2 text-[11px] text-[#94a3b8]">
+                @ActorLabel
+                <span class="text-[#64748b]">·</span>
+                <span data-testid="knowledge-proposal-submitted">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.SubmittedAt, KnowledgeDisplay.Timestamp(Proposal.CreatedAt), Proposal.Author)</span>
+            </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-1">
+            <KnowledgeStatusChip Kind="@Proposal.DisplayStatus" TestId="knowledge-proposal-status" />
+            @if (Proposal.IsStale)
+            {
+                <KnowledgeStatusChip Kind="stale" TestId="knowledge-proposal-stale" />
+            }
+        </div>
+    </div>
+
+    <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#94a3b8]">
+        <span class="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full @(Proposal.Scope == KnowledgeScope.Role ? "bg-[#f472b6]" : "bg-[#38bdf8]")"></span>
+            @(Proposal.Scope == KnowledgeScope.Role ? UiText.Knowledge.ScopeRole : UiText.Knowledge.ScopeProject)
+        </span>
+        @if (Proposal.Scope == KnowledgeScope.Role && !string.IsNullOrWhiteSpace(Proposal.RoleName))
+        {
+            <span>@UiText.Roles.Display(Proposal.RoleName)</span>
+        }
+        @if (Proposal.ReviewAfter is { } reviewAfter)
+        {
+            <span>@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.ReviewDueShort, KnowledgeDisplay.Date(reviewAfter))</span>
+        }
+        @if (Proposal.RevisionOfEntryId is not null)
+        {
+            <span class="font-mono">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.VersionNumber, Proposal.Version)</span>
+        }
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(Proposal.Excerpt))
+    {
+        <p class="mt-2 line-clamp-2 text-[13px] leading-5 text-[#94a3b8]">@Proposal.Excerpt</p>
+    }
+
+    <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-[#243044] pt-3">
+        <a href="@($"/knowledge/{Proposal.ProjectId}/proposals/{Proposal.Id}")"
+           class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">@UiText.Knowledge.OpenEntry</a>
+
+        @if (CanDecide)
+        {
+            <button type="button"
+                    data-testid="knowledge-proposal-approve"
+                    class="inline-flex items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
+                    @onclick="() => OnApprove.InvokeAsync(Proposal)">@UiText.Knowledge.Approve</button>
+            <button type="button"
+                    data-testid="knowledge-proposal-reject"
+                    class="inline-flex items-center gap-2 rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3.5 py-2 text-[12px] font-semibold text-[#fecaca] transition hover:border-[#f87171]/70 hover:bg-[#f87171]/15"
+                    @onclick="() => OnReject.InvokeAsync(Proposal)">@UiText.Knowledge.Reject</button>
+        }
+        else
+        {
+            <span class="text-[11px] text-[#64748b]">@UiText.Knowledge.ReviewerOnly</span>
+        }
+    </div>
+</article>
+
+@code {
+    [Parameter, EditorRequired] public KnowledgeEntryView Proposal { get; set; } = default!;
+
+    [Parameter] public bool CanDecide { get; set; }
+
+    [Parameter] public EventCallback<KnowledgeEntryView> OnApprove { get; set; }
+
+    [Parameter] public EventCallback<KnowledgeEntryView> OnReject { get; set; }
+
+    private string ActorLabel => KnowledgeActors.IsAgent(Proposal.Author)
+        ? $"{UiText.Knowledge.ActorAgent}: {Proposal.Author}"
+        : $"{UiText.Knowledge.ActorHuman}: {Proposal.Author}";
+}

@@ -53,6 +53,18 @@ public static class WorkerCommandTimeouts
     /// <summary>Writing an intake attachment to the worker's checkout.</summary>
     public static readonly TimeSpan FileWrite = TimeSpan.FromMinutes(2);
 
+    /// <summary>
+    /// A worker-owned design render builds the project and renders every variant. It is much
+    /// slower than a git read or a single verify command, so it gets the long lane budget.
+    /// </summary>
+    public static readonly TimeSpan DesignRender = TimeSpan.FromMinutes(15);
+
+    /// <summary>Extra time the server waits beyond the worker's design render deadline.</summary>
+    public static readonly TimeSpan DesignRenderCompletionGrace = TimeSpan.FromMinutes(1);
+
+    /// <summary>The server's waiter for a design render: the worker deadline plus the post grace.</summary>
+    public static readonly TimeSpan DesignRenderWaiter = DesignRender + DesignRenderCompletionGrace;
+
     /// <summary>Preparing or uploading a run's visual evidence folder on the worker.</summary>
     public static readonly TimeSpan Evidence = TimeSpan.FromMinutes(5);
 
@@ -146,6 +158,7 @@ public static class WorkerCommandTimeouts
             WorkerCommandKinds.CommandRun => CommandRun(ReadTimeoutMilliseconds(payloadJson)),
             WorkerCommandKinds.FileWrite => FileWrite,
             WorkerCommandKinds.FilePrepareEvidence or WorkerCommandKinds.FileCaptureEvidence => Evidence,
+            WorkerCommandKinds.DesignRender => DesignRender,
             WorkerCommandKinds.ForgePublishAutoSync or WorkerCommandKinds.ForgeSupersedeAutoSync => Forge,
             WorkerCommandKinds.WorkerUpdate => WorkerUpdate,
             _ when kind.StartsWith("git.", StringComparison.Ordinal) => Git,

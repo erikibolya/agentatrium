@@ -91,6 +91,13 @@ public sealed class WorkerCommandRuntimeOptions
 
     public int CommandRunConcurrency { get; init; } = 1;
 
+    /// <summary>
+    /// The width of the separate full test/verify suite lane. The recommended range is 2-4; the
+    /// default is 2, never the hardware session maximum. Coding runs do not wait on this lane, and
+    /// this cap never reduces the OpenCode run lane.
+    /// </summary>
+    public int TestSuiteConcurrency { get; init; } = WorkerTestSuiteCapacity.Default;
+
     public int FileWriteConcurrency { get; init; } = 1;
 
     /// <summary>
@@ -98,6 +105,12 @@ public sealed class WorkerCommandRuntimeOptions
     /// must never run twice beside itself.
     /// </summary>
     public int WorkerUpdateConcurrency { get; init; } = 1;
+
+    /// <summary>
+    /// One design render at a time. A render builds the Web project and is CPU/RAM heavy; the
+    /// server's worker lane waits instead of queueing a second build beside it.
+    /// </summary>
+    public int DesignRenderConcurrency { get; init; } = 1;
 
     /// <summary>
     /// Maximum commands queued ahead of a lane's execution slots. A claim is made only while the

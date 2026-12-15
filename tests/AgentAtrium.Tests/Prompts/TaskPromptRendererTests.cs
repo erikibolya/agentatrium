@@ -51,11 +51,13 @@ public sealed class TaskPromptRendererTests
 
             ## Verify command
 
-            Run this command in the worktree before you report done:
+            The supervisor runs the official verify after this run, in this worktree:
 
             ```
             dotnet test AgentAtrium.slnx
             ```
+
+            Do not run that full project verify yourself in this session. If you need feedback before finishing, run only targeted tests for the files you changed. The supervisor owns the official run, its output and the lock failure classification.
 
             ## Hard constraints
 
@@ -63,7 +65,8 @@ public sealed class TaskPromptRendererTests
             - Never push, merge, rebase shared branches, tag or change repository settings.
             - Never commit secrets, .env files, tokens or credentials.
             - Do not run destructive commands.
-            - If a verify command is configured, run it and make it pass.
+            - Do not run the full project verify command yourself; the supervisor runs the official verify after the run. Run only targeted tests for the files you changed.
+            - Never kill testhosts or any process outside your own worktree. Never run a global process kill; the supervisor sweeps only this worktree before verify.
             - Commit your work with a conventional commit message.
             - End with a short summary: what changed, files touched, tests run, and anything left open.
             """), prompt);
@@ -127,11 +130,13 @@ public sealed class TaskPromptRendererTests
 
             ## Verify command
 
-            Run this command in the worktree before you report done:
+            The supervisor runs the official verify after this run, in this worktree:
 
             ```
             dotnet test AgentAtrium.slnx
             ```
+
+            Do not run that full project verify yourself in this session. If you need feedback before finishing, run only targeted tests for the files you changed. The supervisor owns the official run, its output and the lock failure classification.
 
             ## Hard constraints
 
@@ -139,7 +144,8 @@ public sealed class TaskPromptRendererTests
             - Never push, merge, rebase shared branches, tag or change repository settings.
             - Never commit secrets, .env files, tokens or credentials.
             - Do not run destructive commands.
-            - If a verify command is configured, run it and make it pass.
+            - Do not run the full project verify command yourself; the supervisor runs the official verify after the run. Run only targeted tests for the files you changed.
+            - Never kill testhosts or any process outside your own worktree. Never run a global process kill; the supervisor sweeps only this worktree before verify.
             - Commit your work with a conventional commit message.
             - End with a short summary: what changed, files touched, tests run, and anything left open.
             """), prompt);
@@ -155,17 +161,38 @@ public sealed class TaskPromptRendererTests
 
         Assert.Contains("No verify command is configured for this project.", prompt);
         Assert.DoesNotContain(VerifyCommand, prompt);
-        Assert.DoesNotContain("Run this command in the worktree before you report done:", prompt);
+        Assert.DoesNotContain("Do not run that full project verify yourself in this session.", prompt);
+        Assert.Contains("do not start a full project suite in this session", prompt);
     }
 
     [Fact]
-    public void Render_WithVerifyCommand_IncludesTheCommand()
+    public void Render_WithVerifyCommand_IncludesTheCommandWithoutTellingTheBuilderToRunIt()
     {
         var prompt = TaskPromptRenderer.Render(CreateInput());
 
-        Assert.Contains("Run this command in the worktree before you report done:", prompt);
+        Assert.Contains("The supervisor runs the official verify after this run, in this worktree:", prompt);
         Assert.Contains($"```\n{VerifyCommand}\n```", prompt);
+        Assert.Contains("Do not run that full project verify yourself in this session.", prompt);
+        Assert.Contains("run only targeted tests for the files you changed", prompt);
         Assert.DoesNotContain("No verify command is configured for this project.", prompt);
+    }
+
+    [Fact]
+    public void Render_BuilderPromptForbidsFullVerifyAndGlobalProcessKills()
+    {
+        var prompt = TaskPromptRenderer.Render(CreateInput());
+
+        // The supervisor owns the official verify. An agent that runs it in-session competes with
+        // the verify lane and can leave a testhost holding the worktree DLLs.
+        Assert.Contains("The supervisor runs the official verify after this run", prompt);
+        Assert.Contains("Do not run the full project verify command yourself", prompt);
+        Assert.DoesNotContain("Run this command in the worktree before you report done", prompt);
+
+        // A global testhost kill would reach another worktree. The prompt must scope the rule to
+        // the agent's own worktree and forbid the global variant explicitly.
+        Assert.Contains("Never kill testhosts or any process outside your own worktree.", prompt);
+        Assert.Contains("Never run a global process kill", prompt);
+        Assert.DoesNotContain("kill all testhosts", prompt, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -369,7 +396,8 @@ public sealed class TaskPromptRendererTests
             "- Never push, merge, rebase shared branches, tag or change repository settings.",
             "- Never commit secrets, .env files, tokens or credentials.",
             "- Do not run destructive commands.",
-            "- If a verify command is configured, run it and make it pass.",
+            "- Do not run the full project verify command yourself; the supervisor runs the official verify after the run. Run only targeted tests for the files you changed.",
+            "- Never kill testhosts or any process outside your own worktree. Never run a global process kill; the supervisor sweeps only this worktree before verify.",
             "- Commit your work with a conventional commit message.",
             "- End with a short summary: what changed, files touched, tests run, and anything left open."
         ];
@@ -457,6 +485,12 @@ public sealed class TaskPromptRendererTests
         Assert.Contains("src/AgentAtrium.Web/Components/DesignLab/Study5e52d6d5/", prompt);
         Assert.Contains("5e52d6d5ee7f40968cd403be40a16eb8", prompt);
         Assert.Contains("at most 3", prompt);
+        Assert.Contains("manifest.json", prompt);
+        Assert.Contains("Mandatory manifest", prompt);
+        Assert.Contains("Design Lab finish checklist", prompt);
+        Assert.Contains("VerifyFailed", prompt);
+        Assert.Contains("test -f src/AgentAtrium.Web/Components/DesignLab/Study5e52d6d5/manifest.json", prompt);
+        Assert.Contains("does not list every variant", prompt);
         Assert.Contains("Do not change production pages", prompt);
         Assert.Contains("## Rendering", prompt);
         Assert.Contains("do not run the verify command", prompt);

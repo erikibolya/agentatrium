@@ -23,7 +23,7 @@ namespace AgentAtrium.Tests.Web;
 /// panel tests. The panel invokes the real review service against PostgreSQL and real git, then
 /// a fresh render of the re-read run asserts the persisted decision and the hidden controls.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionB.Name)]
 public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
@@ -9,6 +10,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Knowledge;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
@@ -32,11 +34,110 @@ namespace AgentAtrium.Tests.Web;
 /// failures are typed and visible; a second decision is idempotent or a conflict, never a double
 /// merge or double transition.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionB.Name)]
 public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly DateTimeOffset ClockNow =
         new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task Approve_MovesTaskToDone_AndPublishesOrchestratorAutoGuidelines()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var programmer = await db.Roles.SingleAsync(role => role.Id == scenario.Programmer.Id);
+            programmer.Name = "Programmer";
+            var reviewer = await db.Roles.SingleAsync(role => role.Id == scenario.Reviewer.Id);
+            reviewer.Name = "Reviewer";
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var autoCurator = new KnowledgeAutoCurator(
+            Database.CreateFactory(),
+            TimeProvider.System,
+            Options.Create(new KnowledgeAutoCurationOptions
+            {
+                Enabled = true,
+                MaxBodyBytes = 4 * 1024,
+                MaxBullets = 12,
+                MaxBulletLength = 320,
+                MaxFindings = 6,
+                MaxDocumentsPerPass = 4
+            }),
+            Options.Create(new KnowledgeOptions
+            {
+                ReviewIntervalDays = 30,
+                MaxBodyBytes = 64 * 1024,
+                CitationExcerptChars = 280
+            }),
+            NullLogger<KnowledgeAutoCurator>.Instance);
+        var service = ReviewScenarioFactory.CreateService(
+            Database,
+            clock,
+            knowledgeAutoCurator: autoCurator);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Done, result.Review!.TaskStatus);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var active = await db.KnowledgeDocuments
+                .Where(document => document.ProjectId == scenario.Project.Id &&
+                                   document.Status == KnowledgeStatus.Active)
+                .ToListAsync();
+            Assert.Contains(active, document =>
+                document.Key == KnowledgeAutoCuratorKeys.ProjectGuidelines &&
+                document.Body.Contains("A reviewed task completed", StringComparison.Ordinal));
+            Assert.Contains(active, document =>
+                document.Key == KnowledgeAutoCuratorKeys.ProgrammerGuidelines &&
+                document.Body.Contains("Meet the acceptance criteria", StringComparison.Ordinal));
+            Assert.Contains(active, document =>
+                document.Key == KnowledgeAutoCuratorKeys.ReviewerGuidelines &&
+                document.Body.Contains("Keep review evidence", StringComparison.Ordinal));
+            Assert.All(active, document => Assert.Equal(KnowledgeActors.Orchestrator, document.CreatedBy));
+        }
+    }
+
+    [Fact]
+    public async Task Approve_RunsTheSupersededTaskReconciliationAfterTheSuccessfulMerge()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var clock = new ManualTimeProvider(ClockNow);
+        var recorder = new RecordingTaskSupersessionReconciler();
+        var service = ReviewScenarioFactory.CreateService(
+            Database,
+            clock,
+            supersededTasks: recorder);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Done, result.Review!.TaskStatus);
+        var call = Assert.Single(recorder.Calls);
+        Assert.Equal(scenario.Project.Id, call.ProjectId);
+        Assert.Equal(scenario.Run.Id, call.MergedRunId);
+        Assert.Equal(ToyRepoFixture.BaseBranch, call.DefaultBranch);
+        Assert.False(string.IsNullOrWhiteSpace(call.MergeCommitSha));
+    }
 
     [Fact]
     public async Task Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes()
@@ -472,7 +573,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             ReviewerRoleName = "Reviewer",
             IntegrationAttempts = 2,
             // This test pins the block-only path; the auto-repair policy is covered separately.
-            AutoRepairSameFailureLimit = 0
+            AutoRepairSameFailureLimit = 0,
+            MaxIntegrationRemediations = 0
         };
         var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
         var review = new ReviewGateResult(
@@ -555,7 +657,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             ReviewerRoleName = "Reviewer",
             IntegrationAttempts = 2,
             // This test pins the block-only path; the auto-repair policy is covered separately.
-            AutoRepairSameFailureLimit = 0
+            AutoRepairSameFailureLimit = 0,
+            MaxIntegrationRemediations = 0
         };
         var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
         var review = new ReviewGateResult(
@@ -1040,6 +1143,202 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         Assert.Contains("review.merge_failed", events);
         Assert.Equal(2, events.Count(type => type == "review.integration_attempt"));
         Assert.Contains("review.integration_exhausted", events);
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_WhenIntegrationFails_ReturnsToReadyWithRemediationEvidenceAndTheNextPrompt()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            deleteFileOnRun: "README.md");
+
+        // A modify/delete conflict: the reviewed commit deletes README.md while the default branch
+        // changes it. Git's strategy options cannot resolve it, so integration fails and the task
+        // must come back to the programmer instead of blocking on the first failure.
+        repo.WriteFile("README.md", "# the main branch version\n");
+        var mainCommit = repo.Commit("test: change readme on the main branch");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+            project.ReviewMode = ReviewMode.Autonomous;
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer",
+            IntegrationAttempts = 1,
+            MaxIntegrationRemediations = 1
+        };
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Approved,
+            scenario.ReviewApproval.Id,
+            new ReviewVerdictResult(ReviewVerdict.Approve, "Ship it.", [], "Ship it."),
+            null,
+            null,
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Applied);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Null(task.StopReason);
+            Assert.Contains("bounded remediation attempt 1 of 1", task.StopDetail);
+
+            var decision = await verify.Approvals.AsNoTracking().SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+            Assert.Equal(ApprovalStatus.Rejected, decision.Status);
+            var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+            Assert.Equal(ReviewDecisionCoordinator.IntegrationRemediationCode, payload.ErrorCode);
+            Assert.Equal(ReviewVerdict.Approve, payload.ReviewerVerdict);
+            Assert.Contains("Rebase or merge the current default branch", payload.RemediationDetail);
+            Assert.Contains("Integration evidence", payload.RemediationDetail);
+            Assert.False(payload.Merged);
+            Assert.Equal(1, payload.IntegrationAttempts);
+
+            var events = await verify.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .Select(row => new { row.Type, row.PayloadJson })
+                .ToListAsync();
+            Assert.Contains(events, row => row.Type == ReviewDecisionCoordinator.RemediationRequestedEventType);
+            Assert.Contains(
+                events,
+                row => row.Type == ReviewDecisionCoordinator.TransitionedEventType &&
+                       row.PayloadJson.Contains("review.integration_remediation", StringComparison.Ordinal));
+        }
+
+        Assert.True(Directory.Exists(scenario.Handle.Path), "A remediation must keep the worktree.");
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded,
+            "A remediation must keep the branch.");
+
+        // The next attempt is a real claim and run: its prompt must carry the reviewer findings and
+        // the integration evidence, so the programmer can rebase and fix the merged tree.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var factory = Database.CreateFactory();
+        var queue = new DapperTaskQueue(factory, clock);
+        var claim = await queue.TryClaimAsync(
+            scenario.Project.Id,
+            "remediation-worker",
+            TimeSpan.FromMinutes(1));
+        Assert.NotNull(claim);
+
+        var executor = new RunExecutor(
+            factory,
+            queue,
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            new ProcessCommandRunner(),
+            new RunEventStore(factory, clock),
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
+            Options.Create(new SupervisorOptions
+            {
+                WorkerId = "remediation-worker",
+                LeaseSeconds = 120,
+                RunTimeoutSeconds = 60,
+                VerifyTimeoutSeconds = 60,
+                RetryBackoffSeconds = 0,
+                RequireNonEmptyDiff = true
+            }),
+            clock,
+            NullLogger<RunExecutor>.Instance);
+
+        var retry = await executor.ExecuteAsync(claim!);
+        Assert.True(retry.Succeeded, $"{retry.Status} {retry.FailureReason} {retry.Feedback}");
+
+        await using var retryDb = Database.CreateDbContext();
+        var retryRun = await retryDb.Runs.AsNoTracking().SingleAsync(row => row.Id == retry.RunId!.Value);
+        Assert.Contains("could not be integrated into the default branch", retryRun.PromptText);
+        Assert.Contains("Rebase or merge the current default branch", retryRun.PromptText);
+        Assert.Contains("Integration evidence", retryRun.PromptText);
+        Assert.Contains("Reviewer findings:", retryRun.PromptText);
+        Assert.DoesNotContain("Reviewer verdict: Approve", retryRun.PromptText);
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_WhenTheRemediationBudgetIsSpent_BlocksForAHuman()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            deleteFileOnRun: "README.md");
+        repo.WriteFile("README.md", "# the main branch version\n");
+        var mainCommit = repo.Commit("test: change readme on the main branch");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+            project.ReviewMode = ReviewMode.Autonomous;
+            db.RunEvents.Add(new RunEvent
+            {
+                RunId = scenario.Run.Id,
+                Type = ReviewDecisionCoordinator.RemediationRequestedEventType,
+                PayloadJson = "{}"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer",
+            IntegrationAttempts = 1,
+            MaxRepeatedMergeFailures = 0,
+            MaxIntegrationRemediations = 1
+        };
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Approved,
+            scenario.ReviewApproval.Id,
+            new ReviewVerdictResult(ReviewVerdict.Approve, "Ship it.", [], "Ship it."),
+            null,
+            null,
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionFailure.MergeFailed, result.Failure);
+        Assert.True(result.Applied);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewMergeFailed, task.StopReason);
+        Assert.Contains("blocked for a human", task.StopDetail);
+
+        var events = await verify.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id)
+            .ToListAsync();
+        Assert.Equal(
+            1,
+            events.Count(row => row.Type == ReviewDecisionCoordinator.RemediationRequestedEventType));
+        Assert.True(Directory.Exists(scenario.Handle.Path), "A blocked remediation keeps the worktree.");
     }
 
     [Fact]
@@ -1622,6 +1921,9 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
 
         var retryRun = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == retry.RunId!.Value);
         Assert.Contains("Reviewer feedback: The regression test is missing.", retryRun.PromptText);
+        Assert.Contains("Reviewer findings:", retryRun.PromptText);
+        Assert.Contains("[Major] reviewed-change.txt:1", retryRun.PromptText);
+        Assert.Contains("The regression test is missing.", retryRun.PromptText);
         Assert.DoesNotContain("Human feedback:", retryRun.PromptText);
     }
 
@@ -2020,7 +2322,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             TimeProvider.System,
             new PlatformMaintenanceAuditStore(factory));
         using var stop = new CancellationTokenSource();
-        var executor = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var executor = new WorkerGitExecutor(new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] });
         var loop = Task.Run(() => WorkerCommandPump.RunAsync(commands, worker.Id, executor, stop.Token));
 
         try
@@ -2136,7 +2438,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             TimeProvider.System,
             new PlatformMaintenanceAuditStore(factory));
         using var stop = new CancellationTokenSource();
-        var executor = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var executor = new WorkerGitExecutor(new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] });
         var loop = Task.Run(() => WorkerCommandPump.RunAsync(commands, worker.Id, executor, stop.Token));
 
         try
@@ -2404,11 +2706,11 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         public Task<WorktreeHandle> CreateAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
             inner.CreateAsync(project, task, cancellationToken);
 
-        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
-            inner.EnsureAsync(project, task, cancellationToken, workerId);
+        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null, string? expectedCommitSha = null) =>
+            inner.EnsureAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
-        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
-            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null, string? expectedCommitSha = null) =>
+            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public Task<bool> IsDirtyAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.IsDirtyAsync(handle, cancellationToken);
@@ -2451,6 +2753,13 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
+        public Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+            Project project,
+            string commitSha,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            inner.IsCommitAncestorOfDefaultBranchAsync(project, commitSha, cancellationToken, workerId);
 
         public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
@@ -2507,11 +2816,11 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         public Task<WorktreeHandle> CreateAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
             inner.CreateAsync(project, task, cancellationToken);
 
-        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
-            inner.EnsureAsync(project, task, cancellationToken, workerId);
+        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null, string? expectedCommitSha = null) =>
+            inner.EnsureAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
-        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
-            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null, string? expectedCommitSha = null) =>
+            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public Task<bool> IsDirtyAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.IsDirtyAsync(handle, cancellationToken);
@@ -2543,6 +2852,13 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
+        public Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+            Project project,
+            string commitSha,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            inner.IsCommitAncestorOfDefaultBranchAsync(project, commitSha, cancellationToken, workerId);
 
         public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
@@ -2586,4 +2902,26 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         public Task<bool> DeleteBranchAsync(Project project, string branch, bool force = false, CancellationToken cancellationToken = default, Guid? workerId = null) =>
             inner.DeleteBranchAsync(project, branch, force, cancellationToken, workerId);
     }
+
+    private sealed class RecordingTaskSupersessionReconciler : ITaskSupersessionReconciler
+    {
+        public List<SupersessionCall> Calls { get; } = [];
+
+        public Task<IReadOnlyList<SupersededTaskChange>> ReconcileAfterMergeAsync(
+            Guid projectId,
+            Guid mergedRunId,
+            string mergeCommitSha,
+            string defaultBranch,
+            CancellationToken cancellationToken = default)
+        {
+            Calls.Add(new SupersessionCall(projectId, mergedRunId, mergeCommitSha, defaultBranch));
+            return Task.FromResult<IReadOnlyList<SupersededTaskChange>>([]);
+        }
+    }
+
+    private sealed record SupersessionCall(
+        Guid ProjectId,
+        Guid MergedRunId,
+        string MergeCommitSha,
+        string DefaultBranch);
 }

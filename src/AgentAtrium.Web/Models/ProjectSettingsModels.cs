@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Worktrees;
 
 namespace AgentAtrium.Web.Models;
 
@@ -27,7 +28,17 @@ public sealed record ProjectSettingsView(
     /// </summary>
     IReadOnlyList<AgentSettingsView>? TemporaryAgents = null,
     /// <summary>Every team of the project, default first, then active by name, then archived.</summary>
-    IReadOnlyList<TeamSettingsView>? Teams = null)
+    IReadOnlyList<TeamSettingsView>? Teams = null,
+    /// <summary>The project working-hours schedule, or an empty default when none is configured.</summary>
+    SupervisorScheduleView? SupervisorSchedule = null,
+    /// <summary>The persisted auto-sync publish policy for this project.</summary>
+    PublishPolicy PublishPolicy = PublishPolicy.Stable,
+    /// <summary>Rapid mode: minimum unpublished commits before a batch publishes.</summary>
+    int PublishBatchMinCommits = PublishPolicyRules.DefaultBatchMinCommits,
+    /// <summary>Rapid mode: maximum age of the oldest unpublished commit.</summary>
+    int PublishBatchMaxAgeMinutes = PublishPolicyRules.DefaultBatchMaxAgeMinutes,
+    /// <summary>The durable last sync report/batch state for this project, if any.</summary>
+    ProjectSyncReport? PublishBatchState = null)
 {
     public bool IsArchived => ArchivedAt is not null;
 }
@@ -68,11 +79,13 @@ public sealed record RoleSettingsView(
     string PermissionsJson,
     int AgentsInProject,
     Guid? TeamId = null,
-    string? TeamName = null);
+    string? TeamName = null,
+    int KnowledgeApprovedCount = 0,
+    int KnowledgePendingCount = 0);
 
 /// <summary>
 /// Persisted roles and roster placement. A team write refreshes only this slice so the editable
-/// project, agent, role and metrics drafts are never overwritten.
+/// project, agent and role drafts are never overwritten.
 /// </summary>
 public sealed record TeamRefreshView(
     IReadOnlyList<RoleSettingsView> Roles,
@@ -92,6 +105,9 @@ public sealed class ProjectSettingsUpdate
     public ReviewMode ReviewMode { get; set; } = ReviewMode.Human;
     public string ReviewerRoleName { get; set; } = "Reviewer";
     public Guid? DefaultWorkerId { get; set; }
+    public PublishPolicy PublishPolicy { get; set; } = PublishPolicy.Stable;
+    public int PublishBatchMinCommits { get; set; } = PublishPolicyRules.DefaultBatchMinCommits;
+    public int PublishBatchMaxAgeMinutes { get; set; } = PublishPolicyRules.DefaultBatchMaxAgeMinutes;
 }
 
 /// <summary>Mutable form model for adding or editing one agent.</summary>
@@ -131,6 +147,7 @@ public sealed class HireAgentInput
 /// <summary>Mutable form model for the reusable role library.</summary>
 public sealed class RoleSettingsInput
 {
+    public string Name { get; set; } = string.Empty;
     public string AgentName { get; set; } = string.Empty;
     public string? Model { get; set; }
     public string SystemPrompt { get; set; } = string.Empty;

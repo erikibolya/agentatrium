@@ -48,6 +48,10 @@
 #
 # Environment:
 #   ATRIUM_MAINTENANCE_URL                    required; base URL reachable from Holly
+#   ATRIUM_GATE_READY_URL                     optional readiness URL, default
+#                                             ${ATRIUM_MAINTENANCE_URL}/api/health/ready
+#   ATRIUM_GATE_ENV_FILE                      optional stack .env whose ATRIUM_APP_IMAGE pin is
+#                                             rewritten to the verified digest after a deploy
 #   ATRIUM_GATE_IMAGE                         image reference, default
 #                                             ghcr.io/erikibolya/agentatrium:dev
 #   ATRIUM_GATE_DEPLOY_COMMAND                deploy command string (alternative to `-- args`)
@@ -703,6 +707,77 @@ await_reopened() {
   return 4
 }
 
+# The restarted process must report the current schema, not just answer HTTP. This is the check
+# that turns a failed migration into a failed deploy instead of a healthy container on an old
+# schema. The app starts Kestrel only after DatabaseInitializer has applied migrations, so a
+# readiness 200 here is proof that the new process owns a migrated database.
+verify_schema_ready() {
+  local url="${ATRIUM_GATE_READY_URL:-${ATRIUM_MAINTENANCE_URL%/}/api/health/ready}"
+  local deadline=$((SECONDS + verify_timeout_seconds))
+  local code=""
+  local body_file
+  body_file="$(mktemp)"
+
+  while :; do
+    code="$(curl --silent --show-error --max-time 20 \
+      --output "$body_file" --write-out '%{http_code}' "$url" 2>/dev/null || true)"
+    if [ "$code" = "200" ]; then
+      log "readiness reports a migrated schema: $url"
+      rm -f "$body_file"
+      return 0
+    fi
+
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      break
+    fi
+    sleep "$verify_poll_seconds"
+  done
+
+  fail "the restarted app did not report a migrated schema at $url (last HTTP ${code:-none})."
+  if [ -s "$body_file" ]; then
+    sed -n '1,3p' "$body_file" >&2 || true
+  fi
+  rm -f "$body_file"
+  return 5
+}
+
+# Keeps the declared stack pin equal to the digest the gate actually deployed, so a manual
+# `docker compose up -d` or a host recovery cannot silently start an older image. The rewrite is
+# atomic and preserves the file mode (0600 in production). A failure here is a warning: the image
+# is already verified and running, but the next operator action would use a stale pin.
+update_env_pin() {
+  local digest="$1"
+  local env_file="${ATRIUM_GATE_ENV_FILE:-}"
+  if [ -z "$env_file" ]; then
+    return 0
+  fi
+  if [ ! -f "$env_file" ] || [ ! -w "$env_file" ]; then
+    warn "cannot rewrite the image pin: $env_file is missing or not writable."
+    return 1
+  fi
+
+  parse_image "$image"
+  local reference="${image_registry}/${image_repository}@${digest}"
+  local tmp
+  tmp="$(mktemp "${env_file}.pin.XXXXXX")" || return 1
+  if ! awk -v value="$reference" '
+      BEGIN { replaced = 0 }
+      /^ATRIUM_APP_IMAGE=/ { print "ATRIUM_APP_IMAGE=" value; replaced = 1; next }
+      { print }
+      END { if (!replaced) print "ATRIUM_APP_IMAGE=" value }
+    ' "$env_file" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod --reference="$env_file" "$tmp" 2>/dev/null || chmod 600 "$tmp"
+  if ! mv "$tmp" "$env_file"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  log "stack image pin updated to $reference"
+  return 0
+}
+
 # Called after a deploy command (success or failure). Proves the new process actually restarted
 # and recovered the drain at startup, and never leaves the loops paused when the old container
 # still runs.
@@ -718,12 +793,17 @@ finish_deploy() {
     0)
       log "the restarted app is live and recovered the drain at startup (state=${verified_state}, resumedBy=${verified_resumed_by}, claimsBlocked=false)."
       if verify_running_digest "$desired"; then
+        if ! verify_schema_ready; then
+          record_failed "$desired" "the new app is live but readiness did not report a migrated schema."
+          return 5
+        fi
         if ! record_deployed "$desired" "$verified_instance" "deploy command exited ${deploy_exit}; the new process recovered the drain at startup."; then
           fail "the new app is live and verified, but the deployed digest could not be persisted to $state_file."
           fail "refusing to report a successful deploy: without the state file the next tick would drain and restart the app again."
           fail "give the service a writable state directory (StateDirectory=agentatrium in the unit, or install -d -o <user> /var/lib/agentatrium), then record the running digest with --baseline."
           return 73
         fi
+        update_env_pin "$desired" || warn "the deploy is verified, but the stack image pin was not updated."
         log "deploy verified (deploy command exit ${deploy_exit})."
         return 0
       fi

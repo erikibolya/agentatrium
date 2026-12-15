@@ -27,7 +27,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// reviewer and the human merge, while the design branch itself is never merged. DS-20 proves a
 /// normal implementation task without a design is unchanged.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionA.Name)]
 public sealed class DesignImplementationHandoffTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string WorkerId = "design-handoff-worker";

@@ -669,6 +669,39 @@ public sealed class HollyDeployGateTests
     }
 
     [Fact]
+    public async Task ReadinessFailure_FailsTheDeployEvenWhenTheDigestMatches()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            app.Ready = false;
+            var environment = GateEnvironment(app, state, NewDigest);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, state, marker: null, flip: true),
+                environment);
+
+            Assert.Equal(5, result.ExitCode);
+            Assert.Contains("did not report a migrated schema", result.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("failed", ReadState(state, "status"));
+            Assert.Equal(OldDigest, ReadState(state, "deployed_digest"));
+            Assert.Contains(app.Calls, call => call == "GET /api/health/ready");
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
     public async Task LockHeld_RefusesASecondDeployer()
     {
         var temp = CreateTempDirectory();
@@ -903,15 +936,18 @@ public sealed class HollyDeployGateTests
                 statusBefore: "Ready",
                 statusAfter: "Resumed");
             var environment = GateEnvironment(app, state, NewDigest);
-            environment["ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS"] = "10";
+            // Generous headroom so a loaded full-suite run cannot exhaust the verify window; the
+            // blackout itself is counted in status polls, so it is not wall-clock dependent.
+            environment["ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS"] = "30";
 
             // A compose restart flips the container and then stops answering for a moment: the old
             // process is gone and the new one is not listening yet. The gate must poll through
-            // that window instead of recording the healthy restart as a failed deploy.
+            // that window instead of recording the healthy restart as a failed deploy. The window
+            // is two status polls, so the first two snapshots are unreachable on any machine speed.
             var running = ToPosix(RunningDigestPath(state));
             var deploy = $"printf '%s\\n' '{NewDigest}' > '{running}'; "
                          + $"curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null; "
-                         + $"curl -fsS -X POST '{app.BaseUrl}/blackout?seconds=2' >/dev/null";
+                         + $"curl -fsS -X POST '{app.BaseUrl}/blackout?polls=2' >/dev/null";
             var result = DeployScriptHarness.RunScript(
                 "deploy/komodo/holly-deploy-gate.sh",
                 ["--once", "--", "bash", "-c", deploy],
@@ -921,6 +957,11 @@ public sealed class HollyDeployGateTests
                 result.ExitCode == 10,
                 $"A restart with a short unreachable window must be verified. stdout: {result.Stdout} stderr: {result.Stderr}");
             Assert.Contains("restart in progress", result.Stdout, StringComparison.OrdinalIgnoreCase);
+            // The two blacked-out snapshots must be consumed by the gate itself: the first two
+            // status polls abort and the third answers. Asserting the count proves the deploy was
+            // verified by polling through the window, not by a side effect of the deploy command.
+            Assert.Equal(2, app.Calls.Count(call => call == "GET /api/maintenance/status (blackout)"));
+            Assert.Contains(app.Calls, call => call == "GET /api/maintenance/status");
             Assert.Equal("deployed", ReadState(state, "status"));
             Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
             // instanceId is the drain row's creator and does not change on restart; the restart

@@ -44,6 +44,8 @@ public static class WorkerApi
         // The registry UI is a human surface and uses the cookie. Worker-facing calls carry a
         // per-worker bearer token and are checked by the service, so they stay off the cookie
         // challenge and return 401 themselves.
+        // The admin group re-checks the administrator role on every call in the filter below; the
+        // machine group validates its own per-worker bearer token.
         var admin = app.MapGroup("/api/workers");
         admin.AddEndpointFilter(async (context, next) =>
         {

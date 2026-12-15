@@ -102,6 +102,8 @@ bounded lane:
 - `git.*` — one serial slot; a hung git operation cannot hold the OpenCode or verify lane.
 - `command.run` — one slot for verify/setup; a long build only occupies this lane.
 - `files.write` — one slot for intake attachments.
+- `design.render` — one reserved slot for a worker-owned design render. A render builds the Web
+  project and is CPU/RAM heavy, so it never occupies the git, verify or file lane.
 
 Each lane has its own bounded queue (16 commands by default) and its own consumer tasks. The
 heartbeat and the server's command-lease extension run independently of every lane, so a hung
@@ -135,7 +137,41 @@ single source of truth used by both the server waiters and the worker:
 | `command.run` | payload timeout + 5 minutes, or 6 hours when the payload timeout is infinite |
 | `forge.*` | 5 minutes |
 | `files.write` | 2 minutes |
+| `design.render` | 15 minutes (project build plus every variant); the server waiter is 16 minutes |
 | `worker.update` | 20 minutes (publish plus restart) |
+
+### Worker-owned design render
+
+Design Studio normally validates and renders on the server because the server owns the run
+worktree. A worker-owned design run stores a worktree path that only exists on the worker, so the
+server must not read it. The design render therefore follows the worktree:
+
+- `Run.WorkerId == null` keeps the server-local path: `DesignRunService` reads the allowed-path
+  diff and calls the shared `DesignRenderEngine` with the server worktree.
+- A worker-owned run sends one typed `design.render` command through the durable worker bridge.
+  The payload contains the project id, study id, server worktree path, adapter key, round, variant
+  count, base ref/commit and the run/task ids. It carries no token, password or connection string;
+  the path itself is not secret.
+- The worker maps the server path through its existing `WorkerPathMapper`, reads the same
+  `<base>...<commit>` allowed-path diff locally, and calls the **same** `DesignRenderEngine` and
+  adapters the server uses. The design rules, manifest contract and security validator are never
+  duplicated on the worker.
+- The result carries success or the exact failure message, validation issues, the parsed manifest
+  and every rendered variant (name, rationale, component path, HTML, CSS, byte counts and the
+  SHA-256 content hash). The app verifies the hash and stores the bytes through its existing
+  `IDesignArtifactStore`; artifacts, preview and review remain server-side. The worker needs no
+  database or artifact store.
+- A validation/rendering failure returns through the normal design failure path with the worker's
+  exact message, restores the study to `BriefApproved` and lets the task retry. A transport,
+  timeout or unavailable-worker error is an infrastructure failure, so the lifecycle requeues the
+  task without spending an agent attempt.
+- The worker renderer uses the worker's own process isolation (the machine already runs the
+  project's verify commands locally) with a 14-minute renderer budget inside the 15-minute command
+  deadline. The server-side production sandbox remains unchanged.
+
+**Deployment order:** update the Windows worker before the app. An older worker routes
+`design.render` to its git executor, which fails with `Unknown git command 'design.render'`; the
+design run then fails closed with that message instead of falling back to a server-local read.
 
 Two longer deadlines belong to presence rather than one command. A running command's lease is
 **10 minutes** (`WorkerCommandTimeouts.CommandLease`); the worker heartbeat renews it. A worker is
@@ -214,6 +250,13 @@ or scheduled script:
   binary. The applier waits for the old process, moves the install to `backup/`, swaps `staging/`
   into place and starts the new worker. On any failure it restores and starts the old build; a failed
   publish never starts the applier at all.
+- The old worker is stopped by its process id only (`Process.Kill(entireProcessTree: false)`) after
+  the graceful-exit wait expires. The applier is a child of the old worker, so a process-tree kill
+  would include the calling applier; Windows rejects that with `Cannot be used to terminate a
+  process tree containing the calling process` and leaves the old worker alive and the install
+  locked. Killing only the old worker pid lets the applier continue to swap the staged build,
+  start the new worker and wait for `applied.json`; the applier must never use a tree kill for the
+  old worker.
 - The new worker is started with `AGENTATRIUM_UPDATE_CONFIRMATION=<applied.json>` and writes that
   file only after the server accepts a heartbeat. The applier keeps `backup/` until the file reports
   the staged commit, so a build that starts and immediately crashes is rolled back instead of
@@ -294,12 +337,13 @@ recommended = clamp(min(cpuSlots, ramSlots), 1, 12)
 ```
 
 The one-core reserve and 1 GiB/session are enough because a session is mostly waiting on the
-remote provider. The heavy local commands are serialized by the worker's `GitConcurrency = 1` and
-`CommandRunConcurrency = 1`; the 4 GiB reserve absorbs a build/verify spike. If those lanes are
-widened, revisit this formula. Two sessions per remaining physical core is deliberately not 1:1
-with cores; a slow provider only holds its slot longer. The GPU badge on the worker card stays
-visible, but it never lowers the session count. A local inference worker needs a separate adapter
-and formula; the shared default must not assume VRAM is consumed by API calls.
+remote provider. The lightweight command lane stays at `CommandRunConcurrency = 1` and git at
+`GitConcurrency = 1`; full test/verify suites have their own lane with a separate cap (below) so
+they do not consume coding slots. The 4 GiB reserve absorbs a build/verify spike. If any of those
+lanes are widened, revisit this formula. Two sessions per remaining physical core is deliberately
+not 1:1 with cores; a slow provider only holds its slot longer. The GPU badge on the worker card
+stays visible, but it never lowers the session count. A local inference worker needs a separate
+adapter and formula; the shared default must not assume VRAM is consumed by API calls.
 
 An operator can set a per-worker cap on `/workers`. The override may only **lower** the effective
 cap: `effective = min(override, recommended)`. The page rejects a value above the recommendation
@@ -307,6 +351,19 @@ cap: `effective = min(override, recommended)`. The page rejects a value above th
 are shown on the worker card; clearing the override returns to the recommendation. A legacy row
 with an override above the recommendation is clamped on the next heartbeat, so it cannot widen the
 machine.
+
+### Separate full-suite cap
+
+The run/session cap answers how many coding runs may start. Full `dotnet test`/verify suites are a
+second, independent limit because each one starts a build, a test host, a database and temp
+tree; two to four suites is the recommended range on a shared worker, and **2** is the default —
+never the hardware session maximum of 12. The value is shown on the worker card next to the session
+capacity and has its own operator override (`WorkerTestSuiteCapacity`), persisted in
+`Worker.TestSuiteCapacityOverride`/`EffectiveTestSuiteCapacity`. A `command.run` marked
+`fullTestSuite` is routed to `WorkerCommandLane.TestSuite`, whose width follows that cap; lowering
+the suite cap never reduces `OpenCodeLaneWidth` (the coding sessions stay active), and raising it
+does not raise the session cap. With two concurrent isolated worktrees each suite uses its own
+`bin`/`obj`, test host, PostgreSQL container/database and temp directory.
 
 A worker that has never reported hardware is treated as the conservative **2-session default**
 everywhere: the worker card shows `effective 2`, the cluster pool adds 2 for it, and the claim
@@ -330,7 +387,10 @@ The cap is enforced in four places:
   the roster total capped by the effective value, so a hire never widens a worker past its hardware.
   A worker without a profile reports the conservative default instead of an unbounded lane.
 - **Claims.** The durable claim joins the agent's worker (its `WorkerId` override or the project's
-  `DefaultWorkerId`) and refuses the task while the worker's `Running` tasks already equal its
+  `DefaultWorkerId`) and first requires that worker to be non-revoked and inside its heartbeat-aware
+  online window. A revoked or offline worker therefore leaves the task `Ready` instead of starting a
+  claim that would immediately fail and spend an agent attempt; a null worker is the server-local
+  path. The same statement then refuses the task while the worker's `Running` tasks already equal its
   effective capacity. The task stays `Ready`; the supervisor reports `waiting for worker lane` with
   the worker name and cap instead of starting a `createSession` that would queue and time out. The
   claim takes a transaction-scoped PostgreSQL advisory lock for each worker that can run the

@@ -85,9 +85,28 @@ AgentAtrium's own loop mirrors this process:
 - A verified run stays in `Review`; the supervisor starts a read-only reviewer session in the run
   worktree. The reviewer verdict is evidence; the project's **review mode** decides what happens
   next.
-- **Reviewer reject or reviewer output error is never a human decision.** The supervisor returns the task
-  to `Ready` automatically with the reviewer feedback or typed error and a backoff, or blocks it at
-  the attempt budget. The worktree and branch are kept, and the next prompt carries the evidence.
+- **Reviewer reject or reviewer output error is never a human decision.** The supervisor computes a
+  deterministic SHA-256 feedback signature over the verdict, typed error, reviewer
+  summary/feedback and the blocker/major findings (sorted; timestamps and ids ignored). A **new**
+  signature is progress: the task returns to `Ready` automatically with the reviewer evidence and a
+  backoff. The **same** signature beyond `Supervisor:ReviewFeedbackSameSignatureLimit` (default 1)
+  is a stall: the task is never requeued blindly. It is split by the project Orchestrator into a
+  smaller remediation goal whose existing delegation lifecycle creates `Ready` child tasks, and the
+  original task becomes `Blocked` with `TaskStopReason.ReviewFeedbackSplit`; a split that cannot be
+  created safely (depth exhausted, no Orchestrator, autonomy session, splitting disabled) blocks
+  with `ReviewFeedbackStalled`. Two or more blocker findings on distinct files are split
+  immediately. The hard `AgentAttempts` budget is unchanged, the distinct-feedback cap is
+  `Supervisor:ReviewFeedbackMaxDistinctAttempts` (default 4), the multiple-blocker trigger is
+  `Supervisor:ReviewFeedbackMultipleBlockerLimit` (default 2), and the split depth is bounded by
+  `Supervisor:ReviewFeedbackMaxSplitDepth` (default 1) so a stalled goal can never split forever.
+  The next builder prompt always carries the most recent rejected review's reviewer findings,
+  reviewer feedback and typed error, so a new signature becomes concrete retry guidance. When a
+  rejecting reviewer returns structured findings without separate feedback or summary text, the
+  task's persisted retry detail also names those findings instead of falling back to a generic
+  "without feedback" message. Rejections are never sent to a human while the task has agent budget
+  left and the signature is progressing. (The core signature/retry/split coordinator predates this
+  task; the regression test for the two-distinct-then-repeated sequence runs on the base commit too,
+  while its findings-only guidance case fails on the base code.)
   A reviewer **configuration or run-evidence** failure is different: the reviewer never ran, a
   builder retry cannot repair it, and the task is blocked immediately with
   `TaskStopReason.ReviewerConfigFailed` and the reviewer error code for a human. An unreadable
@@ -100,17 +119,22 @@ AgentAtrium's own loop mirrors this process:
     A merge conflict is first integrated automatically: the default branch is merged into the run
     branch, content conflicts are resolved, the project verify command runs and the merge is
     retried up to `Supervisor:IntegrationAttempts` times. These integration attempts are not agent
-    attempts. A remaining merge/verify failure is returned to the builder with bounded
-    `Supervisor auto-repair guidance:` while `Supervisor:AutoRepairSameFailureLimit` (same failure
-    signature) and `Supervisor:AutoRepairMaxAttempts` (per task) allow it; the same branch/worktree
-    is reused. Only an exhausted signature/backstop or a non-repairable failure blocks the task
+    attempts. An unresolved conflict first returns the task to `Ready` with the reviewer findings
+    and the integration output for one bounded remediation; a repeated failure blocks the task with
+    `ReviewMergeFailed`. A verify failure after a successful integration, or a repeated stale-base
+    merge failure, is returned to the builder with bounded `Supervisor auto-repair guidance:` while
+    `Supervisor:AutoRepairSameFailureLimit` (same failure signature) and
+    `Supervisor:AutoRepairMaxAttempts` (per task) allow it; the same branch/worktree is reused. Only
+    an exhausted signature/backstop, a spent remediation or a non-repairable failure blocks the task
     with `ReviewMergeFailed`; it never silently waits.
 - A human rejects only reviewer-approved work and must give feedback. Approve merges the run branch
   into the project default branch and prunes only after a successful merge. AgentAtrium never
   auto-merges `main`/`master`, and it refuses a dirty or wrong-branch checkout.
 - A merge conflict is automatically integrated and retried before it is reported. If every
   integration attempt fails, Human mode returns a typed, aborted, visible failure and the task
-  stays in `Review`; the worktree and branch are kept. A prune failure after a merge is visible and
+  stays in `Review`; Autonomous mode returns the task to `Ready` once with the reviewer findings and
+  integration output, then blocks a repeated failure. The worktree and branch are kept. A prune
+  failure after a merge is visible and
   retried by a repeated approve; it does not undo the merge.
 - A second approve/reject is idempotent; a pending reviewer, stale run or conflicting decision is
   a 409/no-op. A successful prune retry emits `review.pruned` and never re-merges.
@@ -121,9 +145,39 @@ AgentAtrium's own loop mirrors this process:
 - The review and loop HTTP endpoints follow the first-party cookie boundary: anonymous API calls
   return `401` and pages redirect to `/login`. See `docs/AUTH.md`.
 - `/settings` is the in-app project configuration surface: project fields, review mode, reviewer
-  role, the agent roster, per-agent model overrides and the role library (shared plus team-scoped,
-  see `docs/TEAMS.md`). No agent name,
+  role, the agent roster, per-agent model overrides, the auto-sync publish policy and the role
+  library (shared plus team-scoped, see `docs/TEAMS.md`). No agent name,
   model or reviewer choice should be hardcoded in the UI or deployment; edit it there.
+- **Auto-sync publish policy.** Each project persists `PublishPolicy` (`Stable` default, or
+  `Rapid`) with Rapid thresholds `PublishBatchMinCommits` (default 5, bounds 1–100) and
+  `PublishBatchMaxAgeMinutes` (default 60, bounds 1–1440). Stable keeps the historical per-task
+  auto-sync PR whenever local default is ahead and quiet. Rapid batches reviewed local commits into
+  one auto-sync PR until the pending count reaches the minimum, the oldest unpublished commit
+  reaches the maximum age, the deterministic idle flush fires (no active run/in-flight claim and no
+  `Ready` queue), or a human presses **Publish now**. The policy affects only `ProjectSyncService`
+  publishing; local review, the reviewer gate, verify, autonomous merge into the local default,
+  CI/deploy gates, no-force-push and no-`main`/`master` rules are unchanged. Pending batch state is
+  durable in `ProjectSyncStates` and survives restart; see `docs/CHECKOUT_SYNC.md` §6.
+
+### Loop stop gate: infrastructure failures
+
+- The project loop's `RepeatedFailure` gate stops only on a consecutive streak of real
+  task-attributable failures that spent an agent attempt. Budget exhaustion and the loop deadline
+  remain independent stop gates and are never bypassed.
+- Infrastructure-shaped runs are excluded from the consecutive-failure streak and retry on the
+  task's separate `Supervisor:MaxInfrastructureFailures` budget: worker/OpenCode offline or
+  unavailable, lease expiry/loss, worktree repair failures, verify timeouts and a verify build
+  stopped by a locked worktree DLL (`MSB3026`/`MSB3027`, stored as `Infrastructure` by the executor
+  and recognized in legacy `VerifyFailed` feedback by the gate). `RunFailureClassifier` is the one
+  shared definition for the lifecycle, queue recovery, supervisor stop gate, platform maintenance
+  and autonomy session streak; the streak queries all use its single EF-translatable
+  `IsTaskAttributableRun` predicate, and the in-memory `IsInfrastructure(reason, feedback)` check
+  compiles and evaluates that same expression tree so the reason set and the case-insensitive
+  `MSB3026`/`MSB3027` marker match cannot drift.
+- An infrastructure-only streak therefore keeps the project loop Running (and an autonomy session
+  Running); only the task's own infrastructure budget can block that task. A real agent failure
+  streak such as `VerifyFailed` compile/test errors or `OpenCodeFailed` still stops the loop with
+  `RepeatedFailure`.
 
 ## 5. Task card
 
@@ -219,14 +273,20 @@ The reviewer JSON stored on the `Approvals` row (`Kind="review"`, `schema="revie
 ```
 
 A malformed verdict is a typed reviewer output error, not an approval. The supervisor returns the
-task to `Ready` automatically (or blocks it at the attempt budget); no human approval is offered for
-a failed review. A reviewer configuration or run-evidence failure (`ReviewerRoleMissing`,
+task to `Ready` automatically while the feedback signature is new (or blocks it at the attempt
+budget); when the same signature repeats beyond
+`Supervisor:ReviewFeedbackSameSignatureLimit` it splits the task instead of retrying the same
+requirement. A reviewer configuration or run-evidence failure (`ReviewerRoleMissing`,
 `ReviewerModelInvalid`, `WorktreeMissing`, `BranchMissing`, `CommitMissing`) is not a builder
 failure: the task is blocked with `TaskStopReason.ReviewerConfigFailed` and the reviewer error code
 for a human, and no builder attempt is spent. An unreadable stored `review` payload blocks the same
 way with `MalformedApprovalPayload`; a malformed verdict remains a retryable reviewer output error.
 A decision is stored as `Kind="review.decision"` with the actor, time, feedback, reviewer evidence
-snapshot and merge/prune outcome.
+snapshot, the feedback signature/repeat count and the merge/prune or split outcome. A split decision
+also stores the new Orchestrator goal id; the goal description carries the original task, the
+reviewed branch/worktree/commit, the reviewer findings/feedback and the stall signature, and its
+`task.split` event links the source task and goal (the delegation lifecycle later links the child
+tasks with the same event type and their ids).
 
 The CI Watcher reports only:
 

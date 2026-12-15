@@ -28,6 +28,16 @@ public sealed class KnowledgeDocument
 
     public string Title { get; set; } = string.Empty;
     public string Body { get; set; } = string.Empty;
+
+    /// <summary>
+    /// A pinned entry is injected before every unpinned entry in the same scope, subject to the
+    /// prompt caps. Pinning is curation intent, not a guarantee that the body is always complete.
+    /// </summary>
+    public bool Pinned { get; set; }
+
+    /// <summary>Normalized lowercase tags used for task-relevant retrieval.</summary>
+    public List<string> Tags { get; set; } = [];
+
     public KnowledgeStatus Status { get; set; } = KnowledgeStatus.Proposed;
 
     public string CreatedBy { get; set; } = KnowledgeActors.Human;
@@ -71,9 +81,27 @@ public sealed class KnowledgeCitation
     public Run Run { get; set; } = null!;
     public Guid DocumentId { get; set; }
     public KnowledgeDocument Document { get; set; } = null!;
+
+    /// <summary>
+    /// The curated entry this citation resolves to when the injected knowledge came from the
+    /// curation store. Legacy citations written before curated entries keep this null and resolve
+    /// through their document id, or render without an entry link when neither row exists.
+    /// </summary>
+    public Guid? EntryId { get; set; }
+    public KnowledgeEntry? Entry { get; set; }
+
     public Guid ProjectId { get; set; }
     public KnowledgeScope Scope { get; set; }
     public string Title { get; set; } = string.Empty;
     public string Excerpt { get; set; } = string.Empty;
+
+    /// <summary>The prompt marker (for example K1) and version snapshot at injection time.</summary>
+    public string Marker { get; set; } = string.Empty;
+    public int EntryVersion { get; set; } = 1;
+
+    /// <summary>Optional source snapshot recorded with the citation, when one existed.</summary>
+    public Guid? SourceTaskId { get; set; }
+    public Guid? SourceRunId { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }

@@ -55,6 +55,19 @@ public sealed class Project
     /// </summary>
     public int RecoveryDailyCap { get; set; } = 2;
 
+    /// <summary>
+    /// Controls when the platform publishes local reviewer-approved commits as an auto-sync PR.
+    /// Stable (default) keeps the historical per-task publish; Rapid batches until a threshold,
+    /// oldest-commit age, deterministic idle flush or a human Publish now fires.
+    /// </summary>
+    public PublishPolicy PublishPolicy { get; set; } = PublishPolicy.Stable;
+
+    /// <summary>Rapid mode: minimum unpublished commits before a batch publishes.</summary>
+    public int PublishBatchMinCommits { get; set; } = PublishPolicyRules.DefaultBatchMinCommits;
+
+    /// <summary>Rapid mode: maximum age in minutes of the oldest unpublished commit.</summary>
+    public int PublishBatchMaxAgeMinutes { get; set; } = PublishPolicyRules.DefaultBatchMaxAgeMinutes;
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     /// <summary>
@@ -77,6 +90,7 @@ public sealed class Project
     public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
     public List<ProjectMembership> Memberships { get; set; } = [];
     public List<DesignStudy> DesignStudies { get; set; } = [];
+    public List<ProjectAudit> Audits { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
 
@@ -104,6 +118,13 @@ public static class ProjectLoopActors
 {
     public const string Human = "human";
     public const string Supervisor = "supervisor";
+
+    /// <summary>
+    /// Written by the working-hours scheduler when it starts or resumes a loop inside a window and
+    /// when it pauses a loop at a window end. The schedule never uses this actor to override a
+    /// human or safety stop.
+    /// </summary>
+    public const string Scheduler = "scheduler";
 
     /// <summary>
     /// Default actor recorded when a deployment drain does not name one. The drain still records
@@ -369,6 +390,9 @@ public sealed class TaskItem
     /// <summary>The study this task is the design task of; null for implementation tasks.</summary>
     public DesignStudy? DesignStudy { get; set; }
 
+    /// <summary>The report owned by an <see cref="TaskKind.Audit"/> task; null for every other kind.</summary>
+    public ProjectAudit? AuditReport { get; set; }
+
     public List<Run> Runs { get; set; } = [];
 }
 
@@ -452,6 +476,14 @@ public sealed class Run
 
     public long Tokens { get; set; }
     public string? Summary { get; set; }
+
+    /// <summary>
+    /// True when citation recording was active when this run started. New runs always record, even
+    /// when no knowledge was injected, so the run detail can distinguish "recorded, none" from a
+    /// run that predates citation recording. The database migration backfills existing rows to false.
+    /// </summary>
+    public bool KnowledgeCitationsRecorded { get; set; } = true;
+
     public List<RunEvent> Events { get; set; } = [];
     public List<Approval> Approvals { get; set; } = [];
     public List<KnowledgeCitation> KnowledgeCitations { get; set; } = [];
@@ -530,6 +562,24 @@ public sealed class WorkerNode
 
     /// <summary>The cap the scheduler enforces: the override when set, otherwise the recommendation.</summary>
     public int? EffectiveSessionCapacity { get; set; }
+
+    /// <summary>
+    /// The worker's reported full-test-suite lane width. Zero means an older worker that does not
+    /// report one; the separate conservative default is then enforced and displayed.
+    /// </summary>
+    public int? ReportedTestSuiteCapacity { get; set; }
+
+    /// <summary>
+    /// An operator-configured maximum for concurrent full test/verify suites. It is separate from
+    /// the agent-session cap so lowering suite concurrency never reduces coding parallelism.
+    /// </summary>
+    public int? TestSuiteCapacityOverride { get; set; }
+
+    /// <summary>
+    /// The full-suite cap the verify lane enforces: the operator override when set, otherwise the
+    /// worker's report, otherwise the conservative 2-4 range default.
+    /// </summary>
+    public int? EffectiveTestSuiteCapacity { get; set; }
 
     /// <summary>When the hardware profile was last refreshed.</summary>
     public DateTimeOffset? HardwareProbedAt { get; set; }

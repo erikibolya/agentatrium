@@ -18,7 +18,7 @@ using Microsoft.Extensions.Options;
 namespace AgentAtrium.Tests.Worker;
 
 /// <summary>The server routes git worktree operations to a worker that owns the local checkout.</summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]
@@ -58,7 +58,7 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
         };
 
         using var stop = new CancellationTokenSource();
-        var worker = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var worker = new WorkerGitExecutor(new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] });
         var loop = Task.Run(() => PumpAsync(commands, workerId, worker, stop.Token));
 
         try
@@ -170,7 +170,7 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
         };
 
         using var stop = new CancellationTokenSource();
-        var worker = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var worker = new WorkerGitExecutor(new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] });
         var loop = Task.Run(() => PumpAsync(commands, workerId, worker, stop.Token));
 
         try
@@ -248,7 +248,7 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
         };
 
         using var stop = new CancellationTokenSource();
-        var worker = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var worker = new WorkerGitExecutor(new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] });
         var loop = Task.Run(() => PumpAsync(commands, workerId, worker, stop.Token));
 
         try
@@ -306,7 +306,7 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
 
         var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
         using var stop = new CancellationTokenSource();
-        var worker = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var worker = new WorkerGitExecutor(new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] });
         var loop = Task.Run(() => PumpAsync(commands, workerId, worker, stop.Token));
 
         try

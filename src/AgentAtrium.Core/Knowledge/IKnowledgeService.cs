@@ -19,6 +19,15 @@ public interface IKnowledgeService
         Guid? roleId,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Builds the bounded knowledge block for one prompt with task-aware relevance. Pinned entries
+    /// always win, then tag/full-text/vector relevance, then the entry id. A request without task
+    /// text falls back to the plain pinned-then-id selection.
+    /// </summary>
+    Task<KnowledgePromptContext> BuildPromptContextAsync(
+        KnowledgePromptRequest request,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Reads one document inside the project. A document of another project returns null.</summary>
     Task<KnowledgeDocumentView?> GetAsync(
         Guid projectId,
@@ -75,6 +84,22 @@ public interface IKnowledgeService
         Guid documentId,
         string actor,
         string reason,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Disables an active document so the next prompt no longer injects it. Only a human actor may
+    /// disable active knowledge; the row and its supersede history are retained.
+    /// </summary>
+    Task<KnowledgeWriteResult> DisableAsync(
+        Guid projectId,
+        Guid documentId,
+        string actor,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Citation counts per document inside one project, for the human knowledge page.</summary>
+    Task<IReadOnlyDictionary<Guid, int>> CountCitationsAsync(
+        Guid projectId,
+        IReadOnlyCollection<Guid> documentIds,
         CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -3,6 +3,7 @@ using System.Text.Json;
 using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -117,6 +118,47 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         var events = await ReadEventsAsync(run.Id);
         Assert.Contains(events, row => row.Type == "task.reassigned");
         Assert.True((await ReadAgentAsync(graph.Agent.Id)).CostToday > SeedCost);
+    }
+
+    [Fact]
+    public async Task Apply_OneTaskPlan_PreservesTheSplitMarkerOnReassignment()
+    {
+        var graph = await SeedGraphAsync();
+        var marker = ReviewSplitMarker.Build(Guid.CreateVersion7(), 2, "repeated-signature");
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+            task.Description = marker + "\n\nOriginal split goal.";
+            await db.SaveChangesAsync();
+        }
+
+        var claim = await ClaimAsync(graph);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.01m);
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "Specialist owns the split",
+            "Do the whole request.",
+            "The specialist completes and verifies it.",
+            1,
+            3);
+
+        var result = await CreateLifecycle().ApplyAsync(
+            new RunOutcome
+            {
+                RunId = run.Id,
+                Status = RunStatus.Succeeded,
+                Summary = "One specialist can own this.",
+                CompletesTask = true,
+                DelegatedTasks = [spec]
+            },
+            claim);
+
+        Assert.Equal(RunLifecycleAction.Reassigned, result.Action);
+        var reassigned = await ReadTaskAsync(graph.Task.Id);
+        Assert.True(ReviewSplitMarker.TryParse(reassigned.Description, out var parsed));
+        Assert.Equal(2, parsed.Depth);
+        Assert.Contains("Do the whole request.", reassigned.Description, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -1,0 +1,41 @@
+@using AgentAtrium.Web.Localization
+
+@* One text chip. Colour is secondary; the label always carries the state. *@
+<span data-testid="@TestId"
+      class="@ChipClass"
+      data-status="@Kind">@Label</span>
+
+@code {
+    /// <summary>approved, review-due, archived, superseded, pinned, pending, rejected, withdrawn, stale, new or edit.</summary>
+    [Parameter] public string Kind { get; set; } = "approved";
+
+    [Parameter] public string? TestId { get; set; }
+
+    private string Label => Kind switch
+    {
+        "review-due" => UiText.Knowledge.StatusReviewDue,
+        "archived" => UiText.Knowledge.StatusArchived,
+        "superseded" => UiText.Knowledge.StatusSuperseded,
+        "pinned" => UiText.Knowledge.StatusPinned,
+        "pending" => UiText.Knowledge.StatusPending,
+        "rejected" => UiText.Knowledge.StatusRejected,
+        "withdrawn" => UiText.Knowledge.StatusWithdrawn,
+        "stale" => UiText.Knowledge.StatusStale,
+        "new" => UiText.Knowledge.StatusNew,
+        "edit" => UiText.Knowledge.StatusEdit,
+        _ => UiText.Knowledge.StatusApproved
+    };
+
+    private string ChipClass => "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] " + Tone;
+
+    private string Tone => Kind switch
+    {
+        "review-due" or "pending" => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        "archived" or "withdrawn" => "border-[#64748b]/40 bg-[#1e293b] text-[#cbd5e1]",
+        "superseded" => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
+        "pinned" => "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#7dd3fc]",
+        "rejected" or "stale" => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        "new" or "edit" => "border-[#334155] bg-[#0f172a] text-[#cbd5e1]",
+        _ => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]"
+    };
+}

@@ -102,9 +102,11 @@ public sealed class TaskFailureExplanationService(
         "review.auto_merge_failed",
         "review.auto_retry",
         "review.infrastructure_failure",
+        "review.feedback_stalled",
         "review.auto_approved",
         "review.approved",
         "review.merged",
+        "task.split",
         "worktree.created",
         "worktree.reused",
         "worktree.recreated",
@@ -295,9 +297,57 @@ public sealed class TaskFailureExplanationService(
                 Redact(decisionEvidence?.Feedback, FeedbackMax),
                 Redact(decisionEvidence?.ErrorCode, 120),
                 Redact(decisionEvidence?.Error, FeedbackMax),
-                Redact(latestRun.DiffStat, 2000));
+                Redact(latestRun.DiffStat, 2000),
+                decisionEvidence?.FeedbackSignature,
+                decisionEvidence?.FeedbackRepeat,
+                decisionEvidence?.FeedbackDistinct,
+                decisionEvidence?.SplitGoalTaskId,
+                decisionEvidence?.SplitReason);
 
         var generatedAt = time.GetUtcNow();
+        FailureSplitEvidence? split = null;
+        if (decisionEvidence?.SplitGoalTaskId is { } splitGoalId)
+        {
+            var goal = await db.TaskItems
+                .AsNoTracking()
+                .Where(row => row.Id == splitGoalId && row.ProjectId == projectId)
+                .Select(row => new { row.Id, row.Title, row.Status })
+                .SingleOrDefaultAsync(cancellationToken);
+
+            if (goal is not null)
+            {
+                var children = await db.TaskItems
+                    .AsNoTracking()
+                    .Where(row => row.ParentTaskId == splitGoalId && row.ProjectId == projectId)
+                    .OrderBy(row => row.CreatedAt)
+                    .ThenBy(row => row.Id)
+                    .Select(row => new { row.Id, row.Title, row.Status })
+                    .ToListAsync(cancellationToken);
+
+                split = new FailureSplitEvidence(
+                    decisionEvidence.FeedbackSignature ??
+                    ReviewFeedbackSignature.Compute(
+                        decisionEvidence.ReviewerVerdict,
+                        decisionEvidence.ReviewerErrorCode,
+                        decisionEvidence.ReviewerSummary,
+                        decisionEvidence.ReviewerFindings,
+                        decisionEvidence.ReviewerError,
+                        decisionEvidence.ReviewerFeedback) ??
+                    string.Empty,
+                    decisionEvidence.FeedbackRepeat ?? 1,
+                    goal.Id,
+                    Redact(goal.Title, 300),
+                    goal.Status,
+                    children
+                        .Select(child => new FailureSplitChild(
+                            child.Id,
+                            Redact(child.Title, 300) ?? string.Empty,
+                            child.Status))
+                        .ToArray(),
+                    decisionEvidence.SplitReason ?? string.Empty);
+            }
+        }
+
         var facts = new TaskFailureFacts(
             task.Id,
             task.ProjectId,
@@ -350,7 +400,8 @@ public sealed class TaskFailureExplanationService(
             budget,
             branch,
             recentEvents,
-            generatedAt));
+            generatedAt,
+            split));
     }
 
     private static string? Redact(string? value, int maxLength) =>

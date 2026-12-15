@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Localization;
@@ -44,18 +44,27 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         var czech = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "cs"));
         Assert.Contains(">Nástěnka</a>", czech);
         Assert.Contains(">Kancelář</a>", czech);
-        Assert.Contains(">Běhy</a>", czech);
-        Assert.Contains(">Nastavení</a>", czech);
+        Assert.Contains(">Designy</a>", czech);
+        Assert.Contains(">Audity</a>", czech);
+        Assert.Contains(">Metriky</a>", czech);
+        Assert.DoesNotContain("data-testid=\"nav-runs\"", czech);
+        Assert.DoesNotContain("data-testid=\"nav-knowledge\"", czech);
+        Assert.DoesNotContain("data-testid=\"nav-settings\"", czech);
+        Assert.DoesNotContain("data-testid=\"nav-workers\"", czech);
+        Assert.DoesNotContain("data-testid=\"language-switcher\"", czech);
+        Assert.DoesNotContain("data-testid=\"theme-toggle\"", czech);
         Assert.Contains("Hledat", czech);
+        Assert.Contains("Hledat úkoly ve frontě, v průběhu a selhané", czech);
         Assert.Contains(">Ve frontě</span>", czech);
         Assert.Contains(">V průběhu</span>", czech);
+        Assert.Contains(">Selhané</span>", czech);
         Assert.Contains(">Hotové</span>", czech);
         Assert.DoesNotContain(">Board</a>", czech);
 
         // Localization changes visible text only: every automation hook keeps its English name.
         Assert.Contains("data-testid=\"app-nav\"", czech);
         Assert.Contains("data-testid=\"nav-board\"", czech);
-        Assert.Contains("data-testid=\"language-switcher\"", czech);
+        Assert.Contains("data-testid=\"nav-metrics\"", czech);
         Assert.Contains("data-testid=\"new-task-button\"", czech);
         Assert.Contains("data-testid=\"task-row\"", czech);
         Assert.DoesNotContain("data-testid=\"nastenka\"", czech);
@@ -63,28 +72,52 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         var english = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "en"));
         Assert.Contains(">Board</a>", english);
         Assert.Contains("Search", english);
+        Assert.Contains("Search queued, in-progress and failed tasks", english);
         Assert.Contains(">Queued</span>", english);
         Assert.Contains(">In progress</span>", english);
+        Assert.Contains(">Failed</span>", english);
+        Assert.Contains(">Done</span>", english);
         Assert.DoesNotContain(">Nástěnka</a>", english);
     }
 
     [Fact]
-    public async Task Header_SwitchesToCzechAndEnglish_AndMarksTheActiveLanguage()
+    public async Task Preferences_SwitchesToCzechAndEnglish_AndMarksTheActiveLanguage()
     {
-        var graph = await SeedGraphAsync();
-        var directory = new SingleProjectDirectory(graph.Project.Id, graph.Project.Name);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<NavigationManager>(new StubNavigationManager("http://localhost/account"));
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
 
-        var czech = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "cs"));
-        Assert.Contains("data-testid=\"language-switcher\"", czech);
-        Assert.Contains("data-testid=\"language-cs\"", czech);
-        Assert.Contains("aria-current=\"true\"", czech);
-        Assert.Contains("?lang=cs", czech.Replace("&amp;", "&"));
-        Assert.Contains("?lang=en", czech.Replace("&amp;", "&"));
-        Assert.Contains("aria-label=\"Jazyk\"", czech);
+        using (CultureScope.Use("cs"))
+        {
+            var preferences = await renderer.RenderAsync<AccountPreferences>(ParameterView.Empty);
+            var czech = WebUtility.HtmlDecode(renderer.GetHtml(preferences.ComponentId));
+            Assert.Contains("data-testid=\"account-preferences\"", czech);
+            Assert.Contains("data-testid=\"preferences-language\"", czech);
+            Assert.Contains("data-testid=\"preferences-language-cs\"", czech);
+            Assert.Contains("aria-current=\"true\"", czech);
+            Assert.Contains("?lang=en", czech.Replace("&amp;", "&"));
+            Assert.Contains("aria-label=\"Jazyk\"", czech);
+            Assert.Contains("Předvolby", czech);
+            Assert.Contains("Motiv", czech);
+            Assert.Contains("Tmavý", czech);
+            Assert.Contains("Světlý", czech);
+        }
 
-        var english = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "en"));
-        Assert.Contains("aria-label=\"Language\"", english);
-        Assert.Contains(">EN</a>", english);
+        using (CultureScope.Use("en"))
+        {
+            var preferences = await renderer.RenderAsync<AccountPreferences>(ParameterView.Empty);
+            var english = WebUtility.HtmlDecode(renderer.GetHtml(preferences.ComponentId));
+            Assert.Contains("aria-label=\"Language\"", english);
+            Assert.Contains(">English</a>", english);
+            Assert.Contains(">Čeština</a>", english);
+            Assert.Contains("Preferences", english);
+            Assert.Contains("Theme", english);
+            Assert.Contains("Dark", english);
+            Assert.Contains("Light", english);
+        }
     }
 
     [Fact]
@@ -93,31 +126,31 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         var graph = await SeedGraphAsync();
         var directory = new SingleProjectDirectory(graph.Project.Id, graph.Project.Name);
 
-        // 1. The click in the header. Start on the runs page with a query so the switch must keep
-        // the addressable page instead of dropping the filter.
-        var navigation = new StubNavigationManager("http://localhost/runs?filter=review");
+        // 1. The click in /account Preferences. Start with a query so the switch keeps the
+        // addressable page instead of dropping the filter.
+        var navigation = new StubNavigationManager("http://localhost/account?filter=review");
 
         var navServices = new ServiceCollection();
         navServices.AddLogging();
         navServices.AddSingleton<NavigationManager>(navigation);
+        navServices.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
         await using var navProvider = navServices.BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(navProvider);
 
         using (CultureScope.Use("en"))
         {
-            var nav = await renderer.RenderAsync<AppNavigation>(
-                ParameterView.FromDictionary(new Dictionary<string, object?> { ["Current"] = "runs" }));
-            var html = renderer.GetHtml(nav.ComponentId);
-            Assert.Contains("data-testid=\"language-switcher\"", html);
-            Assert.Contains("/runs?filter=review&lang=cs", WebUtility.HtmlDecode(html));
+            var preferences = await renderer.RenderAsync<AccountPreferences>(ParameterView.Empty);
+            var html = renderer.GetHtml(preferences.ComponentId);
+            Assert.Contains("data-testid=\"account-preferences\"", html);
+            Assert.Contains("/account?filter=review&lang=cs", WebUtility.HtmlDecode(html));
 
-            await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(nav.ComponentId, "language-cs"));
+            await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(preferences.ComponentId, "preferences-language-cs"));
         }
 
         // The click must leave the circuit with a forced full page load; in-circuit navigation
         // would skip the server middleware that stores the choice.
         var switchedTo = Assert.Single(navigation.Navigations);
-        Assert.Equal("/runs?filter=review&lang=cs", switchedTo);
+        Assert.Equal("/account?filter=review&lang=cs", switchedTo);
         Assert.True(Assert.Single(navigation.ForceLoads));
 
         // 2. The forced load reaches the real middleware: it sets the cookie, persists the
@@ -169,8 +202,9 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
             var czech = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], language));
             Assert.Contains(">Nástěnka</a>", czech);
             Assert.Contains(">Kancelář</a>", czech);
-            Assert.Contains(">Běhy</a>", czech);
-            Assert.Contains("aria-current=\"true\"", czech);
+            Assert.Contains(">Metriky</a>", czech);
+            Assert.Contains("aria-current=\"page\"", czech);
+            Assert.DoesNotContain("data-testid=\"language-switcher\"", czech);
             Assert.DoesNotContain(">Board</a>", czech);
         }
 

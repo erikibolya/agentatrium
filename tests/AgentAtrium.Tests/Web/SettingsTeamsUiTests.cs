@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
@@ -95,11 +95,11 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         // Open the per-team role editor from the rendered team card and create a team role.
         page.Component.OpenTeamRoleEditor(marketingId, null);
         await page.Component.RefreshUiAsync();
-        page.Component.NewRoleDraft.Name = "Copywriter";
-        page.Component.NewRoleDraft.AgentName = "copywriter";
-        page.Component.NewRoleDraft.Model = "openai/gpt-5";
-        page.Component.NewRoleDraft.SystemPrompt = "Write product copy.";
-        page.Component.NewRoleDraft.PermissionsJson = "{\"edit\":\"deny\"}";
+        page.Component.TeamRoleDraft.Name = "Copywriter";
+        page.Component.TeamRoleDraft.AgentName = "copywriter";
+        page.Component.TeamRoleDraft.Model = "openai/gpt-5";
+        page.Component.TeamRoleDraft.SystemPrompt = "Write product copy.";
+        page.Component.TeamRoleDraft.PermissionsJson = "{\"edit\":\"deny\"}";
         await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
             page.ComponentId,
             "data-testid",
@@ -497,11 +497,11 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         // Create and then delete a team role.
         page.Component.OpenTeamRoleEditor(studio.Id, null);
         await page.Component.RefreshUiAsync();
-        page.Component.NewRoleDraft.Name = "Writer";
-        page.Component.NewRoleDraft.AgentName = "writer";
-        page.Component.NewRoleDraft.Model = "openai/gpt-5";
-        page.Component.NewRoleDraft.SystemPrompt = "Write the copy.";
-        page.Component.NewRoleDraft.PermissionsJson = "{}";
+        page.Component.TeamRoleDraft.Name = "Writer";
+        page.Component.TeamRoleDraft.AgentName = "writer";
+        page.Component.TeamRoleDraft.Model = "openai/gpt-5";
+        page.Component.TeamRoleDraft.SystemPrompt = "Write the copy.";
+        page.Component.TeamRoleDraft.PermissionsJson = "{}";
         await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
             page.ComponentId,
             "data-testid",
@@ -642,7 +642,6 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         var roleInput = page.Component.SharedRoleInputFor(seed.DeveloperRole.Id);
         Assert.NotNull(roleInput);
         roleInput!.SystemPrompt = "Draft shared prompt";
-        page.Component.MetricsDraft.MinCompletedTasks = 37;
     }
 
     private static void AssertDirtyDrafts(string html)
@@ -650,8 +649,6 @@ public sealed class SettingsTeamsUiTests(PostgresFixture fixture) : DatabaseTest
         Assert.Contains("value=\"Draft project name\"", html);
         Assert.Contains("value=\"Draft Milo\"", html);
         Assert.Contains("Draft shared prompt", html);
-        Assert.Contains("data-testid=\"settings-metrics-sample\"", html);
-        Assert.Contains("value=\"37\"", html);
     }
 
     /// <summary>The rendered markup of one team card, so counts are asserted on that card only.</summary>

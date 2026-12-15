@@ -1,0 +1,224 @@
+@using AgentAtrium.Core.Audit
+@using Microsoft.Extensions.DependencyInjection
+
+@* The one audit start surface. It is a modal so the board/list page keeps its state; the audit
+   task and report are created server-side and the supervisor is signalled. The service is
+   resolved lazily so a board rendering fixture that does not host the audit surface still renders
+   without inventing a control. *@
+@if (CanManage && _audits is not null)
+{
+    <button type="button"
+            data-testid="run-audit-button"
+            title="@UiText.Audit.RunAuditTitle"
+            class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-3.5 py-2 text-[12px] font-semibold text-[#fcd34d] transition hover:border-[#f59e0b]/75 hover:text-white"
+            @onclick="Open">
+        <span aria-hidden="true" class="text-[14px] leading-none">◎</span>
+        @UiText.Audit.RunAudit
+    </button>
+}
+
+@if (_open)
+{
+    <div data-testid="run-audit-overlay"
+         class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/70 p-4 backdrop-blur-sm sm:items-center"
+         @onclick="Close">
+        <section data-testid="run-audit-dialog"
+                 role="dialog"
+                 aria-modal="true"
+                 aria-labelledby="run-audit-heading"
+                 class="w-full max-w-2xl rounded-2xl border border-[#334155] bg-[#111827] p-4 shadow-2xl sm:p-6"
+                 @onclick:stopPropagation="true">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <p class="font-mono text-[10px] uppercase tracking-[0.22em] text-[#f59e0b]">@UiText.Audit.ListKicker</p>
+                    <h2 id="run-audit-heading" class="mt-1 text-[20px] font-semibold text-white">@UiText.Audit.DialogTitle</h2>
+                    <p class="mt-1 max-w-xl text-[12px] leading-5 text-[#94a3b8]">@UiText.Audit.DialogHint</p>
+                </div>
+                <button type="button"
+                        data-testid="audit-cancel"
+                        aria-label="@UiText.Audit.Cancel"
+                        class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[11px] text-[#94a3b8] transition hover:border-[#f59e0b]/50 hover:text-white"
+                        @onclick="Close">✕</button>
+            </div>
+
+            @if (_error is not null)
+            {
+                <p data-testid="audit-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/10 px-3 py-2 text-[12px] text-[#fecaca]">@_error</p>
+            }
+
+            <div class="mt-5 grid gap-4 sm:grid-cols-2">
+                <label class="block">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Audit.Scope</span>
+                    <select data-testid="audit-scope" class="@InputClass" @bind="_scope">
+                        @foreach (var scope in Enum.GetValues<AuditScope>())
+                        {
+                            <option value="@scope">@UiText.Audit.ScopeLabel(scope)</option>
+                        }
+                    </select>
+                </label>
+                <label class="block">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Audit.Mode</span>
+                    <select data-testid="audit-mode" class="@InputClass" @bind="_mode">
+                        @foreach (var mode in Enum.GetValues<AuditMode>())
+                        {
+                            <option value="@mode">@UiText.Audit.ModeLabel(mode)</option>
+                        }
+                    </select>
+                </label>
+                <label class="block">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Audit.Threshold</span>
+                    <select data-testid="audit-threshold" class="@InputClass" @bind="_threshold">
+                        @foreach (var severity in ThresholdChoices)
+                        {
+                            <option value="@severity">@UiText.Audit.SeverityLabel(severity)</option>
+                        }
+                    </select>
+                    <span class="mt-1 block text-[10px] leading-4 text-[#64748b]">@UiText.Audit.DialogAutoHint</span>
+                </label>
+                <label class="block">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Audit.MaxTasks</span>
+                    <input data-testid="audit-max"
+                           class="@InputClass"
+                           type="number"
+                           min="1"
+                           max="20"
+                           step="1"
+                           @bind="_maxTasks" />
+                    <span class="mt-1 block text-[10px] leading-4 text-[#64748b]">@UiText.Audit.DialogMaxHint</span>
+                </label>
+                <label class="block">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Audit.Budget</span>
+                    <input data-testid="audit-budget"
+                           class="@InputClass"
+                           type="number"
+                           min="0"
+                           step="0.01"
+                           @bind="_budget" />
+                </label>
+                <label class="block sm:col-span-2">
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Audit.Focus</span>
+                    <textarea data-testid="audit-focus"
+                              class="@InputClass min-h-20"
+                              maxlength="2000"
+                              placeholder="@UiText.Audit.FocusPlaceholder"
+                              @bind="_focus"></textarea>
+                </label>
+            </div>
+
+            <div class="mt-5 flex flex-wrap items-center justify-end gap-2">
+                <button type="button"
+                        data-testid="audit-cancel-bottom"
+                        class="rounded-xl border border-[#334155] px-3.5 py-2 text-[12px] font-semibold text-[#94a3b8] transition hover:border-[#f59e0b]/50 hover:text-white"
+                        @onclick="Close">@UiText.Audit.Cancel</button>
+                <button type="button"
+                        data-testid="audit-submit"
+                        disabled="@_busy"
+                        class="rounded-xl border border-[#f59e0b]/50 bg-[#f59e0b]/15 px-3.5 py-2 text-[12px] font-semibold text-[#fcd34d] transition hover:border-[#f59e0b]/80 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                        @onclick="StartAsync">@(_busy ? UiText.Audit.Starting : UiText.Audit.Start)</button>
+            </div>
+        </section>
+    </div>
+}
+
+@code {
+    private static readonly AuditSeverity[] ThresholdChoices =
+    [
+        AuditSeverity.Critical,
+        AuditSeverity.High,
+        AuditSeverity.Medium
+    ];
+
+    private const string InputClass =
+        "mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none transition focus:border-[#f59e0b]/60";
+
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter] public bool CanManage { get; set; }
+    [Parameter] public EventCallback<Guid> OnStarted { get; set; }
+
+    [Inject] private IServiceProvider Services { get; set; } = null!;
+
+    private IAuditService? _audits;
+    private bool _open;
+    private bool _busy;
+    private string? _error;
+    private AuditScope _scope = AuditScope.Code;
+    private AuditMode _mode = AuditMode.ReportOnly;
+    private AuditSeverity _threshold = AuditSeverity.High;
+    private int _maxTasks = AuditLimits.DefaultAutoMaxTasks;
+    private decimal? _budget;
+    private string? _focus;
+
+    protected override void OnInitialized() =>
+        _audits = Services.GetService<IAuditService>();
+
+    private void Open()
+    {
+        _open = true;
+        _error = null;
+        _busy = false;
+        _scope = AuditScope.Code;
+        _mode = AuditMode.ReportOnly;
+        _threshold = AuditSeverity.High;
+        _maxTasks = AuditLimits.DefaultAutoMaxTasks;
+        _budget = null;
+        _focus = null;
+    }
+
+    private void Close()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _open = false;
+        _error = null;
+    }
+
+    private async Task StartAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (_audits is null)
+        {
+            _error = UiText.Audit.StartFailed;
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await _audits.StartAsync(
+                ProjectId,
+                new AuditStartInput(
+                    _scope,
+                    _mode,
+                    _threshold,
+                    Math.Clamp(_maxTasks, AuditLimits.AutoMaxTasksMin, AuditLimits.AutoMaxTasksMax),
+                    _budget,
+                    _focus));
+            if (!result.Succeeded || result.AuditId is not { } auditId)
+            {
+                _error = result.ErrorCode switch
+                {
+                    "orchestrator_missing" => UiText.Audit.OrchestratorMissing,
+                    "archived" => UiText.Audit.Archived,
+                    "secret_detected" => UiText.Audit.SecretRefused,
+                    _ => UiText.Audit.StartFailed + " " + (result.Error ?? string.Empty)
+                };
+                return;
+            }
+
+            _open = false;
+            await OnStarted.InvokeAsync(auditId);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

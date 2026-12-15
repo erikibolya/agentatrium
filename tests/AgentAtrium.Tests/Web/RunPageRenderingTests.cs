@@ -822,10 +822,16 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
 
             Assert.Contains("data-testid=\"nav-board\"", nav);
             Assert.Contains("data-testid=\"nav-office\"", nav);
+            Assert.Contains("data-testid=\"nav-designs\"", nav);
+            Assert.Contains("data-testid=\"nav-audits\"", nav);
+            Assert.Contains("data-testid=\"nav-metrics\"", nav);
             Assert.Contains("href=\"/office\"", nav);
             Assert.Contains(">Office</a>", nav);
-            Assert.Contains("data-testid=\"nav-runs\"", nav);
-            Assert.Contains("aria-current=\"page\"", nav);
+            // Runs and Knowledge are in the account menu, not the primary navigation.
+            Assert.DoesNotContain("data-testid=\"nav-runs\"", nav);
+            Assert.DoesNotContain("data-testid=\"nav-knowledge\"", nav);
+            Assert.DoesNotContain("data-testid=\"theme-toggle\"", nav);
+            Assert.DoesNotContain("data-testid=\"language-switcher\"", nav);
             Assert.DoesNotContain("hidden", nav);
         }
     }
@@ -839,12 +845,21 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         var html = await RenderAsync<Home>(navigation);
         var rendered = WebUtility.HtmlDecode(html);
 
-        Assert.Contains("href=\"/runs\"", html);
         Assert.Contains("data-testid=\"nav-board\"", html);
         Assert.Contains("data-testid=\"nav-office\"", html);
-        Assert.Contains("data-testid=\"nav-runs\"", html);
+        Assert.Contains("data-testid=\"nav-designs\"", html);
+        Assert.Contains("data-testid=\"nav-audits\"", html);
+        Assert.Contains("data-testid=\"nav-metrics\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-runs\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-knowledge\"", html);
         Assert.DoesNotContain("Runs</button>", html);
-        Assert.Contains("data-testid=\"loop-panel\"", html);
+        Assert.DoesNotContain("data-testid=\"app-github\"", html);
+        Assert.DoesNotContain("data-testid=\"boost-button-header\"", html);
+        Assert.DoesNotContain("data-testid=\"run-audit-button\"", html);
+        Assert.DoesNotContain("data-testid=\"app-header-actions\"", html);
+        Assert.Contains("data-testid=\"boost-button-sidebar\"", html);
+        Assert.Contains("data-testid=\"autonomy-open\"", html);
+        Assert.Contains("data-testid=\"supervisor-modal-trigger\"", html);
         Assert.Contains("data-testid=\"hire-button-sidebar\"", html);
         Assert.Contains("Hire agent", rendered);
         Assert.DoesNotContain("Loop controls need a persisted project", rendered);
@@ -860,29 +875,32 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
-    public async Task Home_BoardAndOffice_ExposeTheNarrowLoopDrawerAndKeepTheDesktopPanel()
+    public async Task Home_BoardAndOffice_ExposeTheNarrowPanelTriggerAndSupervisorModalAndKeepTheDesktopPanel()
     {
         await SeedGraphAsync();
 
         var board = await RenderAsync<Home>(new RecordingNavigationManager());
 
-        Assert.Contains("data-testid=\"loop-drawer\"", board);
-        Assert.Contains("data-responsive=\"narrow\"", board);
-        Assert.Contains("lg:hidden", board);
-        Assert.Contains("data-testid=\"loop-drawer-toggle\"", board);
+        Assert.DoesNotContain("data-testid=\"loop-drawer\"", board);
+        Assert.Contains("data-testid=\"project-panel-toggle\"", board);
+        Assert.Contains("aria-controls=\"project-panel\"", board);
+        Assert.Contains("data-testid=\"supervisor-modal-trigger\"", board);
+        Assert.Contains("data-testid=\"supervisor-modal-root\"", board);
         Assert.Contains("hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex", board);
         Assert.Contains("data-testid=\"project-panel\"", board);
-        Assert.Contains("data-testid=\"loop-panel\"", board);
+        Assert.DoesNotContain("data-testid=\"loop-panel\"", board);
+        Assert.DoesNotContain("data-testid=\"supervisor-modal\"", board);
 
         var office = await RenderAsync<Home>(
             new RecordingNavigationManager(),
             new Dictionary<string, object?> { ["InitialView"] = "office" });
 
         Assert.Contains("data-testid=\"office\"", office);
-        Assert.Contains("data-testid=\"loop-drawer\"", office);
-        Assert.Contains("data-testid=\"loop-drawer-toggle\"", office);
+        Assert.Contains("data-testid=\"project-panel-toggle\"", office);
+        Assert.Contains("data-testid=\"supervisor-modal-trigger\"", office);
         Assert.Contains("data-testid=\"project-panel\"", office);
-        Assert.Contains("data-testid=\"loop-panel\"", office);
+        Assert.DoesNotContain("data-testid=\"loop-drawer\"", office);
+        Assert.DoesNotContain("data-testid=\"loop-panel\"", office);
         Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", office);
     }
 
@@ -904,19 +922,25 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
-    public async Task Home_RendersTheLoopPanelForThePersistedProject()
+    public async Task Home_RendersTheSupervisorModalTriggerForThePersistedProject()
     {
         var graph = await SeedGraphAsync();
 
         var html = await RenderAsync<Home>(new RecordingNavigationManager());
         var rendered = WebUtility.HtmlDecode(html);
 
-        Assert.Contains("data-testid=\"loop-panel\"", html);
-        Assert.Contains("data-loop-action=\"start\"", html);
-        Assert.Contains("Start loop", rendered);
+        Assert.Contains("data-testid=\"supervisor-modal-trigger\"", html);
+        Assert.Contains("data-testid=\"supervisor-modal-root\"", html);
+        Assert.DoesNotContain("data-testid=\"supervisor-modal\"", html);
+        Assert.DoesNotContain("data-testid=\"loop-panel\"", html);
+        Assert.Contains("data-testid=\"boost-button-sidebar\"", html);
+        Assert.Contains("data-testid=\"autonomy-open\"", html);
+        Assert.Contains("Temporary boost", rendered);
         Assert.Contains(graph.Project.Name, rendered);
-        Assert.Contains("href=\"/settings\"", html);
-        Assert.DoesNotContain("Loop controls need a persisted project", rendered);
+        Assert.DoesNotContain("href=\"/settings\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-settings\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-workers\"", html);
+        Assert.DoesNotContain("data-testid=\"app-github\"", html);
     }
 
     [Fact]

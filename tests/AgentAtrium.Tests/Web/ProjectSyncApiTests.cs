@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -24,7 +25,7 @@ namespace AgentAtrium.Tests.Web;
 /// reason is visible before a merge, and a stale remote auto-sync branch is a typed blocker that
 /// still repairs local dev instead of leaving it behind.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionB.Name)]
 public sealed class ProjectSyncApiTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]
@@ -215,6 +216,185 @@ public sealed class ProjectSyncApiTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Null(idleState.OccurredAt);
     }
 
+    [Fact]
+    public async Task PublishNow_ForcesPendingBatch_IsIdempotentWhenOpen_AndSurvivesRestart()
+    {
+        var now = new DateTimeOffset(2026, 12, 15, 10, 0, 0, TimeSpan.Zero);
+        var oldest = now.AddMinutes(-3);
+        var worker = new WorkerNode
+        {
+            Name = "publish-now-worker",
+            TokenHash = WorkerTokens.Hash(Guid.NewGuid().ToString("N")),
+            LastSeenAt = now
+        };
+        var project = new Project
+        {
+            Name = "publish-now-api",
+            RepoPath = "/tmp/agentatrium-publish-now",
+            DefaultBranch = "dev",
+            DefaultWorkerId = worker.Id,
+            PublishPolicy = PublishPolicy.Rapid,
+            PublishBatchMinCommits = 5,
+            PublishBatchMaxAgeMinutes = 60,
+            CreatedAt = now
+        };
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Workers.Add(worker);
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+        }
+
+        var before = new ProjectCheckoutStatus(
+            ProjectCheckoutState.Ready,
+            "dev",
+            "dev",
+            "1111111111111111111111111111111111111111",
+            "refs/remotes/origin/dev",
+            "2222222222222222222222222222222222222222",
+            1,
+            0,
+            null,
+            oldest);
+        var checkout = new FakeApiCheckout(before);
+        checkout.Results.Enqueue(ApiResult(ProjectSyncOutcome.UpToDate, before));
+        checkout.Results.Enqueue(ApiResult(
+            ProjectSyncOutcome.AutoSyncBranchReplaced,
+            before,
+            created: ["chore/auto-sync-publish-now"],
+            active: ["chore/auto-sync-publish-now"]));
+        var forge = new FakeApiForge();
+        forge.PublishResults.Enqueue(new WorkerAutoSyncPublishResult(
+            "chore/auto-sync-publish-now",
+            "https://example.test/pr/77",
+            77,
+            CreatedPullRequest: true,
+            Pushed: true));
+        var store = new ProjectSyncStateStore();
+        var time = new FixedApiTimeProvider(now);
+
+        await using (var host = await ProjectSyncApiHost.StartAsync(
+            Database,
+            store,
+            checkout,
+            forge,
+            time))
+        {
+            var response = await host.Client.PostAsync(
+                $"/api/projects/{project.Id}/publish-now",
+                content: null);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<ProjectSyncStateResponse>();
+            Assert.NotNull(body);
+            Assert.Equal("Published", body!.State);
+            Assert.Equal("Rapid", body.PublishPolicy);
+            Assert.Equal(PublishBatchTrigger.Manual.ToString(), body.LastTrigger);
+            Assert.Equal(1, body.PendingCommitCount);
+            Assert.Equal(oldest, body.OldestPendingCommitAt);
+            Assert.Equal("https://example.test/pr/77", body.PullRequestUrl);
+            Assert.Equal(1, forge.PublishCalls);
+            Assert.Equal([false, true], checkout.ReplaceFlags);
+
+            // Second click with the same open head is idempotent: no supersede, no new PR.
+            checkout.Results.Enqueue(ApiResult(ProjectSyncOutcome.UpToDate, before));
+            var again = await host.Client.PostAsync(
+                $"/api/projects/{project.Id}/publish-now",
+                content: null);
+            Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+            var second = await again.Content.ReadFromJsonAsync<ProjectSyncStateResponse>();
+            Assert.NotNull(second);
+            Assert.Equal("Published", second!.State);
+            Assert.Contains("already covers this head", second.Message);
+            Assert.Equal(1, forge.PublishCalls);
+            Assert.Equal(0, forge.SupersedeCalls);
+        }
+
+        // A fresh host and store only have the durable row: batch state survives restart.
+        await using (var restarted = await ProjectSyncApiHost.StartAsync(
+            Database,
+            new ProjectSyncStateStore()))
+        {
+            var durable = await restarted.Client.GetFromJsonAsync<ProjectSyncStateResponse>(
+                $"/api/projects/{project.Id}/sync-state");
+            Assert.NotNull(durable);
+            Assert.Equal("Published", durable!.State);
+            Assert.Equal("Rapid", durable.PublishPolicy);
+            Assert.Equal(1, durable.PendingCommitCount);
+            Assert.Equal(oldest, durable.OldestPendingCommitAt);
+            Assert.Equal("https://example.test/pr/77", durable.PullRequestUrl);
+        }
+    }
+
+    private static ProjectSyncResult ApiResult(
+        ProjectSyncOutcome outcome,
+        ProjectCheckoutStatus checkout,
+        IReadOnlyList<string>? created = null,
+        IReadOnlyList<string>? active = null) =>
+        new(
+            outcome,
+            ProjectSyncBlocker.None,
+            null,
+            checkout,
+            checkout,
+            [],
+            created ?? [],
+            [],
+            [],
+            [],
+            active ?? []);
+
+    private sealed class FakeApiCheckout(ProjectCheckoutStatus inspect) : IProjectCheckoutSyncService
+    {
+        public Queue<ProjectSyncResult> Results { get; } = new();
+        public List<bool> ReplaceFlags { get; } = [];
+
+        public Task<ProjectCheckoutStatus> InspectAsync(
+            Project project,
+            Guid? workerId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(inspect);
+
+        public Task<ProjectSyncResult> SynchronizeAsync(
+            Project project,
+            bool replaceStaleAutoSyncBranches,
+            Guid? workerId,
+            CancellationToken cancellationToken = default)
+        {
+            ReplaceFlags.Add(replaceStaleAutoSyncBranches);
+            return Task.FromResult(Results.Dequeue());
+        }
+    }
+
+    private sealed class FakeApiForge : IAutoSyncForge
+    {
+        public Queue<WorkerAutoSyncPublishResult> PublishResults { get; } = new();
+        public int PublishCalls { get; private set; }
+        public int SupersedeCalls { get; private set; }
+
+        public Task<WorkerAutoSyncPublishResult> PublishAsync(
+            Guid workerId,
+            WorkerAutoSyncPublishRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            PublishCalls++;
+            return Task.FromResult(PublishResults.Dequeue());
+        }
+
+        public Task<WorkerAutoSyncSupersedeResult> SupersedeAsync(
+            Guid workerId,
+            WorkerAutoSyncSupersedeRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            SupersedeCalls++;
+            throw new InvalidOperationException("Supersede was not expected in this test.");
+        }
+    }
+
+    private sealed class FixedApiTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
     private sealed class ProjectSyncApiHost : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -230,7 +410,10 @@ public sealed class ProjectSyncApiTests(PostgresFixture fixture) : DatabaseTestB
 
         public static async Task<ProjectSyncApiHost> StartAsync(
             DatabaseHarness database,
-            ProjectSyncStateStore? syncState = null)
+            ProjectSyncStateStore? syncState = null,
+            IProjectCheckoutSyncService? checkout = null,
+            IAutoSyncForge? forge = null,
+            TimeProvider? time = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -239,12 +422,24 @@ public sealed class ProjectSyncApiTests(PostgresFixture fixture) : DatabaseTestB
             builder.WebHost.UseUrls("http://127.0.0.1:0");
 
             var factory = database.CreateFactory();
+            var store = syncState ?? new ProjectSyncStateStore();
 
             builder.Services.AddRouting();
             builder.Services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
             builder.Services.AddSingleton(
                 new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
-            builder.Services.AddSingleton(syncState ?? new ProjectSyncStateStore());
+            builder.Services.AddSingleton(store);
+            if (checkout is not null && forge is not null)
+            {
+                builder.Services.AddSingleton(new ProjectSyncService(
+                    factory,
+                    checkout,
+                    forge,
+                    store,
+                    time ?? TimeProvider.System,
+                    Options.Create(new ProjectSyncOptions { Enabled = true }),
+                    NullLogger<ProjectSyncService>.Instance));
+            }
 
             var app = builder.Build();
             app.MapProjectSyncApi();

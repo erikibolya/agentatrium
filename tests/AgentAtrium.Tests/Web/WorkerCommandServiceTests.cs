@@ -111,6 +111,34 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task DesignRender_ClaimsOnlyOnTheDesignRenderLane()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var design = await InsertPendingCommandAsync(
+            workerId,
+            start,
+            start.Add(WorkerCommandTimeouts.DesignRender),
+            WorkerCommandKinds.DesignRender,
+            """{"projectId":"00000000-0000-0000-0000-000000000001"}""");
+
+        // A worker whose design lane is full can never claim the render for another lane.
+        Assert.Null(await commands.NextAsync(workerId, ["Git", "CommandRun", "FileWrite"]));
+
+        var claimed = await commands.NextAsync(workerId, ["DesignRender"]);
+        Assert.NotNull(claimed);
+        Assert.Equal(design, claimed!.Id);
+        Assert.Equal(
+            start + WorkerCommandTimeouts.DesignRender,
+            claimed.ExpiresAt);
+    }
+
+    [Fact]
     public async Task NextAsync_ResolvesReviewerAndChatPayloadsIntoTheirReservedLanes()
     {
         var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
@@ -152,6 +180,54 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         var chatClaim = await commands.NextAsync(workerId, ["OpenCodeChat"]);
         Assert.NotNull(chatClaim);
         Assert.Equal(chat, chatClaim!.Id);
+    }
+
+    [Fact]
+    public async Task FullTestSuiteCommandRun_ClaimsOnlyOnTheTestSuiteLane()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+
+        var suite = await InsertPendingCommandAsync(
+            workerId,
+            start,
+            start.AddMinutes(5),
+            WorkerCommandKinds.CommandRun,
+            """{"commandLine":"dotnet test AgentAtrium.slnx","workingDirectory":"/wt","fullTestSuite":true}""");
+
+        // The suite lane is full: the command must stay Pending even though CommandRun is free.
+        Assert.Null(await commands.NextAsync(workerId, ["CommandRun"]));
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == suite);
+            Assert.Equal(WorkerCommandStatus.Pending, row.Status);
+        }
+
+        // A regular command.run still belongs to the CommandRun lane, never to TestSuite.
+        var regular = await InsertPendingCommandAsync(
+            workerId,
+            start.AddSeconds(1),
+            start.AddMinutes(10),
+            WorkerCommandKinds.CommandRun,
+            """{"commandLine":"dotnet --version","workingDirectory":"/wt"}""");
+        var regularClaim = await commands.NextAsync(workerId, ["CommandRun"]);
+        Assert.NotNull(regularClaim);
+        Assert.Equal(regular, regularClaim!.Id);
+
+        // Once the suite lane has capacity, the full-suite command is claimed there.
+        var suiteClaim = await commands.NextAsync(workerId, ["TestSuite"]);
+        Assert.NotNull(suiteClaim);
+        Assert.Equal(suite, suiteClaim!.Id);
+        await using (var db = Database.CreateDbContext())
+        {
+            var rows = await db.WorkerCommands.AsNoTracking().ToDictionaryAsync(command => command.Id);
+            Assert.Equal(WorkerCommandStatus.Running, rows[suite].Status);
+            Assert.Equal(WorkerCommandStatus.Running, rows[regular].Status);
+        }
     }
 
     [Fact]

@@ -35,6 +35,12 @@ public sealed record WorkerPathMapping(
 /// older worker; an empty list from a worker that sends <paramref name="WorkerInstanceId"/> means
 /// no command is active, so any other <c>Running</c> row for the worker is abandoned.
 /// </param>
+/// <param name="TestSuiteCapacity">
+/// The worker's configured full-test-suite default (recommended 2-4). It is not the current,
+/// possibly server-throttled lane width: reporting that would feed an operator override back as
+/// the fallback and stop a cleared override from restoring the worker default. Zero means an older
+/// worker that does not report one.
+/// </param>
 public sealed record WorkerHeartbeatRequest(
     string? MachineName,
     string? OperatingSystem,
@@ -47,7 +53,8 @@ public sealed record WorkerHeartbeatRequest(
     int OpenCodeLaneCapacity = 0,
     IReadOnlyList<string>? Capabilities = null,
     Guid? WorkerInstanceId = null,
-    IReadOnlyList<Guid>? ActiveCommandIds = null);
+    IReadOnlyList<Guid>? ActiveCommandIds = null,
+    int TestSuiteCapacity = 0);
 
 /// <summary>The authoritative worker identity returned after a heartbeat.</summary>
 /// <param name="AgentCapacity">
@@ -72,7 +79,8 @@ public sealed record WorkerHeartbeatResponse(
     int? RecommendedSessionCapacity = null,
     int? EffectiveSessionCapacity = null,
     string? ExpectedBuildCommit = null,
-    int MaxHeartbeatSeconds = WorkerTokens.MaxHeartbeatSeconds);
+    int MaxHeartbeatSeconds = WorkerTokens.MaxHeartbeatSeconds,
+    int? EffectiveTestSuiteCapacity = null);
 
 /// <summary>
 /// The features a worker can serve. A worker only advertises <see cref="WorkerUpdate"/> when it
@@ -168,7 +176,10 @@ public sealed record WorkerView(
     string Health = nameof(WorkerHealthState.NeverSeen),
     string? ExpectedBuildCommit = null,
     string BuildState = nameof(WorkerBuildState.Unknown),
-    string? BuildDriftReason = null)
+    string? BuildDriftReason = null,
+    int? ReportedTestSuiteCapacity = null,
+    int? TestSuiteCapacityOverride = null,
+    int? EffectiveTestSuiteCapacity = null)
 {
     public string Status => RevokedAt is not null ? "Revoked" : Online ? "Online" : "Offline";
 
@@ -198,6 +209,16 @@ public sealed record WorkerView(
         WorkerHardwareCapacity.EffectiveOrDefault(
             EffectiveSessionCapacity,
             RecommendedSessionCapacity);
+
+    /// <summary>
+    /// The separate cap for concurrent full test/verify suites. It is never derived from
+    /// <see cref="SessionCapacity"/>: a worker can run many coding sessions while its verify lane
+    /// runs only a few suites. The page shows both values beside each other.
+    /// </summary>
+    public int TestSuiteCapacity =>
+        WorkerTestSuiteCapacity.EffectiveOrDefault(
+            TestSuiteCapacityOverride,
+            EffectiveTestSuiteCapacity ?? ReportedTestSuiteCapacity);
 }
 
 /// <summary>One command returned to a worker. The payload is a JSON object owned by its kind.</summary>
@@ -324,6 +345,12 @@ public static class WorkerCommandKinds
     /// </summary>
     public const string GitResolveBranchHead = "git.resolveBranchHead";
 
+    /// <summary>
+    /// Answers whether a commit is already an ancestor of the worker's default branch. The
+    /// superseded-task reconciliation only closes a blocked task after this proof.
+    /// </summary>
+    public const string GitIsAncestor = "git.isAncestor";
+
     public const string GitMerge = "git.merge";
     public const string GitIntegrateDefaultBranch = "git.integrateDefaultBranch";
     public const string GitResetToCommit = "git.resetToCommit";
@@ -344,6 +371,13 @@ public static class WorkerCommandKinds
 
     public const string CommandRun = "command.run";
     public const string FileWrite = "files.write";
+
+    /// <summary>
+    /// Validates and renders a worker-owned design run against the worker's local worktree. The
+    /// app must not read the server path for this run; the worker maps the path and returns the
+    /// rendered variants, which the app stores in its own artifact store.
+    /// </summary>
+    public const string DesignRender = "design.render";
 
     /// <summary>
     /// Rebuilds and restarts the worker from the platform's current source. The worker must be idle;
