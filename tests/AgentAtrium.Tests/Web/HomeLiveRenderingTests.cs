@@ -1732,6 +1732,7 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("Delegated", progressGoalRow);
         Assert.DoesNotContain("Step running now", progressBoard);
         Assert.DoesNotContain($"data-task-id=\"{runningChildId}\"", progressBoard);
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, goalId));
 
         await host.InvokeAsync(() => { host.Page.ToggleGoal(goal); return Task.CompletedTask; });
         var expandedHtml = host.Html;
@@ -1742,6 +1743,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Step running now", expandedBoard);
         Assert.Contains($"data-task-id=\"{doneChildId}\"", expandedBoard);
         Assert.Contains("Step already done", expandedBoard);
+        AssertStatusPill(expandedHtml, goalId, "Backlog");
         // Child rows stay inside the goal expansion and never change the top-level tab counts.
         Assert.Equal("0", TextOf(expandedHtml, "data-testid=\"board-tab-queued-count\""));
         Assert.Equal("1", TextOf(expandedHtml, "data-testid=\"board-tab-progress-count\""));
@@ -1790,6 +1792,7 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("Step in review", progressBoard);
         // A goal with a Review child joins the open approval-gate band ahead of plain Running work.
         AssertBoardOrder(host.Html, "Goal awaiting review", "Independent running root");
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, goalId));
 
         await host.InvokeAsync(() => { host.Page.ToggleGoal(goal); return Task.CompletedTask; });
         var expandedHtml = host.Html;
@@ -1798,6 +1801,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-testid=\"goal-steps\"", expandedBoard);
         Assert.Contains($"data-task-id=\"{reviewChildId}\"", expandedBoard);
         Assert.Contains("Step in review", expandedBoard);
+        AssertStatusPill(expandedHtml, goalId, "Backlog");
         Assert.Equal("0", TextOf(expandedHtml, "data-testid=\"board-tab-queued-count\""));
         Assert.Equal("2", TextOf(expandedHtml, "data-testid=\"board-tab-progress-count\""));
         Assert.Equal("0", TextOf(expandedHtml, "data-testid=\"board-tab-failed-count\""));
@@ -1847,6 +1851,7 @@ public sealed class HomeLiveRenderingTests
         AssertStatusPill(queuedBoard, goalId, "Backlog");
         Assert.DoesNotContain("Backlog step", queuedBoard);
         Assert.DoesNotContain($"data-task-id=\"{backlogChildId}\"", queuedBoard);
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, goalId));
 
         await host.InvokeAsync(() => { host.Page.ToggleGoal(goal); return Task.CompletedTask; });
         var expandedHtml = host.Html;
@@ -1857,6 +1862,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Backlog step", expandedBoard);
         Assert.Contains($"data-task-id=\"{readyChildId}\"", expandedBoard);
         Assert.Contains("Ready step", expandedBoard);
+        AssertStatusPill(expandedHtml, goalId, "Backlog");
         Assert.Equal("1", TextOf(expandedHtml, "data-testid=\"board-tab-queued-count\""));
         Assert.Equal("0", TextOf(expandedHtml, "data-testid=\"board-tab-progress-count\""));
         Assert.Equal("0", TextOf(expandedHtml, "data-testid=\"board-tab-failed-count\""));
@@ -1909,6 +1915,7 @@ public sealed class HomeLiveRenderingTests
         AssertStatusPill(doneBoard, goalId, "Done");
         Assert.DoesNotContain("Shipped step", doneBoard);
         Assert.DoesNotContain("Cancelled step", doneBoard);
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, goalId));
 
         await host.InvokeAsync(() => { host.Page.ToggleGoal(goal); return Task.CompletedTask; });
         var expandedHtml = host.Html;
@@ -1917,6 +1924,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-testid=\"goal-steps\"", expandedBoard);
         Assert.Contains($"data-task-id=\"{doneChildId}\"", expandedBoard);
         Assert.Contains("Shipped step", expandedBoard);
+        AssertStatusPill(expandedHtml, goalId, "Done");
         Assert.DoesNotContain($"data-task-id=\"{cancelledChildId}\"", expandedBoard);
         Assert.DoesNotContain("Cancelled step", expandedBoard);
         Assert.Equal("1", TextOf(expandedHtml, "data-testid=\"board-tab-done-count\""));
