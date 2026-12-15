@@ -88,6 +88,38 @@ public sealed class SimplifiedUiRegressionTests
     }
 
     [Fact]
+    public async Task BoardMain_ClipsHorizontalOverflow_AndTabsWrapInsideNarrowViewports()
+    {
+        var home = await File.ReadAllTextAsync(RepoFile(
+            "src/AgentAtrium.Web/Components/Pages/Home.razor"));
+        var css = await File.ReadAllTextAsync(RepoFile(
+            "src/AgentAtrium.Web/wwwroot/app.css"));
+
+        // A scrollable flex child defaults to min-width:auto and overflow-y:auto makes the other
+        // axis auto too, so an oversized board child turns <main> into a horizontal scroller at
+        // 360 px. Keep the board main shrinkable and clip stray horizontal paint.
+        var mainStart = home.IndexOf("data-testid=\"board-main\"", StringComparison.Ordinal);
+        Assert.True(mainStart >= 0, "The board main must keep its test hook.");
+        var mainTag = home[mainStart..home.IndexOf('>', mainStart)];
+        Assert.Contains("min-w-0", mainTag);
+        Assert.Contains("flex-1", mainTag);
+        Assert.Contains("overflow-x-hidden", mainTag);
+        Assert.Contains("overflow-y-auto", mainTag);
+
+        // The three tab buttons total slightly more than the 328 px content width at 360 px, so
+        // the tablist wraps instead of spilling past the board padding.
+        var tabsStart = home.IndexOf("data-testid=\"board-tabs\"", StringComparison.Ordinal);
+        Assert.True(tabsStart >= 0, "The board tablist must keep its test hook.");
+        var tabsTag = home[tabsStart..home.IndexOf('>', tabsStart)];
+        Assert.Contains("max-w-full", tabsTag);
+        Assert.Contains("flex-wrap", tabsTag);
+
+        Assert.Contains(".overflow-x-hidden{overflow-x:hidden}", css);
+        Assert.Contains(".flex-wrap{flex-wrap:wrap}", css);
+        Assert.Contains(".max-w-full{max-width:100%}", css);
+    }
+
+    [Fact]
     public async Task AccountPreferences_ChangesLanguageWithForcedLoad_AndThemeThroughPersistentJs()
     {
         var navigation = new StubNavigationManager("http://localhost/account?filter=review");
