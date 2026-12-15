@@ -1,0 +1,46 @@
+@using AgentAtrium.Web.Localization
+
+@* Section navigation, not a tablist: every item is a real link and the active section keeps
+   aria-current="page". Pages that have no pending count simply render no badge. *@
+<nav data-testid="knowledge-nav"
+     aria-label="@UiText.Knowledge.NavAria"
+     class="mt-4 flex flex-wrap items-center gap-1 rounded-2xl border border-[#334155] bg-[#0f172a] p-1">
+    <a data-testid="knowledge-nav-project"
+       href="@($"/knowledge/{ProjectId}")"
+       aria-current="@(Section == "project" ? "page" : null)"
+       class="@ItemClass(Section == "project")">@UiText.Knowledge.NavProject</a>
+    <a data-testid="knowledge-nav-roles"
+       href="@RolesHref"
+       aria-current="@(Section == "roles" ? "page" : null)"
+       class="@ItemClass(Section == "roles")">@UiText.Knowledge.NavRoles</a>
+    <a data-testid="knowledge-nav-proposals"
+       href="@($"/knowledge/{ProjectId}/proposals")"
+       aria-current="@(Section == "inbox" ? "page" : null)"
+       class="@ItemClass(Section == "inbox")">
+        @UiText.Knowledge.NavInbox
+        @if (PendingCount > 0)
+        {
+            <span data-testid="knowledge-nav-proposal-count"
+                  class="ml-1 rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#fde68a]">@PendingCount</span>
+        }
+    </a>
+</nav>
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+
+    /// <summary>project, roles or inbox.</summary>
+    [Parameter] public string Section { get; set; } = "project";
+
+    [Parameter] public Guid? RoleId { get; set; }
+
+    [Parameter] public int PendingCount { get; set; }
+
+    private string RolesHref => RoleId is { } role
+        ? $"/knowledge/{ProjectId}/roles/{role}"
+        : $"/knowledge/{ProjectId}/roles";
+
+    private static string ItemClass(bool active) => active
+        ? "inline-flex items-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-[12px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition"
+        : "inline-flex items-center rounded-lg px-3 py-2 text-[12px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white";
+}

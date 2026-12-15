@@ -22,6 +22,7 @@ public sealed class KnowledgeMigrationTests(PostgresFixture fixture)
         Guid roleId;
         Guid documentId;
         Guid runId;
+        Guid taskId;
 
         await using (var db = database.CreateDbContext())
         {
@@ -113,6 +114,9 @@ public sealed class KnowledgeMigrationTests(PostgresFixture fixture)
                 Scope = KnowledgeScope.Role,
                 Title = "Migration rule",
                 Excerpt = "The migration created every column.",
+                Marker = "K1",
+                EntryVersion = 2,
+                SourceTaskId = task.Id,
                 CreatedAt = now
             });
             await db.SaveChangesAsync();
@@ -121,6 +125,7 @@ public sealed class KnowledgeMigrationTests(PostgresFixture fixture)
             roleId = role.Id;
             documentId = document.Id;
             runId = run.Id;
+            taskId = task.Id;
         }
 
         await using (var db = database.CreateDbContext())
@@ -143,6 +148,9 @@ public sealed class KnowledgeMigrationTests(PostgresFixture fixture)
                 .SingleAsync(row => row.RunId == runId && row.DocumentId == documentId);
             Assert.Equal(projectId, citation.ProjectId);
             Assert.Equal("The migration created every column.", citation.Excerpt);
+            Assert.Equal("K1", citation.Marker);
+            Assert.Equal(2, citation.EntryVersion);
+            Assert.Equal(taskId, citation.SourceTaskId);
         }
     }
 }

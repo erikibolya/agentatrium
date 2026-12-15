@@ -1,0 +1,92 @@
+@using System.Globalization
+@using AgentAtrium.Web.Localization
+@using AgentAtrium.Web.Models
+@inject IServiceProvider Services
+
+@* Read-only task knowledge in the board sidebar. It shows approved entries only; the inbox owns
+   pending proposals and the full editor lives on the knowledge page. *@
+<section data-testid="task-knowledge" data-task-id="@TaskId" class="mt-4 rounded-2xl border border-[#334155] bg-[#172033] p-4">
+    <div class="flex items-center justify-between gap-2">
+        <h3 class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Knowledge.TaskKnowledgeHeading</h3>
+        @if (!_loading && _knowledge is not null)
+        {
+            <span class="font-mono text-[10px] text-[#64748b]">@string.Format(CultureInfo.CurrentCulture, UiText.Knowledge.TaskKnowledgeCount, _knowledge.Total)</span>
+        }
+    </div>
+
+    @if (_loading)
+    {
+        <div data-testid="task-knowledge-loading" aria-busy="true" class="mt-2 space-y-1">
+            <div aria-hidden="true" class="h-3 w-2/3 animate-pulse rounded bg-[#1e293b]"></div>
+            <div aria-hidden="true" class="h-3 w-1/2 animate-pulse rounded bg-[#1e293b]"></div>
+        </div>
+    }
+    else if (_error is not null)
+    {
+        <p data-testid="task-knowledge-error" class="mt-2 text-[11px] text-[#fecaca]">
+            @_error
+            <button type="button" data-testid="task-knowledge-retry" class="ml-1 underline underline-offset-2" @onclick="ReloadAsync">@UiText.Knowledge.Retry</button>
+        </p>
+    }
+    else if (_knowledge is null || _knowledge.Entries.Count == 0)
+    {
+        <p class="mt-2 text-[11px] leading-5 text-[#64748b]">@UiText.Knowledge.TaskKnowledgeEmpty</p>
+    }
+    else
+    {
+        <ul class="mt-2 space-y-1">
+            @foreach (var entry in _knowledge.Entries)
+            {
+                <li>
+                    <a data-testid="task-knowledge-entry"
+                       data-entry-id="@entry.Id"
+                       href="@($"/knowledge/{ProjectId}/entries/{entry.Id}")"
+                       class="block truncate text-[12px] text-[#cbd5e1] underline-offset-2 hover:text-[#7dd3fc] hover:underline">@entry.Title</a>
+                </li>
+            }
+        </ul>
+    }
+
+    @if (CanCreate && !_loading)
+    {
+        <a data-testid="task-knowledge-propose"
+           href="@($"/knowledge/{ProjectId}")"
+           class="mt-3 inline-flex items-center rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-1.5 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15">@UiText.Knowledge.TaskKnowledgePropose</a>
+    }
+</section>
+
+@code {
+    [Parameter] public Guid ProjectId { get; set; }
+    [Parameter] public Guid TaskId { get; set; }
+    [Parameter] public bool CanCreate { get; set; }
+
+    private KnowledgeTaskKnowledge? _knowledge;
+    private bool _loading = true;
+    private string? _error;
+
+    protected override async Task OnParametersSetAsync() => await ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            if (Services.GetService(typeof(KnowledgeQueryService)) is not KnowledgeQueryService query)
+            {
+                _knowledge = new KnowledgeTaskKnowledge(0, []);
+                return;
+            }
+
+            _knowledge = await query.GetTaskKnowledgeAsync(ProjectId, TaskId, 3);
+        }
+        catch (Exception)
+        {
+            _error = UiText.Knowledge.LoadFailed;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+}

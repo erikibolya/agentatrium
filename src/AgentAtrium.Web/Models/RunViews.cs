@@ -93,7 +93,9 @@ public sealed record RunDetail(
     Guid ProjectId = default,
     Guid? AutonomySessionId = null,
     bool CanReview = true,
-    IReadOnlyList<KnowledgeCitationView>? KnowledgeCitations = null)
+    IReadOnlyList<KnowledgeCitationView>? KnowledgeCitations = null,
+    bool KnowledgeCitationsRecorded = true,
+    bool KnowledgeCitationsFailed = false)
 {
     /// <summary>
     /// A human may decide only while the task is still in Review, the run is Succeeded, the

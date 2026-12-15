@@ -104,6 +104,7 @@ public sealed class AtriumMcpOptions
         "/audits",
         "/knowledge",
         "/runs",
+        "/knowledge",
         "/settings",
         "/workers",
         "/metrics",

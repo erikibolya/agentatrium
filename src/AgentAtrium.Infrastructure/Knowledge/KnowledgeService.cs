@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -635,10 +636,17 @@ public sealed partial class KnowledgeService(
             {
                 RunId = runId,
                 DocumentId = citation.DocumentId,
+                EntryId = citation.EntryId,
                 ProjectId = projectId,
                 Scope = citation.Scope,
                 Title = citation.Title,
                 Excerpt = citation.Excerpt,
+                Marker = string.IsNullOrWhiteSpace(citation.Marker)
+                    ? NextMarker(existingIds.Count)
+                    : citation.Marker,
+                EntryVersion = citation.EntryVersion > 0 ? citation.EntryVersion : 1,
+                SourceTaskId = citation.SourceTaskId,
+                SourceRunId = citation.SourceRunId,
                 CreatedAt = now
             });
             existingIds.Add(citation.DocumentId);
@@ -660,20 +668,28 @@ public sealed partial class KnowledgeService(
             .Select(citation => new
             {
                 citation.DocumentId,
+                citation.EntryId,
                 citation.Scope,
                 citation.Title,
                 citation.Excerpt,
+                citation.Marker,
+                citation.EntryVersion,
+                citation.SourceTaskId,
+                citation.SourceRunId,
                 citation.CreatedAt
             })
             .ToListAsync(cancellationToken);
 
         return rows
-            .Select(row => new KnowledgeCitationView(
+            .Select((row, index) => new KnowledgeCitationView(
                 row.DocumentId,
                 row.Scope,
                 row.Title,
                 row.Excerpt,
-                row.CreatedAt))
+                row.CreatedAt,
+                Marker: string.IsNullOrWhiteSpace(row.Marker) ? NextMarker(index) : row.Marker,
+                EntryVersion: row.EntryVersion > 0 ? row.EntryVersion : 1,
+                EntryAvailable: row.EntryId is not null))
             .ToArray();
     }
 
@@ -832,7 +848,7 @@ public sealed partial class KnowledgeService(
             {
                 blocks.Add(block);
                 used += blockBytes;
-                citations.Add(Citation(document));
+                citations.Add(Citation(document, NextMarker(citations.Count)));
                 continue;
             }
 
@@ -844,7 +860,7 @@ public sealed partial class KnowledgeService(
                 if (prefix.Length > 0)
                 {
                     blocks.Add(prefix + "\n\n");
-                    citations.Add(Citation(document));
+                    citations.Add(Citation(document, NextMarker(citations.Count)));
                 }
             }
 
@@ -912,14 +928,18 @@ public sealed partial class KnowledgeService(
         return block.Append('\n').ToString();
     }
 
-    private KnowledgePromptCitation Citation(KnowledgeDocument document) =>
+    private KnowledgePromptCitation Citation(KnowledgeDocument document, string marker) =>
         new(
             document.Id,
             document.Scope,
             document.Title,
             KnowledgeText.TakeUtf8Prefix(
                 KnowledgeText.Clean(document.Body),
-                Math.Max(32, _options.CitationExcerptChars)));
+                Math.Max(32, _options.CitationExcerptChars)),
+            Marker: marker);
+
+    private static string NextMarker(int index) =>
+        "K" + (index + 1).ToString(CultureInfo.InvariantCulture);
 
     private KnowledgeDocumentView ToView(KnowledgeDocument document)
     {

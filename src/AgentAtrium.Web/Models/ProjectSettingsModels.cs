@@ -79,7 +79,9 @@ public sealed record RoleSettingsView(
     string PermissionsJson,
     int AgentsInProject,
     Guid? TeamId = null,
-    string? TeamName = null);
+    string? TeamName = null,
+    int KnowledgeApprovedCount = 0,
+    int KnowledgePendingCount = 0);
 
 /// <summary>
 /// Persisted roles and roster placement. A team write refreshes only this slice so the editable
