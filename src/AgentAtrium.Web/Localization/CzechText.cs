@@ -1828,6 +1828,11 @@ public sealed class CzechWorkersText : WorkersText
     public override string CapacityOverrideInvalid => "Operátorský strop musí být mezi {0} a {1} relacemi, nebo prázdný.";
     public override string CapacityNotReported => "zatím žádný hardwarový profil";
     public override string CapacityFormula => "Vzorec doporučení";
+    public override string TestSuiteCapacity => "Plné testovací sady";
+    public override string TestSuiteCapacityHint => "Doporučeny 2-4 plné sady. Tento limit je oddělený od kódovacích relací: jeho snížení nikdy nesníží počet spouštěných běhů.";
+    public override string TestSuiteCapacityLabel => "Strop sad";
+    public override string TestSuiteCapacitySaved => "Strop plných sad pro '{0}' byl upraven.";
+    public override string TestSuiteCapacityInvalid => "Strop plných sad musí být mezi {0} a {1}, nebo prázdný.";
     public override string ExpectedBuild => "očekáváno";
     public override string UpdateWorker => "Aktualizovat workera";
     public override string UpdateRequested => "Aktualizace zařazena pro '{0}' (očekávaný build {1}). Worker nahlásí nový commit při dalším srdečním tepu.";

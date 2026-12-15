@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text.Json;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Worker.Core;
 
@@ -186,6 +188,113 @@ public sealed class WorkerSelfUpdateTests
         Assert.False(File.Exists(Path.Combine(install, "old.txt")));
         Assert.False(Directory.Exists(plan.BackupDirectory));
         Assert.Contains(plan.WorkerProcessId, host.Stopped);
+    }
+
+    [Fact]
+    public async Task Apply_WhenTheApplierIsAChildOfTheOldWorker_StopsOnlyTheParentAndConfirmsTheNewBuild()
+    {
+        using var root = new TemporaryDirectory();
+        var install = Path.Combine(root.Path, "install");
+        var staging = Path.Combine(root.Path, "staging");
+        var backup = Path.Combine(root.Path, "backup");
+        var applierDirectory = Path.Combine(root.Path, "applier");
+        var planFile = Path.Combine(root.Path, "plan.json");
+        var appliedFile = Path.Combine(root.Path, "applied.json");
+        var pidFile = Path.Combine(root.Path, "old-worker.pid");
+        var goFile = Path.Combine(root.Path, "go");
+        var childPidFile = Path.Combine(root.Path, "applier.pid");
+        Directory.CreateDirectory(install);
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(install, "old.txt"), "old");
+        File.WriteAllText(Path.Combine(staging, "new.txt"), "new");
+
+        // Stage the probe under the worker host name. When the applier starts the new worker from
+        // the install directory, the probe writes the heartbeat confirmation with the staged commit.
+        var probeDirectory = Path.Combine(AppContext.BaseDirectory, "probe");
+        Assert.True(Directory.Exists(probeDirectory), $"The update probe was not copied to '{probeDirectory}'.");
+        foreach (var file in Directory.EnumerateFiles(probeDirectory))
+        {
+            File.Copy(file, Path.Combine(staging, Path.GetFileName(file)), overwrite: true);
+        }
+
+        var probe = Path.Combine(
+            probeDirectory,
+            OperatingSystem.IsWindows() ? "AgentAtrium.Worker.exe" : "AgentAtrium.Worker");
+        Assert.True(File.Exists(probe), $"The update probe executable was not found at '{probe}'.");
+        var start = new ProcessStartInfo(probe)
+        {
+            WorkingDirectory = probeDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        start.ArgumentList.Add("old-worker");
+        start.ArgumentList.Add(pidFile);
+        start.ArgumentList.Add(goFile);
+        start.ArgumentList.Add(childPidFile);
+        start.ArgumentList.Add(planFile);
+        start.Environment["AGENTATRIUM_TEST_STOP_GRACE_MS"] = "500";
+        start.Environment["AGENTATRIUM_TEST_COMMIT"] = "new1234";
+
+        using var oldWorker = Process.Start(start);
+        Assert.NotNull(oldWorker);
+        int? childPid = null;
+        try
+        {
+            await WaitForFileAsync(pidFile, TimeSpan.FromSeconds(15));
+            var oldWorkerPid = int.Parse((await File.ReadAllTextAsync(pidFile)).Trim());
+            Assert.Equal(oldWorker.Id, oldWorkerPid);
+
+            var plan = new WorkerUpdatePlan(
+                SourcePath: Path.Combine(root.Path, "source"),
+                InstallDirectory: install,
+                StagingDirectory: staging,
+                BackupDirectory: backup,
+                PlanFilePath: planFile,
+                ApplierDirectory: applierDirectory,
+                ConfirmationFilePath: appliedFile,
+                WorkerProcessId: oldWorkerPid,
+                ExpectedCommit: "new1234",
+                StagedCommit: "new1234",
+                ConfirmationTimeoutSeconds: 30);
+            await File.WriteAllTextAsync(
+                planFile,
+                JsonSerializer.Serialize(plan, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+            // The old worker spawns the applier as its child, reproducing the real process tree
+            // where a tree kill on the parent includes the calling applier.
+            await File.WriteAllTextAsync(goFile, "go");
+            await WaitForFileAsync(childPidFile, TimeSpan.FromSeconds(15));
+            childPid = int.Parse((await File.ReadAllTextAsync(childPidFile)).Trim());
+            Assert.NotEqual(oldWorker.Id, childPid);
+
+            await WaitForConditionAsync(
+                () => !File.Exists(planFile) &&
+                      WorkerUpdateConfirmation.IsConfirmed(appliedFile, "new1234") &&
+                      !Directory.Exists(backup),
+                TimeSpan.FromSeconds(20));
+
+            await oldWorker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(oldWorker.HasExited);
+            Assert.True(File.Exists(Path.Combine(install, "new.txt")));
+            Assert.False(File.Exists(Path.Combine(install, "old.txt")));
+            Assert.False(Directory.Exists(staging));
+            Assert.False(Directory.Exists(backup));
+            Assert.True(WorkerUpdateConfirmation.IsConfirmed(appliedFile, "new1234"));
+
+            var log = await File.ReadAllTextAsync(Path.ChangeExtension(planFile, ".log"));
+            Assert.Contains("The worker did not exit; stopping only that process.", log, StringComparison.Ordinal);
+            Assert.Contains("The old worker process was stopped.", log, StringComparison.Ordinal);
+            Assert.Contains("The new worker confirmed commit 'new1234'.", log, StringComparison.Ordinal);
+            Assert.DoesNotContain("Cannot be used to terminate", log, StringComparison.Ordinal);
+        }
+        finally
+        {
+            KillIfRunning(oldWorker);
+            if (childPid is { } pid)
+            {
+                TryKill(pid);
+            }
+        }
     }
 
     [Fact]
@@ -423,6 +532,60 @@ public sealed class WorkerSelfUpdateTests
             Path.Combine(source.Path, "src", "AgentAtrium.Worker", "AgentAtrium.Worker.csproj"),
             "<Project />");
         return source;
+    }
+
+    private static async Task WaitForFileAsync(string path, TimeSpan timeout)
+    {
+        await WaitForConditionAsync(() => File.Exists(path), timeout);
+    }
+
+    private static async Task WaitForConditionAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(50);
+        }
+
+        Assert.True(condition(), $"Condition was not met within {timeout.TotalSeconds:0} seconds.");
+    }
+
+    private static void KillIfRunning(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: false);
+                process.WaitForExit(5000);
+            }
+        }
+        catch (Exception)
+        {
+            // Best-effort test cleanup.
+        }
+    }
+
+    private static void TryKill(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: false);
+                process.WaitForExit(5000);
+            }
+        }
+        catch (Exception)
+        {
+            // The probe already exited or could not be stopped; best-effort cleanup.
+        }
     }
 
     private static (WorkerUpdatePlan Plan, string Install) SeedSwap(string root)

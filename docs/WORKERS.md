@@ -250,6 +250,13 @@ or scheduled script:
   binary. The applier waits for the old process, moves the install to `backup/`, swaps `staging/`
   into place and starts the new worker. On any failure it restores and starts the old build; a failed
   publish never starts the applier at all.
+- The old worker is stopped by its process id only (`Process.Kill(entireProcessTree: false)`) after
+  the graceful-exit wait expires. The applier is a child of the old worker, so a process-tree kill
+  would include the calling applier; Windows rejects that with `Cannot be used to terminate a
+  process tree containing the calling process` and leaves the old worker alive and the install
+  locked. Killing only the old worker pid lets the applier continue to swap the staged build,
+  start the new worker and wait for `applied.json`; the applier must never use a tree kill for the
+  old worker.
 - The new worker is started with `AGENTATRIUM_UPDATE_CONFIRMATION=<applied.json>` and writes that
   file only after the server accepts a heartbeat. The applier keeps `backup/` until the file reports
   the staged commit, so a build that starts and immediately crashes is rolled back instead of
@@ -330,12 +337,13 @@ recommended = clamp(min(cpuSlots, ramSlots), 1, 12)
 ```
 
 The one-core reserve and 1 GiB/session are enough because a session is mostly waiting on the
-remote provider. The heavy local commands are serialized by the worker's `GitConcurrency = 1` and
-`CommandRunConcurrency = 1`; the 4 GiB reserve absorbs a build/verify spike. If those lanes are
-widened, revisit this formula. Two sessions per remaining physical core is deliberately not 1:1
-with cores; a slow provider only holds its slot longer. The GPU badge on the worker card stays
-visible, but it never lowers the session count. A local inference worker needs a separate adapter
-and formula; the shared default must not assume VRAM is consumed by API calls.
+remote provider. The lightweight command lane stays at `CommandRunConcurrency = 1` and git at
+`GitConcurrency = 1`; full test/verify suites have their own lane with a separate cap (below) so
+they do not consume coding slots. The 4 GiB reserve absorbs a build/verify spike. If any of those
+lanes are widened, revisit this formula. Two sessions per remaining physical core is deliberately
+not 1:1 with cores; a slow provider only holds its slot longer. The GPU badge on the worker card
+stays visible, but it never lowers the session count. A local inference worker needs a separate
+adapter and formula; the shared default must not assume VRAM is consumed by API calls.
 
 An operator can set a per-worker cap on `/workers`. The override may only **lower** the effective
 cap: `effective = min(override, recommended)`. The page rejects a value above the recommendation
@@ -343,6 +351,19 @@ cap: `effective = min(override, recommended)`. The page rejects a value above th
 are shown on the worker card; clearing the override returns to the recommendation. A legacy row
 with an override above the recommendation is clamped on the next heartbeat, so it cannot widen the
 machine.
+
+### Separate full-suite cap
+
+The run/session cap answers how many coding runs may start. Full `dotnet test`/verify suites are a
+second, independent limit because each one starts a build, a test host, a database and temp
+tree; two to four suites is the recommended range on a shared worker, and **2** is the default —
+never the hardware session maximum of 12. The value is shown on the worker card next to the session
+capacity and has its own operator override (`WorkerTestSuiteCapacity`), persisted in
+`Worker.TestSuiteCapacityOverride`/`EffectiveTestSuiteCapacity`. A `command.run` marked
+`fullTestSuite` is routed to `WorkerCommandLane.TestSuite`, whose width follows that cap; lowering
+the suite cap never reduces `OpenCodeLaneWidth` (the coding sessions stay active), and raising it
+does not raise the session cap. With two concurrent isolated worktrees each suite uses its own
+`bin`/`obj`, test host, PostgreSQL container/database and temp directory.
 
 A worker that has never reported hardware is treated as the conservative **2-session default**
 everywhere: the worker card shows `effective 2`, the cluster pool adds 2 for it, and the claim

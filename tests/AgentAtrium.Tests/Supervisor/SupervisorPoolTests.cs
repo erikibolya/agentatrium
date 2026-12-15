@@ -18,7 +18,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// exceeds the roster capacity, each task is claimed once with one review, and a QueueEmpty stop is
 /// never written while a pipeline is still in flight. The worker reads the roster on each pool pass.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionB.Name)]
 public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string WorkerId = "pool-worker";

@@ -1212,6 +1212,11 @@ public sealed class WorkerRuntime : IAsyncDisposable
             // reported lane capacity is the worker's capability (used by boost planning), not the
             // currently throttled width, so a small roster cannot make the machine look tiny.
             var physicalRunLanes = Math.Max(_options.OpenCodeConcurrency, OpenCodeLaneWidth);
+            // The suite report is the worker's configured default, not its current (possibly
+            // server-throttled) lane width. Reporting the throttled width would feed an operator
+            // override back as the fallback, so clearing the override could never restore the
+            // worker default.
+            var configuredTestSuites = _options.TestSuiteConcurrency;
             var request = new WorkerHeartbeatRequest(
                 Environment.MachineName,
                 RuntimeInformation.OSDescription,
@@ -1224,7 +1229,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 physicalRunLanes + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth,
                 UpdateCapabilities(config),
                 _workerInstanceId,
-                SnapshotActiveCommandIds());
+                SnapshotActiveCommandIds(),
+                configuredTestSuites);
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
 
@@ -1235,6 +1241,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 WorkerBuildInfo.BuildCommit,
                 DateTimeOffset.UtcNow);
             ApplyRosterCapacity(response.AgentCapacity);
+            ApplyTestSuiteCapacity(
+                response.EffectiveTestSuiteCapacity ?? _options.TestSuiteConcurrency);
             var effective = response.EffectiveSessionCapacity ?? 0;
             var recommended = response.RecommendedSessionCapacity ?? 0;
             var capText = effective > 0 ? $", cap {effective} session(s)" : string.Empty;
@@ -1322,6 +1330,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
             (WorkerCommandLane.OpenCodeChat, options.OpenCodeChatConcurrency),
             (WorkerCommandLane.Git, options.GitConcurrency),
             (WorkerCommandLane.CommandRun, options.CommandRunConcurrency),
+            (WorkerCommandLane.TestSuite, options.TestSuiteConcurrency),
             (WorkerCommandLane.FileWrite, options.FileWriteConcurrency),
             (WorkerCommandLane.DesignRender, options.DesignRenderConcurrency),
             (WorkerCommandLane.WorkerUpdate, options.WorkerUpdateConcurrency)
@@ -1387,6 +1396,20 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             var lanes = _lanes;
             return lanes?.FirstOrDefault(lane => lane.Lane == WorkerCommandLane.OpenCodeLive)?.Consumers ?? 0;
+        }
+    }
+
+    /// <summary>
+    /// The width of the separate full test/verify suite lane. It is independent of
+    /// <see cref="OpenCodeLaneWidth"/>: the server's suite cap can lower it without reducing the
+    /// number of coding runs.
+    /// </summary>
+    public int TestSuiteLaneWidth
+    {
+        get
+        {
+            var lanes = _lanes;
+            return lanes?.FirstOrDefault(lane => lane.Lane == WorkerCommandLane.TestSuite)?.Consumers ?? 0;
         }
     }
 
@@ -1465,6 +1488,44 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 : $"Narrowed the OpenCode lane target to {target} for the {agentCapacity}-agent roster; active commands finish first.",
             OpenCodeConcurrency = consumers
         });
+    }
+
+    /// <summary>
+    /// Applies the server's full-suite cap to the suite lane. The cap is authoritative in both
+    /// directions so an operator override takes effect without restarting the worker, but a shrink
+    /// only retires idle consumers: a suite already building or testing finishes first. The coding
+    /// lane is never touched here, so this cannot reduce run parallelism.
+    /// </summary>
+    private void ApplyTestSuiteCapacity(int suiteCapacity)
+    {
+        var cts = _cts;
+        var client = _client;
+        var executor = _executor;
+        var lanes = _lanes;
+        if (cts is null || cts.IsCancellationRequested || client is null || executor is null || lanes is null)
+        {
+            return;
+        }
+
+        var lane = lanes.FirstOrDefault(candidate => candidate.Lane == WorkerCommandLane.TestSuite);
+        if (lane is null)
+        {
+            return;
+        }
+
+        var target = AgentAtrium.Core.Workers.WorkerTestSuiteCapacity.Clamp(suiteCapacity);
+        lock (_laneGate)
+        {
+            lane.TargetConsumers = target;
+            if (target > lane.Consumers)
+            {
+                StartLaneConsumers(lane, target, client, executor, cts.Token);
+            }
+            else if (target < lane.Consumers)
+            {
+                lane.Pulse();
+            }
+        }
     }
 
     private async Task RunHardwareProbeLoopAsync(CancellationToken cancellationToken)

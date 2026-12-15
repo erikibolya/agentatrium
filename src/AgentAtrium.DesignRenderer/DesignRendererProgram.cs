@@ -512,6 +512,12 @@ public static class DesignRendererProgram
         startInfo.Environment["DOTNET_NOLOGO"] = "1";
         startInfo.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         startInfo.Environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1";
+        // Concurrent full suites each render fixtures in their own temporary worktrees; never
+        // reuse or share MSBuild server nodes across those isolated builds.
+        startInfo.Environment["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1";
+        startInfo.Environment["MSBUILDDISABLENODEREUSE"] = "1";
+        startInfo.Environment["MSBUILDTERMINALLOGGER"] = "off";
+        startInfo.Environment["UseSharedCompilation"] = "false";
     }
 
     private static void TryKill(Process process)

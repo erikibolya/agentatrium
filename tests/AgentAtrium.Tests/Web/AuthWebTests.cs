@@ -21,7 +21,7 @@ namespace AgentAtrium.Tests.Web;
 /// Exercises the real HTTP forms, cookie lifecycle and authorization boundary. The factory keeps
 /// the app's authentication wiring and the test database, but removes the external-work workers.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionC.Name)]
 public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private const string Password = "Atrium-Valid-Password-1!";

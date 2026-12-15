@@ -792,6 +792,109 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task FullSuiteLane_QueuesUnderItsOwnCap_WhileFourCodingRunsStayActive()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { AgentCapacity = 4 };
+        var executor = new LaneBlockingExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 4,
+            // The separate suite limit. It must not shrink the four coding runs above.
+            TestSuiteConcurrency = 2
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var runs = Enumerable.Range(1, 4)
+            .Select(index => api.Enqueue(
+                WorkerCommandKinds.OpenCodeCreateSession,
+                $$"""{"directory":"/run-{{index}}","title":"run {{index}}"}"""))
+            .ToArray();
+        var suites = Enumerable.Range(1, 4)
+            .Select(index => api.Enqueue(
+                WorkerCommandKinds.CommandRun,
+                $$"""{"commandLine":"dotnet test","workingDirectory":"/wt-{{index}}","fullTestSuite":true}"""))
+            .ToArray();
+
+        // Four coding sessions and the two available suite slots start; the other two suites wait
+        // in the lane instead of starting a third build beside them.
+        await executor.WaitForStartedAsync(6).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(4, executor.MaxActiveOpenCode);
+        Assert.Equal(2, executor.ActiveSuites);
+        Assert.Equal(2, executor.StartedSuites);
+        Assert.All(runs, run => Assert.True(api.WasClaimed(run.Id)));
+
+        executor.ReleaseAll();
+        foreach (var command in runs.Concat(suites))
+        {
+            var result = await api.WaitForResultAsync(command.Id).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(result.Success);
+        }
+
+        Assert.Equal(2, executor.MaxActiveSuites);
+        Assert.Equal(2, runtime.TestSuiteLaneWidth);
+        Assert.Equal(4, runtime.OpenCodeLaneWidth);
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task Heartbeat_AppliesTheServerSuiteCapButReportsTheWorkerDefault()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient
+        {
+            AgentCapacity = 2,
+            // The operator override widens the lane at run time.
+            EffectiveTestSuiteCapacity = 4
+        };
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 2,
+            // The worker's own default. It must stay the reported fallback so clearing the
+            // override returns the lane to this value, not to the widened one.
+            TestSuiteConcurrency = 2
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (runtime.TestSuiteLaneWidth != 4 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(4, runtime.TestSuiteLaneWidth);
+        Assert.Equal(2, api.LastHeartbeatRequest!.TestSuiteCapacity);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task OpenCodeLane_WidensToTheRosterCapacityReportedByAHeartbeat()
     {
         using var directory = new TemporaryDirectory();
@@ -1341,6 +1444,9 @@ public sealed class WorkerRuntimeLivenessTests
         /// <summary>The roster width the server reports. Tests raise it to prove lane widening.</summary>
         public int AgentCapacity { get; set; } = 1;
 
+        /// <summary>The separate full-suite cap the server applies. Null leaves the worker default.</summary>
+        public int? EffectiveTestSuiteCapacity { get; set; }
+
         public Task<WorkerHeartbeatResponse> HeartbeatAsync(
             WorkerHeartbeatRequest request,
             CancellationToken cancellationToken = default)
@@ -1353,7 +1459,8 @@ public sealed class WorkerRuntimeLivenessTests
                 DateTimeOffset.UtcNow,
                 WorkerTokens.OnlineSeconds,
                 ["worker"],
-                AgentCapacity));
+                AgentCapacity,
+                EffectiveTestSuiteCapacity: EffectiveTestSuiteCapacity));
         }
 
         public Task<WorkerView> GetMeAsync(CancellationToken cancellationToken = default) =>
@@ -1592,6 +1699,135 @@ public sealed class WorkerRuntimeLivenessTests
             }
 
             return """{"id":"ses_lane","directory":"/work","title":"lane"}""";
+        }
+    }
+
+    /// <summary>
+    /// Blocks every command and tracks the OpenCode runs and full suites separately, so a test can
+    /// prove the suite cap executes at most its configured width while four coding runs stay active.
+    /// </summary>
+    private sealed class LaneBlockingExecutor : IWorkerCommandExecutor
+    {
+        private readonly object _gate = new();
+        private readonly List<TaskCompletionSource> _waiters = [];
+        private readonly List<(int Count, TaskCompletionSource Completion)> _startWaiters = [];
+        private bool _autoRelease;
+        private int _started;
+        private int _activeOpenCode;
+        private int _maxActiveOpenCode;
+        private int _activeSuites;
+        private int _maxActiveSuites;
+        private int _startedSuites;
+
+        public int MaxActiveOpenCode
+        {
+            get { lock (_gate) { return _maxActiveOpenCode; } }
+        }
+
+        public int MaxActiveSuites
+        {
+            get { lock (_gate) { return _maxActiveSuites; } }
+        }
+
+        public int ActiveSuites
+        {
+            get { lock (_gate) { return _activeSuites; } }
+        }
+
+        public int StartedSuites
+        {
+            get { lock (_gate) { return _startedSuites; } }
+        }
+
+        public Task WaitForStartedAsync(int count)
+        {
+            lock (_gate)
+            {
+                if (_started >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _startWaiters.Add((count, completion));
+                return completion.Task;
+            }
+        }
+
+        public void ReleaseAll()
+        {
+            lock (_gate)
+            {
+                _autoRelease = true;
+                foreach (var waiter in _waiters)
+                {
+                    waiter.TrySetResult();
+                }
+
+                _waiters.Clear();
+            }
+        }
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            var isSuite = kind == WorkerCommandKinds.CommandRun &&
+                WorkerCommandLanes.IsFullTestSuitePayload(payloadJson);
+            TaskCompletionSource? waiter = null;
+
+            lock (_gate)
+            {
+                _started++;
+                if (isSuite)
+                {
+                    _startedSuites++;
+                    _activeSuites++;
+                    _maxActiveSuites = Math.Max(_maxActiveSuites, _activeSuites);
+                }
+                else
+                {
+                    _activeOpenCode++;
+                    _maxActiveOpenCode = Math.Max(_maxActiveOpenCode, _activeOpenCode);
+                }
+
+                for (var index = _startWaiters.Count - 1; index >= 0; index--)
+                {
+                    if (_startWaiters[index].Count <= _started)
+                    {
+                        _startWaiters[index].Completion.TrySetResult();
+                        _startWaiters.RemoveAt(index);
+                    }
+                }
+
+                if (!_autoRelease)
+                {
+                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiters.Add(waiter);
+                }
+            }
+
+            if (waiter is not null)
+            {
+                await waiter.Task.WaitAsync(cancellationToken);
+            }
+
+            lock (_gate)
+            {
+                if (isSuite)
+                {
+                    _activeSuites--;
+                }
+                else
+                {
+                    _activeOpenCode--;
+                }
+            }
+
+            return isSuite
+                ? """{"exitCode":0,"stdout":"suite passed","stderr":"","duration":"00:00:01","timedOut":false,"truncated":false}"""
+                : """{"id":"ses_blocking","directory":"/work","title":"blocking"}""";
         }
     }
 

@@ -171,6 +171,49 @@ public sealed class WorkerRegistryService(
     }
 
     /// <summary>
+    /// Sets or clears the operator's separate full-test-suite cap. It is deliberately independent
+    /// of the session cap: lowering how many suites build at once never reduces coding runs.
+    /// </summary>
+    public async Task<WorkerMutationResult> SetTestSuiteCapacityOverrideAsync(
+        Guid workerId,
+        int? overrideSuites,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return new WorkerMutationResult(null, UiText.Messages.AdminOnly);
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var worker = await db.Workers.SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
+        if (worker is null)
+        {
+            return new WorkerMutationResult(null, UiText.Workers.Gone);
+        }
+
+        if (overrideSuites is { } requested &&
+            (requested < WorkerTestSuiteCapacity.Minimum || requested > WorkerTestSuiteCapacity.HardCeiling))
+        {
+            return new WorkerMutationResult(
+                null,
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Workers.TestSuiteCapacityInvalid,
+                    WorkerTestSuiteCapacity.Minimum,
+                    WorkerTestSuiteCapacity.HardCeiling));
+        }
+
+        var effective = WorkerTestSuiteCapacity.EffectiveOrDefault(
+            overrideSuites,
+            worker.ReportedTestSuiteCapacity);
+        worker.TestSuiteCapacityOverride = overrideSuites is > 0 ? overrideSuites : null;
+        worker.EffectiveTestSuiteCapacity = effective;
+        await db.SaveChangesAsync(cancellationToken);
+
+        return new WorkerMutationResult(ToView(worker, time.GetUtcNow(), ExpectedBuildCommit), null);
+    }
+
+    /// <summary>
     /// Revokes a worker and applies the command kill switch. Setting <see cref="Core.Domain.WorkerNode.RevokedAt"/>
     /// alone is not enough: the worker-facing endpoints authenticate the token before they claim a
     /// command, so a command could otherwise be claimed in the auth-to-claim window and keep
@@ -358,6 +401,15 @@ public sealed class WorkerRegistryService(
             profile,
             cancellationToken);
 
+        // The full-suite cap is a separate limit. Its report is written on its own conditional
+        // update so an operator override committed while this heartbeat is in flight wins, and
+        // the response always carries the value the verify lane actually enforces.
+        var testSuiteCapacity = await ApplyAuthoritativeTestSuiteCapacityAsync(
+            db,
+            worker.Id,
+            request.TestSuiteCapacity,
+            cancellationToken);
+
         // The roster total is the supervisor's logical pool. It includes the active temporary
         // externalists (so a boost is additive) but excludes stopped boosts and expired rows,
         // which are history. The worker lane is the smaller of that total and this worker's
@@ -384,7 +436,8 @@ public sealed class WorkerRegistryService(
             capacity.RecommendedSessions,
             effective,
             ExpectedBuildCommit,
-            WorkerTokens.MaxHeartbeatSeconds);
+            WorkerTokens.MaxHeartbeatSeconds,
+            testSuiteCapacity);
     }
 
     /// <summary>
@@ -454,6 +507,62 @@ public sealed class WorkerRegistryService(
         return applied > 0;
     }
 
+    /// <summary>
+    /// Writes the reported suite width and the effective suite cap without losing a concurrent
+    /// operator override. A zero report from an older worker keeps the last known width and the
+    /// conservative default, never an invented number.
+    /// </summary>
+    private static async Task<int> ApplyAuthoritativeTestSuiteCapacityAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        int reportedSuites,
+        CancellationToken cancellationToken)
+    {
+        var reported = reportedSuites > 0
+            ? (int?)WorkerTestSuiteCapacity.Clamp(reportedSuites)
+            : null;
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var overrideSuites = await db.Workers
+                .AsNoTracking()
+                .Where(worker => worker.Id == workerId)
+                .Select(worker => worker.TestSuiteCapacityOverride)
+                .SingleAsync(cancellationToken);
+            var storedReport = reported ?? await db.Workers
+                .AsNoTracking()
+                .Where(worker => worker.Id == workerId)
+                .Select(worker => worker.ReportedTestSuiteCapacity)
+                .SingleAsync(cancellationToken);
+            var effective = WorkerTestSuiteCapacity.EffectiveOrDefault(overrideSuites, storedReport);
+
+            var query = db.Workers.Where(worker => worker.Id == workerId);
+            query = overrideSuites is { } expected
+                ? query.Where(worker => worker.TestSuiteCapacityOverride == expected)
+                : query.Where(worker => worker.TestSuiteCapacityOverride == null);
+
+            var applied = reported is { } width
+                ? await query.ExecuteUpdateAsync(
+                    update => update
+                        .SetProperty(worker => worker.ReportedTestSuiteCapacity, width)
+                        .SetProperty(worker => worker.EffectiveTestSuiteCapacity, effective),
+                    cancellationToken)
+                : await query.ExecuteUpdateAsync(
+                    update => update.SetProperty(worker => worker.EffectiveTestSuiteCapacity, effective),
+                    cancellationToken);
+            if (applied > 0)
+            {
+                return effective;
+            }
+        }
+
+        return await db.Workers
+            .AsNoTracking()
+            .Where(worker => worker.Id == workerId)
+            .Select(worker => worker.EffectiveTestSuiteCapacity ?? WorkerTestSuiteCapacity.Default)
+            .SingleAsync(cancellationToken);
+    }
+
     private static async Task<WorkerCapacityState> ReadCapacityAsync(
         AtriumDbContext db,
         Guid workerId,
@@ -511,7 +620,10 @@ public sealed class WorkerRegistryService(
                 worker.HeartbeatSeconds).ToString(),
             expectedBuildCommit,
             buildState.ToString(),
-            buildReason.ToString());
+            buildReason.ToString(),
+            worker.ReportedTestSuiteCapacity,
+            worker.TestSuiteCapacityOverride,
+            worker.EffectiveTestSuiteCapacity);
     }
 
     /// <summary>

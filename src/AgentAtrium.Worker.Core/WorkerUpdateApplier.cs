@@ -395,138 +395,163 @@ public static class WorkerUpdateApplier
             return TextWriter.Null;
         }
     }
+}
 
-    /// <summary>The operating-system host used by the real detached applier.</summary>
-    private sealed class ProcessWorkerUpdateHost(TextWriter log) : IWorkerUpdateHost
+/// <summary>
+/// The operating-system host used by the real detached applier. It stops only the old worker
+/// process: the applier is started as a child of that worker, so a process-tree kill would include
+/// the applier itself and Windows refuses it.
+/// </summary>
+public sealed class ProcessWorkerUpdateHost : IWorkerUpdateHost
+{
+    private readonly TextWriter _log;
+    private readonly TimeSpan _stopGracePeriod;
+
+    public ProcessWorkerUpdateHost(TextWriter? log = null, TimeSpan? stopGracePeriod = null)
     {
-        public void StopWorker(int processId)
-        {
-            Process? process = null;
-            try
-            {
-                process = Process.GetProcessById(processId);
-                if (process.WaitForExit((int)TimeSpan.FromSeconds(30).TotalMilliseconds))
-                {
-                    log.WriteLine("The old worker exited.");
-                    return;
-                }
+        _log = log ?? TextWriter.Null;
+        _stopGracePeriod = stopGracePeriod is { } grace && grace >= TimeSpan.Zero
+            ? grace
+            : TimeSpan.FromSeconds(30);
+    }
 
-                // The server only queues an update on an idle worker, so terminating a host that
-                // ignores the restart callback cannot interrupt work.
-                log.WriteLine("The worker did not exit; stopping it.");
-                process.Kill(entireProcessTree: true);
-                process.WaitForExit((int)TimeSpan.FromSeconds(10).TotalMilliseconds);
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+    public void StopWorker(int processId)
+    {
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(processId);
+            if (process.WaitForExit((int)_stopGracePeriod.TotalMilliseconds))
             {
-                // Already exited, or the host refused the stop.
-                log.WriteLine($"The worker process could not be stopped: {ex.Message}");
+                _log.WriteLine("The old worker exited.");
+                return;
             }
-            finally
+
+            // The server only queues an update on an idle worker, so terminating a host that
+            // ignores the restart callback cannot interrupt work. Kill only the worker pid:
+            // Kill(entireProcessTree: true) walks descendants, which includes this child
+            // applier, and Windows throws "Cannot be used to terminate a process tree
+            // containing the calling process". The applier must survive to swap the build.
+            _log.WriteLine("The worker did not exit; stopping only that process.");
+            process.Kill(entireProcessTree: false);
+            if (process.WaitForExit((int)TimeSpan.FromSeconds(10).TotalMilliseconds))
             {
-                process?.Dispose();
+                _log.WriteLine("The old worker process was stopped.");
+            }
+            else
+            {
+                _log.WriteLine("The old worker process did not exit after it was stopped.");
             }
         }
-
-        public int? StartWorker(string installDirectory, string? confirmationFilePath)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
         {
-            try
+            // Already exited, or the host refused the stop.
+            _log.WriteLine($"The worker process could not be stopped: {ex.Message}");
+        }
+        finally
+        {
+            process?.Dispose();
+        }
+    }
+
+    public int? StartWorker(string installDirectory, string? confirmationFilePath)
+    {
+        try
+        {
+            var appHost = Path.Combine(installDirectory, "AgentAtrium.Worker.exe");
+            ProcessStartInfo startInfo;
+            if (File.Exists(appHost))
             {
-                var appHost = Path.Combine(installDirectory, "AgentAtrium.Worker.exe");
-                ProcessStartInfo startInfo;
-                if (File.Exists(appHost))
+                startInfo = new ProcessStartInfo
                 {
-                    startInfo = new ProcessStartInfo
-                    {
-                        FileName = appHost,
-                        WorkingDirectory = installDirectory,
-                        // Environment variables only reach the child with UseShellExecute = false;
-                        // the confirmation handshake depends on it.
-                        UseShellExecute = false
-                    };
-                }
-                else
+                    FileName = appHost,
+                    WorkingDirectory = installDirectory,
+                    // Environment variables only reach the child with UseShellExecute = false;
+                    // the confirmation handshake depends on it.
+                    UseShellExecute = false
+                };
+            }
+            else
+            {
+                var assembly = Path.Combine(installDirectory, "AgentAtrium.Worker.dll");
+                if (!File.Exists(assembly))
                 {
-                    var assembly = Path.Combine(installDirectory, "AgentAtrium.Worker.dll");
-                    if (!File.Exists(assembly))
-                    {
-                        log.WriteLine($"No worker executable was found in '{installDirectory}'.");
-                        return null;
-                    }
-
-                    startInfo = new ProcessStartInfo
-                    {
-                        FileName = "dotnet",
-                        ArgumentList = { assembly },
-                        WorkingDirectory = installDirectory,
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    };
-                }
-
-                // The confirmation handshake tells the new process where to prove its heartbeat.
-                // A restored old worker is started without it: it has no update code to write it.
-                if (!string.IsNullOrWhiteSpace(confirmationFilePath))
-                {
-                    startInfo.Environment[WorkerUpdateConfirmation.EnvironmentVariable] = confirmationFilePath;
-                }
-
-                using var process = Process.Start(startInfo);
-                if (process is null)
-                {
-                    log.WriteLine($"The worker in '{installDirectory}' could not be started.");
+                    _log.WriteLine($"No worker executable was found in '{installDirectory}'.");
                     return null;
                 }
 
-                log.WriteLine($"Started '{startInfo.FileName}' as process {process.Id}.");
-                return process.Id;
+                startInfo = new ProcessStartInfo
+                {
+                    FileName = "dotnet",
+                    ArgumentList = { assembly },
+                    WorkingDirectory = installDirectory,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
             }
-            catch (Exception ex)
+
+            // The confirmation handshake tells the new process where to prove its heartbeat.
+            // A restored old worker is started without it: it has no update code to write it.
+            if (!string.IsNullOrWhiteSpace(confirmationFilePath))
             {
-                log.WriteLine($"The worker could not be started: {ex.Message}");
+                startInfo.Environment[WorkerUpdateConfirmation.EnvironmentVariable] = confirmationFilePath;
+            }
+
+            using var process = Process.Start(startInfo);
+            if (process is null)
+            {
+                _log.WriteLine($"The worker in '{installDirectory}' could not be started.");
                 return null;
             }
+
+            _log.WriteLine($"Started '{startInfo.FileName}' as process {process.Id}.");
+            return process.Id;
         }
-
-        public bool WaitForConfirmation(
-            int processId,
-            string confirmationFilePath,
-            string? expectedCommit,
-            TimeSpan timeout)
+        catch (Exception ex)
         {
-            var deadline = DateTimeOffset.UtcNow + timeout;
-            while (DateTimeOffset.UtcNow < deadline)
+            _log.WriteLine($"The worker could not be started: {ex.Message}");
+            return null;
+        }
+    }
+
+    public bool WaitForConfirmation(
+        int processId,
+        string confirmationFilePath,
+        string? expectedCommit,
+        TimeSpan timeout)
+    {
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (WorkerUpdateConfirmation.IsConfirmed(confirmationFilePath, expectedCommit))
             {
-                if (WorkerUpdateConfirmation.IsConfirmed(confirmationFilePath, expectedCommit))
-                {
-                    log.WriteLine($"The new worker confirmed commit '{expectedCommit ?? "unknown"}'.");
-                    return true;
-                }
-
-                if (!IsRunning(processId))
-                {
-                    log.WriteLine("The new worker exited before confirming a heartbeat.");
-                    return false;
-                }
-
-                Thread.Sleep(500);
+                _log.WriteLine($"The new worker confirmed commit '{expectedCommit ?? "unknown"}'.");
+                return true;
             }
 
-            log.WriteLine($"The new worker did not confirm within {timeout.TotalSeconds:0} seconds.");
-            return false;
-        }
-
-        private static bool IsRunning(int processId)
-        {
-            try
+            if (!IsRunning(processId))
             {
-                using var process = Process.GetProcessById(processId);
-                return !process.HasExited;
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-            {
+                _log.WriteLine("The new worker exited before confirming a heartbeat.");
                 return false;
             }
+
+            Thread.Sleep(500);
+        }
+
+        _log.WriteLine($"The new worker did not confirm within {timeout.TotalSeconds:0} seconds.");
+        return false;
+    }
+
+    private static bool IsRunning(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            return !process.HasExited;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return false;
         }
     }
 }
