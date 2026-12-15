@@ -46,6 +46,31 @@ public sealed class WorkerConfig
     public string UpdateBuildConfiguration { get; set; } = "Release";
 
     /// <summary>
+    /// Renderer isolation on this worker. Defaults to <c>bubblewrap</c> on Linux and requires a
+    /// pre-built <see cref="DesignRendererDllPath"/>; <c>process</c> is refused unless
+    /// <see cref="DesignAllowUnsandboxedRenderer"/> is explicitly true.
+    /// </summary>
+    public string DesignIsolation { get; set; } = "bubblewrap";
+
+    /// <summary>Pre-built renderer DLL for sandboxed design renders.</summary>
+    public string DesignRendererDllPath { get; set; } = string.Empty;
+
+    /// <summary>Docker image used when <see cref="DesignIsolation"/> is <c>docker</c>.</summary>
+    public string DesignRendererImage { get; set; } = "agentatrium-design-renderer:dev";
+
+    /// <summary>Tailwind CLI root mounted read-only into the renderer sandbox.</summary>
+    public string DesignTailwindRoot { get; set; } = "/opt/atrium/tailwind";
+
+    /// <summary>Tailwind CLI path inside the sandbox (or on the host for process isolation).</summary>
+    public string DesignTailwindCliPath { get; set; } = string.Empty;
+
+    /// <summary>Optional read-only NuGet cache mounted into the sandbox.</summary>
+    public string DesignNuGetCachePath { get; set; } = string.Empty;
+
+    /// <summary>Explicit escape hatch for unsandboxed renderer runs; false by default.</summary>
+    public bool DesignAllowUnsandboxedRenderer { get; set; }
+
+    /// <summary>
     /// The folder a self-update replaces. It is also where source resolution starts when
     /// <see cref="UpdateSourcePath"/> is empty.
     /// </summary>
@@ -74,6 +99,13 @@ public sealed class WorkerConfig
         UpdateSourcePath = UpdateSourcePath,
         UpdateDotnetPath = UpdateDotnetPath,
         UpdateBuildConfiguration = UpdateBuildConfiguration,
+        DesignIsolation = DesignIsolation,
+        DesignRendererDllPath = DesignRendererDllPath,
+        DesignRendererImage = DesignRendererImage,
+        DesignTailwindRoot = DesignTailwindRoot,
+        DesignTailwindCliPath = DesignTailwindCliPath,
+        DesignNuGetCachePath = DesignNuGetCachePath,
+        DesignAllowUnsandboxedRenderer = DesignAllowUnsandboxedRenderer,
         PathMappings = PathMappings.Select(mapping => new WorkerPathMapping(
             mapping.ServerPrefix,
             mapping.LocalPrefix)).ToList()

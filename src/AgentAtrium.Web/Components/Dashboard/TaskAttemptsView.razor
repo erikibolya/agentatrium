@@ -1,0 +1,24 @@
+@using System.Globalization
+@using AgentAtrium.Web.Models
+
+@* Attempt counters have different meanings and must never collapse into one "#N" badge:
+   AgentAttempts is the normal agent budget, InfrastructureAttempts is the separate recovery
+   retry budget, and Attempts is the monotonic total run/claim sequence. The component only reads
+   the persisted snapshot values; display logic never adjusts or rewrites them. *@
+<span data-testid="task-attempts"
+      data-attempts="@Task.Attempts"
+      data-agent-attempts="@Task.AgentAttempts"
+      data-max-attempts="@Task.MaxAttempts"
+      data-infrastructure-attempts="@Task.InfrastructureAttempts"
+      class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-[#94a3b8] @Class">
+    <span data-testid="task-agent-attempts">@string.Format(CultureInfo.CurrentCulture, UiText.Task.AgentAttemptLabel, Task.AgentAttempts, Task.MaxAttempts)</span>
+    <span data-testid="task-infra-retries">@string.Format(CultureInfo.CurrentCulture, UiText.Task.InfraRetriesLabel, Task.InfrastructureAttempts)</span>
+    <span data-testid="task-total-runs">@string.Format(CultureInfo.CurrentCulture, UiText.Task.TotalRunsLabel, Task.Attempts)</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+
+    /// <summary>Optional layout classes added by the host component.</summary>
+    [Parameter] public string Class { get; set; } = string.Empty;
+}
