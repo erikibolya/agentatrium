@@ -70,15 +70,26 @@ limits are separate and visible on `/workers`:
   so only the configured number of suites executes at once.
 
 `ParallelTestSuiteIsolationTests.TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass` proves
-isolation end to end. It copies the built test output into two worktrees, starts two real
-`dotnet vstest` suites before awaiting either, and each suite runs
-`ParallelSuiteIsolationProbeTests` to report the process id, PostgreSQL container id, database name,
-temp directory and assembly path it used. The test asserts both suites pass and that the container,
-database, temp directory and assembly path are distinct and rooted in their own worktree. Each test
-process starts its own container and database; two suites therefore never share `bin`, `obj`, a
-testhost, a database or a temp directory. Both child processes and their output streams are
-bounded by a timeout that kills the process trees and reports the captured output if either suite
-stalls. No global test lock is used.
+isolation end to end. It locates the current worktree source root, copies the source tree (without
+`.git`, `.env`, `.agentatrium`, `bin`, `obj`, `node_modules` or `TestResults`) into two independent
+temporary worktree roots, and starts two real `dotnet build AgentAtrium.slnx` processes before
+awaiting either. Each copy restores and builds the whole solution in its own worktree, so every
+project's `bin` and `obj` are created under that copy; then the test starts two real
+`dotnet test AgentAtrium.slnx --no-build` processes before awaiting either. The filter excludes only
+the recursive isolation test
+(`FullyQualifiedName!~AgentAtrium.Tests.Worker.ParallelTestSuiteIsolationTests`). Each child writes
+a TRX result; the test asserts both suites ran more than a probe-only count of tests, passed every
+test with zero failures or skipped tests, did not run the isolation test recursively and did run
+the probe. `ParallelSuiteIsolationProbeTests` reports the worktree root, bin and obj output paths,
+testhost process id, PostgreSQL container id, database name, temp directory and assembly path it
+actually used. The test asserts both runs used distinct source/worktree roots, distinct bin and obj
+output paths rooted in their own copy, distinct testhosts, distinct PostgreSQL containers and
+databases, and distinct temp directories under the two-suite temporary root (not the shared global
+temp directory). Each test process starts its own container and database; two suites therefore
+never share source, `bin`, `obj`, a testhost, a database or a temp directory. Both child processes
+and their output streams are bounded by a generous timeout that kills only those two process trees
+and reports the captured output if either build or suite stalls; cleanup sweeps and deletes only the
+two-suite temporary root. No global process kill or global test lock is used.
 
 `WorkerRuntimeLivenessTests.FullSuiteLane_QueuesUnderItsOwnCap_WhileFourCodingRunsStayActive` proves
 the scheduler side: four OpenCode runs stay active while only `TestSuiteConcurrency` suites execute;
@@ -652,7 +663,7 @@ clearing the override falls back to the worker default instead of feeding the wi
 | A key that is not Escape leaves the narrow dialog open | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndRosterCapacity` | ✅ |
 | The worker OpenCode lane runs two commands at once when its concurrency is above one | `WorkerRuntimeLivenessTests.OpenCodeLane_RunsTwoCommandsConcurrently_WhenCapacityAllows` | ✅ |
 | Four coding runs stay active while only the configured 2 full suites execute; the rest queue in the separate suite lane | `WorkerRuntimeLivenessTests.FullSuiteLane_QueuesUnderItsOwnCap_WhileFourCodingRunsStayActive` | ✅ |
-| Two full suites run concurrently in separate worktree copies and use distinct assemblies, testhosts, containers, databases and temp directories | `ParallelTestSuiteIsolationTests.TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass` / `ParallelSuiteIsolationProbeTests.Probe_ReportsTheContainerDatabaseTempAndAssemblyUsedByThisProcess` | ✅ |
+| Two full solution builds and test runs execute concurrently in separate temporary worktree copies, both complete and pass with only the recursive isolation test excluded, and use distinct source roots, bin/obj outputs, assemblies, testhosts, containers, databases and temp directories | `ParallelTestSuiteIsolationTests.TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass` / `ParallelSuiteIsolationProbeTests.Probe_ReportsTheContainerDatabaseTempAndAssemblyUsedByThisProcess` | ✅ |
 | The worker page shows the run cap and the separate 2-4 default suite cap; raising the suite cap leaves the session cap unchanged | `WorkersPageRenderingTests.Page_RendersRegisteredWorkersAndCreatesAndRevokesAWorker` / `WorkerRegistryServiceTests.SetTestSuiteCapacityOverride_ChangesOnlyTheSuiteCapAndNeverTheSessionCap` | ✅ |
 | The suite lane releases an MSB3026/MSB3027 lock and the next verify build can copy the DLL | `StaleTestHostSweeperTests.Sweep_ReleasesADllHeldByATestHostSoTheNextVerifyBuildCanCopyIt` | ✅ |
 | The saved worker config carries the OpenCode lane width, and a per-start option overrides the constructor default | `WorkerCoreTests.WorkerConfigStore_RoundTripsTheConfigAndFallsBackOnMalformedJson` / `WorkerRuntimeOptions_FromConfig_CarriesAndClampsTheOpenCodeLaneWidth` / `WorkerRuntimeLivenessTests.StartOptions_ReplaceTheConstructorLaneWidthForTheSavedConfig` | ✅ |

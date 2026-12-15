@@ -152,7 +152,7 @@ public sealed class OpenCodeBasicAuthTests
         await using var server = await FakeOpenCodeServer.StartAsync();
         server.RequireBasicAuth(Username, Password);
         using var provider = BuildProvider(server.BaseAddress.ToString(), Password);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
         var health = await provider.GetRequiredService<IOpenCodeClient>().GetHealthAsync(timeout.Token);
         Assert.True(health.IsOnline);
@@ -173,7 +173,7 @@ public sealed class OpenCodeBasicAuthTests
         await using var server = await FakeOpenCodeServer.StartAsync();
         server.RequireBasicAuth(Username, Password);
         using var provider = BuildProvider(server.BaseAddress.ToString(), password);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
         var health = await provider.GetRequiredService<IOpenCodeClient>().GetHealthAsync(timeout.Token);
 
@@ -189,7 +189,7 @@ public sealed class OpenCodeBasicAuthTests
         await using var server = await FakeOpenCodeServer.StartAsync();
         server.RequireBasicAuth(Username, Password);
         using var provider = BuildProvider(server.BaseAddress.ToString(), password);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var api = provider.GetRequiredService<IOpenCodeRunApi>();
 
         var error = await Assert.ThrowsAsync<OpenCodeProtocolException>(
@@ -232,7 +232,7 @@ public sealed class OpenCodeBasicAuthTests
 
         using var provider = BuildProvider(server.BaseAddress.ToString(), Password);
         var stream = provider.GetRequiredService<IOpenCodeEventStream>();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
         await foreach (var item in stream.ReadAsync(timeout.Token))
         {
@@ -240,7 +240,7 @@ public sealed class OpenCodeBasicAuthTests
             break;
         }
 
-        Assert.Equal(ExpectedHeader, await received.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(ExpectedHeader, await received.Task.WaitAsync(TimeSpan.FromSeconds(30)));
     }
 
     private static ServiceProvider BuildProvider(string baseUrl, string password)
