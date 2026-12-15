@@ -67,7 +67,8 @@ public sealed class WorkerRuntimeLivenessTests
             HeartbeatSeconds = 60
         };
 
-        // Source resolution is platform-independent; only the detached applier is Windows-specific.
+        // Source resolution is platform-independent; a worker that can resolve its source advertises
+        // the update capability on every OS (Linux swaps synchronously and exits for systemd).
         Assert.NotNull(WorkerUpdateSource.Resolve(
             withSourceConfig.UpdateSourcePath,
             withSourceConfig.ResolveInstallDirectory()));
@@ -77,19 +78,9 @@ public sealed class WorkerRuntimeLivenessTests
             await runtime.StartAsync(withSourceConfig);
             await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.Contains(
-                    WorkerCapabilities.WorkerUpdate,
-                    api.LastHeartbeatRequest!.Capabilities!);
-            }
-            else
-            {
-                // Linux/headless workers are deployed by the operator's publish script, not self-updated.
-                Assert.DoesNotContain(
-                    WorkerCapabilities.WorkerUpdate,
-                    api.LastHeartbeatRequest!.Capabilities!);
-            }
+            Assert.Contains(
+                WorkerCapabilities.WorkerUpdate,
+                api.LastHeartbeatRequest!.Capabilities!);
 
             await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
