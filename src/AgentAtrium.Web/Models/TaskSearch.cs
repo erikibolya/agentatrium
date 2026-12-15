@@ -34,10 +34,11 @@ public static class TaskSearch
 {
     /// <summary>
     /// The union of the Queued, In progress and Failed tabs: top-level work that is not
-    /// Done/Cancelled (so Blocked/Failed rows stay searchable), plus the non-terminal children of
-    /// those goals so a step can be found without expanding the row first. The persisted goal
-    /// status already reflects its children, so the search never derives a second lifecycle state.
-    /// Done and Cancelled rows never enter the set; the Done tab has its own list.
+    /// Done/Cancelled (so Blocked/Failed rows and open goals, including a Backlog goal projected to
+    /// In progress by an active child, stay searchable), plus the non-terminal children of those
+    /// goals so a step can be found without expanding the row first. The search follows the
+    /// persisted open statuses and never derives a second lifecycle state. Done and Cancelled rows
+    /// never enter the set; the Done tab has its own list.
     /// </summary>
     public static IReadOnlyList<TaskCard> ActiveTasks(IEnumerable<TaskCard> tasks)
     {
