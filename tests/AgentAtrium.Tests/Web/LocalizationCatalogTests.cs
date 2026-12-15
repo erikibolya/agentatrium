@@ -235,6 +235,37 @@ public sealed class LocalizationCatalogTests
         Assert.Equal("Tým byl vytvořen.", CzechText.Instance.Messages.TeamCreated);
     }
 
+    [Fact]
+    public void TaskDeleteCatalog_HasEnglishAndCzechCopy()
+    {
+        var english = EnglishText.Instance.Task;
+        var czech = CzechText.Instance.Task;
+
+        Assert.Equal("Delete", english.Delete);
+        Assert.Equal("Smazat", czech.Delete);
+        Assert.Equal("Delete task {0} permanently", english.DeleteAria);
+        Assert.Equal("Trvale smazat úkol {0}", czech.DeleteAria);
+        Assert.Equal("Delete \"{0}\" permanently?", english.DeleteTitle);
+        Assert.Equal("Trvale smazat \"{0}\"?", czech.DeleteTitle);
+        Assert.Equal("Type the exact task title to confirm", english.DeleteNameLabel);
+        Assert.Equal("Napište přesný název úkolu pro potvrzení", czech.DeleteNameLabel);
+        Assert.Equal("The task title does not match. Nothing was deleted.", english.DeleteNameMismatch);
+        Assert.Equal("Název úkolu nesouhlasí. Nic se nesmazalo.", czech.DeleteNameMismatch);
+        Assert.Equal("Delete task permanently", english.DeleteConfirm);
+        Assert.Equal("Trvale smazat úkol", czech.DeleteConfirm);
+        Assert.Equal("The task could not be deleted.", english.DeleteError);
+        Assert.Equal("Úkol se nepodařilo smazat.", czech.DeleteError);
+        Assert.Equal("Task \"{0}\" was permanently deleted.", english.Deleted);
+        Assert.Equal("Úkol \"{0}\" byl trvale smazán.", czech.Deleted);
+        Assert.Contains("history", english.DeleteWarning, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("atrium/<taskId>", english.DeleteWarning);
+        Assert.Contains("historie", czech.DeleteWarning, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("atrium/<taskId>", czech.DeleteWarning);
+        Assert.NotEqual(english.DeleteWarning, czech.DeleteWarning);
+        Assert.NotEqual(english.DeleteBusy, czech.DeleteBusy);
+        Assert.NotEqual(english.DeleteRequestFailed, czech.DeleteRequestFailed);
+    }
+
     private static HashSet<string> KeysOf(AtriumText catalog)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);

@@ -276,11 +276,17 @@ Assessment:
   the run only when the run itself is removed.
 - **Nothing is silently orphaned.** `RunEvent` and `Approval` cannot outlive their `Run`; there is
   no nullable FK that could leave an audit row pointing at nothing.
-- **No task-level delete exists today.** `Run.TaskId` Cascade would remove a task's runs, events
-  and review approvals if a future feature deleted a single task. That is correct for the
-  human-only permanent project delete, but a task-delete feature must be gated like the project
-  delete (or refused while runs exist, as agent deletion is); otherwise it would silently destroy
-  review history.
+- **Task-level delete is now explicit and gated.** `TaskDeleteService` permanently deletes one
+  task from the administrator-only board flow: it requires the explicit human actor, an
+  administrator through `IProjectAccess`, and the exact trimmed case-sensitive task title. It
+  refuses active runs, live leases, active review-decision claims, Running/Review tasks, goals
+  with children and unsafe task kinds before any change. The row transaction deletes the task's
+  dependent rows explicitly (runs, events, approvals, review attempts/costs, retry guidance
+  audits, recoveries, remediation chats/messages, owned design/audit rows and task-scoped budget
+  reservations), cleans stale task ids from dependency, boost and recovery JSON lists, and only
+  after commit removes the recorded worktree, `atrium/<taskId>` branch, evidence and intake
+  folders. There is no public API or MCP route for this operation, and the schema still relies on
+  the same child-first delete order as the project delete.
 - **Project deletion has a referential cycle.** The graph is
   `Projects → Agents → Runs` (Restrict) while `Projects → TaskItems → Runs` (Cascade). PostgreSQL
   does not order cascaded deletes to satisfy that cycle; the probe in §1 reproduced
