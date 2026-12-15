@@ -37,6 +37,10 @@ public sealed class ParallelTestSuiteIsolationTests
     // outputs without outliving the outer verify budget.
     private static readonly TimeSpan SuiteTimeout = TimeSpan.FromMinutes(15);
 
+    private static readonly string RecursiveIsolationTestFullName =
+        typeof(ParallelTestSuiteIsolationTests).FullName + "." +
+        nameof(TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass);
+
     private static readonly HashSet<string> ExcludedSourceDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
         ".git",
@@ -288,8 +292,10 @@ public sealed class ParallelTestSuiteIsolationTests
         start.ArgumentList.Add("AgentAtrium.slnx");
         start.ArgumentList.Add("--no-build");
         start.ArgumentList.Add("--filter");
-        // Exclude only the recursive isolation test; every other test, including the probe, runs.
-        start.ArgumentList.Add($"FullyQualifiedName!~{typeof(ParallelTestSuiteIsolationTests).FullName}");
+        // Exclude only the recursive isolation test method itself; every other test, including the
+        // probe, runs.
+        start.ArgumentList.Add(
+            "FullyQualifiedName!~" + RecursiveIsolationTestFullName);
         start.ArgumentList.Add("--results-directory");
         start.ArgumentList.Add(results);
         start.ArgumentList.Add("--logger");

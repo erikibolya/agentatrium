@@ -79,8 +79,9 @@ awaiting either. Each copy restores and builds the whole solution in its own wor
 project's `bin` and `obj` are created under that copy; both builds must exit with code 0. Then the
 test starts two real `dotnet test AgentAtrium.slnx --no-build` processes before awaiting either,
 each with its own temp directory and probe output path. The filter excludes only the recursive
-isolation test
-(`FullyQualifiedName!~AgentAtrium.Tests.Worker.ParallelTestSuiteIsolationTests`). Each child writes
+isolation test method itself
+(`FullyQualifiedName!~AgentAtrium.Tests.Worker.ParallelTestSuiteIsolationTests.TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass`).
+Each child writes
 a TRX result; the test asserts both child processes exit with code 0, both suites ran the same
 number of tests (more than a probe-only count), passed every test with zero failures or
 not-executed tests, did not run the isolation test recursively and did run the probe.
@@ -102,7 +103,8 @@ either build or suite stalls. The child test environment disables shared compila
 reuse and the MSBuild server, and those build-isolation variables pass through the command runner
 allow-list so nested builds started by tests (for example the real design renderer) stay isolated
 too. Cleanup sweeps testhosts only inside the two temporary worktree roots and deletes only the
-two-suite temporary root. No global process kill or global test lock is used.
+two-suite temporary root. No global process kill is used; the isolation test stays in its
+non-parallel xUnit collection and uses no lock file or cross-process mutex.
 
 `WorkerRuntimeLivenessTests.FullSuiteLane_QueuesUnderItsOwnCap_WhileFourCodingRunsStayActive` proves
 the scheduler side: four OpenCode runs stay active while only `TestSuiteConcurrency` suites execute;
