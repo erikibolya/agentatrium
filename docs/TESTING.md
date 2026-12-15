@@ -2478,15 +2478,15 @@ head.
 ### Real variant preview generation, rebuild and failure-state browser verification (2026-12-15)
 
 Independent end-to-end verification of the user-visible Design Studio preview path after the
-preview-generation fix, re-run on the merged integration tree `24c67b0` (a merge of `dev`
-`db3b0ff`, which contains the preview-generation fixes `3790fe4`, `a5ea1d2`, `1ac7854` and
-`96fff1f`) against a real ASP.NET Core host, PostgreSQL 17, the real design renderer (Razor build +
-`HtmlRenderer` + Tailwind CSS rebuild from source via the process-isolated renderer) and headless
-Chromium.
+preview-generation fix, re-run on the merged integration tree `dd1072c` (a merge of `dev`
+`d20ef46` after PR #141 / `7268e55`, which also contains the preview-generation fixes `3790fe4`,
+`a5ea1d2`, `1ac7854` and `96fff1f`) against a real ASP.NET Core host, PostgreSQL 17, the real
+design renderer (Razor build + `HtmlRenderer` + Tailwind CSS rebuild from source via the
+process-isolated renderer) and headless Chromium.
 
 Environment and setup:
 
-- fresh PostgreSQL 17 database `atrium_preview_verify_5` in the local `agentatrium-db` container
+- fresh PostgreSQL 17 database `atrium_preview_verify_6` in the local `agentatrium-db` container
   on `localhost:5433`;
 - ASP.NET Core host in Development on `http://127.0.0.1:5199` with
   `DesignStudio:ArtifactRoot=.agentatrium/browser-artifacts` and process-isolated local renderer
@@ -2506,33 +2506,33 @@ fixture also carries a stale committed `src/AgentAtrium.Web/wwwroot/app.css` mar
 (`STALE-COMMITTED-STYLESHEET`) that must never appear in a rendered preview. The seeder invoked the
 real `DesignRenderEngine` (not hand-written HTML) and `DesignArtifactStore` for the render and
 rebuild studies, persisted the real `RenderPath`, `CssPath` and SHA-256 `ContentHash`, and seeded
-one project `Preview verification 66a7dbd4`
-(`eae9f90f-5909-4fa8-90fc-fdce0641d054`):
+one project `Preview verification 33d2325b`
+(`5b65aa4b-2219-4760-89f1-677d92b1d30d`):
 
 | Study | Study id | Fixture commit | Variants (slot / manifest id / name) | Seeded state |
 |---|---|---|---|---|
-| Real rendered previews | `eb123e33-a545-44e3-b4b6-ecc51113ace2` | `4f8a9590f13b8f05948ae253f0223a9aff23da56` | 0 / `a` / Compact rail (`17b7f8a4-6da6-4bb0-ab38-d9d2ad6a4009`); 1 / `b` / Editorial grid (`67a8f9cf-88b1-44a0-852e-8b8bd677a4b7`); 2 / `c` / Soft cards (`721fbead-41ad-479b-b113-3b64a440ef34`) | All three rendered through the real engine; hashes `a7df…44c6`, `9549…409f`, `de24…4237` |
-| Rebuild recovery study | `72d10070-13ec-49a7-b1a4-065b87463298` | `871fd63349e8862e4fa7d1b51d758ce8f2d4500c` | 0 / `a` / Compact rail (`63297377-710c-4898-8786-418b5f3f6e08`); 1 / `b` / Editorial grid (`473e5069-60d5-4afc-a1fb-654fd44d9b76`) | Both rendered through the real engine; hashes `0e1e…955b`, `a964…1308` |
-| Render failure study | `18a86f07-49fe-4cb8-b1ef-359d4da5ae0f` | `17dd7df5c927bb2f8ff6fdabb837da338b830ab8` | 0 / `a` / Broken variant (`a045fda6-6f32-44f8-9e4c-adddbd52c95e`); 1 / `b` / Unavailable variant (`847d6bf4-e630-4b3e-998e-920b8f27379a`) | Slot 0 is `Rendered` with no stored artifact and a retained Razor component that throws `InvalidOperationException: Intentional preview generation failure in verification fixture` during render; slot 1 is `Pending` and never rendered |
+| Real rendered previews | `7ac63eb7-0e12-4e90-a6cf-5de1f6ebee02` | `c58e30dc070beb89507aa6787beb92125d8c9560` | 0 / `a` / Compact rail (`17a3239b-4c67-4c1c-84b7-c4e2869ea7cc`); 1 / `b` / Editorial grid (`8fb8b805-3050-491d-8913-ea8b1b5b0f15`); 2 / `c` / Soft cards (`85460f33-f10c-49ab-b678-b94d622bedc0`) | All three rendered through the real engine; hashes `a7df…44c6`, `9549…409f`, `de24…4237` |
+| Rebuild recovery study | `1f54c257-c3cb-401b-8127-f400be8a7637` | `5b41baa89e8e4fcd0c3057fbe0ba30305600db91` | 0 / `a` / Compact rail (`2a57fbe5-d6bc-4f2a-893f-afbbf0a25bbf`); 1 / `b` / Editorial grid (`486aff27-b9c0-4e15-8839-7e118a963b30`) | Both rendered through the real engine; hashes `0e1e…955b`, `a964…1308` |
+| Render failure study | `a2343b48-b314-408a-91cb-9181acf17b95` | `8ddf1683f605df76b943ca0369237f95e3f87bd1` | 0 / `a` / Broken variant (`4084660c-dec4-4f79-858f-79e4f89c4e45`); 1 / `b` / Unavailable variant (`920728d9-7abe-4719-b003-888b42166a5a`) | Slot 0 is `Rendered` with no stored artifact and a retained Razor component that throws `InvalidOperationException: Intentional preview generation failure in verification fixture` during render; slot 1 is `Pending` and never rendered |
 
 Commands run (working directory = this worktree; the harness and fixture scripts live in the
-git-ignored `.agentatrium/` folder):
+git-ignored `.agentatrium/` folder; `web/node_modules` already existed from the earlier
+`npm_config_cache="$PWD/.agentatrium/npm-cache" npm ci --prefix web --no-audit --no-fund` setup):
 
 ```bash
-# Web dependencies for the real Tailwind rebuild; Chromium and runtime libs are downloaded into
-# the ignored .agentatrium folder for local verification.
-npm_config_cache="$PWD/.agentatrium/npm-cache" npm ci --prefix web --no-audit --no-fund
 dotnet build src/AgentAtrium.Web/AgentAtrium.Web.csproj --nologo -v:m
 dotnet build src/AgentAtrium.DesignRenderer/AgentAtrium.DesignRenderer.csproj --nologo -v:m
 dotnet build .agentatrium/seed/Seed.csproj --nologo -v:m
+dotnet build AgentAtrium.slnx --nologo -v:m
 
-# Fresh verification database.
-docker exec agentatrium-db psql -U agentatrium -d postgres -c "CREATE DATABASE atrium_preview_verify_5"
+# Fresh verification database and artifact root.
+docker exec agentatrium-db psql -U agentatrium -d postgres -c "CREATE DATABASE atrium_preview_verify_6"
+rm -rf .agentatrium/browser-artifacts && mkdir -p .agentatrium/browser-artifacts
 
 # Seed the fixtures and render the real artifacts through DesignRenderEngine.
 dotnet run --project .agentatrium/seed/Seed.csproj --no-build -- \
   "$PWD/.agentatrium/verification-state.json" \
-  "Host=localhost;Port=5433;Database=atrium_preview_verify_5;Username=agentatrium;Password=agentatrium;Timeout=5" \
+  "Host=localhost;Port=5433;Database=atrium_preview_verify_6;Username=agentatrium;Password=agentatrium;Timeout=5" \
   "$PWD/.agentatrium/browser-artifacts" \
   "$PWD/src/AgentAtrium.DesignRenderer/AgentAtrium.DesignRenderer.csproj" \
   "$PWD/web/node_modules/.bin/tailwindcss" \
@@ -2540,7 +2540,7 @@ dotnet run --project .agentatrium/seed/Seed.csproj --no-build -- \
 
 # Start the real web host against that database and artifact root.
 ASPNETCORE_ENVIRONMENT=Development \
-ConnectionStrings__Atrium='Host=localhost;Port=5433;Database=atrium_preview_verify_5;Username=agentatrium;Password=agentatrium;Timeout=5' \
+ConnectionStrings__Atrium='Host=localhost;Port=5433;Database=atrium_preview_verify_6;Username=agentatrium;Password=agentatrium;Timeout=5' \
 DesignStudio__ArtifactRoot="$PWD/.agentatrium/browser-artifacts" \
 DesignStudio__Isolation=process \
 DesignStudio__AllowUnsandboxedRenderer=true \
@@ -2556,32 +2556,39 @@ PREVIEW_VERIFY_BASE_URL="http://127.0.0.1:5199" \
 node .agentatrium/browser-tools/verify.mjs "$PWD/.agentatrium/verification-state.json"
 
 # Focused automated regression coverage for the preview guard, recovery and fallback paths.
-dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj \
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj --no-build \
   --filter "FullyQualifiedName~DesignArtifactStoreTests|FullyQualifiedName~DesignPreviewRecoveryTests|FullyQualifiedName~DesignStudioUiTests.DS22" \
   --nologo -v:m
+
+# Fair-share snapshot/plan regression suite covering the merged PR #141 fix.
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj --no-build \
+  --filter "FullyQualifiedName~SupervisorFairSharePoolTests" --nologo -v:m
 ```
 
-Result of the final re-run (2026-12-15T18:39:35Z–18:40:01Z against the fresh seeded database):
+Result of the final re-run (2026-12-15T19:45:34Z–19:46:04Z against the fresh seeded database on
+tree `dd1072c`):
 **180 checks passed, 0 failed**, 3 rendered variants inspected in the browser plus the rebuilt
 variant and the placeholder-rejection rebuild, 9 evidence screenshots, no console or page errors on
-authenticated Design Studio pages. The focused test command passed **10 tests, 0 failed**. The
-Design list snapshot is taken only after the interactive Blazor circuit has connected and the
-settled list has shown 3 visible `design-list-item` rows with zero `design-list-loading`
-placeholders, asserted by `list.loaded.notLoading`. The anonymous `/login` page's pre-auth Blazor
-circuit negotiation (`401 /_blazor/initializers` and its JSON parse error) is recorded separately
-in the evidence JSON and does not occur on the Design Studio pages.
+authenticated Design Studio pages. `dotnet build AgentAtrium.slnx` succeeded with 0 errors. The
+focused preview test command passed **10 tests, 0 failed**, and `SupervisorFairSharePoolTests`
+passed **21 tests, 0 failed**. The Design list snapshot is taken only after the interactive Blazor
+circuit has connected and the settled list has shown 3 visible `design-list-item` rows with zero
+`design-list-loading` placeholders, asserted by `list.loaded.notLoading`. The anonymous `/login`
+page's pre-auth Blazor circuit negotiation (`401 /_blazor/initializers` and its JSON parse error)
+is recorded separately in the evidence JSON and does not occur on the Design Studio pages. The
+supervisor owns and runs the official full verify command on the final head.
 
 Assertions exercised through the real browser:
 
 | Area | Verified result |
 |---|---|
-| Design list and opening | `/designs?project=…` listed the three seeded studies with `Review` status and variant counts 3 / 2 / 2 after the loading placeholder disappeared (`list.loaded.notLoading` = 0; screenshot shows all three rows, not "Loading the design studio…"); clicking Real rendered previews opened `/designs/eb123e33-…` with three ARIA tabs and one active variant panel. |
+| Design list and opening | `/designs?project=…` listed the three seeded studies with `Review` status and variant counts 3 / 2 / 2 after the loading placeholder disappeared (`list.loaded.notLoading` = 0; screenshot shows all three rows, not "Loading the design studio…"); clicking Real rendered previews opened `/designs/7ac63eb7-…` with three ARIA tabs and one active variant panel. |
 | Every rendered variant tab (a/b/c) | Clicked each tab and asserted the single iframe's `src` targets that variant's preview URL, carries an opaque-origin `sandbox` attribute (no `allow-same-origin`), and shows no fallback card. The iframe `body` contains the real component markup (`section.variant-a/.variant-b/.variant-c` with `data-component-marker="compact-rail-real"` / `"editorial-grid-real"` / `"soft-cards-real"`), the expected heading and fixture copy, no script tags and no placeholder/fallback text. |
-| Inlined, rebuilt styles | Each preview document serves one non-empty `<style>` element (7425 CSS bytes, 14 top-level rules) built from the fixture source: Tailwind utilities (`.bg-slate-900`, `.bg-indigo-950`, `.bg-rose-950`) and design CSS (`.variant-a/.variant-b/.variant-c`) are present, while the stale committed `STALE-COMMITTED-STYLESHEET` marker is absent. Computed browser styles prove both stylesheets apply: border colors `rgb(16, 185, 129)` / `rgb(99, 102, 241)` / `rgb(244, 114, 182)`, Tailwind `oklch(0.208 0.042 265.755)` / `oklch(0.257 0.09 281.288)` / `oklch(0.271 0.105 12.094)` backgrounds, heading sizes `36px` / `30px` / `24px`, weight `700`, padding `24px` and a non-empty body font family. |
+| Inlined, rebuilt styles | Each preview document serves one non-empty `<style>` element (7425 CSS bytes, 14 top-level rules) built from the fixture source: Tailwind utilities (`.bg-slate-900`, `.bg-indigo-950`, `.bg-rose-950`) and design CSS (`.variant-a/.variant-b/.variant-c`) are present, while the stale committed `STALE-COMMITTED-STYLESHEET` marker is absent. Preview documents returned `200` at 8057 / 8062 / 8027 bytes. Computed browser styles prove both stylesheets apply: border colors `rgb(16, 185, 129)` / `rgb(99, 102, 241)` / `rgb(244, 114, 182)`, Tailwind `oklch(0.208 0.042 265.755)` / `oklch(0.257 0.09 281.288)` / `oklch(0.271 0.105 12.094)` backgrounds, heading sizes `36px` / `30px` / `24px`, weight `700`, padding `24px` and a non-empty body font family. |
 | Preview HTTP contract | Every variant preview returned `200 text/html; charset=utf-8` with the documented strict CSP (`default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`), `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: no-referrer`; the stored HTML response inlined the stylesheet, carried the variant marker and contained no scripts, stale stylesheet or placeholder text. |
-| Deleted artifact + rebuild | For rebuild study slot 1 (Editorial grid, `473e5069-…`) the stored `index.html` was deleted on disk. The preview endpoint returned `404` with typed error `variant_not_rendered`, and reloading the studio showed `design-variant-preview-missing[data-missing-reason="missing_artifact"]` with title "Preview file is missing", body "The rendered preview is not in the artifact store. The variant data is still available.", no iframe, no open-in-new-window, no fullscreen and one manager Rebuild button. Clicking Rebuild restored the artifact in 5.8 s, showed "Preview rebuilt.", recreated `index.html` (667 bytes), returned the real Editorial grid iframe with 1 style element (6611 CSS bytes, 13 top-level rules), correct computed styles, no fallback card and a `200` preview; the persisted database row kept the expected `RenderPath`, `CssPath` and `ContentHash` (`a964…1308`). |
-| Legacy placeholder rejection + rebuild | Overwrote the stored `index.html` for rebuild study slot 1 with a reconstructed placeholder document (`Reconstructed placeholder: renderer unavailable.`). The preview endpoint refused it with `404` and typed error `preview_placeholder` ("The stored preview is a reconstructed placeholder, not rendered variant markup. Rebuild the preview from the retained design source.") instead of serving it. Reloading the studio showed `design-variant-preview-missing[data-missing-reason="missing_artifact"]` with zero iframes, no stored placeholder text shown and a manager Rebuild button; the page never embedded a placeholder as a generated preview. Clicking Rebuild restored the real Editorial grid preview in 5.3 s (real marker, real component markup, non-empty rebuilt styles, no placeholder text, `200` preview). |
-| Render failure | Rebuilding render-failure study slot 0 (Broken variant) invoked the real renderer and failed in 5.6 s. The page showed the truthful header error `The design variant failed to render: Variant 'a' was rejected: InvalidOperationException: Intentional preview generation failure in verification fixture …`, kept the missing-artifact fallback with zero iframes, created no artifact file and returned the Rebuild button to idle. The preview endpoint answered `404 variant_not_rendered`. |
+| Deleted artifact + rebuild | For rebuild study slot 1 (Editorial grid, `486aff27-…`) the stored `index.html` was deleted on disk. The preview endpoint returned `404` with typed error `variant_not_rendered`, and reloading the studio showed `design-variant-preview-missing[data-missing-reason="missing_artifact"]` with title "Preview file is missing", body "The rendered preview is not in the artifact store. The variant data is still available.", no iframe, no open-in-new-window, no fullscreen and one manager Rebuild button. Clicking Rebuild restored the artifact in 8.2 s, showed "Preview rebuilt.", recreated `index.html` (667 bytes), returned the real Editorial grid iframe with 1 style element (6611 CSS bytes, 13 top-level rules), correct computed styles, no fallback card and a `200` preview; the persisted database row kept the expected `RenderPath`, `CssPath` and `ContentHash` (`a964…1308`). |
+| Legacy placeholder rejection + rebuild | Overwrote the stored `index.html` for rebuild study slot 1 with a reconstructed placeholder document (`Reconstructed placeholder: renderer unavailable.`). The preview endpoint refused it with `404` and typed error `preview_placeholder` ("The stored preview is a reconstructed placeholder, not rendered variant markup. Rebuild the preview from the retained design source.") instead of serving it. Reloading the studio showed `design-variant-preview-missing[data-missing-reason="missing_artifact"]` with zero iframes, no stored placeholder text shown and a manager Rebuild button; the page never embedded a placeholder as a generated preview. Clicking Rebuild restored the real Editorial grid preview in 7.4 s (real marker, real component markup, non-empty rebuilt styles, no placeholder text, `200` preview). |
+| Render failure | Rebuilding render-failure study slot 0 (Broken variant) invoked the real renderer and failed in 4.6 s. The page showed the truthful header error `The design variant failed to render: Variant 'a' was rejected: InvalidOperationException: Intentional preview generation failure in verification fixture One or more variants failed: a: InvalidOperationException: Intentional preview generation failure in verification fixture`, kept the missing-artifact fallback with zero iframes, created no artifact file and returned the Rebuild button to idle. The preview endpoint answered `404 variant_not_rendered`. |
 | Not-rendered unavailable state | Selecting render-failure study slot 1 (Unavailable variant, `Pending`) showed `design-variant-preview-missing[data-missing-reason="not_rendered"]` titled "This variant has not been rendered yet.", with zero iframes, zero Rebuild buttons, zero open-in-window links and no placeholder text; its preview endpoint also returned `404 variant_not_rendered`. |
 
 Evidence committed under `docs/evidence/`:
