@@ -3,12 +3,15 @@
    fixed height on every page, so switching category never moves the navigation or the project
    controls. Runs and Knowledge are reachable from the account menu; language and theme are
    changed from /account Preferences.
+   Below the md breakpoint the navigation wraps onto its own full-width row instead of overflowing
+   or clipping the five destinations inside a squeezed single row. From md up it joins the desktop
+   row, while min-h-16 keeps the desktop header at the same 64 px height.
    The blur lives on an absolutely positioned layer rather than on the <header> element: a
    backdrop-filter on the header would make it the containing block for every fixed-position
    descendant, which pinned the Autonomous development overlay to the 64 px header box instead of
    the viewport. The layer keeps the same visual blur without creating that containing block. *@
 <header data-testid="app-header"
-        class="sticky top-0 z-40 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#334155] bg-[#111827]/95 px-4 lg:px-6">
+        class="sticky top-0 z-40 flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 lg:px-6">
     <div aria-hidden="true" class="pointer-events-none absolute inset-0 -z-10 backdrop-blur"></div>
     <a href="/"
        data-testid="app-brand"
@@ -20,9 +23,9 @@
         </div>
     </a>
 
-    @* The navigation takes the remaining width and scrolls in place instead of widening the
-       header: the project switcher and account menu stay on-screen at every viewport. *@
-    <div data-testid="app-nav-slot" class="min-w-0 flex-1 overflow-x-auto scrollbar-hide px-2">
+    @* Below md the navigation takes a full row of its own so all five destinations stay visible;
+       from md up it takes the remaining width between the brand and the project/account controls. *@
+    <div data-testid="app-nav-slot" class="order-3 min-w-0 w-full overflow-x-auto scrollbar-hide px-2 md:order-none md:w-auto md:flex-1">
         <AppNavigation Current="@Current" ProjectId="ProjectId" OnBoard="OnBoard" OnOffice="OnOffice" />
     </div>
 

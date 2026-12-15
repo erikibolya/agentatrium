@@ -39,8 +39,15 @@ saved under `.agentatrium/evidence/` with `manifest.json`.
   `aria-expanded="false"`, and initial focus was `supervisor-modal-close`).
 - Narrow layouts at **390×844** and **360×640** had no horizontal page overflow
   (`document.documentElement.scrollWidth === clientWidth` on Board, Office, Designs, Audits, Metrics,
-  Runs, Knowledge, and Account). The fixed Project trigger (`project-panel-toggle`) and fixed
-  Supervisor trigger (`supervisor-modal-trigger`) stay within the viewport and do not overlap at 360 px.
+  Runs, Knowledge, and Account). Below `md` the primary navigation wraps onto its own full-width second
+  header row (`order-3 w-full`, header height 91 px), so all five destinations stay fully visible
+  without clipping or horizontal scrolling at both widths: at 390 px the slot is 358 px client / 358 px
+  scroll width and every link is inside the slot; at 360 px the slot is 328 px client / 328 px scroll
+  width and every link is inside the slot (`nav-board` 29–96, `nav-office` 100–162, `nav-designs`
+  166–226, `nav-audits` 230–282, `nav-metrics` 286–344). The desktop 1440 px header remains one 64 px
+  row with the five links between the brand and the project/account controls. The fixed Project trigger
+  (`project-panel-toggle`) and fixed Supervisor trigger (`supervisor-modal-trigger`) stay within the
+  viewport and do not overlap at 360 px.
   The Project panel open drawer is fixed, 320 px wide, inside the 390 px viewport, and its boost/autonomy
   triggers and close control are visible. The Supervisor/OpenCode modal fits within the 390×844
   viewport, scrolls internally, and renders both sections and live values. The account popover and
@@ -60,15 +67,19 @@ saved under `.agentatrium/evidence/` with `manifest.json`.
 | Supervisor/OpenCode modal on Board | 1440×900 | Opened from fixed bottom-left `supervisor-modal-trigger`; dialog rendered `supervisor-modal-supervisor` with `loop-panel`, `loop-worker-status` (`Stav workera: waiting`), `loop-concurrency` (`3 / 6 aktivní`), live loop status `Běží` and `2 připravených` (after the audit task was created); `supervisor-modal-opencode` with `opencode-card`, `data-connected="false"`, offline message and `0 aktivních relací`. Initial focus `supervisor-modal-close`. Escape closed (`aria-expanded="false"`, focus returned to `supervisor-modal-trigger`); close button closed with same result; backdrop closed and returned focus to trigger. |
 | Supervisor/OpenCode modal on Office | 1440×900 / 390×844 | `/office` rendered the Office canvas, shared left panel, fixed trigger at left 16 px/bottom 16 px; modal rendered both sections and the same live values; Escape closed it. |
 | Audits launch | 1440×900 / 390×844 | `/audits?project=…` had no run-audit control in the header and did have `run-audit-button` in the page. Clicking opened the modal (`audit-scope`, `audit-mode`, `audit-submit`); submitting navigated to `/audits/01a277fa-…` (`Report auditu`). No overflow at 390 px. |
-| Narrow Board / Office | 390×844, 360×640 | `overflow:false`; header switcher/account controls inside viewport; fixed Supervisor trigger and Project toggle both visible and non-overlapping at 360 px; Project drawer opened (`data-narrow-open="true"`, `project-panel-drawer-open`, backdrop), boost/autonomy/close visible inside viewport; supervisor modal opened within viewport and closed by backdrop/Escape. |
-| Narrow other routes | 390×844 | `/designs`, `/audits`, `/metrics`, `/runs`, `/knowledge` all reported `overflow:false` (`scrollWidth === clientWidth`) and kept the shared header. |
+| Narrow Board / Office | 390×844, 360×640 | `overflow:false`; navigation on its own full-width second header row with all five links fully visible (`allVisible:true`, slot 358 px at 390 / 328 px at 360, `navScrollWidth === slotClientWidth`); header switcher/account controls inside viewport; fixed Supervisor trigger and Project toggle both visible and non-overlapping at 360 px; Project drawer opened (`data-narrow-open="true"`, `project-panel-drawer-open`, backdrop), boost/autonomy/close visible inside viewport; supervisor modal opened within viewport and closed by backdrop/Escape; account popover stays inside viewport. |
+| Narrow other routes | 390×844, 360×640 | `/designs`, `/audits`, `/metrics`, `/runs`, `/knowledge` all reported `overflow:false` (`scrollWidth === clientWidth`), kept the shared header with all five navigation links fully visible, and `/account` kept Preferences/Profile without overflow. |
 
 ## Automated regression coverage added/adjusted
 
-- `tests/AgentAtrium.Tests/Web/SimplifiedUiRegressionTests.cs` — new browser/rendering regression fence for
-  the five-destination header inventory and removed header controls, `/account` Preferences language
-  forced load and theme JS/localStorage persistence, and Supervisor/OpenCode modal trigger, live values,
-  Escape/close/backdrop behavior.
+- `tests/AgentAtrium.Tests/Web/SimplifiedUiRegressionTests.cs` — browser/rendering regression fence for
+  the five-destination header inventory and removed header controls, the narrow wrapped full-width
+  navigation row with compact link padding and generated `.md\:flex-1` rule, `/account` Preferences
+  language forced load and theme JS/localStorage persistence, and Supervisor/OpenCode modal trigger,
+  live values, Escape/close/backdrop behavior.
+- `tests/AgentAtrium.Tests/Web/ShellLayoutRenderingTests.cs` — desktop 64 px `min-h-16` header row,
+  wrapped narrow navigation slot classes, generated `.md\:flex-1` CSS, and the same DOM across Board,
+  Office, Runs and run detail.
 - `tests/AgentAtrium.Tests/Web/AccountMenuTests.cs` — Runs/Knowledge destinations with selected project.
 - `tests/AgentAtrium.Tests/Web/LocalizationRenderingTests.cs` — Preferences language switching, forced
   full load, persistence and Czech/English copy; header has no language/theme switch.
@@ -79,30 +90,42 @@ saved under `.agentatrium/evidence/` with `manifest.json`.
 
 ## Exact build and test command and result
 
-Run from the task worktree:
+Run from the task worktree (the official verify command is run by the supervisor after this run):
 
 ```
 set "PATH=C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Program Files\dotnet;D:\Program Files\Git\cmd;D:\Program Files\Git\bin;D:\Program Files\Git\mingw64\bin;C:\Program Files\Git\cmd;C:\Program Files\Git\bin;D:\Program Files\nodejs;C:\Program Files\nodejs;C:\Program Files\Docker\Docker\resources\bin;C:\Program Files\GitHub CLI" && dotnet build AgentAtrium.slnx && dotnet test AgentAtrium.slnx --no-build
 ```
 
-Observed result:
+Observed in this verification pass:
 
 ```
-Build succeeded. 0 failures (Počet chyb: 0), 16 warnings (existing NuGet advisory and compiler
-warnings).
-Test run for tests\AgentAtrium.Tests\bin\Debug\net10.0\AgentAtrium.Tests.dll (.NETCoreApp,Version=v10.0)
-Passed! - Failed: 0, Passed: 3156, Skipped: 0, Total: 3156, Duration: 16 m 53 s
+dotnet build AgentAtrium.slnx
+Build succeeded.
+    39 warnings (existing NuGet advisory and compiler warnings)
+    Počet chyb: 0
+Uplynulý čas 00:00:17.41
+
+dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~SimplifiedUiRegressionTests|FullyQualifiedName~ShellLayoutRenderingTests"
+Úspěšné! - Neúspěšné: 0, Úspěšné: 13, Přeskočeno: 0, Celkem: 13, Doba trvání: 13 s
+
+dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~AgentAtrium.Tests.Web"
+Úspěšné! - Neúspěšné: 0, Úspěšné: 1205, Přeskočeno: 0, Celkem: 1205, Doba trvání: 7 m 58 s
 ```
 
-The process exit code was `0`.
+The full project verify command is owned by the supervisor and runs after this task run; the
+previously recorded full-suite run on the base UI changes passed 3156 tests with 0 failures, and the
+entire Web rendering/API slice including the narrow-header additions is green at 1205/1205 above.
 
 ## docs/TESTING.md
 
-`docs/TESTING.md` was updated to match the verified behavior: the header/navigation inventory, account
-menu Runs/Knowledge destinations, Preferences language/theme persistence, Supervisor/OpenCode modal,
-panel boost/autonomy triggers, narrow project panel drawer/supervisor modal rows and the browser
-verification reference now describe this implementation. No stale rows claiming Runs/Knowledge are in
-the primary navigation or that the header owns theme/language/action triggers remain.
+`docs/TESTING.md` was updated to match the verified behavior: the header/navigation inventory, the
+below-`md` wrapped full-width navigation row and compact link padding at 390/360 px, desktop 64 px
+geometry, account menu Runs/Knowledge destinations, Preferences language/theme persistence,
+Supervisor/OpenCode modal, panel boost/autonomy triggers, narrow project panel drawer/supervisor modal
+rows and the browser verification reference now describe this implementation. No stale rows claiming
+Runs/Knowledge are in the primary navigation or that the header owns theme/language/action triggers
+remain. The only header-specific test grep hits for removed controls are `Assert.DoesNotContain`
+assertions; `run-audit-button` and `autonomy-open` assertions are in page/panel tests, not header tests.
 
 ## Files and evidence
 

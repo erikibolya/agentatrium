@@ -65,6 +65,29 @@ public sealed class SimplifiedUiRegressionTests
     }
 
     [Fact]
+    public async Task NarrowHeader_GivesThePrimaryNavigationItsOwnFullWidthRow_WithoutClippingTheFiveDestinations()
+    {
+        var header = await File.ReadAllTextAsync(RepoFile(
+            "src/AgentAtrium.Web/Components/Layout/AppHeader.razor"));
+        var navigation = await File.ReadAllTextAsync(RepoFile(
+            "src/AgentAtrium.Web/Components/Layout/AppNavigation.razor"));
+        var css = await File.ReadAllTextAsync(RepoFile(
+            "src/AgentAtrium.Web/wwwroot/app.css"));
+
+        // Below md the shared header wraps the navigation onto a full second row and the desktop
+        // minimum height keeps the wide header at 64 px. The compact horizontal padding leaves
+        // enough room for all five links at 360 px without clipping or page overflow.
+        Assert.Contains("min-h-16", header);
+        Assert.Contains("flex-wrap", header);
+        Assert.Contains("order-3 min-w-0 w-full", header);
+        Assert.Contains("md:order-none md:w-auto md:flex-1", header);
+        Assert.Contains("px-2 py-2 text-xs font-semibold", navigation);
+        Assert.Contains("px-2 py-2 text-xs font-medium", navigation);
+        Assert.DoesNotContain("px-3 py-2 text-xs", navigation);
+        Assert.Contains(".md\\:flex-1{flex:1}", css);
+    }
+
+    [Fact]
     public async Task AccountPreferences_ChangesLanguageWithForcedLoad_AndThemeThroughPersistentJs()
     {
         var navigation = new StubNavigationManager("http://localhost/account?filter=review");

@@ -319,3 +319,6 @@ html.light .text-\[\#fca5a5\] {
     background-color: rgba(15, 23, 42, 0.7);
   }
 }
+/* The shared header gives the primary navigation its own full-width row below md and lets it
+   take the remaining desktop row space from md up. */
+@media (min-width:48rem){.md\:flex-1{flex:1}}

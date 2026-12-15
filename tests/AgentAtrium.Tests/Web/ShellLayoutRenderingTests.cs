@@ -33,10 +33,10 @@ namespace AgentAtrium.Tests.Web;
 public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string HeaderActiveClass =
-        "inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5";
+        "inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-2 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5";
 
     private const string HeaderInactiveClass =
-        "inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5";
+        "inline-flex items-center justify-center rounded-lg px-2 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5";
 
     [Fact]
     public async Task BoardAndOffice_RenderTheSameLeftPanel_AndTheOfficeHasNoRightProjectPanel()
@@ -138,17 +138,20 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Equal(expected, NormalizeHeader(RemoveHeaderActions(runs)));
         Assert.Equal(expected, NormalizeHeader(RemoveHeaderActions(detail)));
 
-        // Fixed height and one sticky row, so the header cannot grow or jump between categories.
-        Assert.StartsWith("<header data-testid=\"app-header\" class=\"sticky top-0 z-40 flex h-16 shrink-0", board);
-        Assert.DoesNotContain("flex-wrap", board);
+        // The header is sticky with a 64 px minimum height, so it stays the same desktop height
+        // on every category. Below md the flex-wrap lets the navigation take its own full row;
+        // from md up the navigation returns to the single desktop row.
+        Assert.StartsWith("<header data-testid=\"app-header\" class=\"sticky top-0 z-40 flex min-h-16 shrink-0 flex-wrap", board);
+        Assert.Contains("flex-wrap", ClassTokens(board));
 
-        // Responsive top bar: the primary navigation shrinks and scrolls in place without a
-        // visible scrollbar, so the project switcher and account menu stay on-screen on narrow
-        // viewports. Removed header controls never render.
         var navSlot = ExtractElement(board, "data-testid=\"app-nav-slot\"", "div");
         var navSlotClasses = ClassTokens(navSlot);
         Assert.Contains("min-w-0", navSlotClasses);
-        Assert.Contains("flex-1", navSlotClasses);
+        Assert.Contains("order-3", navSlotClasses);
+        Assert.Contains("w-full", navSlotClasses);
+        Assert.Contains("md:order-none", navSlotClasses);
+        Assert.Contains("md:w-auto", navSlotClasses);
+        Assert.Contains("md:flex-1", navSlotClasses);
         Assert.Contains("overflow-x-auto", navSlotClasses);
         Assert.Contains("scrollbar-hide", navSlotClasses);
         Assert.DoesNotContain("md:flex-none", navSlotClasses);
@@ -156,6 +159,7 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         var responsiveCss = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
         Assert.Contains(".scrollbar-hide{", responsiveCss);
         Assert.Contains(".xl\\:block{", responsiveCss);
+        Assert.Contains(".md\\:flex-1{", responsiveCss);
 
         // Brand, navigation and project switcher keep the same order inside the header.
         foreach (var header in new[] { board, office, runs, detail })
@@ -264,7 +268,7 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("data-testid=\"app-brand\"", header);
         Assert.Contains("data-testid=\"app-nav\"", header);
         Assert.Contains("data-testid=\"project-switcher\"", header);
-        Assert.Contains("h-16", ClassTokens(header));
+        Assert.Contains("min-h-16", ClassTokens(header));
         Assert.Contains("sticky", ClassTokens(header));
 
         // Same left project panel as Board and Office; no right-hand project panel.
@@ -298,10 +302,11 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             new Dictionary<string, object?> { ["Id"] = runId, ["Project"] = graph.Project.Id });
 
         // The numbers come from the generated stylesheet that ships with the app, not from an
-        // assumption about a class name: h-16 resolves through the Tailwind spacing scale
-        // (--spacing .25rem at a 16 px root font) to exactly 64 px, and w-[320px] to 320 px.
+        // assumption about a class name: min-h-16 resolves through the Tailwind spacing scale
+        // (--spacing .25rem at a 16 px root font) to exactly 64 px, and the desktop row content
+        // (40 px controls) is shorter, so the header resolves to 64 px at 1440 px. w-[320px] is 320.
         var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
-        var headerHeight = ResolveSpacingUtilityPx(css, "h-16", "height");
+        var headerHeight = ResolveSpacingUtilityPx(css, "min-h-16", "min-height");
         var headerTop = ResolveZeroUtilityPx(css, "top-0", "top");
         var panelWidth = ResolvePixelWidth(css, "w-[320px]");
         var sidebarWidth = ResolvePixelWidth(css, "w-[400px]");
@@ -329,9 +334,9 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             var classes = ClassTokens(header);
             Assert.Contains("sticky", classes);
             Assert.Contains("top-0", classes);
-            Assert.Contains("h-16", classes);
+            Assert.Contains("min-h-16", classes);
             Assert.Contains("shrink-0", classes);
-            Assert.DoesNotContain("flex-wrap", classes);
+            Assert.Contains("flex-wrap", classes);
 
             // The header is the first row of the fixed-height column on every view: the column
             // opens before the header and every page body starts after it.
