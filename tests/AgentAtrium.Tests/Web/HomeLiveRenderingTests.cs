@@ -1725,10 +1725,11 @@ public sealed class HomeLiveRenderingTests
         var progressBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
         Assert.Contains($"data-testid=\"goal-row\" data-goal-id=\"{goalId}\"", progressBoard);
         Assert.Contains($"data-testid=\"task-row\" data-task-id=\"{goalId}\"", progressBoard);
-        Assert.Contains("Active goal", progressBoard);
+        var progressGoalRow = ExtractTaskRowSection(progressBoard, goalId);
+        Assert.Contains("Active goal", progressGoalRow);
         // The goal row keeps its persisted Backlog pill; the projection neither edits nor invents a status.
-        Assert.Contains("data-display-status=\"Backlog\"", progressBoard);
-        Assert.DoesNotContain("Delegated", progressBoard);
+        AssertStatusPill(progressBoard, goalId, "Backlog");
+        Assert.DoesNotContain("Delegated", progressGoalRow);
         Assert.DoesNotContain("Step running now", progressBoard);
         Assert.DoesNotContain($"data-task-id=\"{runningChildId}\"", progressBoard);
 
@@ -1783,8 +1784,9 @@ public sealed class HomeLiveRenderingTests
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
         var progressBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
         Assert.Contains($"data-testid=\"goal-row\" data-goal-id=\"{goalId}\"", progressBoard);
-        Assert.Contains("Goal awaiting review", progressBoard);
-        Assert.Contains("data-display-status=\"Backlog\"", progressBoard);
+        Assert.Contains($"data-testid=\"task-row\" data-task-id=\"{goalId}\"", progressBoard);
+        Assert.Contains("Goal awaiting review", ExtractTaskRowSection(progressBoard, goalId));
+        AssertStatusPill(progressBoard, goalId, "Backlog");
         Assert.DoesNotContain("Step in review", progressBoard);
         // A goal with a Review child joins the open approval-gate band ahead of plain Running work.
         AssertBoardOrder(host.Html, "Goal awaiting review", "Independent running root");
@@ -1840,8 +1842,9 @@ public sealed class HomeLiveRenderingTests
 
         var queuedBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
         Assert.Contains($"data-testid=\"goal-row\" data-goal-id=\"{goalId}\"", queuedBoard);
-        Assert.Contains("Waiting on waiters", queuedBoard);
-        Assert.Contains("data-display-status=\"Backlog\"", queuedBoard);
+        Assert.Contains($"data-testid=\"task-row\" data-task-id=\"{goalId}\"", queuedBoard);
+        Assert.Contains("Waiting on waiters", ExtractTaskRowSection(queuedBoard, goalId));
+        AssertStatusPill(queuedBoard, goalId, "Backlog");
         Assert.DoesNotContain("Backlog step", queuedBoard);
         Assert.DoesNotContain($"data-task-id=\"{backlogChildId}\"", queuedBoard);
 
@@ -1902,8 +1905,8 @@ public sealed class HomeLiveRenderingTests
         var doneBoard = WebUtility.HtmlDecode(ExtractBoardSection(doneHtml));
         Assert.Contains($"data-testid=\"goal-row\" data-goal-id=\"{goalId}\"", doneBoard);
         Assert.Contains($"data-testid=\"task-row\" data-task-id=\"{goalId}\"", doneBoard);
-        Assert.Contains("Finished goal", doneBoard);
-        Assert.Contains("data-display-status=\"Done\"", doneBoard);
+        Assert.Contains("Finished goal", ExtractTaskRowSection(doneBoard, goalId));
+        AssertStatusPill(doneBoard, goalId, "Done");
         Assert.DoesNotContain("Shipped step", doneBoard);
         Assert.DoesNotContain("Cancelled step", doneBoard);
 
@@ -1966,8 +1969,9 @@ public sealed class HomeLiveRenderingTests
         await host.InvokeAsync(() => { host.Page.SelectBoardTab("failed"); return Task.CompletedTask; });
         var failedBoard = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
         Assert.Contains($"data-testid=\"goal-row\" data-goal-id=\"{blockedGoal.Id}\"", failedBoard);
-        Assert.Contains("Blocked goal", failedBoard);
-        Assert.Contains("data-display-status=\"Blocked\"", failedBoard);
+        Assert.Contains($"data-testid=\"task-row\" data-task-id=\"{blockedGoal.Id}\"", failedBoard);
+        Assert.Contains("Blocked goal", ExtractTaskRowSection(failedBoard, blockedGoal.Id));
+        AssertStatusPill(failedBoard, blockedGoal.Id, "Blocked");
         Assert.DoesNotContain("Open goal", failedBoard);
         Assert.DoesNotContain("Blocked goal active step", failedBoard);
 
@@ -2013,8 +2017,10 @@ public sealed class HomeLiveRenderingTests
             foreach (var (title, id, status) in expected)
             {
                 Assert.Contains($"data-testid=\"task-row\" data-task-id=\"{id}\"", board);
-                Assert.Contains(title, board);
-                Assert.Contains($"data-display-status=\"{status}\"", ExtractTaskRowSection(board, id));
+                var row = ExtractTaskRowSection(board, id);
+                Assert.Contains(title, row);
+                Assert.Contains($"data-display-status=\"{status}\"", row);
+                AssertStatusPill(board, id, status, expectedLabel: status == "Running" ? "Working" : status);
             }
 
             foreach (var (_, others) in placements.Where(candidate => candidate.Item1 != tab))
@@ -2487,6 +2493,23 @@ public sealed class HomeLiveRenderingTests
         Assert.True(start >= 0, $"Missing the task row {taskId}.");
         var next = html.IndexOf("data-testid=\"task-row\"", start + marker.Length, StringComparison.Ordinal);
         return next >= 0 ? html[start..next] : html[start..];
+    }
+
+    private static void AssertStatusPill(
+        string html,
+        Guid taskId,
+        string expectedStatus,
+        string? expectedLabel = null)
+    {
+        var row = ExtractTaskRowSection(html, taskId);
+        var marker = $"data-display-status=\"{expectedStatus}\"";
+        var statusStart = row.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(statusStart >= 0, $"The task row {taskId} has no {expectedStatus} status pill.");
+        var openEnd = row.IndexOf('>', statusStart + marker.Length);
+        Assert.True(openEnd > statusStart, $"The status pill on task row {taskId} has no content.");
+        var close = row.IndexOf("</span>", openEnd, StringComparison.Ordinal);
+        Assert.True(close > openEnd, $"The status pill on task row {taskId} is not closed.");
+        Assert.Equal(expectedLabel ?? expectedStatus, WebUtility.HtmlDecode(row[(openEnd + 1)..close]).Trim());
     }
 
     private static string TextOf(string html, string marker)
