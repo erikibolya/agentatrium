@@ -3,9 +3,10 @@
 
 @* The primary navigation is always the same anchor markup on every page. When the host owns an
    in-place switch (Board/Office on Home) it passes a callback; the link keeps its real href and
-   only the default navigation is prevented. Runs, Settings and Workers keep the href and navigate
+   only the default navigation is prevented. Runs, Knowledge and Metrics keep the href and navigate
    normally, so the rendered navigation DOM and geometry never change with the view. Projects is
    not a tab: the header switcher lists the same permitted projects and keeps the current page.
+   Profile and administration live in the top-right account menu, never in this main navigation.
    The selected project travels in every Board/Office/Runs href so switching category keeps the
    project control on the same selection instead of falling back to the default project.
    The language links keep a real href for no-JS and middle-click, but the click is handled in the
@@ -54,24 +55,6 @@
        aria-current="@(Current == "metrics" ? "page" : null)"
        class="@ItemClass(Current == "metrics")">Metrics</a>
 
-    <a href="/settings"
-       data-testid="nav-settings"
-       aria-current="@(Current == "settings" ? "page" : null)"
-       class="@ItemClass(Current == "settings")">@UiText.Nav.Settings</a>
-
-    <a href="/workers"
-       data-testid="nav-workers"
-       aria-current="@(Current == "workers" ? "page" : null)"
-       class="@ItemClass(Current == "workers")">@UiText.Nav.Workers</a>
-
-    @if (_isAdmin)
-    {
-        <a href="/admin/users"
-           data-testid="nav-admin"
-           aria-current="@(Current == "admin" ? "page" : null)"
-           class="@ItemClass(Current == "admin")">@UiText.Nav.Admin</a>
-    }
-
     <ThemeToggle />
 
     <span data-testid="language-switcher"
@@ -112,35 +95,6 @@
 
     /// <summary>When set, Office switches the current page in place instead of navigating.</summary>
     [Parameter] public EventCallback OnOffice { get; set; }
-
-    /// <summary>
-    /// The cascading authentication state, when the host supplies it. The admin link is hidden
-    /// for every other principal. A test host without the cascade simply renders no admin link.
-    /// </summary>
-    [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
-
-    private bool _isAdmin;
-
-    protected override async Task OnParametersSetAsync()
-    {
-        _isAdmin = false;
-        if (AuthenticationState is null)
-        {
-            return;
-        }
-
-        try
-        {
-            var state = await AuthenticationState;
-            _isAdmin = state.User.Identity?.IsAuthenticated == true
-                && state.User.IsInRole(AccountRole.Admin.ToString());
-        }
-        catch (Exception)
-        {
-            // A circuit that cannot resolve its state must not show the administration link.
-            _isAdmin = false;
-        }
-    }
 
     private string BoardHref => ProjectHref("/");
 

@@ -130,6 +130,26 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.StartsWith("<header data-testid=\"app-header\" class=\"sticky top-0 z-40 flex h-16 shrink-0", board);
         Assert.DoesNotContain("flex-wrap", board);
 
+        // Responsive top bar: the primary navigation shrinks and scrolls in place without a
+        // visible scrollbar, and the page-action cluster is hidden below xl, so the project
+        // switcher and account menu stay on-screen on narrow viewports.
+        var navSlot = ExtractElement(board, "data-testid=\"app-nav-slot\"", "div");
+        var navSlotClasses = ClassTokens(navSlot);
+        Assert.Contains("min-w-0", navSlotClasses);
+        Assert.Contains("flex-1", navSlotClasses);
+        Assert.Contains("overflow-x-auto", navSlotClasses);
+        Assert.Contains("scrollbar-hide", navSlotClasses);
+        Assert.DoesNotContain("md:flex-none", navSlotClasses);
+
+        var actionsSlot = ExtractElement(board, "data-testid=\"app-header-actions\"", "div");
+        var actionsSlotClasses = ClassTokens(actionsSlot);
+        Assert.Contains("hidden", actionsSlotClasses);
+        Assert.Contains("xl:flex", actionsSlotClasses);
+
+        var responsiveCss = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+        Assert.Contains(".scrollbar-hide{", responsiveCss);
+        Assert.Contains(".xl\\:block{", responsiveCss);
+
         // Home owns the project action slot: the Autonomous development trigger sits between the
         // navigation and the project switcher on Board and Office, and the slot stays empty on
         // the pages that do not start a session.

@@ -46,6 +46,8 @@ public sealed class CzechText : EnglishText
     public override RemediationChatText RemediationChat { get; } = new CzechRemediationChatText();
     public override RoleAssistantText RoleAssistant { get; } = new CzechRoleAssistantText();
     public override AdminText Admin { get; } = new CzechAdminText();
+    public override AccountText Account { get; } = new CzechAccountText();
+    public override InstanceAdminText InstanceAdmin { get; } = new CzechInstanceAdminText();
 }
 
 public sealed class CzechFailureText : FailureText
@@ -2339,6 +2341,45 @@ public sealed class CzechMessagesText : MessagesText
 }
 
 /// <summary>The Czech administrator user and access surface.</summary>
+public sealed class CzechAccountText : AccountText
+{
+    public override string MenuAria => "Nabídka účtu";
+    public override string TriggerTitle => "Účet";
+    public override string IdentityLabel => "Přihlášen jako";
+    public override string Profile => "Profil";
+    public override string Administration => "Správa";
+    public override string AdministrationHint => "Nastavení Atria";
+    public override string SignOut => "Odhlásit se";
+    public override string RoleAdmin => "Administrátor";
+    public override string RoleUser => "Uživatel";
+}
+
+public sealed class CzechInstanceAdminText : InstanceAdminText
+{
+    public override string PageTitle => "AgentAtrium — Správa";
+    public override string Kicker => "Správa";
+    public override string Heading => "Nastavení Atria";
+    public override string Subtitle => "Nastavení celé instance Atria: workeři, mechanismus najímání a další možnosti celé instance.";
+    public override string BackToBoard => "Zpět na nástěnku";
+    public override string Forbidden => "Tato stránka je dostupná jen administrátorům.";
+    public override string JumpWorkers => "Workeři";
+    public override string JumpHiring => "Mechanismus najímání";
+    public override string JumpUsers => "Uživatelské účty";
+    public override string WorkersSection => "Správa workerů a nastavení workerů";
+    public override string WorkersHint => "Zaregistrujte počítače, spravujte tokeny workerů, limity kapacity a aktualizace.";
+    public override string HiringKicker => "Metriky a najímání";
+    public override string HiringHeading => "Mechanismus najímání";
+    public override string HiringSubtitle => "Stránka metrik doporučí najmout roli jen tehdy, když splní vzorek, udržené okno a práh vytížení nebo čekání při plné kapacitě. Backoff při opakování se nikdy nepočítá jako důkaz kapacity. Chybějící důkaz hlásí No hire needed nebo Not enough data; tyto hodnoty nikdy nevytvářejí práci.";
+    public override string OpenMetrics => "Otevřít metriky";
+    public override string UsersHeading => "Uživatelské účty";
+    public override string UsersHint => "Spravujte globální role, stav účtů a přístup k projektům.";
+    public override string UsersLink => "Otevřít uživatele a přístupy";
+    public override string CouldNotRead => "Nastavení instance se nepodařilo načíst z databáze.";
+    public override string HiringSaved => "Prahy najímání byly uloženy.";
+    public override string HiringSaveFailed => "Prahy najímání se nepodařilo uložit. Načtěte znovu a zkuste to.";
+    public override string HiringNotSaved => "Prahy nebyly uloženy.";
+}
+
 public sealed class CzechAdminText : AdminText
 {
     public override string PageTitle => "AgentAtrium — Uživatelé";

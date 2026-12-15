@@ -786,9 +786,9 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.Contains("Role library", html);
         Assert.Contains("data-testid=\"settings-knowledge-link\"", html);
         Assert.Contains($"/knowledge/{seed.Graph.Project.Id}", html);
-        Assert.Contains("data-testid=\"settings-metrics-save\"", html);
-        Assert.Contains("Evidence thresholds", html);
-        Assert.Contains("No hire needed", html);
+        // The global hiring mechanism moved to Administration / Atrium settings.
+        Assert.DoesNotContain("data-testid=\"settings-metrics-save\"", html);
+        Assert.DoesNotContain("Evidence thresholds", html);
         Assert.Contains("data-testid=\"settings-working-hours\"", html);
         Assert.Contains("data-testid=\"settings-schedule-enabled\"", html);
         Assert.Contains("data-testid=\"settings-schedule-timezone\"", html);
@@ -800,16 +800,7 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         {
             component.Component.ProjectDraft.Name = "UI-renamed project";
             component.Component.ProjectDraft.ReviewMode = ReviewMode.Autonomous;
-            component.Component.MetricsDraft.MinCompletedTasks = 3;
-            component.Component.MetricsDraft.LookbackDays = 10;
-            component.Component.MetricsDraft.SustainedWindowDays = 2;
-            component.Component.MetricsDraft.UtilizationThresholdPercent = 88;
-            component.Component.MetricsDraft.QueueWaitThresholdMinutes = 12;
-            component.Component.MetricsDraft.ExtraAgents = 2;
-            component.Component.MetricsDraft.AgentCostPerPeriodUsd = 9.5m;
-            component.Component.MetricsDraft.ValuePerCompletedTaskUsd = 3.25m;
             await component.Component.SaveProjectAsync();
-            await component.Component.SaveMetricsAsync();
             component.Component.SupervisorScheduleDraft.Enabled = true;
             component.Component.SupervisorScheduleDraft.TimeZoneId = "UTC";
             component.Component.SupervisorScheduleDraft.Windows.Add(new SupervisorScheduleWindowInput
@@ -826,16 +817,6 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         var project = await db.Projects.AsNoTracking().SingleAsync(row => row.Id == seed.Graph.Project.Id);
         Assert.Equal("UI-renamed project", project.Name);
         Assert.Equal(ReviewMode.Autonomous, project.ReviewMode);
-
-        var metrics = await db.MetricsSettings.AsNoTracking().SingleAsync();
-        Assert.Equal(3, metrics.MinCompletedTasks);
-        Assert.Equal(10, metrics.LookbackDays);
-        Assert.Equal(2, metrics.SustainedWindowDays);
-        Assert.Equal(88, metrics.UtilizationThresholdPercent);
-        Assert.Equal(12, metrics.QueueWaitThresholdMinutes);
-        Assert.Equal(2, metrics.ExtraAgents);
-        Assert.Equal(9.5m, metrics.AgentCostPerPeriodUsd);
-        Assert.Equal(3.25m, metrics.ValuePerCompletedTaskUsd);
 
         var schedule = await db.ProjectSupervisorSchedules.AsNoTracking()
             .SingleAsync(row => row.ProjectId == seed.Graph.Project.Id);
