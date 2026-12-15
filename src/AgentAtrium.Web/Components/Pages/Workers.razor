@@ -1,26 +1,11 @@
-﻿@page "/workers"
-@using AgentAtrium.Core.Workers
+﻿@using AgentAtrium.Core.Workers
 @inject WorkerRegistryService Registry
 @inject IServiceProvider Services
 
-<PageTitle>@UiText.Workers.PageTitle</PageTitle>
-
-<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
-    <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
-        <a href="/" class="flex items-center gap-3">
-            <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
-            <div>
-                <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
-                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Workers.Heading</p>
-            </div>
-        </a>
-        <div class="order-3 w-full md:order-none md:w-auto">
-            <AppNavigation Current="workers" />
-        </div>
-        <a href="/settings" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">@UiText.Workers.ProjectSettings</a>
-    </header>
-
-    <main class="mx-auto max-w-6xl p-4 lg:p-6">
+@* Worker management and worker settings live in the Administration / Atrium settings page.
+   This component is the reusable panel embedded there; it is no longer a standalone page and
+   never appears in the main navigation. *@
+<div data-testid="workers-panel" class="space-y-4">
         @if (_forbidden)
         {
             <section data-testid="workers-forbidden" class="rounded-3xl border border-amber-300/25 bg-amber-300/[0.06] p-6">
@@ -46,7 +31,7 @@
                 @UiText.Workers.Subtitle
             </p>
 
-            <form class="mt-5 flex flex-wrap items-end gap-2" @onsubmit="CreateAsync" @onsubmit:preventDefault>
+            <form data-testid="worker-create-form" class="mt-5 flex flex-wrap items-end gap-2" @onsubmit="CreateAsync" @onsubmit:preventDefault>
                 <label class="min-w-64 flex-1">
                     <span class="@LabelClass">@UiText.Workers.NewWorkerName</span>
                     <input data-testid="worker-new-name" class="@InputClass" placeholder="@UiText.Workers.NewWorkerPlaceholder" @bind="_newName" />
@@ -174,7 +159,7 @@
 
                         @if (worker.RevokedAt is null)
                         {
-                            <form class="mt-2 flex flex-wrap items-end gap-2" @onsubmit="() => SaveCapacityOverrideAsync(worker.Id)" @onsubmit:preventDefault>
+                            <form data-testid="worker-capacity-form" data-worker-id="@worker.Id" class="mt-2 flex flex-wrap items-end gap-2" @onsubmit="() => SaveCapacityOverrideAsync(worker.Id)" @onsubmit:preventDefault>
                                 <label>
                                     <span class="@LabelClass">@UiText.Workers.CapacityOverrideLabel</span>
                                     <input data-testid="worker-capacity-override"
@@ -216,7 +201,6 @@
             }
         </section>
         }
-    </main>
 </div>
 
 @code {

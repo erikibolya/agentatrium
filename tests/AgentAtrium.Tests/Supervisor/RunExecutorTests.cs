@@ -17,6 +17,8 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Services;
+using VerifyFailureClassifier = AgentAtrium.Core.Processes.VerifyFailureClassifier;
+using CommandResult = AgentAtrium.Core.Processes.CommandResult;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -3264,7 +3266,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         IWorktreeService? worktrees = null,
         IRunEventSink? events = null,
         IDbContextFactory<AtriumDbContext>? factory = null,
-        ILanguageSettingSource? language = null)
+        ILanguageSettingSource? language = null,
+        AgentAtrium.Core.Processes.ICommandRunner? commands = null)
     {
         factory ??= Database.CreateFactory();
         var time = clock ?? TimeProvider.System;
@@ -3275,7 +3278,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             queue ?? new DapperTaskQueue(factory),
             worktreeService,
             openCode,
-            new ProcessCommandRunner(),
+            commands ?? new ProcessCommandRunner(),
             events ?? new RunEventStore(factory, time),
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
             new WorkerPathMapper(factory),
@@ -3426,15 +3429,17 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null) =>
-            Inner.EnsureAsync(project, task, cancellationToken, workerId);
+            Guid? workerId = null,
+            string? expectedCommitSha = null) =>
+            Inner.EnsureAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public virtual Task<WorktreeEnsureResult> EnsureWithResultAsync(
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null) =>
-            Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+            Guid? workerId = null,
+            string? expectedCommitSha = null) =>
+            Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public virtual Task<bool> IsDirtyAsync(
             WorktreeHandle handle,
@@ -3480,6 +3485,13 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             Inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
+        public virtual Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+            Project project,
+            string commitSha,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.IsCommitAncestorOfDefaultBranchAsync(project, commitSha, cancellationToken, workerId);
 
         public virtual Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
@@ -3552,12 +3564,18 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null)
+            Guid? workerId = null,
+            string? expectedCommitSha = null)
         {
             await _gate.WaitAsync(cancellationToken);
             try
             {
-                return await Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+                return await Inner.EnsureWithResultAsync(
+                    project,
+                    task,
+                    cancellationToken,
+                    workerId,
+                    expectedCommitSha);
             }
             finally
             {
@@ -4467,6 +4485,16 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Path.GetFullPath(expected),
             Path.GetFullPath(actual),
             ignoreCase: OperatingSystem.IsWindows());
+
+    private sealed class FixedCommandRunner(CommandResult result) : AgentAtrium.Core.Processes.ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(
+            string commandLine,
+            string workingDirectory,
+            TimeSpan timeout,
+            IReadOnlyDictionary<string, string>? environment,
+            CancellationToken cancellationToken) => Task.FromResult(result);
+    }
 
     private sealed class OfflineOpenCodeClient : IOpenCodeClient
     {

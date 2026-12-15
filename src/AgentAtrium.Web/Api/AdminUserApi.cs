@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Services;
 
 namespace AgentAtrium.Web.Api;
@@ -47,7 +48,8 @@ public static class AdminUserApi
 {
     public static IEndpointRouteBuilder MapAdminUserApi(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/api/admin/users");
+        var group = app.MapGroup("/api/admin/users")
+            .RequireAuthorization(AtriumPolicies.InstanceAdmin);
 
         group.MapGet("/", async (
             int? page,

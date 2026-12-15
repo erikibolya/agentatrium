@@ -163,6 +163,9 @@ public static class DependencyInjection
         services.TryAddTransient<IRunLifecycle>(provider => provider.GetRequiredService<RunLifecycle>());
         services.AddTransient<ReviewGate>();
         services.AddTransient<ReviewPolicyGate>();
+        services.AddTransient<TaskSupersessionReconciler>();
+        services.TryAddTransient<ITaskSupersessionReconciler>(
+            provider => provider.GetRequiredService<TaskSupersessionReconciler>());
         services.AddTransient<ReviewDecisionCoordinator>();
         services.TryAddTransient<IReviewDecisionCoordinator>(
             provider => provider.GetRequiredService<ReviewDecisionCoordinator>());

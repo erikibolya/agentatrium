@@ -163,7 +163,14 @@ public enum TaskStopReason
     /// or over the finding cap). The audit task is blocked for a human; it is never retried, because
     /// a retry would spend another audit without changing the output contract.
     /// </summary>
-    AuditFailed
+    AuditFailed,
+
+    /// <summary>
+    /// A post-merge reconciliation proved that every commit on the task's retained branch is
+    /// already on the default branch. The task is closed as superseded instead of waiting for a
+    /// human to resolve a block whose work has already landed.
+    /// </summary>
+    Superseded
 }
 
 /// <summary>

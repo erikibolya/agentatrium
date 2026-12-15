@@ -777,12 +777,17 @@ Source: `ReviewPolicyGate.cs`, `ReviewDecisionCoordinator.cs` (`ApplyGateResultA
 **Failure handling.** A merge conflict that is not recovered:
 - in `Human` mode returns a typed `MergeFailed`, leaves the task in `Review`, keeps the worktree/
   branch and leaves the main checkout clean;
-- in `Autonomous` mode runs the deterministic auto-repair policy first. A repairable
+- in `Autonomous` mode returns the task to `Ready` for one bounded remediation carrying the
+  reviewer findings and integration output when the resolver cannot resolve an integration
+  conflict; a repeated failure blocks with `TaskStopReason.ReviewMergeFailed` and a decision
+  payload with `ErrorCode="AutoMergeFailed"`. `Supervisor:MaxIntegrationRemediations` (default 1,
+  zero disables) bounds it. A verify failure after a successful integration, or a repeated
+  stale-base merge failure, runs the deterministic auto-repair policy: a repairable
   `AutoMergeFailed`/`RepeatedMergeFailure` under the limits returns the task to `Ready` with
-  builder guidance and a `review.auto_repair` event. Only an exhausted signature/backstop or a
-  non-repairable failure blocks with `TaskStopReason.ReviewMergeFailed` and a decision payload
-  with `ErrorCode="AutoMergeFailed"` (or the typed preflight reason), keeping the worktree/branch
-  for inspection.
+  builder guidance and a `review.auto_repair` event. Only an exhausted signature/backstop, a spent
+  remediation or a non-repairable failure blocks with `TaskStopReason.ReviewMergeFailed` and a
+  decision payload with `ErrorCode="AutoMergeFailed"` (or the typed preflight reason), keeping the
+  worktree/branch for inspection.
 
 **Auto-repair policy.** `AutoRepairPolicy` computes a deterministic failure signature: a SHA-256
 hex prefix over the error code, the default-branch name and head, the verify exit code, the
@@ -827,10 +832,11 @@ head, the decision fails closed with `DefaultBranchHeadUnavailable` and a
 `ReviewCheckoutNotReady` stop instead of merging without the cap.
 `review.preflight_failed` is deliberately excluded from that count: cleaning a dirty checkout or
 checking out the default branch repairs the merge target without moving its head, and the
-preflight failure already blocks the task instead of requeueing it. The recovery watchdog never
-requeues a checkout preflight, merge conflict or failed integration verify by itself; only the
-explicit `AutoRepairPolicy` step above returns such a task to `Ready`, and only while its
-signature/backstop limits allow it.
+preflight failure already blocks the task instead of requeueing it. A checkout preflight, a merge
+conflict and a failed integration verify (build failure) are not requeued by the watchdog; an
+unresolved conflict uses the separate, bounded `MaxIntegrationRemediations` path described above,
+and a verify or repeated merge failure uses the explicit `AutoRepairPolicy` step, each only while
+its own limits allow it.
 
 A timeout/cancellation aborts the merge with a non-cancellable `git merge --abort`. If the
 checkout is still dirty afterwards (a killed merge can leave a staged tree without `MERGE_HEAD`),
@@ -857,11 +863,15 @@ For a loop that is `Running`, the checks run in this fixed order:
    itself is at or above the limit; when live reservations consume the remaining headroom the loop
    waits with `NoWork` / `Budget` instead of persisting a stop. The project gate is checked before
    the daily gate, so a loop that exhausts both reports the project reason.
-4. **Repeated failure.** Consider the newest `MaxConsecutiveFailures` terminal runs that started at
-   or after `ProjectLoop.StartedAt`, ordered by `EndedAt ?? StartedAt` descending then id. If the
-   full set is failures (`Failed`, `TimedOut`, `Cancelled`), stop with `RepeatedFailure`.
-   Infrastructure and `Timeout` failure reasons are excluded from this streak; a `Succeeded`
-   run breaks it; fewer than the maximum is not yet a stop (unless the maximum is 1).
+4. **Repeated failure.** Consider the newest `MaxConsecutiveFailures` task-attributable terminal
+   runs that started at or after `ProjectLoop.StartedAt`, ordered by `EndedAt ?? StartedAt`
+   descending then id. If the full set is failures (`Failed`, `TimedOut`, `Cancelled`), stop with
+   `RepeatedFailure`. Infrastructure-shaped failures are excluded from this streak: `Infrastructure`
+   (worker/OpenCode offline or unavailable), `Timeout`, `LeaseExpired`, `LeaseLost`,
+   `WorktreeFailed` (worktree repair) and legacy `VerifyFailed` rows whose feedback names a locked
+   worktree DLL (`MSB3026`/`MSB3027`). A real `VerifyFailed` compile/test failure or other
+   task-attributable failure still counts; a `Succeeded` run breaks the streak; fewer than the
+   maximum is not yet a stop (unless the maximum is 1).
 5. **No progress.** If the loop has been running for `Supervisor:NoProgressWindowMinutes`
    (default 240, zero/negative disables) and no task reached `Done` inside that window, yet
    work is waiting (a `Ready`/`Running` task, an active run, or a review the policy could
@@ -1227,9 +1237,12 @@ Source: `LoopBudgetCalculator.cs`, `BudgetReservationStore.cs`, `LoopBudgetCalcu
 - A null `StartedAt` (legacy/hand-seeded row) falls back to the whole terminal history.
 - Order is `EndedAt ?? StartedAt` descending, then id descending; at most
   `MaxConsecutiveFailures` rows are inspected.
-- A `Succeeded` run breaks the streak. Infrastructure and `Timeout` failure reasons are excluded
-  so a dead worker/OpenCode lane is handled by `InfrastructureAttempts`, not by stopping the whole
-  project. Fewer terminal runs than the maximum is not yet a stop, unless the maximum is 1.
+- A `Succeeded` run breaks the streak. Infrastructure-shaped failure reasons (`Infrastructure`,
+  `Timeout`, `LeaseExpired`, `LeaseLost`, `WorktreeFailed`) and legacy `VerifyFailed` rows with a
+  locked worktree DLL marker (`MSB3026`/`MSB3027`) are excluded so a dead worker/OpenCode lane,
+  worktree repair or file lock is handled by `InfrastructureAttempts`, not by stopping the whole
+  project. A real `VerifyFailed` compile/test failure still counts. Fewer terminal runs than the
+  maximum is not yet a stop, unless the maximum is 1.
 - A non-positive maximum from a direct `Options.Create` disables the gate with a warning rather
   than treating an empty streak as "all failed"; host options validation rejects it.
 - A QueueEmpty automatic restart calls Start and resets `StartedAt`, so it also resets the streak.
@@ -1259,14 +1272,16 @@ second failure classifier:
 
 **Watchdog cooperation.** Only reviewer infrastructure failures
 (`ReviewErrorCodes.IsInfrastructure`: worker/OpenCode lane, timeout, evidence) are retried on the
-reviewer's infrastructure budget. A repairable merge/verify failure is returned to the builder only
-by the deterministic `AutoRepairPolicy` described in §3.10, with its own signature and per-task
-limits; `PreflightFailed`, checkout preflight, configuration, budget and protected-branch failures
-never auto-requeue a builder attempt. An external watchdog may reopen the same reviewed run. A
-merge/integration/build failure is refused by the `attemptKey` guard until the default-branch head
-changes; a checkout preflight failure blocks the task again when the checkout is still dirty or on
-the wrong branch, but once the checkout is cleaned or checked out to the default branch the same
-reviewed commit may retry without moving the head.
+reviewer's infrastructure budget. `ReviewMergeFailed`, `ReviewCheckoutNotReady`, merge conflicts,
+integration/build failures and `PreflightFailed` never auto-requeue a builder attempt; an
+unresolved integration conflict may use the single bounded `MaxIntegrationRemediations` return, and
+a repairable verify/repeated merge failure is returned to the builder only by the deterministic
+`AutoRepairPolicy` described in §3.10, with its own signature and per-task limits. Configuration,
+budget and protected-branch failures never auto-requeue a builder attempt. An external watchdog may
+reopen the same reviewed run. A merge/integration/build failure is refused by the `attemptKey` guard
+until the default-branch head changes; a checkout preflight failure blocks the task again when the
+checkout is still dirty or on the wrong branch, but once the checkout is cleaned or checked out to
+the default branch the same reviewed commit may retry without moving the head.
 
 Source: `SupervisorLoop.cs` (`EvaluateNoProgressAsync`), `SupervisorOptions.cs`,
 `ReviewDecisionCoordinator.cs`, `RunFailureClassifier.cs`.
@@ -1290,7 +1305,7 @@ Source: `SupervisorLoop.cs` (`EvaluateNoProgressAsync`), `SupervisorOptions.cs`,
 | Merge source must exist and be the approved commit | Branch must resolve; its tip must equal `Run.CommitSha`; the merge uses that exact SHA | `BranchNotFound`, `StaleCommit` | `GitWorktreeService.cs` |
 | Merge must be serialized and non-cancellable | The shared `ProjectCheckoutMutationGate` `SemaphoreSlim` serializes the review merge and `SyncCheckoutAsync`; `git merge --no-ff` runs with `CancellationToken.None` and a bounded command timeout; cleanup on failure is non-cancellable | timeout/cancel is `MergeFailed`/`MergeConflict`/`MergeTimeout`; checkout restored | `ProjectCheckoutMutationGate.cs`, `ReviewDecisionCoordinator.cs`, `GitWorktreeService.cs` |
 | Merge must not discard human work | The checkout was verified clean before the merge; cleanup aborts `MERGE_HEAD`, resets/cleans a still-dirty tree left by the killed merge, and verifies clean afterwards | cleanup diagnostics are surfaced, not hidden | `GitWorktreeService.cs` (`CleanupFailedMergeAsync`) |
-| Conflict integration is bounded | `Supervisor:IntegrationAttempts` (default 2, zero disables) merges the default branch into the run branch with `-X ours` then `-X theirs`, verifies, and retries the main merge; never increments agent attempts | exhausted: `MergeFailed` in Human mode; in Autonomous mode `AutoRepairPolicy` requeues with guidance while `AutoRepairSameFailureLimit`/`AutoRepairMaxAttempts` allow, then blocks `ReviewMergeFailed`/`AutoMergeFailed`; worktree/branch kept | `ReviewDecisionCoordinator.cs`, `AutoRepairPolicy.cs`, `GitWorktreeService.cs` |
+| Conflict integration is bounded | `Supervisor:IntegrationAttempts` (default 2, zero disables) merges the default branch into the run branch with `-X ours` then `-X theirs`, verifies, and retries the main merge; never increments agent attempts. `Supervisor:MaxIntegrationRemediations` (default 1) bounds the return to the programmer for an unresolved conflict | exhausted: `MergeFailed` in Human mode; in Autonomous an unresolved conflict first returns `Ready` with reviewer findings + integration output, a repeated exhaustion or spent remediation blocks `ReviewMergeFailed`/`AutoMergeFailed`; a verify failure after integration uses `AutoRepairPolicy` while its limits allow; worktree/branch kept | `ReviewDecisionCoordinator.cs`, `AutoRepairPolicy.cs`, `GitWorktreeService.cs` |
 | Prune only after a successful merge | `PruneAsync` runs only after the merge and the `Review -> Done` + decision transaction; `RemoveAsync(force:false)` refuses a dirty worktree; branch delete only after merge | prune failure is recorded (`worktreePruned=false`, `pruneError`), task stays `Done`; retry prune | `ReviewDecisionCoordinator.cs` |
 | Human approve only for a reviewer-approved latest succeeded `Review` run | `DecideAsync` checks task `Review`, latest run, `Succeeded`, reviewer `Approve`, commit/branch/worktree present, no existing decision; in `Human` mode this is the normal path, while `Autonomous` normally merges first but still accepts a human decision if the run is still in `Review` | `InvalidState`, `Conflict`, `ReviewPending`, `Validation`; no transition | `ReviewDecisionCoordinator.cs` |
 | Human reject requires feedback | Human rejection with empty feedback is rejected before any write | `Validation`; max 4 KB | `ReviewDecisionCoordinator.cs` |
@@ -1321,7 +1336,7 @@ completes the decision; a human reject in that window is possible and would retu
 | Malformed reviewer output | typed `Error`/`Pending` approval with `ErrorCode`/`Error`, no approval fabricated | policy writes `review.decision` reject; task `Ready` with backoff or `Blocked` at the agent budget; the next prompt carries the typed reviewer error |
 | Crash after reviewer approval but before policy | `review` approval, task `Review` | `FindReviewToAdvance`/`ApplyGateResultAsync` retries the idempotent policy: Human waits, Autonomous merges, reject/error requeues |
 | Project checkout is stale at approve time | task `Review` (Human) or `Blocked` with `ReviewCheckoutNotReady` (Autonomous), run `Succeeded`, worktree/branch intact; `review.preflight_failed` or a typed `PreflightFailed` response | repair via `POST /api/projects/{id}/sync` (merge remote, replace a stale auto-sync branch with a backup) or check out/clean the default branch by hand. In Human mode approve the same run again; in Autonomous mode use Retry (`Blocked -> Ready`, a new run) after checking the branch. `GET /api/projects/{id}/checkout` shows the typed state |
-| The same automatic merge failed after an auto-repair | `review.auto_repair` events with the same `repairKey`, task `Ready`; after the limit, `Blocked` with a `StopDetail` naming the repeated signature | the first failures return the task to `Ready` with merge guidance and the same branch/worktree; only the exhausted signature or per-task backstop blocks. A new default head/conflict set/verify error is a new key and may repair again. The branch/worktree are never deleted for a failed merge |
+| The same automatic merge failed after an auto-repair or a spent remediation | `review.auto_repair` events with the same `repairKey`, or `review.remediation_requested`, task `Ready`; after the limit, `Blocked` with a `StopDetail` naming the repeated signature | an unresolved conflict first returns `Ready`/`IntegrationRemediation` with the reviewer findings and integration output; a verify or repeated merge failure returns `Ready` with merge guidance (auto-repair). Only the exhausted signature/per-task backstop or a spent remediation blocks. A new default head/conflict set/verify error is a new key and may repair again. The branch/worktree are never deleted for a failed merge |
 | Crash after merge but before `Review -> Done` + decision | merge commit in the default branch, task `Review`, no decision | a repeated approve sees `AlreadyMerged`, writes the decision and moves `Review -> Done`; a human reject in this window is a residual risk |
 | Crash after `Done` + decision but before prune | task `Done`, decision payload with `worktreePruned=false` | repeated approve/Retry prune removes the worktree/branch and updates the payload; a missing worktree/branch counts as pruned/deleted |
 | Crash after prune but before payload update | task `Done`, decision payload stale | repeated approve retries prune; missing worktree/branch are treated as success; payload is corrected |

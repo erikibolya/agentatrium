@@ -141,6 +141,13 @@ public sealed class WorktreeRemediationChatGuardTests
             Guid? workerId = null) =>
             throw new NotSupportedException();
 
+        public Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+            Project project,
+            string commitSha,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            throw new NotSupportedException();
+
         public Task<WorktreeHandle> ResolveHandleAsync(
             Project project,
             TaskItem task,
@@ -158,14 +165,16 @@ public sealed class WorktreeRemediationChatGuardTests
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null) =>
+            Guid? workerId = null,
+            string? expectedCommitSha = null) =>
             throw new NotSupportedException();
 
         public Task<WorktreeEnsureResult> EnsureWithResultAsync(
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null) =>
+            Guid? workerId = null,
+            string? expectedCommitSha = null) =>
             throw new NotSupportedException();
 
         public Task<string> CommitAllAsync(

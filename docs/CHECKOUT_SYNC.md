@@ -162,7 +162,10 @@ Each automatic merge attempt is keyed by
 earlier `review.merge_failed`, `review.auto_merge_failed` and `review.integration_exhausted`
 events with the same key. At `Supervisor:MaxRepeatedMergeFailures` (default 1) it refuses the
 retry and blocks the task with `TaskStopReason.ReviewMergeFailed` and
-`RepeatedMergeFailure`. The branch and worktree are kept.
+`RepeatedMergeFailure`. The branch and worktree are kept. A first exhausted integration in
+Autonomous mode is different: it returns the task to `Ready` once with the reviewer findings and
+integration output (`IntegrationRemediation`, bounded by `Supervisor:MaxIntegrationRemediations`)
+so the programmer can rebase and fix the merged tree; a repeated failure blocks.
 
 A merge conflict, a failed integration verify (build failure) and an unexpected merge failure use
 this guard. Repairing the default branch changes its head, so the key changes and one deliberate
@@ -280,7 +283,9 @@ use the manual recovery steps below.
    `OpenPullRequestBranches`, then run the sync again to create a fresh auto-sync branch.
 5. If the task is `Review` (Human mode preflight refusal), approve the same run again after the
    repair. A dirty/wrong-branch repair does not need a new default head.
-6. If the task is `Blocked` with `ReviewCheckoutNotReady`/`ReviewMergeFailed`, repair the
-   checkout and the task branch, then use **Retry** on the board (`Blocked -> Ready`, a new
-   run). Do not reopen the old run into `Review`.
+6. If the task is `Ready` with `IntegrationRemediation`, the next run already carries the
+   rebase instruction and integration output; check that the task branch is fixed. If the task is
+   `Blocked` with `ReviewCheckoutNotReady`/`ReviewMergeFailed`, repair the checkout and the task
+   branch, then use **Retry** on the board (`Blocked -> Ready`, a new run). Do not reopen the old
+   run into `Review`.
 7. If the loop is `Stopped` with `NoProgress`, fix the named cause and Start the loop.

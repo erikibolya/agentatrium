@@ -328,15 +328,19 @@ internal static class ReviewScenarioFactory
         TimeProvider time,
         IWorktreeService? worktrees = null,
         SupervisorOptions? options = null,
-        AgentAtrium.Core.Knowledge.IKnowledgeAutoCurator? knowledgeAutoCurator = null) =>
-        new(database.CreateFactory(), CreateCoordinator(database, time, worktrees, options, knowledgeAutoCurator));
+        AgentAtrium.Core.Knowledge.IKnowledgeAutoCurator? knowledgeAutoCurator = null,
+        ITaskSupersessionReconciler? supersededTasks = null) =>
+        new(
+            database.CreateFactory(),
+            CreateCoordinator(database, time, worktrees, options, knowledgeAutoCurator, supersededTasks));
 
     public static ReviewDecisionCoordinator CreateCoordinator(
         DatabaseHarness database,
         TimeProvider time,
         IWorktreeService? worktrees = null,
         SupervisorOptions? options = null,
-        AgentAtrium.Core.Knowledge.IKnowledgeAutoCurator? knowledgeAutoCurator = null)
+        AgentAtrium.Core.Knowledge.IKnowledgeAutoCurator? knowledgeAutoCurator = null,
+        ITaskSupersessionReconciler? supersededTasks = null)
     {
         var factory = database.CreateFactory();
         return new ReviewDecisionCoordinator(
@@ -353,7 +357,8 @@ internal static class ReviewScenarioFactory
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             time,
             NullLogger<ReviewDecisionCoordinator>.Instance,
-            knowledgeAutoCurator: knowledgeAutoCurator);
+            knowledgeAutoCurator: knowledgeAutoCurator,
+            supersededTasks: supersededTasks);
     }
 
     public static ReviewEvidenceStore CreateEvidenceStore() =>

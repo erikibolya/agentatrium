@@ -77,12 +77,12 @@ public sealed class ProjectServiceTests(PostgresFixture fixture) : DatabaseTestB
     }
 }
 
-/// <summary>The projects page is the in-app path for creating and opening a project.</summary>
+/// <summary>The admin-only New project dialog is the in-app path for creating a project.</summary>
 [Collection(DatabaseCollection.Name)]
-public sealed class ProjectsPageTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+public sealed class NewProjectDialogTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]
-    public async Task ProjectsPage_CreatesAProjectAndOpensItsBoard()
+    public async Task NewProjectDialog_CreatesAProjectAndReportsItToTheSwitcher()
     {
         await Database.SeedAsync();
         var factory = Database.CreateFactory();
@@ -90,35 +90,96 @@ public sealed class ProjectsPageTests(PostgresFixture fixture) : DatabaseTestBas
         services.AddLogging();
         services.AddSingleton<Microsoft.EntityFrameworkCore.IDbContextFactory<AgentAtrium.Infrastructure.Data.AtriumDbContext>>(factory);
         services.AddSingleton(TimeProvider.System);
-        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory, AgentAtrium.Web.Services.ProjectDirectory>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectService, AgentAtrium.Web.Services.ProjectService>();
         services.AddSingleton<AgentAtrium.Web.Services.WorkerRegistryService>();
-        services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(
-            new AgentAtrium.Tests.Web.UnavailableLifecycleService());
         services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new AgentAtrium.Tests.Web.FakeJSRuntime());
-        var navigation = new AgentAtrium.Tests.Web.StubNavigationManager();
-        services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(navigation);
+        services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(
+            new AgentAtrium.Tests.Web.StubNavigationManager());
+
+        Guid? created = null;
+        var onCreated = Microsoft.AspNetCore.Components.EventCallback.Factory.Create<Guid>(
+            new object(),
+            projectId =>
+            {
+                created = projectId;
+                return Task.CompletedTask;
+            });
 
         await using var provider = services.BuildServiceProvider();
         await using var renderer = new AgentAtrium.Tests.Web.ComponentTestRenderer(provider);
-        var page = await renderer.RenderAsync<AgentAtrium.Web.Components.Pages.Projects>(
-            Microsoft.AspNetCore.Components.ParameterView.Empty);
+        var dialog = await renderer.RenderAsync<AgentAtrium.Web.Components.Projects.NewProjectDialog>(
+            Microsoft.AspNetCore.Components.ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Open"] = true,
+                ["OnCreated"] = onCreated
+            }));
 
-        var html = renderer.GetHtml(page.ComponentId);
+        var html = renderer.GetHtml(dialog.ComponentId);
         Assert.Contains("data-testid=\"new-project-name\"", html);
-        Assert.Contains("AgentAtrium", html);
+        Assert.Contains("data-testid=\"new-project-submit\"", html);
 
-        page.Component.Input.Name = "Created in the UI";
-        page.Component.Input.RepoPath = @"D:\dev\CreatedInUi";
-        page.Component.Input.DefaultBranch = "dev";
-        page.Component.Input.VerifyCommand = "dotnet build CreatedInUi.slnx";
+        dialog.Component.Input.Name = "Created in the UI";
+        dialog.Component.Input.RepoPath = @"D:\dev\CreatedInUi";
+        dialog.Component.Input.DefaultBranch = "dev";
+        dialog.Component.Input.VerifyCommand = "dotnet build CreatedInUi.slnx";
 
-        await renderer.Dispatcher.InvokeAsync(() => page.Component.CreateAsync());
+        await renderer.Dispatcher.InvokeAsync(() => dialog.Component.CreateAsync());
 
         await using var db = Database.CreateDbContext();
         var project = await db.Projects.AsNoTracking().SingleAsync(row => row.Name == "Created in the UI");
         Assert.Equal(@"D:\dev\CreatedInUi", project.RepoPath);
         Assert.Equal(5, await db.Agents.CountAsync(agent => agent.ProjectId == project.Id));
-        Assert.Contains(navigation.Navigations, target => target.Contains($"?project={project.Id}"));
+        Assert.Equal(project.Id, created);
+    }
+
+    [Fact]
+    public async Task ProjectService_RefusesCreateForANonAdminUser()
+    {
+        await Database.SeedAsync();
+        var service = new ProjectService(
+            Database.CreateFactory(),
+            TimeProvider.System,
+            new NonAdminProjectAccess());
+
+        var result = await service.CreateAsync(new ProjectCreateInput
+        {
+            Name = "User cannot create this",
+            RepoPath = @"D:\dev\Nope"
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(AgentAtrium.Web.Localization.UiText.Messages.AdminOnly, result.Error);
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.Projects.AnyAsync(project => project.Name == "User cannot create this"));
+    }
+
+    private sealed class NonAdminProjectAccess : IProjectAccess
+    {
+        public Task<ProjectAccessDecision> CheckAsync(
+            Guid projectId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.Forbidden, projectId));
+
+        public Task<ProjectAccessDecision> CheckRunAsync(
+            Guid runId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.ProjectNotFound, Guid.Empty));
+
+        public Task<ProjectAccessDecision> CheckAutonomySessionAsync(
+            Guid sessionId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.ProjectNotFound, Guid.Empty));
+
+        public Task<bool> IsAdminAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
+
+        public Task<Guid?> GetAccountIdAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<Guid?>(Guid.NewGuid());
+
+        public Task<IReadOnlySet<Guid>?> GetVisibleProjectIdsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlySet<Guid>?>(new HashSet<Guid>());
     }
 }

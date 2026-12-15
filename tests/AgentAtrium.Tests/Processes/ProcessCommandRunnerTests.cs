@@ -207,6 +207,10 @@ public sealed class ProcessCommandRunnerTests
             // for the full budget. The elapsed assertion below proves it did not.
             OutputDrainTimeout = TimeSpan.FromSeconds(15)
         });
+        // Let the runner finish attaching the OS container before the shell spawns the background
+        // child: the Windows job guarantee covers descendants created after assignment (see
+        // WindowsJobObject remarks), and spawning one during CreateProcess startup is inherently
+        // racy on a loaded host. The containment assertion itself is unchanged.
         var spawnPath = Path.Combine(directory.Path, "spawn-child.txt");
         var childStartedPath = Path.Combine(directory.Path, ChildStartedMarker);
         var shellExitedPath = Path.Combine(directory.Path, "shell-exited.txt");

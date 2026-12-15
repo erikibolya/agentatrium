@@ -9,9 +9,10 @@ public enum VerifyFailureClass
     Succeeded,
 
     /// <summary>
-    /// The task never got a fair verify attempt: the worker/OpenCode lane disappeared, or an
-    /// orphaned test host kept a worktree DLL locked so the build could not copy it. This is
-    /// retried on the infrastructure budget and does not spend an agent attempt.
+    /// The task never got a fair verify attempt: the worker/OpenCode lane disappeared, the verify
+    /// command timed out, or an orphaned test host kept a worktree DLL locked so the build could
+    /// not copy it. This is retried on the infrastructure budget and does not spend an agent
+    /// attempt.
     /// </summary>
     Infrastructure,
 
@@ -24,13 +25,14 @@ public enum VerifyFailureClass
 /// keeps a run worktree's <c>bin</c> DLL open, so the next build fails while MSBuild copies it
 /// (MSB3026/MSB3027). That failure says nothing about the code the builder wrote: the lock is
 /// infrastructure and the task must go back to Ready without spending an agent attempt. The same
-/// is true when the worker lane vanished before it could run the command.
+/// is true when the worker lane vanished before it could run the command or the command timed out.
 /// </summary>
 /// <remarks>
-/// Only the MSBuild lock codes and the worker-lane marker are infrastructure. A compiler error, a
-/// failing test, or a test timeout stays <see cref="VerifyFailureClass.VerifyFailed"/> so the
-/// builder receives the real feedback. Keeping this classification in Core lets the executor and
-/// the tests share one definition instead of matching strings in two places.
+/// Only the MSBuild copy-lock diagnostic, the timeout and the worker-lane marker are
+/// infrastructure. A compiler error, a failing test, or any other run failure stays
+/// <see cref="VerifyFailureClass.VerifyFailed"/> so the builder receives the real feedback.
+/// Keeping this classification in Core lets the executor and the tests share one definition
+/// instead of matching strings in two places.
 /// </remarks>
 public static class VerifyFailureClassifier
 {
@@ -39,6 +41,12 @@ public static class VerifyFailureClassifier
 
     /// <summary>MSBuild's "could not copy the file" error code.</summary>
     public const string LockCopyErrorCode = "MSB3027";
+
+    /// <summary>Marker used by the persisted-failure classifier for an MSB3026 lock.</summary>
+    public const string Msb3026Marker = LockCopyCode;
+
+    /// <summary>Marker used by the persisted-failure classifier for an MSB3027 lock.</summary>
+    public const string Msb3027Marker = LockCopyErrorCode;
 
     /// <summary>True when the command result is a stale testhost/DLL lock.</summary>
     public static bool IsStaleTestHostLock(CommandResult result)
@@ -60,6 +68,14 @@ public static class VerifyFailureClassifier
         !HasRealFailureEvidence(stdout) &&
         !HasRealFailureEvidence(stderr);
 
+    /// <summary>
+    /// True when verify output names a recognized MSBuild copy lock (MSB3026/MSB3027), which
+    /// happens when a stale test host still holds a worktree DLL. Also accepts the persisted
+    /// combined feedback; a failing test that merely mentions a code is not a lock.
+    /// </summary>
+    public static bool IsLockedWorktreeOutput(string? output) =>
+        IsStaleTestHostLock(output, null);
+
     /// <summary>Classifies one verify command result.</summary>
     public static VerifyFailureClass Classify(CommandResult result)
     {
@@ -70,9 +86,12 @@ public static class VerifyFailureClassifier
             return VerifyFailureClass.Succeeded;
         }
 
-        // A worker or OpenCode lane that disappeared before the command could run is the same
-        // class of failure: the task never got its verify attempt.
-        if (result.InfrastructureFailure || IsStaleTestHostLock(result))
+        // A worker or OpenCode lane that disappeared before the command could run, a timeout,
+        // and a stale testhost holding a worktree DLL are all infrastructure: the task never got
+        // its verify attempt and retries on the infrastructure budget.
+        if (result.InfrastructureFailure ||
+            result.TimedOut ||
+            IsStaleTestHostLock(result))
         {
             return VerifyFailureClass.Infrastructure;
         }

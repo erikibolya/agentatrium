@@ -13,8 +13,9 @@ public sealed class VerifyFailureClassifierTests
         int exitCode,
         string stdout = "",
         string stderr = "",
-        bool infrastructure = false) =>
-        new(exitCode, stdout, stderr, TimeSpan.FromSeconds(1), false, false, infrastructure);
+        bool infrastructure = false,
+        bool timedOut = false) =>
+        new(exitCode, stdout, stderr, TimeSpan.FromSeconds(1), timedOut, false, infrastructure);
 
     [Theory]
     [InlineData("error MSB3026: Could not copy \"obj\\x.dll\" to \"bin\\x.dll\".")]
@@ -208,6 +209,16 @@ public sealed class VerifyFailureClassifierTests
     }
 
     [Fact]
+    public void Classify_VerifyTimeoutAndWorkerLaneFailure_AreInfrastructure()
+    {
+        var timedOut = Result(-1, timedOut: true);
+        var lane = Result(1, stderr: "worker offline", infrastructure: true);
+
+        Assert.Equal(VerifyFailureClass.Infrastructure, VerifyFailureClassifier.Classify(timedOut));
+        Assert.Equal(VerifyFailureClass.Infrastructure, VerifyFailureClassifier.Classify(lane));
+    }
+
+    [Fact]
     public void RealCompileOrTestFailure_StaysVerifyFailed()
     {
         var compile = Result(1, stdout: "src/Foo.cs(1,1): error CS0103: The name 'bar' does not exist.");
@@ -217,6 +228,17 @@ public sealed class VerifyFailureClassifierTests
         Assert.Equal(VerifyFailureClass.VerifyFailed, VerifyFailureClassifier.Classify(test));
         Assert.Equal(RunFailureReason.VerifyFailed, VerifyFailureClassifier.FailureReason(
             VerifyFailureClassifier.Classify(compile)));
+    }
+
+    [Fact]
+    public void Classify_GenuineCompileOrTestFailure_IsATaskFailure()
+    {
+        var result = Result(
+            1,
+            "Failed! - Failed: 1, Passed: 20",
+            "src/Parser.cs(12,5): error CS1002: ; expected");
+
+        Assert.Equal(VerifyFailureClass.VerifyFailed, VerifyFailureClassifier.Classify(result));
     }
 
     [Fact]
