@@ -2276,7 +2276,7 @@ real `DesignService`, so a reload reads persisted rows instead of component stat
 | DS-13 — fullscreen falls back to an in-page dialog with the same sandboxed iframe, title, close control and preserved width; Escape/close exit; native mode uses the stage dialog and the `OnNativeFullscreenChangedAsync` invokable returns to the studio | `DesignStudioUiTests.DS13_FullscreenFallsBackToOverlayPreservesWidthAndClosesWithEscapeOrButton` / `DesignStudioUiTests.DS13_FullscreenNativeModeUsesStageDialogAndNativeExitInvokableReturnsToStudio` | ✅ |
 | DS-13 — the inspector drawer is closed by default and opens with Brief/Comments/Decision/Live-preview tabs, roving tab state, hidden inactive panels, Escape close and an overlay layout; members have no Decision tab or controls | `DesignStudioUiTests.DS13_InspectorDrawerHasBriefCommentsDecisionAndLivePreviewTabsWithRovingState` / `DesignStudioUiTests.DS13_MemberHasNoDecisionPanelAndNoSelectOrDecisionControls` | ✅ |
 | DS-13 — responsive preview-first markup uses the viewport-height flex root, no max-width container, horizontally scrollable tab strip, stage scroll and an overlay bottom-sheet/right-drawer inspector | `DesignStudioUiTests.DS13_StudioUsesResponsivePreviewFirstClassesAndOverlayDrawerMarkup` | ✅ |
-| DS-23 — responsive height chain: from `md` up the root is a fixed viewport column (`md:h-dvh md:overflow-hidden`), the stage keeps `md:h-auto md:min-h-[320px] md:flex-1 lg:min-h-0`, and below `md` it keeps `h-[clamp(420px,68dvh,640px)] flex-none`; the frame shell carries inline `height:100%;min-height:100%`, and `design-preview-width`, the three viewport preset buttons, `design-preview-fullscreen` and `design-inspector-toggle` carry the ids the JS module and focus return look up | `DesignStudioUiTests.DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight` | ✅ |
+| DS-23 — responsive height chain: from `md` up the root is a fixed viewport column (`md:h-dvh md:overflow-hidden`), the stage keeps `md:h-auto md:min-h-[320px] md:flex-1 lg:min-h-0`, and below `md` it keeps `h-[clamp(420px,68dvh,640px)] flex-none`; the frame shell carries inline `height:100%;min-height:100%` and available previews keep their exact preset width without the fallback `max-width:100%` clamp, and `design-preview-width`, the three viewport preset buttons, `design-preview-fullscreen` and `design-inspector-toggle` carry the ids the JS module and focus return look up | `DesignStudioUiTests.DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight` | ✅ |
 | DS-13 — the JS module clamps widths, classifies presets, updates the DOM (`data-preview-width`, readout, slider ARIA, preset pressed state) live during pointer drag, preserves the Blazor readout text node, disables iframe hit-testing while dragging, cancels on Escape, commits once, prevents default only for handled resizer/tablist keys and bridges native fullscreen/overlay fallback | `web/test/design-studio.test.mjs` (`clampWidth clamps to bounds and presetForWidth/widthForPreset map exact presets` / `resizer drag updates width/readout live, clamps and commits once on pointerup` / `Escape cancels an active drag, restores the start width and does not commit` / `keyboard default prevention covers only handled resizer and tablist keys` / `live drag preserves the Blazor text node and disables iframe hit-testing until pointerup` / `enterFullscreen resolves native, listens for fullscreenchange exit once, and falls back to overlay`) | ✅ |
 | DS-13 — the project Design list shows status, round, variant count, owner, update time and the next action, and links each row into the studio; the list and studio projections translate against PostgreSQL | `DesignStudioUiTests.DS13_DesignListShowsStatusRoundVariantCountOwnerAndNextAction` / `DesignStudioPagePersistenceTests.DS13_ListAndStudioProjectionsTranslateAgainstPostgres` | ✅ |
 | DS-14 — study and variant comments are stored with author, round and scope; the comments inspector panel preserves per-variant drafts, switches scope with one visible body, validates blank input and reappears after a reload | `DesignStudioUiTests.DS14_CommentsPersistPerVariantAndStudyScopeWithDraftsAndValidation` / `DesignStudioPagePersistenceTests.DS14_CommentPersistsAcrossAReloadWithAuthorAndRound` / `DesignStudioPagePersistenceTests.DS14_VariantCommentPersistsWithItsVariantId` | ✅ |
@@ -2284,7 +2284,7 @@ real `DesignService`, so a reload reads persisted rows instead of component stat
 | DS-15 — a non-admin sees the studio and both comment composers but no decision tab/section, approve, reject, revision or variant-selection control | `DesignStudioUiTests.DS15_MemberSeesTheStudioAndCommentsButNoDecisionControls` | ✅ |
 | DS-16 — a board design task links to its studio and an implementation task links back to the approved study, with the Design review / From design badges | `DesignStudioUiTests.DS16_BoardRowsLinkDesignTasksToTheStudioAndImplementationTasksBack` | ✅ |
 | DS-17 — the brief panel is editable in Draft and read-only after approval inside the inspector | `DesignStudioUiTests.DS17_BriefIsEditableInDraftAndReadOnlyAfterApprovalInTheInspector` / `DesignBriefPanelTests` | ✅ |
-| DS-22 — a missing artifact shows the `missing_artifact` fallback with title/body, no iframe/fullscreen/open-window, a manager-only rebuild action with busy state and success/failure messages, and a member notice; a `not_rendered` variant shows the unavailable fallback without rebuild | `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice` / `DesignStudioUiTests.DS22_NotRenderedVariantShowsUnavailableFallbackWithoutIframeOrRebuild` | ✅ |
+| DS-22 — a missing artifact shows the `missing_artifact` fallback with title/body, no iframe/fullscreen/open-window, a manager-only rebuild action with busy state and success/failure messages, and a member notice; a `not_rendered` variant shows the unavailable fallback without rebuild; both fallback shells clamp to `max-width:100%` of the stage content box so the title/body/action are never broader than a narrow stage | `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice` / `DesignStudioUiTests.DS22_NotRenderedVariantShowsUnavailableFallbackWithoutIframeOrRebuild` | ✅ |
 | The studio labels are in the EN/CS catalog, and the Czech catalog overrides every new layout key | `DesignStudioUiTests.DS13_LocalizationCatalogHasEnglishAndCzechStudioLayoutKeys` / `LocalizationCatalogTests` / `LocalizationRenderingTests` | ✅ |
 
 ### Preview-first Design Studio and preview-recovery browser verification (2026-12-15)
@@ -2292,8 +2292,9 @@ real `DesignService`, so a reload reads persisted rows instead of component stat
 Independent browser verification of the preview-recovery path and the tabbed preview-first Design
 Studio at desktop, tablet and phone widths. The base branch carried the recovery backend and the
 layout contract ([`DESIGN_STUDIO_LAYOUT.md`](DESIGN_STUDIO_LAYOUT.md)); this pass checked the
-preview-first page, JS module, CSS, EN/CS copy and tests in a real browser, re-ran the layout fix
-for the tablet/phone height collapse, and re-captured the evidence on the merged head.
+preview-first page, JS module, CSS, EN/CS copy and tests in a real browser, fixed the tablet/phone
+height collapse and the missing-artifact fallback clipping on narrow stages, and re-captured the
+evidence on the merged head.
 
 Setup used a real ASP.NET Core host, headless Chromium through `playwright-core` 1.56.1 and a fresh
 PostgreSQL 17 database in the local `agentatrium-db` container:
@@ -2316,6 +2317,13 @@ npm run build --prefix web
 # Build the web host for the changed files
 dotnet build src/AgentAtrium.Web/AgentAtrium.Web.csproj --nologo -v:m
 
+# Start the local host on the browser-verify database and artifact root
+ASPNETCORE_ENVIRONMENT=Development \
+ConnectionStrings__Atrium='Host=localhost;Port=5433;Database=atrium_browser_verify;Username=agentatrium;Password=agentatrium;Timeout=3' \
+DesignStudio__ArtifactRoot="$PWD/.agentatrium/browser-artifacts" \
+ProjectSync__Enabled=false \
+dotnet run --project src/AgentAtrium.Web --no-build --urls http://127.0.0.1:5099
+
 # Targeted design/localization suites
 dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj --no-build --nologo -v:m \
   --filter "FullyQualifiedName~DesignStudioUiTests|FullyQualifiedName~DesignPreviewRecoveryTests|FullyQualifiedName~DesignPreviewApiTests|FullyQualifiedName~DesignStudioPagePersistenceTests|FullyQualifiedName~LocalizationCatalogTests|FullyQualifiedName~LocalizationRenderingTests"
@@ -2335,13 +2343,15 @@ iframe state, drives the real preset buttons and pointer resizer, enters and exi
 Escape and the close button, clicks the open-in-new-window link into a new tab, exercises the
 inspector comments and admin decision controls, deletes `Editorial grid`'s stored `index.html` to
 trigger the fallback and rebuilds it through the manager action, then reloads to confirm persisted
-state.
+state. For the missing-artifact fallback it checks all three presets (`390`, `820`, `1280`) at every
+viewport and measures the fallback shell, title, body and Rebuild button against the stage content
+box (horizontal and vertical containment, horizontal centering, and no horizontal stage overflow).
 
-Browser result: **846 checks passed, 0 failed**, no browser console or page errors. Per-viewport
-checks: desktop 291, tablet 291, phone 264.
+Browser result: **1101 checks passed, 0 failed**, no browser console or page errors. Per-viewport
+checks: desktop 376, tablet 376, phone 349.
 
 ```json
-{"totalChecks":846,"failedChecks":0,"perViewport":{"desktop":291,"tablet":291,"phone":264},"consoleIssues":[]}
+{"totalChecks":1101,"failedChecks":0,"perViewport":{"desktop":376,"tablet":376,"phone":349},"consoleIssues":[]}
 ```
 
 Full machine-readable output (including every geometry sample and screenshot caption) is committed
@@ -2370,7 +2380,7 @@ clamp and the missing-artifact fallback at every viewport.
 | Fullscreen | Toggle enters native or overlay fullscreen, hides tabs/toolbar/resizer, shows the 44 px bar with variant title, preserved 820 px width and focused close button, keeps one sandboxed iframe; Escape and the close button both exit, restore the studio and preserve width; focus returns to `design-preview-fullscreen`. |
 | Open in new window | Link has the exact static preview href, `target="_blank"` and `rel="noopener noreferrer"`; clicking opens a new tab rendering the same preview document; the endpoint returns 200 HTML with `default-src 'none'`, `style-src 'unsafe-inline'` and no `allow-scripts`. |
 | Comments and decision controls | Inspector overlays without changing stage geometry (380 px right drawer on desktop, bottom sheet on tablet/phone); blank variant comment shows validation error and adds no row; variant and study comment scopes save, render and persist across reload; selection stays on its variant across tab switches; blank revision note shows required error without advancing the round; reject cancel keeps `Review`; approve persists `Approved`, selected-variant badge and notice across reload and hides select controls. |
-| Missing artifact and rebuild | Deleting Editorial grid's stored `index.html` and reloading shows `design-variant-preview-missing[data-missing-reason="missing_artifact"]`, friendly title/body, no iframe/fullscreen/open-window/select, retained resizer and manager `design-variant-rebuild`; the fallback fills the stage content height. Clicking rebuild restores `index.html`, renders the iframe with Editorial grid again, shows the rebuilt message and passes the stage/frame geometry checks. |
+| Missing artifact and rebuild | Deleting Editorial grid's stored `index.html` and reloading shows `design-variant-preview-missing[data-missing-reason="missing_artifact"]`, friendly title/body, no iframe/fullscreen/open-window/select, retained resizer and manager `design-variant-rebuild`; the fallback fills the stage content height and its shell, title, body and Rebuild button stay contained and horizontally centered inside the stage content box with no horizontal stage overflow at the Phone 390, Tablet 820 and Desktop 1280 presets at desktop, tablet and phone viewports. Clicking rebuild restores `index.html`, renders the iframe with Editorial grid again, shows the rebuilt message and passes the stage/frame geometry checks. |
 
 Evidence screenshots are committed under `docs/evidence/`:
 
@@ -2409,6 +2419,23 @@ Defects found during this browser pass and fixed with regression coverage:
 4. **Evidence assertions** — the browser harness measures the `design-variant-preview` shell and
    `design-preview-frame` iframe geometry against the stage content box instead of reporting only
    the stage container height.
+5. **Missing-artifact fallback clipped on narrow stages** — the fallback shell kept the selected
+   preset's fixed inline `width`, so at a 390 px phone viewport with the Tablet 820 px preset
+   selected the centered title, body and Rebuild button were laid out inside an 820 px shell and
+   pushed off-screen (measured after the fix: shell 358 px and stage content 358 px at x=16..374;
+   title x=106.9..283.1, body x=41..349 and Rebuild x=126.3..263.7 all centered at x=195; stage
+   `scrollWidth === clientWidth === 374`). The fix adds `max-width:100%` to the frame shell inline
+   style only when the active variant is unavailable (missing or not rendered), leaving available
+   previews on their requested preset width with horizontal stage scrolling. Reproduces with the
+   phone study (`55555553-5555-4555-8555-555555555553`), Editorial grid, Tablet preset, deleting
+   the stored `index.html` and reloading; covered by
+   `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice`,
+   `DS22_NotRenderedVariantShowsUnavailableFallbackWithoutIframeOrRebuild` (fallback shell carries
+   `max-width:100%`) and `DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight` (available
+   preview shell keeps `width:1280px;height:100%;min-height:100%` without the clamp). The browser
+   harness now asserts containment and centering of the fallback title, body and Rebuild button
+   within the stage content box at all three presets and all three viewports, and
+   `design-studio-phone-missing.png` was recaptured with the fully visible fallback.
 
 Targeted test output:
 
@@ -2425,10 +2452,24 @@ node --test web/test/design-studio.test.mjs
 # fail 0
 ```
 
-The supervisor's official verify command runs `dotnet build AgentAtrium.slnx` and
-`dotnet test AgentAtrium.slnx --no-build` on this head after the run; per the builder contract this
-session ran the targeted suites above and did not run the full verify command itself. The official
-run summary records the full-suite result.
+### Full-suite verification evidence (2026-12-15)
+
+The supervisor's official verify command ran on the merged task head:
+
+```text
+dotnet build AgentAtrium.slnx
+BUILD_EXIT:0
+
+dotnet test AgentAtrium.slnx --no-build
+Passed: 3336, Failed: 0, Skipped: 0, Total: 3336
+TEST_EXIT:0
+```
+
+The fallback-containment follow-up changes existing assertions inside the design suites, so the
+full test count is unchanged at 3336. Per the builder contract this session ran the targeted design
+and localization suites (84 passed, 0 failed) and `web/test/design-studio.test.mjs` (6 passed, 0
+failed) above; the supervisor owns and runs the official full build and test command on the final
+head.
 
 
 ## 14. Design Studio approval and implementation handoff (D4)

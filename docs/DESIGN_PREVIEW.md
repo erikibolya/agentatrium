@@ -192,8 +192,8 @@ store without changing the approval contract.
 | `DS-22` | `DesignPreviewRecoveryTests.DS22_DeletedIndexHtmlIsHiddenFromStudioAndManagerRebuildRestoresPreview` (deleted index.html is non-previewable, manager rebuild restores HTML with strict CSP, member gets 403) |
 | `DS-22` | `DesignPreviewRecoveryTests.DS22_RebuildChecksOutTheRetainedDesignCommitWhenTheWorktreeWasPruned` |
 | `DS-22` | `DesignPreviewRecoveryTests.DS22_RebuildReturnsATypedErrorWhenTheRetainedSourceIsGone` |
-| `DS-22` | `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice` |
-| `DS-23` | `DesignStudioUiTests.DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight` (md+ fixed viewport root, phone `flex-none` clamp stage, frame shell `height:100%;min-height:100%`, and the ids the JS resizer/focus use) |
+| `DS-22` | `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice` / `DS22_NotRenderedVariantShowsUnavailableFallbackWithoutIframeOrRebuild` (fallback frame shell clamps to `max-width:100%` of the stage content box) |
+| `DS-23` | `DesignStudioUiTests.DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight` (md+ fixed viewport root, phone `flex-none` clamp stage, frame shell `height:100%;min-height:100%`, available previews keep their exact preset width without the fallback clamp, and the ids the JS resizer/focus use) |
 | `DS-23` | `web/test/design-studio.test.mjs` (live drag readout text-node preservation and iframe pointer-events isolation) |
 
 ### Focused run evidence
@@ -220,11 +220,14 @@ commit:
 - tablet `55555552-5555-4555-8555-555555555552` at 900×1000;
 - phone `55555553-5555-4555-8555-555555555553` at 390×844.
 
-Browser result: **846 checks passed, 0 failed**, no console or page errors, split desktop 291 /
-tablet 291 / phone 264. Exact commands, test ids and the full check matrix are in
+Browser result: **1101 checks passed, 0 failed**, no console or page errors, split desktop 376 /
+tablet 376 / phone 349. Exact commands, test ids and the full check matrix are in
 [`TESTING.md`](TESTING.md) §13. The browser assertions compare `design-variant-preview` shell and
 `design-preview-frame` iframe geometry with the `design-preview-stage` content box at every width,
-preset, custom drag and missing-artifact fallback:
+preset, custom drag and missing-artifact fallback; for the fallback they also assert that the shell,
+title, body and Rebuild button stay horizontally and vertically contained and horizontally centered
+inside the stage content box with no horizontal stage overflow at the Phone 390, Tablet 820 and
+Desktop 1280 presets on desktop, tablet and phone viewports.
 
 | Viewport | Stage | Stage content | Frame shell | Preview iframe |
 |---|---|---|---|---|
@@ -232,15 +235,18 @@ preset, custom drag and missing-artifact fallback:
 | Tablet 900×1000 | 684.5 high | 668.5 high | 1280×668.5 | 1278×666.5 |
 | Phone 390×844 | 573.9 high | 557.9 high | 390×557.9 | 388×555.9 |
 
-The pass fixed four issues with regression coverage: the tablet/phone height chain (phone stage
+The pass fixed five issues with regression coverage: the tablet/phone height chain (phone stage
 was `flex-1` without `flex-none` and collapsed the iframe to 150 px; frame shell now carries
 `height:100%;min-height:100%` and `StageClass` has `flex-none` below `md` plus
 `md:h-auto md:min-h-[320px] md:flex-1 lg:min-h-0`), missing ids for the JS readout/preset/focus
-targets, live drag text-node replacement and iframe hit-testing, and browser assertions that
-previously measured only the stage container. Evidence screenshots (19 images) are committed under
+targets, live drag text-node replacement and iframe hit-testing, browser assertions that
+previously measured only the stage container, and the missing-artifact/not-rendered fallback shell
+staying at the selected preset width on a narrower phone stage (fix: inline `max-width:100%` only
+when the active variant is unavailable; available previews keep their requested width and
+horizontal stage scrolling). Evidence screenshots (19 images) are committed under
 `docs/evidence/design-studio-*.png` and `docs/evidence/design-studio-verification.json`; the ignored
 review copy with captions is `.agentatrium/evidence/manifest.json`. Targeted tests:
 `DesignStudioUiTests` + design preview/recovery/localization suites **84 passed, 0 failed**;
-`web/test/design-studio.test.mjs` **6 passed, 0 failed**. The supervisor's official verify command
-owns the full `dotnet build AgentAtrium.slnx && dotnet test AgentAtrium.slnx --no-build` run on this
-head.
+`web/test/design-studio.test.mjs` **6 passed, 0 failed**. Full suite on the merged head:
+`dotnet build AgentAtrium.slnx` exit 0, `dotnet test AgentAtrium.slnx --no-build` **3336 passed, 0
+failed, 0 skipped**.

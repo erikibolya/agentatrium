@@ -1,13 +1,13 @@
 {
-  "startedAt": "2026-12-15T14:54:08.144Z",
+  "startedAt": "2026-12-15T15:11:53.995Z",
   "baseUrl": "http://127.0.0.1:5099",
-  "totalChecks": 846,
+  "totalChecks": 1101,
   "failedChecks": 0,
   "failures": [],
   "perViewport": {
-    "desktop": 291,
-    "tablet": 291,
-    "phone": 264
+    "desktop": 376,
+    "tablet": 376,
+    "phone": 349
   },
   "consoleIssues": [],
   "geometry": {
@@ -138,7 +138,7 @@
       }
     }
   },
-  "finishedAt": "2026-12-15T14:54:24.939Z",
+  "finishedAt": "2026-12-15T15:12:08.903Z",
   "screenshots": [
     {
       "file": "design-studio-desktop.png",

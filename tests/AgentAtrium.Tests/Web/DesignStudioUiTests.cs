@@ -861,6 +861,9 @@ public sealed class DesignStudioUiTests
 
         var html = renderer.GetHtml(page.ComponentId);
         Assert.Contains("data-testid=\"design-variant-preview\"", html);
+        // The fallback shell must never stay wider than the stage viewport on narrow screens;
+        // otherwise its centered title, body and Rebuild action are clipped off-screen.
+        Assert.Contains("width:1280px;max-width:100%;height:100%;min-height:100%", html);
         Assert.Contains("data-testid=\"design-variant-preview-missing\"", html);
         Assert.Contains("data-missing-reason=\"missing_artifact\"", html);
         Assert.Contains("role=\"status\"", html);
@@ -958,6 +961,7 @@ public sealed class DesignStudioUiTests
         var page = await renderer.RenderAsync<DesignStudioPage>(StudioParameters());
 
         var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("width:1280px;max-width:100%;height:100%;min-height:100%", html);
         Assert.Contains("data-missing-reason=\"not_rendered\"", html);
         Assert.Contains("data-testid=\"design-preview-missing-title\"", html);
         Assert.Contains("This variant has not been rendered yet.", html);
@@ -1163,6 +1167,9 @@ public sealed class DesignStudioUiTests
         Assert.Contains("flex-none", html);
         Assert.Contains("md:h-auto md:min-h-[320px] md:flex-1 lg:min-h-0", html);
         Assert.Contains("width:1280px;height:100%;min-height:100%", html);
+        // Available previews keep the requested preset width (the stage scrolls horizontally)
+        // and never get the fallback's viewport clamp.
+        Assert.DoesNotContain("max-width:100%", html);
 
         // The JS resizer, live readout, preset buttons and pending-focus targets are found by id.
         Assert.Contains("id=\"design-preview-width\"", html);

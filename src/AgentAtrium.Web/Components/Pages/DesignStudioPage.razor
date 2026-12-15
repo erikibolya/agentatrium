@@ -1092,7 +1092,7 @@
              data-viewport="@ViewportForWidth(_previewWidthPx)"
              data-variant-id="@variant.Id"
              class="relative mx-auto h-full min-h-full rounded-xl border border-[#334155] bg-[#0b1120] shadow-[0_18px_60px_rgba(0,0,0,0.35)]"
-             style="@($"width:{_previewWidthPx}px;height:100%;min-height:100%")">
+             style="@($"width:{_previewWidthPx}px;{(!IsAvailable(variant) ? "max-width:100%;" : string.Empty)}height:100%;min-height:100%")">
             @if (IsAvailable(variant))
             {
                 <iframe id="design-preview-frame"
