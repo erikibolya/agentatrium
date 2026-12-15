@@ -193,6 +193,8 @@ store without changing the approval contract.
 | `DS-22` | `DesignPreviewRecoveryTests.DS22_RebuildChecksOutTheRetainedDesignCommitWhenTheWorktreeWasPruned` |
 | `DS-22` | `DesignPreviewRecoveryTests.DS22_RebuildReturnsATypedErrorWhenTheRetainedSourceIsGone` |
 | `DS-22` | `DesignStudioUiTests.DS22_MissingPreviewArtifactShowsFallbackBusyRebuildAndMemberNotice` |
+| `DS-23` | `DesignStudioUiTests.DS23_TabletAndPhoneLayoutKeepDefiniteStageAndFrameHeight` (md+ fixed viewport root, phone `flex-none` clamp stage, frame shell `height:100%;min-height:100%`, and the ids the JS resizer/focus use) |
+| `DS-23` | `web/test/design-studio.test.mjs` (live drag readout text-node preservation and iframe pointer-events isolation) |
 
 ### Focused run evidence
 
@@ -205,3 +207,40 @@ dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj \
 
 Result: **25 tests passed, 0 failed** across the five affected classes (the same evidence is
 recorded in `docs/TESTING.md`). `dotnet build AgentAtrium.slnx` also exits 0.
+
+### Preview-first layout and recovery browser verification (2026-12-15)
+
+Independent browser verification of the preview-recovery path and the tabbed preview-first Design
+Studio was run against the local ASP.NET Core host, PostgreSQL 17 (`atrium_browser_verify`) and
+headless Chromium via `playwright-core` 1.56.1. Each viewport had its own seeded `Review` study
+with three variants (`Compact rail`, `Editorial grid`, `Soft cards`) and a retained git source
+commit:
+
+- desktop `55555551-5555-4555-8555-555555555551` at 1440×900;
+- tablet `55555552-5555-4555-8555-555555555552` at 900×1000;
+- phone `55555553-5555-4555-8555-555555555553` at 390×844.
+
+Browser result: **846 checks passed, 0 failed**, no console or page errors, split desktop 291 /
+tablet 291 / phone 264. Exact commands, test ids and the full check matrix are in
+[`TESTING.md`](TESTING.md) §13. The browser assertions compare `design-variant-preview` shell and
+`design-preview-frame` iframe geometry with the `design-preview-stage` content box at every width,
+preset, custom drag and missing-artifact fallback:
+
+| Viewport | Stage | Stage content | Frame shell | Preview iframe |
+|---|---|---|---|---|
+| Desktop 1440×900 | 570.5 high | 554.5 high | 1280×554.5 | 1278×552.5 |
+| Tablet 900×1000 | 684.5 high | 668.5 high | 1280×668.5 | 1278×666.5 |
+| Phone 390×844 | 573.9 high | 557.9 high | 390×557.9 | 388×555.9 |
+
+The pass fixed four issues with regression coverage: the tablet/phone height chain (phone stage
+was `flex-1` without `flex-none` and collapsed the iframe to 150 px; frame shell now carries
+`height:100%;min-height:100%` and `StageClass` has `flex-none` below `md` plus
+`md:h-auto md:min-h-[320px] md:flex-1 lg:min-h-0`), missing ids for the JS readout/preset/focus
+targets, live drag text-node replacement and iframe hit-testing, and browser assertions that
+previously measured only the stage container. Evidence screenshots (19 images) are committed under
+`docs/evidence/design-studio-*.png` and `docs/evidence/design-studio-verification.json`; the ignored
+review copy with captions is `.agentatrium/evidence/manifest.json`. Targeted tests:
+`DesignStudioUiTests` + design preview/recovery/localization suites **84 passed, 0 failed**;
+`web/test/design-studio.test.mjs` **6 passed, 0 failed**. The supervisor's official verify command
+owns the full `dotnet build AgentAtrium.slnx && dotnet test AgentAtrium.slnx --no-build` run on this
+head.

@@ -97,6 +97,7 @@
                                 </div>
                             </div>
                             <button type="button"
+                                    id="design-inspector-toggle"
                                     data-testid="design-inspector-toggle"
                                     aria-expanded="@(_inspectorOpen ? "true" : "false")"
                                     aria-controls="design-inspector"
@@ -218,6 +219,7 @@
                                              class="flex min-w-0 items-center gap-1.5 overflow-x-auto scrollbar-hide">
                                             <span class="shrink-0 font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Design.ViewportLabel</span>
                                             <button type="button"
+                                                    id="design-viewport-phone"
                                                     data-testid="design-viewport-phone"
                                                     data-preset="phone"
                                                     aria-pressed="@(_previewWidthPx == PhoneWidth ? "true" : "false")"
@@ -225,6 +227,7 @@
                                                     class="@ToolbarButtonClass(_previewWidthPx == PhoneWidth)"
                                                     @onclick="() => SetPreviewWidth(PhoneWidth)">@UiText.Design.ViewportPhone</button>
                                             <button type="button"
+                                                    id="design-viewport-tablet"
                                                     data-testid="design-viewport-tablet"
                                                     data-preset="tablet"
                                                     aria-pressed="@(_previewWidthPx == TabletWidth ? "true" : "false")"
@@ -232,6 +235,7 @@
                                                     class="@ToolbarButtonClass(_previewWidthPx == TabletWidth)"
                                                     @onclick="() => SetPreviewWidth(TabletWidth)">@UiText.Design.ViewportTablet</button>
                                             <button type="button"
+                                                    id="design-viewport-desktop"
                                                     data-testid="design-viewport-desktop"
                                                     data-preset="desktop"
                                                     aria-pressed="@(_previewWidthPx == DesktopWidth ? "true" : "false")"
@@ -240,7 +244,8 @@
                                                     @onclick="() => SetPreviewWidth(DesktopWidth)">@UiText.Design.ViewportDesktop</button>
                                         </div>
 
-                                        <span data-testid="design-preview-width"
+                                        <span id="design-preview-width"
+                                              data-testid="design-preview-width"
                                               data-width="@_previewWidthPx"
                                               aria-live="off"
                                               class="shrink-0 font-mono text-[11px] text-[#e2e8f0] tabular-nums">@WidthLabel(_previewWidthPx)</span>
@@ -265,6 +270,7 @@
                                             @if (activeAvailable)
                                             {
                                                 <button type="button"
+                                                        id="design-preview-fullscreen"
                                                         data-testid="design-preview-fullscreen"
                                                         aria-pressed="@(_fullscreenMode != FullscreenMode.None ? "true" : "false")"
                                                         data-fullscreen-mode="@FullscreenValue"
@@ -739,7 +745,7 @@
 
     private string StageClass => _fullscreenMode == FullscreenMode.Native
         ? "design-preview-stage flex h-dvh w-full flex-col overflow-hidden bg-black p-0"
-        : "design-preview-stage relative h-[clamp(420px,68dvh,640px)] min-h-0 min-w-0 flex-1 overflow-auto scrollbar-thin px-2 py-2 md:h-auto lg:px-3";
+        : "design-preview-stage relative h-[clamp(420px,68dvh,640px)] min-h-0 min-w-0 flex-none overflow-auto scrollbar-thin px-2 py-2 md:h-auto md:min-h-[320px] md:flex-1 lg:min-h-0 lg:px-3";
 
     protected override async Task OnParametersSetAsync()
     {
@@ -1086,7 +1092,7 @@
              data-viewport="@ViewportForWidth(_previewWidthPx)"
              data-variant-id="@variant.Id"
              class="relative mx-auto h-full min-h-full rounded-xl border border-[#334155] bg-[#0b1120] shadow-[0_18px_60px_rgba(0,0,0,0.35)]"
-             style="@($"width:{_previewWidthPx}px;height:100%")">
+             style="@($"width:{_previewWidthPx}px;height:100%;min-height:100%")">
             @if (IsAvailable(variant))
             {
                 <iframe id="design-preview-frame"
