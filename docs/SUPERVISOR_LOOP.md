@@ -604,14 +604,15 @@ Source: `RunExecutor.cs` (`WaitForIdleAsync`, `CollectEvidenceAsync`, `PersistEv
 ### 3.5 Run the verify command and commit remaining work
 
 **What happens.** `Project.VerifyCommand` was required before the run. `ICommandRunner` runs it in
-the worktree with `VerifyTimeoutSeconds`; the command, exit code, capped stdout/stderr (64 KB per
-stream) and duration are persisted. A non-zero or timed-out command is `VerifyFailed`, with
-capped stderr as feedback. On success, `CommitAllAsync` runs `git add -A` and
+the worktree with `VerifyTimeoutSeconds`; the command, exit code, normalized/redacted capped
+stdout/stderr (64 KB per stream) and duration are persisted. A non-zero command is `VerifyFailed`
+(and a timeout emits `verify.timed_out` and is `Infrastructure`), with bounded, prioritized,
+redacted stdout/stderr evidence and the failure metadata as feedback. On success, `CommitAllAsync` runs `git add -A` and
 `git commit -m "chore: record remaining changes for task <id>"`; if the worktree is already clean,
 `ResolveHeadAsync` records `HEAD`. The commit is the reviewed artifact.
 
 **Durable artifacts.** `Runs.VerifyCommand`, `VerifyExitCode`, `VerifyStdout`, `VerifyStderr`,
-`VerifyDurationMs`, `verify.completed`/`verify.failed`, `Runs.CommitSha`.
+`VerifyDurationMs`, `verify.completed`/`verify.failed`/`verify.timed_out`, `Runs.CommitSha`.
 
 Source: `RunExecutor.cs` (`RunVerifyAsync`), `GitWorktreeService.cs` (`CommitAllAsync`).
 
