@@ -1,6 +1,7 @@
 ﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Localization;
@@ -568,6 +569,20 @@ public sealed class DashboardService(
         var canSubmitTask = access is null ||
             (await access.CheckAsync(project.Id, ProjectCapability.SubmitTask, cancellationToken)).Allowed;
 
+        // The durable row survives a process restart; the in-memory store is only a fast path.
+        var syncReport = syncState?.Get(project.Id);
+        if (syncReport is null)
+        {
+            var durable = await db.ProjectSyncStates
+                .AsNoTracking()
+                .SingleOrDefaultAsync(state => state.ProjectId == project.Id, cancellationToken);
+            if (durable is not null)
+            {
+                syncReport = durable.ToReport();
+                syncState?.Record(syncReport);
+            }
+        }
+
         return (new DashboardSnapshot(
             project.Id,
             project.Name,
@@ -582,7 +597,7 @@ public sealed class DashboardService(
             TemporaryBoosts: boostSummaries,
             CanManage: canManage,
             CanReview: canReview,
-            ProjectSync: syncState?.Get(project.Id),
+            ProjectSync: syncReport,
             CanSubmitTask: canSubmitTask,
             Teams: teamCards),
             activeWorkers);

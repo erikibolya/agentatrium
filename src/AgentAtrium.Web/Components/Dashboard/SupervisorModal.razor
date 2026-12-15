@@ -1,0 +1,166 @@
+@using AgentAtrium.Web.Components.Office
+
+@* The live Supervisor and OpenCode surfaces live behind one fixed bottom-left trigger on both
+   Board and Office. The modal reads the same LoopPanel and snapshot-backed OpenCode card as the
+   rest of the app, so it never invents state. It closes from the button, Escape or the backdrop
+   and returns keyboard focus to its trigger. *@
+<div data-testid="supervisor-modal-root">
+    <button type="button"
+            @ref="_triggerButton"
+            id="supervisor-modal-trigger"
+            data-testid="supervisor-modal-trigger"
+            aria-haspopup="dialog"
+            aria-controls="supervisor-modal"
+            aria-expanded="@(_open ? "true" : "false")"
+            aria-label="@UiText.ProjectPanel.SupervisorOpen"
+            title="@UiText.ProjectPanel.SupervisorOpen"
+            class="fixed bottom-4 left-4 z-40 inline-flex max-w-[240px] items-center gap-2 rounded-full border border-[#38bdf8]/40 bg-[#111827]/95 px-4 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] shadow-[0_12px_36px_rgba(2,6,23,0.55)] backdrop-blur transition hover:border-[#38bdf8]/70 hover:text-white"
+            @onclick="OpenAsync">
+        <span class="h-2 w-2 shrink-0 rounded-full bg-[#38bdf8]"></span>
+        <span class="truncate">@UiText.ProjectPanel.SupervisorOpen</span>
+    </button>
+
+    @if (_open)
+    {
+        <div data-testid="supervisor-modal-overlay"
+             class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+             @onclick="CloseAsync">
+            <div id="supervisor-modal"
+                 role="dialog"
+                 aria-modal="true"
+                 aria-labelledby="supervisor-modal-title"
+                 aria-describedby="supervisor-modal-description"
+                 data-testid="supervisor-modal"
+                 tabindex="-1"
+                 class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#334155] bg-[#111827] p-4 shadow-2xl scrollbar-thin sm:p-5"
+                 @onclick:stopPropagation
+                 @onkeydown="OnKeyDown">
+                <div class="flex items-start justify-between gap-3">
+                    <div class="min-w-0">
+                        <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">@UiText.ProjectPanel.SupervisorOpen</p>
+                        <h2 id="supervisor-modal-title" class="mt-1 text-[18px] font-semibold text-white">@UiText.ProjectPanel.SupervisorOpen</h2>
+                        <p id="supervisor-modal-description" class="mt-1 text-[12px] leading-5 text-[#94a3b8]">@UiText.ProjectPanel.SupervisorOpenHint</p>
+                    </div>
+                    <button type="button"
+                            @ref="_closeButton"
+                            data-testid="supervisor-modal-close"
+                            aria-label="@UiText.Common.Close"
+                            autofocus
+                            class="shrink-0 rounded-lg border border-[#334155] px-2.5 py-1 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
+                            @onclick="CloseAsync">@UiText.Common.Close</button>
+                </div>
+
+                <div class="mt-4 grid gap-3 lg:grid-cols-2">
+                    <section data-testid="supervisor-modal-supervisor"
+                             class="min-w-0 rounded-2xl border border-[#334155] bg-white/[0.02] p-3"
+                             aria-labelledby="supervisor-modal-supervisor-heading">
+                        <p id="supervisor-modal-supervisor-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Supervisor</p>
+                        <LoopPanel ProjectId="ProjectId" CanManage="CanManage" TestId="loop-panel" />
+                    </section>
+
+                    <div class="min-w-0">
+                        <OpenCodePanel Snapshot="Snapshot" />
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public DashboardSnapshot Snapshot { get; set; } = default!;
+
+    [Parameter] public Guid? ProjectId { get; set; }
+
+    [Parameter] public bool CanManage { get; set; } = true;
+
+    /// <summary>Test seam: renders the modal already open for static markup assertions.</summary>
+    [Parameter] public bool InitiallyOpen { get; set; }
+
+    private bool _open;
+    private bool _focusClosePending;
+    private bool _focusTriggerPending;
+    private ElementReference _triggerButton;
+    private ElementReference _closeButton;
+
+    /// <summary>True while the Supervisor/OpenCode modal is open.</summary>
+    public bool IsOpen => _open;
+
+    protected override void OnInitialized()
+    {
+        if (InitiallyOpen)
+        {
+            _open = true;
+        }
+    }
+
+    public Task OpenAsync()
+    {
+        if (!_open)
+        {
+            _open = true;
+            _focusClosePending = true;
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task CloseAsync()
+    {
+        if (_open)
+        {
+            _open = false;
+            _focusTriggerPending = true;
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task ToggleAsync() => _open ? CloseAsync() : OpenAsync();
+
+    public Task OnKeyDown(KeyboardEventArgs args) =>
+        string.Equals(args.Key, "Escape", StringComparison.Ordinal) ? CloseAsync() : Task.CompletedTask;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusClosePending && _open)
+        {
+            _focusClosePending = false;
+            await FocusAsync(_closeButton);
+        }
+        else if (_focusTriggerPending && !_open)
+        {
+            _focusTriggerPending = false;
+            await FocusAsync(_triggerButton);
+        }
+    }
+
+    private async Task FocusAsync(ElementReference element)
+    {
+        if (!IsInteractiveRenderer() || element.Id is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await element.FocusAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException)
+        {
+            // The circuit closed or the element was replaced between render and focus.
+        }
+    }
+
+    private bool IsInteractiveRenderer()
+    {
+        try
+        {
+            return RendererInfo.IsInteractive;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+}

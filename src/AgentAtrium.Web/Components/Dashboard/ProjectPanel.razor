@@ -1,11 +1,15 @@
-﻿@using AgentAtrium.Web.Components.Office
+@using AgentAtrium.Web.Components.Office
 
-@* The one project/team/loop panel. Board and Office both render this component on the left with
+@* The one project/team panel. Board and Office both render this component on the left with
    the same content, order and 320 px width, so the two views cannot drift into separate sidebars.
-   The Office no longer has a right-hand project panel. *@
+   The Office no longer has a right-hand project panel. Supervisor and OpenCode live in the
+   fixed bottom-left modal so the panel stays dedicated to the project, teams and their actions.
+   Below lg the same panel opens as a drawer from the fixed Project trigger. *@
 <aside data-testid="project-panel"
+       id="project-panel"
        data-panel="project"
-       class="hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex">
+       data-narrow-open="@(NarrowOpen ? "true" : "false")"
+       class="@PanelClass">
     @* The fixed top is one two-line rail: the project mark, its name and one meta line with the
        live read, agents, tasks and branch. The path and the repository sync strip moved into the
        scroll flow below, so the panel spends its height on the roster instead of stacked cards. *@
@@ -23,6 +27,14 @@
                 <span class="truncate">@RailMeta</span>
             </p>
         </div>
+        @if (NarrowOpen)
+        {
+            <button type="button"
+                    data-testid="project-panel-close"
+                    aria-label="@UiText.ProjectPanel.CloseProjectPanel"
+                    class="shrink-0 rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[#94a3b8] transition hover:text-white"
+                    @onclick="CloseNarrowAsync">@UiText.Common.Close</button>
+        }
     </div>
 
     <div class="flex min-h-0 flex-1 flex-col overflow-y-auto scrollbar-thin">
@@ -59,30 +71,50 @@
                         <span data-testid="project-sync-branch" class="min-w-0 truncate" title="@syncBranch">@syncBranch</span>
                     }
                 </div>
+                <div data-testid="project-sync-batch"
+                     class="mt-1 flex flex-wrap items-center gap-1.5 pl-3.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">
+                    <span data-testid="project-sync-policy" data-publish-policy="@sync.PublishPolicy">@UiText.ProjectPanel.PublishPolicyLabel: @sync.PublishPolicy</span>
+                    <span data-testid="project-sync-pending" data-pending="@sync.PendingCommitCount">@PendingLabel(sync)</span>
+                </div>
+                @if (WaitingLabel(sync) is { Length: > 0 } waiting)
+                {
+                    <p data-testid="project-sync-next" class="mt-1 pl-3.5 text-[10px] leading-4 text-[#94a3b8]">@waiting</p>
+                }
+                @if (CanManage && ProjectId is { } publishProjectId && OnPublishNow.HasDelegate)
+                {
+                    <button type="button"
+                            data-testid="project-sync-publish-now"
+                            class="mt-1.5 ml-3.5 rounded-lg border border-[#334155] px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/50 hover:text-white"
+                            @onclick="() => PublishNowAsync(publishProjectId)">@UiText.ProjectPanel.PublishNow</button>
+                }
             </section>
         }
 
         <section data-testid="project-panel-team" aria-labelledby="project-panel-team-heading" class="border-b border-[#334155]/70 p-3">
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-col gap-2">
                 <p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Teams</p>
-                <div class="flex items-center gap-1.5">
-                    @if (CanManage && OnBoost.HasDelegate)
-                    {
-                        <button type="button"
-                                data-testid="boost-button-sidebar"
-                                aria-label="Temporary boost"
-                                title="Add temporary externalists that expire automatically"
-                                class="rounded-lg border border-amber-300/30 bg-amber-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/60"
-                                @onclick="BoostAsync">Temporary boost</button>
-                    }
-                    @if (CanManage && OnHire.HasDelegate)
-                    {
-                        <button type="button"
-                                data-testid="hire-button-sidebar"
-                                class="rounded-lg border border-lime-300/30 bg-lime-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-200 transition hover:border-lime-300/60"
-                                @onclick="HireAsync">@UiText.ProjectPanel.HireAgent</button>
-                    }
-                </div>
+                @if (CanManage)
+                {
+                    <div data-testid="project-panel-actions" class="flex flex-wrap items-center gap-1.5">
+                        @if (OnBoost.HasDelegate)
+                        {
+                            <button type="button"
+                                    data-testid="boost-button-sidebar"
+                                    aria-label="Temporary boost"
+                                    title="Add temporary externalists that expire automatically"
+                                    class="rounded-lg border border-amber-300/30 bg-amber-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/60"
+                                    @onclick="BoostAsync">Temporary boost</button>
+                        }
+                        <AutonomyDevelopmentDialog Projects="Projects" ProjectId="ProjectId" />
+                        @if (OnHire.HasDelegate)
+                        {
+                            <button type="button"
+                                    data-testid="hire-button-sidebar"
+                                    class="rounded-lg border border-lime-300/30 bg-lime-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-200 transition hover:border-lime-300/60"
+                                    @onclick="HireAsync">@UiText.ProjectPanel.HireAgent</button>
+                        }
+                    </div>
+                }
             </div>
             @{
                 // The snapshot's team list is the only source of team grouping. A null list is the
@@ -184,102 +216,23 @@
             }
         </section>
 
-        <section data-testid="project-panel-supervisor" class="border-b border-[#334155]/70 p-3" aria-labelledby="project-panel-supervisor-heading">
-            <p id="project-panel-supervisor-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Supervisor</p>
-            <LoopPanel ProjectId="ProjectId" CanManage="CanManage" />
-        </section>
-
-        <section data-testid="project-panel-opencode" class="p-3" aria-labelledby="project-panel-opencode-heading">
-            <p id="project-panel-opencode-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.OpenCode</p>
-            <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4" data-testid="opencode-card">
-                <div class="flex items-center gap-2">
-                    <span class="h-2 w-2 rounded-full @OpenCodeDot"></span>
-                    <span class="text-[13px] font-medium text-white">@(Snapshot.OpenCodeProbeDelayed ? UiText.ProjectPanel.LiveDelayed : Snapshot.OpenCode.IsOnline ? UiText.ProjectPanel.Connected : UiText.Status.Offline)</span>
-                    <span data-testid="opencode-stream-state"
-                          data-connected="@(Snapshot.OpenCodeStreamConnected ? "true" : "false")"
-                          class="ml-auto font-mono text-[10px] uppercase tracking-[0.1em] @OpenCodeStreamTone">@OpenCodeStreamLabel</span>
-                </div>
-                <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@Snapshot.OpenCode.Message</p>
-                @if (Snapshot.OpenCodeWorkerName is { } workerName)
-                {
-                    <p data-testid="opencode-worker"
-                       data-worker="@workerName"
-                       class="mt-1 truncate font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]"
-                       title="@UiText.ProjectPanel.ActiveWorker">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerPrefix, workerName)</p>
-                }
-                @if (Snapshot.OpenCodeWorkerStale && Snapshot.OpenCodeWorkerFetchedAt is { } lastSeen)
-                {
-                    <p data-testid="opencode-last-seen"
-                       data-last-seen="@lastSeen.ToString("O")"
-                       class="mt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbbf24]"
-                       title="@UiText.ProjectPanel.WorkerNoAnswer">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.LastSeen, FormatTime(lastSeen))</p>
-                }
-                <p class="mt-1 text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.ActiveSessions, Snapshot.SessionCount)</p>
-
-                @if (LiveSessions.Count == 0)
-                {
-                    <p data-testid="opencode-offline"
-                       class="mt-3 rounded-xl border border-dashed border-[#334155] px-3 py-2 text-[12px] leading-5 text-[#94a3b8]">
-                        @OpenCodeEmptyText
-                    </p>
-                }
-                else
-                {
-                    <ul data-testid="opencode-sessions" class="mt-3 space-y-2">
-                        @foreach (var session in LiveSessions)
-                        {
-                            <li data-testid="opencode-session"
-                                data-session-id="@session.SessionId"
-                                data-connected="@(session.Connected ? "true" : "false")"
-                                class="rounded-xl border border-[#334155] bg-[#0b1120]/70 p-2.5">
-                                <div class="flex items-start justify-between gap-2">
-                                    <p data-testid="opencode-session-title" class="min-w-0 truncate text-[12px] font-medium text-white" title="@session.Title">@session.Title</p>
-                                    <span data-testid="opencode-session-status"
-                                          class="shrink-0 rounded-full border border-[#334155] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#94a3b8]">@session.Status</span>
-                                </div>
-                                <p data-testid="opencode-session-directory" class="mt-1 truncate font-mono text-[10px] text-[#64748b]" title="@(session.Directory ?? UiText.ProjectPanel.DirectoryUnknown)">@(session.Directory ?? UiText.ProjectPanel.DirectoryUnknown)</p>
-                                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                    @if (session.WaitingForApproval)
-                                    {
-                                        <span data-testid="opencode-waiting" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#fbbf24]">@UiText.ProjectPanel.NeedsApproval</span>
-                                    }
-                                    @if (session.IsReasoning)
-                                    {
-                                        <span data-testid="opencode-reasoning" class="rounded-full border border-[#a78bfa]/30 bg-[#a78bfa]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#c4b5fd]">@UiText.ProjectPanel.Reasoning</span>
-                                    }
-                                </div>
-                                <p data-testid="opencode-current-tool"
-                                   data-tool-status="@(session.CurrentToolStatus ?? "none")"
-                                   class="mt-1.5 truncate font-mono text-[11px] text-[#cbd5e1]">
-                                    @(session.CurrentTool is null ? UiText.ProjectPanel.NoTool : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.RunningTool, session.CurrentTool, session.CurrentToolStatus ?? UiText.ProjectPanel.Running))
-                                </p>
-                                @if (session.Tools.Count > 0)
-                                {
-                                    <ol data-testid="opencode-tool-timeline" class="mt-1.5 space-y-0.5">
-                                        @foreach (var tool in session.Tools.TakeLast(4))
-                                        {
-                                            <li data-tool-name="@tool.Name" data-tool-status="@tool.Status" class="flex items-center justify-between gap-2 font-mono text-[10px] text-[#94a3b8]">
-                                                <span class="min-w-0 truncate">@tool.Name</span>
-                                                <span class="shrink-0 uppercase tracking-[0.06em] text-[#64748b]">@tool.Status</span>
-                                            </li>
-                                        }
-                                    </ol>
-                                }
-                                <p class="mt-1.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.LastEvent, FormatTime(session.LastEventAt))</p>
-                            </li>
-                        }
-                    </ul>
-                }
-            </div>
-        </section>
     </div>
 </aside>
 
 @code {
     [Parameter, EditorRequired] public DashboardSnapshot Snapshot { get; set; } = default!;
 
-    /// <summary>The project the supervisor loop controls act on; null renders their empty state.</summary>
+    /// <summary>The project the panel actions act on; null keeps the empty state.</summary>
     [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>The permitted projects handed to the Autonomous development dialog.</summary>
+    [Parameter] public IReadOnlyList<ProjectSummary>? Projects { get; set; }
+
+    /// <summary>True while the narrow-screen drawer presentation is open.</summary>
+    [Parameter] public bool NarrowOpen { get; set; }
+
+    /// <summary>Closes the narrow drawer from its close button.</summary>
+    [Parameter] public EventCallback OnCloseNarrow { get; set; }
 
     /// <summary>The selected agent, highlighted in the shared team list.</summary>
     [Parameter] public Guid? SelectedAgentId { get; set; }
@@ -295,9 +248,20 @@
     /// <summary>Opens the short-lived externalist boost; absent when the host does not offer it.</summary>
     [Parameter] public EventCallback OnBoost { get; set; }
 
+    /// <summary>Forces publication of the pending auto-sync batch; absent on read-only surfaces.</summary>
+    [Parameter] public EventCallback<Guid> OnPublishNow { get; set; }
+
     private Task HireAsync() => OnHire.InvokeAsync();
 
     private Task BoostAsync() => OnBoost.InvokeAsync();
+
+    private Task PublishNowAsync(Guid projectId) => OnPublishNow.InvokeAsync(projectId);
+
+    private Task CloseNarrowAsync() => OnCloseNarrow.InvokeAsync();
+
+    private string PanelClass => NarrowOpen
+        ? "project-panel-drawer-open w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]"
+        : "hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex";
 
     /// <summary>Best-effort browser storage: the collapse preference is local to the browser.</summary>
     [Inject] private IServiceProvider Services { get; set; } = default!;
@@ -501,8 +465,6 @@
 
     [Parameter] public string LiveTitle { get; set; } = string.Empty;
 
-    private IReadOnlyList<OpenCodeLiveSession> LiveSessions => Snapshot.LiveSessions ?? [];
-
     /// <summary>
     /// The rail mark is derived from the real project name, never a fixed "AA": two words give
     /// their initials, one word gives its first two letters.
@@ -559,46 +521,6 @@
         }
     }
 
-    private string OpenCodeDot => Snapshot.OpenCodeProbeDelayed
-        ? "bg-[#fbbf24]"
-        : Snapshot.OpenCode.IsOnline
-            ? "bg-[#a3e635]"
-            : "bg-[#fbbf24]";
-
-    private string OpenCodeStreamLabel => Snapshot.OpenCodeProbeDelayed
-        ? UiText.ProjectPanel.StreamDelayed
-        : Snapshot.OpenCodeStreamConnected
-            ? UiText.ProjectPanel.StreamLive
-            : Snapshot.OpenCode.IsOnline
-                ? UiText.ProjectPanel.StreamOffline
-                : UiText.Status.Offline;
-
-    private string OpenCodeStreamTone => Snapshot.OpenCodeProbeDelayed
-        ? "text-[#fbbf24]"
-        : Snapshot.OpenCodeStreamConnected
-            ? Snapshot.OpenCodeWorkerStale
-                ? "text-[#fbbf24]"
-                : "text-[#a3e635]"
-            : Snapshot.OpenCode.IsOnline
-                ? "text-[#fbbf24]"
-                : "text-[#94a3b8]";
-
-    private string OpenCodeEmptyText => Snapshot.OpenCodeWorkerName is { } worker
-        ? Snapshot.OpenCodeProbeDelayed
-            ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerLiveDelayed, worker)
-            : Snapshot.OpenCode.IsOnline
-                ? Snapshot.OpenCodeStreamConnected
-                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerConnected, worker)
-                    : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerStreamOffline, worker)
-                : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerOffline, worker)
-        : Snapshot.OpenCodeProbeDelayed
-            ? UiText.ProjectPanel.LiveDelayed
-            : Snapshot.OpenCode.IsOnline
-                ? Snapshot.OpenCodeStreamConnected
-                    ? UiText.ProjectPanel.StreamConnected
-                    : UiText.ProjectPanel.StreamOfflineHint
-                : UiText.ProjectPanel.OpenCodeOffline;
-
     private string AgentRowClass(AgentCard agent) =>
         $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(SelectedAgentId == agent.Id ? "border-[#38bdf8]/40 bg-[#38bdf8]/10" : "border-transparent hover:border-[#334155] hover:bg-[#172033]")}";
 
@@ -618,8 +540,8 @@
     {
         ProjectSyncState.Published or ProjectSyncState.Superseded
             or ProjectSyncState.Synchronized or ProjectSyncState.UpToDate => "bg-[#34d399]",
-        ProjectSyncState.Busy or ProjectSyncState.Disabled or ProjectSyncState.NoWorker
-            or ProjectSyncState.NoRemote => "bg-[#fbbf24]",
+        ProjectSyncState.Batching or ProjectSyncState.Busy or ProjectSyncState.Disabled
+            or ProjectSyncState.NoWorker or ProjectSyncState.NoRemote => "bg-[#fbbf24]",
         ProjectSyncState.Blocked or ProjectSyncState.Failed => "bg-[#f87171]",
         _ => "bg-[#64748b]"
     };
@@ -629,11 +551,46 @@
     {
         ProjectSyncState.Published or ProjectSyncState.Superseded
             or ProjectSyncState.Synchronized or ProjectSyncState.UpToDate => "border-[#34d399]/30 bg-[#34d399]/10 text-[#6ee7b7]",
-        ProjectSyncState.Busy or ProjectSyncState.Disabled or ProjectSyncState.NoWorker
-            or ProjectSyncState.NoRemote => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        ProjectSyncState.Batching or ProjectSyncState.Busy or ProjectSyncState.Disabled
+            or ProjectSyncState.NoWorker or ProjectSyncState.NoRemote => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
         ProjectSyncState.Blocked or ProjectSyncState.Failed => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
         _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
     };
+
+    private static string PendingLabel(ProjectSyncReport sync)
+    {
+        var age = sync.OldestPendingCommitAt is { } oldest
+            ? string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.ProjectPanel.PublishOldestAge,
+                Math.Max(0, (int)Math.Floor((sync.OccurredAt - oldest).TotalMinutes)))
+            : UiText.ProjectPanel.PublishOldestUnknown;
+        return string.Format(
+            System.Globalization.CultureInfo.CurrentCulture,
+            UiText.ProjectPanel.PublishPending,
+            sync.PendingCommitCount,
+            age);
+    }
+
+    private static string WaitingLabel(ProjectSyncReport sync)
+    {
+        if (!string.IsNullOrWhiteSpace(sync.WaitingReason))
+        {
+            return sync.NextTriggerAt is { } next
+                ? sync.WaitingReason + " · " + string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.ProjectPanel.PublishNextTrigger,
+                    next.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))
+                : sync.WaitingReason;
+        }
+
+        return sync.NextTriggerAt is { } nextOnly
+            ? string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.ProjectPanel.PublishNextTrigger,
+                nextOnly.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))
+            : string.Empty;
+    }
 
     private static string FormatTime(DateTimeOffset value) =>
         value.ToLocalTime().ToString("HH:mm:ss");

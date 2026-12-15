@@ -33,9 +33,9 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         var (project, role) = await SeedProjectAsync(time);
         await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
 
-        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-sidebar\"", StringComparison.Ordinal));
 
-        await host.ClickAsync("boost-button-header");
+        await host.ClickAsync("boost-button-sidebar");
 
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
         var html = host.Html;
@@ -52,8 +52,8 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         var (project, _) = await SeedProjectAsync(time);
         await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
 
-        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
-        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-sidebar\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-sidebar");
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
 
         await host.ClickAsync("temporary-boost-start");
@@ -84,8 +84,8 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
             project.Id,
             currentAccount: current);
 
-        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
-        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-sidebar\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-sidebar");
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
         await host.ClickAsync("temporary-boost-start");
         await host.WaitForAsync(html => html.Contains("data-testid=\"boost-success\"", StringComparison.Ordinal));
@@ -110,8 +110,8 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         var (project, role) = await SeedProjectAsync(time, readyTasks: 2);
         await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
 
-        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
-        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-sidebar\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-sidebar");
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-preview\"", StringComparison.Ordinal));
 
@@ -147,8 +147,8 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         var (project, _) = await SeedProjectAsync(time);
         await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
 
-        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
-        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-sidebar\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-sidebar");
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
         await host.ClickAsync("temporary-boost-start");
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-stop\"", StringComparison.Ordinal));
@@ -207,8 +207,8 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         Assert.Equal(2, second.Boost!.GrantedAgents);
 
         await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
-        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
-        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-sidebar\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-sidebar");
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-stop\"", StringComparison.Ordinal));
 
         var html = host.Html;
@@ -238,8 +238,8 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         var (project, role) = await SeedProjectAsync(time, readyTasks: 2);
         await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
 
-        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
-        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-sidebar\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-sidebar");
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
 
         await host.ChangeAsync("temporary-boost-mode-auto", new ChangeEventArgs { Value = true });
@@ -313,7 +313,7 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("width: 75%", html);
         Assert.Contains("data-testid=\"board-active-boost-manage\"", html);
         Assert.Contains("data-testid=\"board-active-boost-stop\"", html);
-        Assert.Contains("data-testid=\"boost-button-header\"", html);
+        Assert.Contains("data-testid=\"boost-button-sidebar\"", html);
     }
 
     [Fact]

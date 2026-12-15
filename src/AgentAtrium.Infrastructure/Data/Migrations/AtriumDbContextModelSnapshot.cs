@@ -1619,6 +1619,23 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<Guid?>("OwnerAccountId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("PublishBatchMaxAgeMinutes")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(60);
+
+                    b.Property<int>("PublishBatchMinCommits")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(5);
+
+                    b.Property<string>("PublishPolicy")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("Stable");
+
                     b.Property<int>("RecoveryDailyCap")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -1664,7 +1681,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("OwnerAccountId");
 
-                    b.ToTable("Projects");
+                    b.ToTable("Projects", t =>
+                        {
+                            t.HasCheckConstraint("ck_projects_publish_batch_max_age", "\"PublishBatchMaxAgeMinutes\" BETWEEN 1 AND 1440");
+
+                            t.HasCheckConstraint("ck_projects_publish_batch_min_commits", "\"PublishBatchMinCommits\" BETWEEN 1 AND 100");
+                        });
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.ProjectAudit", b =>
@@ -1903,6 +1925,139 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasDatabaseName("ux_project_supervisor_schedules_project");
 
                     b.ToTable("ProjectSupervisorSchedules");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.ProjectSyncStateRecord", b =>
+                {
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BackupBranches")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
+                    b.Property<string>("Branch")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<int>("CheckoutAhead")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CheckoutBehind")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CheckoutCurrentBranch")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("CheckoutDefaultBranch")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("CheckoutDetail")
+                        .HasColumnType("text");
+
+                    b.Property<string>("CheckoutHeadSha")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("CheckoutState")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("CheckoutUpstreamRef")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("CheckoutUpstreamSha")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("CommitSha")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("LastPublishAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastTrigger")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("ManualPublishCompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ManualPublishRequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ManualPublishRequestedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("NextTriggerAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("OldestPendingCommitAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("OldestUnpublishedCommitAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("PendingCommitCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("PublishPolicy")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("PullRequestUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("SupersededBranches")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
+                    b.Property<string>("SupersededPullRequests")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("WaitingReason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid?>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ProjectId");
+
+                    b.ToTable("ProjectSyncStates");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.RemediationChat", b =>
@@ -3503,6 +3658,17 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
                         .WithMany()
                         .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Project");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.ProjectSyncStateRecord", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
+                        .WithOne()
+                        .HasForeignKey("AgentAtrium.Core.Domain.ProjectSyncStateRecord", "ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 

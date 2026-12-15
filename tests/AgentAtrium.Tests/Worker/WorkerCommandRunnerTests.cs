@@ -43,7 +43,7 @@ public sealed class WorkerCommandRunnerTests(PostgresFixture fixture) : Database
             TimeProvider.System,
             new PlatformMaintenanceAuditStore(factory));
         using var stop = new CancellationTokenSource();
-        var executor = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var executor = new WorkerGitExecutor(new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] });
         var loop = Task.Run(() => WorkerCommandPump.RunAsync(commands, worker.Id, executor, stop.Token));
 
         try
@@ -152,7 +152,7 @@ public sealed class WorkerCommandRunnerTests(PostgresFixture fixture) : Database
             TimeProvider.System,
             new PlatformMaintenanceAuditStore(factory));
         using var stop = new CancellationTokenSource();
-        var executor = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var executor = new WorkerGitExecutor(new WorkerConfig { RepoRoot = repo.Path, PathMappings = [] });
         var loop = Task.Run(() => WorkerCommandPump.RunAsync(commands, worker.Id, executor, stop.Token));
 
         try

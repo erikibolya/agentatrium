@@ -545,9 +545,10 @@ exact `Attempts`/`LeaseOwner` and a live `LeaseUntil`. A stale claim creates no 
 The executor then resolves the deterministic worktree handle and persists `WorktreePath` and
 `BranchName` with `CancellationToken.None` before git runs. The worktree is
 `atrium/<task-id:N>` at `{WorktreeRoot}/<task-id:N>`. `EnsureWithResultAsync` adopts an existing
-checkout on that branch, recreates a kept branch, or creates a new one; it refuses a checkout from
-another repository, a path on another branch, or an unrelated non-empty directory. Events are
-`worktree.created`, `worktree.reused` or `worktree.recreated`.
+checkout on that branch, recreates a kept branch, or creates a new one; it repairs a checkout on
+another branch, moves an orphan non-worktree directory aside and checks out the kept branch again,
+and refuses a checkout from another repository. Events are `worktree.created`, `worktree.reused`
+or `worktree.recreated`.
 
 **Durable artifacts.** `Runs` row (`Starting`, task, agent, worker, attempt, prompt, worktree/
 branch), `run.started`, `worktree.*`.

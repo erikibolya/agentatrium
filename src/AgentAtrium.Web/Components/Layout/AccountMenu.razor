@@ -51,6 +51,14 @@
                    data-testid="account-menu-profile"
                    class="block rounded-lg px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:bg-[#172033] hover:text-white"
                    @onclick="CloseAsync">@UiText.Account.Profile</a>
+                <a href="@RunsHref"
+                   data-testid="account-menu-runs"
+                   class="block rounded-lg px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:bg-[#172033] hover:text-white"
+                   @onclick="CloseAsync">@UiText.Nav.Runs</a>
+                <a href="@KnowledgeHref"
+                   data-testid="account-menu-knowledge"
+                   class="block rounded-lg px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:bg-[#172033] hover:text-white"
+                   @onclick="CloseAsync">@UiText.Nav.Knowledge</a>
                 @if (_isAdmin)
                 {
                     <a href="/admin/settings"
@@ -89,6 +97,9 @@
     /// </summary>
     [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
 
+    /// <summary>The project reflected by the shared header; Runs and Knowledge keep it in the link.</summary>
+    [Parameter] public Guid? ProjectId { get; set; }
+
     private ClaimsPrincipal? _user;
     private bool _isAdmin;
     private bool _open;
@@ -110,6 +121,13 @@
     public string Email => _user?.FindFirst(ClaimTypes.Email)?.Value ?? string.Empty;
 
     public string RoleLabel => _isAdmin ? UiText.Account.RoleAdmin : UiText.Account.RoleUser;
+
+    private string RunsHref => ProjectLink("/runs");
+
+    private string KnowledgeHref => ProjectLink("/knowledge");
+
+    private string ProjectLink(string path) =>
+        ProjectId is { } projectId ? $"{path}?project={projectId}" : path;
 
     private string TriggerLabel => $"{UiText.Account.MenuAria}: {DisplayName}";
 

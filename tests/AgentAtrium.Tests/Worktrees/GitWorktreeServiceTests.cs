@@ -372,6 +372,97 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Remove_UnlocksOwnStaleActiveTaskLockBeforeRemovalAndKeepsBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "kept.txt"), "kept\n");
+        var sha = await service.CommitAllAsync(handle, "feat: keep committed work");
+        var locked = repo.RunGit(
+            "worktree",
+            "lock",
+            handle.Path,
+            "--reason",
+            WorktreeLockReason.ActiveTask(task.Id));
+        Assert.True(locked.Succeeded, locked.ToString());
+
+        await service.RemoveAsync(handle, force: true);
+
+        Assert.False(Directory.Exists(handle.Path));
+        var tip = repo.RunGit("rev-parse", $"refs/heads/{handle.Branch}");
+        Assert.True(tip.Succeeded, tip.ToString());
+        Assert.Equal(sha, tip.StandardOutput.Trim());
+        var kept = repo.RunGit("show", $"{handle.Branch}:kept.txt");
+        Assert.True(kept.Succeeded, kept.ToString());
+        Assert.Equal("kept\n", kept.StandardOutput);
+        Assert.DoesNotContain("locked", repo.RunGit("worktree", "list", "--porcelain").StandardOutput);
+    }
+
+    [Fact]
+    public async Task Remove_NeverUnlocksOrRemovesAnotherActiveTasksWorktree()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        var otherTaskId = Guid.NewGuid();
+        var reason = WorktreeLockReason.ActiveTask(otherTaskId);
+        var locked = repo.RunGit("worktree", "lock", handle.Path, "--reason", reason);
+        Assert.True(locked.Succeeded, locked.ToString());
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.RemoveAsync(handle, force: true));
+
+        Assert.Equal(WorktreeFailureReason.LockedWorktree, exception.Reason);
+        Assert.True(Directory.Exists(handle.Path));
+        Assert.Contains(reason, repo.RunGit("worktree", "list", "--porcelain").StandardOutput);
+    }
+
+    [Fact]
+    public async Task Remove_WhenDirtyWithOwnStaleLock_StillReleasesTheLock()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "dirty.txt"), "dirty\n");
+        var locked = repo.RunGit(
+            "worktree",
+            "lock",
+            handle.Path,
+            "--reason",
+            WorktreeLockReason.ActiveTask(task.Id));
+        Assert.True(locked.Succeeded, locked.ToString());
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.RemoveAsync(handle, force: false));
+
+        Assert.Equal(WorktreeFailureReason.DirtyWorktree, exception.Reason);
+        Assert.DoesNotContain("locked", repo.RunGit("worktree", "list", "--porcelain").StandardOutput);
+    }
+
+    [Fact]
+    public async Task WorktreeLockReason_ReadsOnlyActiveTaskReasons()
+    {
+        var taskId = Guid.NewGuid();
+        var reason = WorktreeLockReason.ActiveTask(taskId);
+
+        Assert.True(WorktreeLockReason.TryReadActiveTaskId(reason, out var owner));
+        Assert.Equal(taskId, owner);
+        Assert.True(WorktreeLockReason.IsActiveTaskFor(reason, taskId));
+        Assert.True(WorktreeLockReason.IsActiveTaskFor("ACTIVE TASK " + taskId.ToString("N"), taskId));
+        Assert.False(WorktreeLockReason.IsActiveTaskFor(reason, Guid.NewGuid()));
+        Assert.False(WorktreeLockReason.TryReadActiveTaskId("test lock", out _));
+        Assert.False(WorktreeLockReason.TryReadActiveTaskId("active task not-a-guid", out _));
+        Assert.False(WorktreeLockReason.TryReadActiveTaskId(null, out _));
+    }
+
+    [Fact]
     public async Task Create_WithAnInvalidRepositoryPath_FailsTyped()
     {
         var invalidPath = CreateInvalidRepositoryPath();
@@ -563,6 +654,58 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Ensure_ReusedWorktree_MergesTheLatestDefaultBranchIntoTheTaskBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        repo.WriteFile("platform-fix.txt", "new platform/test fix\n");
+        Assert.True(repo.Commit("feat: platform change").Succeeded);
+        var latestBase = repo.RunGit("rev-parse", ToyRepoFixture.BaseBranch).StandardOutput.Trim();
+
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
+        var ancestor = Git(repo, ensured.Handle.Path, "merge-base", "--is-ancestor", latestBase, "HEAD");
+        Assert.True(ancestor.Succeeded, ancestor.ToString());
+        Assert.True(File.Exists(Path.Combine(ensured.Handle.Path, "platform-fix.txt")));
+        var status = Git(repo, ensured.Handle.Path, "status", "--porcelain");
+        Assert.True(status.Succeeded, status.ToString());
+        Assert.Equal(string.Empty, status.StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task Ensure_ReusedWorktree_ConflictLeavesTheTaskBranchCleanWithoutPartialMerge()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "shared.txt"), "task version\n");
+        var taskCommitSha = await service.CommitAllAsync(created, "feat: task change");
+        repo.WriteFile("shared.txt", "platform version\n");
+        Assert.True(repo.Commit("feat: conflicting platform change").Succeeded);
+
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
+        var head = Git(repo, ensured.Handle.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(taskCommitSha, head.StandardOutput.Trim());
+        var mergeHead = Git(repo, ensured.Handle.Path, "rev-parse", "--verify", "--quiet", "MERGE_HEAD");
+        Assert.False(mergeHead.Succeeded);
+        var status = Git(repo, ensured.Handle.Path, "status", "--porcelain");
+        Assert.True(status.Succeeded, status.ToString());
+        Assert.Equal(string.Empty, status.StandardOutput.Trim());
+        Assert.Equal("task version\n", await File.ReadAllTextAsync(Path.Combine(ensured.Handle.Path, "shared.txt")));
+    }
+
+    [Fact]
     public async Task Ensure_RecreatesTheWorktreeFromAKeptBranch()
     {
         using var repo = new ToyRepoFixture();
@@ -588,6 +731,67 @@ public sealed class GitWorktreeServiceTests
         var head = Git(repo, ensured.Handle.Path, "rev-parse", "HEAD");
         Assert.True(head.Succeeded, head.ToString());
         Assert.Equal(branch.StandardOutput.Trim(), head.StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task Ensure_RecoversAnOrphanDirectoryAndKeepsTheTaskBranchCommits()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(
+            Path.Combine(created.Path, "branch-work.txt"),
+            "commits that must survive recovery\n");
+        var commit = await service.CommitAllAsync(created, "feat: preserve branch commits");
+
+        // Break the linked worktree's git metadata while leaving the directory, its files and
+        // the task branch (with the commit above) in the repository. Every retry used to fail
+        // with InvalidRepository on this existing directory.
+        var adminRoot = Path.Combine(repo.Path, ".git", "worktrees");
+        if (Directory.Exists(adminRoot))
+        {
+            Directory.Delete(adminRoot, recursive: true);
+        }
+
+        Assert.True(File.Exists(Path.Combine(created.Path, ".git")), "The broken .git link should remain.");
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "orphan-leftover.txt"), "orphan\n");
+
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
+        Assert.Equal(created.Path, ensured.Handle.Path);
+        Assert.Equal(created.Branch, ensured.Handle.Branch);
+        Assert.True(Directory.Exists(ensured.Handle.Path));
+
+        var topLevel = Git(repo, ensured.Handle.Path, "rev-parse", "--show-toplevel");
+        Assert.True(topLevel.Succeeded, topLevel.ToString());
+        Assert.True(
+            WorktreePathComparer.AreEquivalent(topLevel.StandardOutput.Trim(), ensured.Handle.Path),
+            $"Expected a linked worktree rooted at '{ensured.Handle.Path}', got '{topLevel.StandardOutput.Trim()}'.");
+
+        var branch = Git(repo, ensured.Handle.Path, "rev-parse", "--abbrev-ref", "HEAD");
+        Assert.True(branch.Succeeded, branch.ToString());
+        Assert.Equal(created.Branch, branch.StandardOutput.Trim());
+
+        var head = Git(repo, ensured.Handle.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(commit, head.StandardOutput.Trim());
+
+        var branchTip = repo.RunGit("rev-parse", $"refs/heads/{created.Branch}");
+        Assert.True(branchTip.Succeeded, branchTip.ToString());
+        Assert.Equal(commit, branchTip.StandardOutput.Trim());
+
+        var preserved = repo.RunGit("show", $"{created.Branch}:branch-work.txt");
+        Assert.True(preserved.Succeeded, preserved.ToString());
+        Assert.Equal("commits that must survive recovery\n", preserved.StandardOutput);
+
+        var status = Git(repo, ensured.Handle.Path, "status", "--porcelain");
+        Assert.True(status.Succeeded, status.ToString());
+        Assert.Equal(string.Empty, status.StandardOutput.Trim());
+        Assert.False(File.Exists(Path.Combine(ensured.Handle.Path, "orphan-leftover.txt")));
     }
 
     [Fact]
@@ -806,6 +1010,85 @@ public sealed class GitWorktreeServiceTests
 
         Assert.Equal(WorktreeFailureReason.LockedWorktree, exception.Reason);
         Assert.Contains("unlock", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Ensure_UnlocksOwnStaleLockOnMissingRegistrationAndRecreatesFromKeptBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "kept.txt"), "kept\n");
+        var sha = await service.CommitAllAsync(created, "feat: keep committed work");
+        var locked = repo.RunGit(
+            "worktree",
+            "lock",
+            created.Path,
+            "--reason",
+            WorktreeLockReason.ActiveTask(task.Id));
+        Assert.True(locked.Succeeded, locked.ToString());
+        Directory.Delete(created.Path, recursive: true);
+
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
+        AssertPathEqual(created.Path, ensured.Handle.Path);
+        Assert.True(Directory.Exists(ensured.Handle.Path));
+        Assert.DoesNotContain("locked", repo.RunGit("worktree", "list", "--porcelain").StandardOutput);
+        var head = Git(repo, ensured.Handle.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(sha, head.StandardOutput.Trim());
+        Assert.Equal("kept\n", await File.ReadAllTextAsync(Path.Combine(ensured.Handle.Path, "kept.txt")));
+    }
+
+    [Fact]
+    public async Task Ensure_UnlocksOwnStaleLockOnExistingWorktreeBeforeAdoptingIt()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "kept.txt"), "kept\n");
+        var sha = await service.CommitAllAsync(created, "feat: keep committed work");
+        var locked = repo.RunGit(
+            "worktree",
+            "lock",
+            created.Path,
+            "--reason",
+            WorktreeLockReason.ActiveTask(task.Id));
+        Assert.True(locked.Succeeded, locked.ToString());
+
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
+        AssertPathEqual(created.Path, ensured.Handle.Path);
+        Assert.DoesNotContain("locked", repo.RunGit("worktree", "list", "--porcelain").StandardOutput);
+        var head = Git(repo, ensured.Handle.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(sha, head.StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task Ensure_NeverUnlocksOrAdoptsAWorktreeLockedByAnotherActiveTask()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+        var reason = WorktreeLockReason.ActiveTask(Guid.NewGuid());
+        var locked = repo.RunGit("worktree", "lock", created.Path, "--reason", reason);
+        Assert.True(locked.Succeeded, locked.ToString());
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.EnsureWithResultAsync(project, task));
+
+        Assert.Equal(WorktreeFailureReason.LockedWorktree, exception.Reason);
+        Assert.True(Directory.Exists(created.Path));
+        Assert.Contains(reason, repo.RunGit("worktree", "list", "--porcelain").StandardOutput);
     }
 
     [Fact]

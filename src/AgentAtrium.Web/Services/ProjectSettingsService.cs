@@ -136,6 +136,33 @@ public sealed class ProjectSettingsService(
             return Failure(UiText.Messages.BudgetsNegative);
         }
 
+        if (!Enum.IsDefined(update.PublishPolicy))
+        {
+            return Failure("publish_policy_invalid", UiText.Settings.PublishPolicyInvalid);
+        }
+
+        if (!PublishPolicyRules.IsValidMinCommits(update.PublishBatchMinCommits))
+        {
+            return Failure(
+                "publish_min_commits_invalid",
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Settings.PublishMinCommitsInvalid,
+                    PublishPolicyRules.MinBatchMinCommits,
+                    PublishPolicyRules.MaxBatchMinCommits));
+        }
+
+        if (!PublishPolicyRules.IsValidMaxAgeMinutes(update.PublishBatchMaxAgeMinutes))
+        {
+            return Failure(
+                "publish_max_age_invalid",
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Settings.PublishMaxAgeInvalid,
+                    PublishPolicyRules.MinBatchMaxAgeMinutes,
+                    PublishPolicyRules.MaxBatchMaxAgeMinutes));
+        }
+
         if (reviewerRole.Length == 0)
         {
             reviewerRole = supervisorOptions.Value.ReviewerRoleName;
@@ -197,6 +224,9 @@ public sealed class ProjectSettingsService(
         project.ReviewMode = update.ReviewMode;
         project.ReviewerRoleName = reviewerRole;
         project.DefaultWorkerId = update.DefaultWorkerId;
+        project.PublishPolicy = update.PublishPolicy;
+        project.PublishBatchMinCommits = update.PublishBatchMinCommits;
+        project.PublishBatchMaxAgeMinutes = update.PublishBatchMaxAgeMinutes;
 
         await db.SaveChangesAsync(cancellationToken);
         return await ReloadAsync(projectId, cancellationToken);
@@ -1040,6 +1070,9 @@ public sealed class ProjectSettingsService(
             .ToArray();
 
         var schedule = await LoadScheduleViewAsync(db, project.Id, now, cancellationToken);
+        var batchState = await db.ProjectSyncStates
+            .AsNoTracking()
+            .SingleOrDefaultAsync(state => state.ProjectId == project.Id, cancellationToken);
 
         return new ProjectSettingsView(
             project.Id,
@@ -1071,7 +1104,11 @@ public sealed class ProjectSettingsService(
             project.ArchivedAt,
             temporaryAgents.Select(ToSettingsAgent).ToArray(),
             teamViews,
-            schedule);
+            schedule,
+            project.PublishPolicy,
+            project.PublishBatchMinCommits,
+            project.PublishBatchMaxAgeMinutes,
+            batchState?.ToReport());
     }
 
     /// <summary>

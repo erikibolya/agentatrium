@@ -1,12 +1,15 @@
 using System.Collections.Concurrent;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Services;
 
 /// <summary>
-/// The last typed synchronization report per project. It is process state, like
-/// <c>SupervisorState</c>: a restart re-observes the checkout on the next tick, and the checkout
-/// itself remains the durable source of truth.
+/// The latest typed synchronization report per project. The hosted service persists every report
+/// to the durable <c>ProjectSyncStates</c> row before recording it here, so a read after a restart
+/// reloads the durable batch/publish state instead of showing an empty in-memory cache.
 /// </summary>
 public sealed class ProjectSyncStateStore
 {
@@ -19,6 +22,34 @@ public sealed class ProjectSyncStateStore
     {
         ArgumentNullException.ThrowIfNull(report);
         _reports[report.ProjectId] = report;
+    }
+
+    /// <summary>
+    /// Returns the cached report, or reloads the durable row written by an earlier process.
+    /// The durable row is the source of truth after restart; the cache is only a fast path.
+    /// </summary>
+    public async Task<ProjectSyncReport?> GetOrLoadAsync(
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_reports.TryGetValue(projectId, out var cached))
+        {
+            return cached;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var row = await db.ProjectSyncStates
+            .AsNoTracking()
+            .SingleOrDefaultAsync(state => state.ProjectId == projectId, cancellationToken);
+        if (row is null)
+        {
+            return null;
+        }
+
+        var report = row.ToReport();
+        _reports[projectId] = report;
+        return report;
     }
 
     public IReadOnlyList<ProjectSyncReport> Snapshot() =>
