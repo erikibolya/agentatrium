@@ -53,6 +53,8 @@ public sealed class KnowledgeAutoCuratorTests(PostgresFixture fixture) : Databas
             Assert.Equal(KnowledgeActors.Orchestrator, project.ApprovedBy);
             Assert.NotNull(project.ActivatedAt);
             Assert.NotNull(project.ReviewAfter);
+            Assert.True(project.Pinned);
+            Assert.Contains(KnowledgeCaps.ReviewFailureTag, project.Tags);
             Assert.Contains("A reviewed task completed", project.Body, StringComparison.Ordinal);
             Assert.DoesNotContain("Ship the deploy gate", project.Body, StringComparison.Ordinal);
 
@@ -126,6 +128,8 @@ public sealed class KnowledgeAutoCuratorTests(PostgresFixture fixture) : Databas
             Assert.Equal(current.Id, previous.SupersededByDocumentId);
             Assert.Equal(previous.Id, current.SupersedesDocumentId);
             Assert.Equal(KnowledgeStatus.Active, current.Status);
+            Assert.True(current.Pinned);
+            Assert.Contains(KnowledgeCaps.ReviewFailureTag, current.Tags);
             Assert.Contains("A review rejected work", current.Body, StringComparison.Ordinal);
             Assert.Contains("blocker finding at src/DeployGate.cs:42", current.Body, StringComparison.Ordinal);
             Assert.DoesNotContain("The gate accepts a revision", current.Body, StringComparison.Ordinal);
@@ -208,6 +212,87 @@ public sealed class KnowledgeAutoCuratorTests(PostgresFixture fixture) : Databas
             Assert.DoesNotContain("The gate must reject", active.Body, StringComparison.Ordinal);
             Assert.Contains("A review found a high finding at src/DeployGate.cs:42", active.Body, StringComparison.Ordinal);
             Assert.Contains("A review found a high finding.", active.Body, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Publish_RepairsExistingUnpinnedProjectBrief_AndKeepsItPinnedAcrossRevisions()
+    {
+        var graph = await SeedAsync();
+        var curator = CreateCurator();
+        var proposal = new KnowledgeAutoCurationProposal
+        {
+            Guidelines =
+            [
+                new KnowledgeAutoCurationGuideline
+                {
+                    Key = KnowledgeAutoCuratorKeys.ProjectGuidelines,
+                    Scope = KnowledgeScope.Project,
+                    Title = "Project guidelines",
+                    Bullets = ["Keep the acceptance criteria as the definition of done."]
+                }
+            ]
+        };
+
+        var first = await curator.PublishAsync(graph.ProjectId, proposal);
+        Assert.Equal(1, first.PublishedCount);
+        var originalId = await GetActiveAsync(graph.ProjectId, KnowledgeAutoCuratorKeys.ProjectGuidelines);
+
+        // Simulate an active row written before the project brief was pinned and tagged.
+        await using (var db = Database.CreateDbContext())
+        {
+            var existing = await db.KnowledgeDocuments.SingleAsync(document => document.Id == originalId);
+            existing.Pinned = false;
+            existing.Tags = [];
+            await db.SaveChangesAsync();
+        }
+
+        var repaired = await curator.PublishAsync(graph.ProjectId, proposal);
+        Assert.Equal(0, repaired.PublishedCount);
+        Assert.Equal(1, repaired.UnchangedCount);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var existing = await db.KnowledgeDocuments.SingleAsync(document => document.Id == originalId);
+            Assert.Equal(KnowledgeStatus.Active, existing.Status);
+            Assert.True(existing.Pinned);
+            Assert.Contains(KnowledgeCaps.ReviewFailureTag, existing.Tags);
+        }
+
+        var revisedProposal = new KnowledgeAutoCurationProposal
+        {
+            Guidelines =
+            [
+                new KnowledgeAutoCurationGuideline
+                {
+                    Key = KnowledgeAutoCuratorKeys.ProjectGuidelines,
+                    Scope = KnowledgeScope.Project,
+                    Title = "Project guidelines",
+                    Bullets =
+                    [
+                        "A review rejected work; read the recorded findings before resubmitting.",
+                        "Keep the acceptance criteria as the definition of done."
+                    ]
+                }
+            ]
+        };
+        var revised = await curator.PublishAsync(graph.ProjectId, revisedProposal);
+        Assert.Equal(1, revised.PublishedCount);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var rows = await db.KnowledgeDocuments
+                .Where(document => document.ProjectId == graph.ProjectId &&
+                                   document.Key == KnowledgeAutoCuratorKeys.ProjectGuidelines)
+                .OrderBy(document => document.CreatedAt)
+                .ThenBy(document => document.Id)
+                .ToListAsync();
+            Assert.Equal(2, rows.Count);
+            Assert.Equal(KnowledgeStatus.Superseded, rows[0].Status);
+            Assert.Equal(KnowledgeStatus.Active, rows[1].Status);
+            Assert.Equal(rows[0].Id, rows[1].SupersedesDocumentId);
+            Assert.True(rows[1].Pinned);
+            Assert.Contains(KnowledgeCaps.ReviewFailureTag, rows[1].Tags);
         }
     }
 

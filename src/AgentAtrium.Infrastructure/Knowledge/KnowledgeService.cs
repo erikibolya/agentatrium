@@ -14,8 +14,9 @@ namespace AgentAtrium.Infrastructure.Knowledge;
 /// <summary>
 /// Owns knowledge reads and writes. Every query is scoped to one project; a document id from
 /// another project is treated as missing for reads and as a refused cross-project write for
-/// mutations. Prompt building is bounded by <see cref="KnowledgeCaps"/> and ordered by
-/// <c>UpdatedAt</c> then <c>Id</c>, so the same persisted state always produces the same prompt.
+/// mutations. Prompt building is bounded by <see cref="KnowledgeCaps"/>; project entries are ordered
+/// by pinned, then task relevance, then <c>Id</c>, and role entries by pinned then <c>Id</c>, so the
+/// same persisted state always produces the same prompt.
 /// </summary>
 public sealed partial class KnowledgeService(
     IDbContextFactory<AtriumDbContext> factory,
@@ -103,13 +104,13 @@ public sealed partial class KnowledgeService(
         // the same persisted state always renders the same prompt bytes.
         var roleDocuments = selected
             .Where(item => item.Document.Scope == KnowledgeScope.Role)
-            .OrderByDescending(item => item.Document.Pinned)
+            .OrderByDescending(item => IsEffectivelyPinned(item.Document))
             .ThenBy(item => item.Document.Id)
             .Select(item => item.Document)
             .ToList();
         var projectDocuments = selected
             .Where(item => item.Document.Scope == KnowledgeScope.Project)
-            .OrderByDescending(item => item.Document.Pinned)
+            .OrderByDescending(item => IsEffectivelyPinned(item.Document))
             .ThenByDescending(item => item.Score)
             .ThenBy(item => item.Document.Id)
             .Select(item => item.Document)
@@ -894,7 +895,7 @@ public sealed partial class KnowledgeService(
         // open its own prompt section or impersonate a constraint heading.
         var title = KnowledgeText.SingleLine(document.Title);
         block.Append(title.Length == 0 ? "(untitled)" : title);
-        if (document.Pinned)
+        if (IsEffectivelyPinned(document))
         {
             block.Append(KnowledgeCaps.PinnedLabel);
         }
@@ -1156,12 +1157,27 @@ public sealed partial class KnowledgeService(
 
     private static bool IsSelected(ScoredDocument item, bool hasQuery, KnowledgePromptRequest request) =>
         // A role guideline belongs to the role, not to one task. Task relevance ranks it but never
-        // removes it: only the explicit cap may truncate it, always with the marker.
+        // removes it: only the explicit cap may truncate it, always with the marker. The pinned
+        // auto-curated project brief is likewise always present, including for rows that predate
+        // the pin backfill and for the reviewer's review-failure selection path.
         item.Document.Scope == KnowledgeScope.Role ||
-        item.Document.Pinned ||
+        IsEffectivelyPinned(item.Document) ||
         (request.IncludeReviewFailurePatterns && item.IsReviewFailurePattern) ||
         !hasQuery ||
         item.Score > 0;
+
+    /// <summary>
+    /// A document is effectively pinned when its persisted flag is set or when it is the trusted
+    /// auto-curated project brief. The latter keeps pre-existing active project-guidelines rows in
+    /// every prompt even before a curator pass repairs their stored Pinned/Tags state.
+    /// </summary>
+    private static bool IsEffectivelyPinned(KnowledgeDocument document) =>
+        document.Pinned ||
+        (document.Scope == KnowledgeScope.Project &&
+         string.Equals(
+             document.Key,
+             KnowledgeAutoCuratorKeys.ProjectGuidelines,
+             StringComparison.Ordinal));
 
     private static bool IsReviewFailurePattern(KnowledgeDocument document) =>
         document.Tags.Any(tag =>

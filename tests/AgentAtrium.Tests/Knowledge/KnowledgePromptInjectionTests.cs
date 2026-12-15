@@ -4,9 +4,12 @@ using AgentAtrium.Core.Knowledge;
 using AgentAtrium.Core.Prompts;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Knowledge;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Knowledge;
 
@@ -169,6 +172,88 @@ public sealed class KnowledgePromptInjectionTests(PostgresFixture fixture) : Dat
         Assert.Equal(first.RoleSection, second.RoleSection);
         Assert.True(Encoding.UTF8.GetByteCount(first.RoleSection) <= KnowledgeCaps.PerScopeBytes);
         Assert.Contains(KnowledgeCaps.TruncationMarker, first.RoleSection);
+    }
+
+    [Fact]
+    public async Task AutoCuratedProjectGuidelines_ReachBuilderReviewerAndOrchestratorForUnrelatedTasks()
+    {
+        var graph = await SeedAsync();
+        var service = KnowledgeTestSupport.CreateService(Database.CreateFactory());
+        var curator = CreateCurator();
+        var published = await curator.PublishAsync(
+            graph.ProjectId,
+            new KnowledgeAutoCurationProposal
+            {
+                Guidelines =
+                [
+                    new KnowledgeAutoCurationGuideline
+                    {
+                        Key = KnowledgeAutoCuratorKeys.ProjectGuidelines,
+                        Scope = KnowledgeScope.Project,
+                        Title = KnowledgeAutoCuratorKeys.TitleFor(KnowledgeAutoCuratorKeys.ProjectGuidelines),
+                        Bullets =
+                        [
+                            "A review rejected work; read the recorded findings before resubmitting.",
+                            "A review found a blocker finding at src/DeployGate.cs:42."
+                        ]
+                    }
+                ]
+            });
+        Assert.Equal(1, published.PublishedCount);
+
+        var builderContext = await service.BuildPromptContextAsync(
+            UnrelatedRequest(graph, graph.BuilderRoleId, "Builder"));
+        var reviewerContext = await service.BuildPromptContextAsync(
+            UnrelatedRequest(graph, graph.ReviewerRoleId, "Reviewer") with
+            {
+                IncludeReviewFailurePatterns = true
+            });
+        var orchestratorContext = await service.BuildPromptContextAsync(
+            UnrelatedRequest(graph, graph.OrchestratorRoleId, "Orchestrator"));
+
+        var builder = TaskPromptRenderer.Render(BuilderInput(builderContext));
+        var reviewer = ReviewPromptRenderer.Render(ReviewerInput(reviewerContext));
+        var orchestrator = OrchestratorPromptRenderer.Render(OrchestratorInput(orchestratorContext));
+
+        foreach (var prompt in new[] { builder, reviewer, orchestrator })
+        {
+            Assert.Contains("Project guidelines", prompt, StringComparison.Ordinal);
+            Assert.Contains("A review rejected work", prompt, StringComparison.Ordinal);
+            Assert.Contains("blocker finding at src/DeployGate.cs:42", prompt, StringComparison.Ordinal);
+            Assert.Contains(KnowledgeCaps.PinnedLabel, prompt, StringComparison.Ordinal);
+        }
+
+        // The project brief is tagged as review-failure evidence, so the reviewer receives it even
+        // through the review-specific failure-pattern path.
+        Assert.Contains("Review failure pattern: Project guidelines", reviewer, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExistingUnpinnedProjectGuidelines_StillReachAllPromptsForUnrelatedTasks()
+    {
+        var graph = await SeedAsync();
+        var service = KnowledgeTestSupport.CreateService(Database.CreateFactory());
+        await KnowledgeTestSupport.ProposeAndApproveAsync(
+            service,
+            graph.ProjectId,
+            KnowledgeScope.Project,
+            roleId: null,
+            "Project guidelines",
+            "A review rejected work; read the recorded findings before resubmitting.",
+            key: KnowledgeAutoCuratorKeys.ProjectGuidelines);
+
+        var builderContext = await service.BuildPromptContextAsync(
+            UnrelatedRequest(graph, graph.BuilderRoleId, "Builder"));
+        var reviewerContext = await service.BuildPromptContextAsync(
+            UnrelatedRequest(graph, graph.ReviewerRoleId, "Reviewer"));
+        var orchestratorContext = await service.BuildPromptContextAsync(
+            UnrelatedRequest(graph, graph.OrchestratorRoleId, "Orchestrator"));
+
+        foreach (var context in new[] { builderContext, reviewerContext, orchestratorContext })
+        {
+            Assert.Contains("Project guidelines", context.ProjectSection, StringComparison.Ordinal);
+            Assert.Contains(KnowledgeCaps.PinnedLabel, context.ProjectSection, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -507,6 +592,39 @@ public sealed class KnowledgePromptInjectionTests(PostgresFixture fixture) : Dat
             BuilderDescription,
             BuilderAcceptance,
             roleId == graph.ReviewerRoleId ? "Reviewer" : "Builder");
+
+    private static KnowledgePromptRequest UnrelatedRequest(
+        KnowledgeGraph graph,
+        Guid roleId,
+        string roleName) =>
+        new(
+            graph.ProjectId,
+            roleId,
+            "Quarterly payroll reconciliation",
+            "Reconcile payroll batches.",
+            "Every batch reconciles to zero.",
+            roleName);
+
+    private KnowledgeAutoCurator CreateCurator() =>
+        new(
+            Database.CreateRetryingFactory(),
+            TimeProvider.System,
+            Options.Create(new KnowledgeAutoCurationOptions
+            {
+                Enabled = true,
+                MaxBodyBytes = 4 * 1024,
+                MaxBullets = 12,
+                MaxBulletLength = 320,
+                MaxFindings = 6,
+                MaxDocumentsPerPass = 4
+            }),
+            Options.Create(new KnowledgeOptions
+            {
+                ReviewIntervalDays = 30,
+                MaxBodyBytes = 64 * 1024,
+                CitationExcerptChars = 280
+            }),
+            NullLogger<KnowledgeAutoCurator>.Instance);
 
     private static TaskPromptInput BuilderInput(KnowledgePromptContext context) => new()
     {

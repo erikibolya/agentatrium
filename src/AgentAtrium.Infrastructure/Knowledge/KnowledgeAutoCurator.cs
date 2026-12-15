@@ -309,15 +309,26 @@ public sealed partial class KnowledgeAutoCurator(
                 .ToListAsync(cancellationToken);
 
             var current = activeRows.FirstOrDefault();
+            var now = time.GetUtcNow();
+            var pinned = KnowledgeAutoCuratorKeys.IsPinnedGuideline(key) || (current?.Pinned ?? false);
+            var tags = MergeCuratorTags(current, KnowledgeAutoCuratorKeys.DefaultTags(key));
             if (current is not null &&
                 string.Equals(current.Title, title, StringComparison.Ordinal) &&
                 string.Equals(current.Body, body, StringComparison.Ordinal))
             {
+                // Repair an existing active row produced before the project brief was pinned or
+                // tagged, even when its content is already current. A human-bound tag/pin is kept.
+                if (current.Pinned != pinned || !current.Tags.SequenceEqual(tags, StringComparer.Ordinal))
+                {
+                    current.Pinned = pinned;
+                    current.Tags = tags;
+                    current.UpdatedAt = now;
+                }
+
                 unchanged++;
                 continue;
             }
 
-            var now = time.GetUtcNow();
             var document = new KnowledgeDocument
             {
                 ProjectId = projectId,
@@ -327,6 +338,8 @@ public sealed partial class KnowledgeAutoCurator(
                 Title = title,
                 Body = body,
                 Status = KnowledgeStatus.Active,
+                Pinned = pinned,
+                Tags = tags,
                 CreatedBy = KnowledgeActors.Orchestrator,
                 ApprovedBy = KnowledgeActors.Orchestrator,
                 SupersedesDocumentId = current?.Id,
@@ -657,6 +670,25 @@ public sealed partial class KnowledgeAutoCurator(
         {
             bullets.Add(value.Trim());
         }
+    }
+
+    private static List<string> MergeCuratorTags(
+        KnowledgeDocument? current,
+        IReadOnlyList<string> required)
+    {
+        var merged = new List<string>();
+        foreach (var tag in required.Concat(current?.Tags ?? []))
+        {
+            var value = tag?.Trim().ToLowerInvariant() ?? string.Empty;
+            if (value.Length == 0 || merged.Contains(value, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            merged.Add(value);
+        }
+
+        return merged;
     }
 
     private static string BuildBody(IReadOnlyList<string> bullets) =>
