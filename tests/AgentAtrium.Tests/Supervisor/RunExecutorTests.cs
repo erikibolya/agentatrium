@@ -1830,7 +1830,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         var stored = await LoadRunAsync(outcome.RunId!.Value);
 
         Assert.Equal("WorktreeFailed", stored.Run.FailureReason);
-        Assert.Equal(path, stored.Run.WorktreePath);
+        AssertPathEqual(path, stored.Run.WorktreePath);
         Assert.Equal("atrium/" + seeded.Task.Id.ToString("N"), stored.Run.BranchName);
         Assert.Contains("DuplicatePath", stored.Run.Feedback, StringComparison.Ordinal);
         Assert.Contains("run.failed", stored.Events);
@@ -4478,13 +4478,15 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
     /// <summary>
     /// The worktree helper and git can report the same Windows path with different casing.
-    /// Compare case-insensitively on Windows instead of treating that as a different checkout.
+    /// Compare with the production path comparer: case-insensitive on Windows, ordinal elsewhere,
+    /// while distinct paths still fail.
     /// </summary>
-    private static void AssertPathEqual(string expected, string actual) =>
-        Assert.Equal(
-            Path.GetFullPath(expected),
-            Path.GetFullPath(actual),
-            ignoreCase: OperatingSystem.IsWindows());
+    private static void AssertPathEqual(string expected, string? actual)
+    {
+        Assert.True(
+            WorktreePathComparer.AreEquivalent(expected, actual),
+            $"Expected path '{expected}', but got '{actual ?? "<null>"}'.");
+    }
 
     private sealed class FixedCommandRunner(CommandResult result) : AgentAtrium.Core.Processes.ICommandRunner
     {

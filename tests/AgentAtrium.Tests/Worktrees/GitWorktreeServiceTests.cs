@@ -19,7 +19,7 @@ public sealed class GitWorktreeServiceTests
         var handle = await service.CreateAsync(project, task);
 
         var expectedPath = ExpectedWorktreePath(repo, task);
-        Assert.Equal(expectedPath, handle.Path);
+        AssertPathEqual(expectedPath, handle.Path);
         Assert.Equal("atrium/" + task.Id.ToString("N"), handle.Branch);
         Assert.Equal(ToyRepoFixture.BaseBranch, handle.BaseRef);
         Assert.True(Directory.Exists(handle.Path));
@@ -468,7 +468,7 @@ public sealed class GitWorktreeServiceTests
 
         var expected = Path.GetFullPath(
             Path.Combine(repo.Path, "custom-root", "worktrees", task.Id.ToString("N")));
-        Assert.Equal(expected, handle.Path);
+        AssertPathEqual(expected, handle.Path);
         Assert.True(Directory.Exists(handle.Path));
     }
 
@@ -619,7 +619,7 @@ public sealed class GitWorktreeServiceTests
         var ensured = await service.EnsureWithResultAsync(project, task);
 
         Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
-        Assert.Equal(created.Path, ensured.Handle.Path);
+        AssertPathEqual(created.Path, ensured.Handle.Path);
         Assert.Equal(created.Branch, ensured.Handle.Branch);
         Assert.True(Directory.Exists(ensured.Handle.Path));
 
@@ -695,7 +695,7 @@ public sealed class GitWorktreeServiceTests
         var ensured = await service.EnsureWithResultAsync(project, task);
 
         Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
-        Assert.Equal(created.Path, ensured.Handle.Path);
+        AssertPathEqual(created.Path, ensured.Handle.Path);
         Assert.Equal(created.Branch, ensured.Handle.Branch);
         var current = Git(repo, created.Path, "rev-parse", "--abbrev-ref", "HEAD");
         Assert.True(current.Succeeded, current.ToString());
@@ -909,6 +909,36 @@ public sealed class GitWorktreeServiceTests
                 // Best effort; the fixture temp directory is disposable.
             }
         }
+    }
+
+    [Fact]
+    public async Task Ensure_AdoptsTheSameWorktreeWhenWindowsTempAndProjectPathCasingDiffersFromGit()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var repo = new ToyRepoFixture();
+        var mixedCaseProjectPath = ToggleAsciiCase(repo.Path);
+        Assert.NotEqual(repo.Path, mixedCaseProjectPath, StringComparer.Ordinal);
+
+        var project = CreateProjectForPath(mixedCaseProjectPath);
+        var task = CreateTask(project);
+        var service = CreateService();
+
+        var created = await service.CreateAsync(project, task);
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
+        AssertPathEqual(created.Path, ensured.Handle.Path);
+        Assert.True(WorktreePathComparer.AreEquivalent(created.Path, ensured.Handle.Path));
+        Assert.True(Directory.Exists(ensured.Handle.Path));
+        Assert.False(WorktreePathComparer.AreEquivalent(
+            ensured.Handle.Path,
+            Path.Combine(
+                Path.GetDirectoryName(ensured.Handle.Path)!,
+                "distinct-" + task.Id.ToString("N"))));
     }
 
     [Fact]
@@ -1511,13 +1541,34 @@ public sealed class GitWorktreeServiceTests
 
     /// <summary>
     /// A git worktree registration returns the on-disk casing while a path composed by the test
-    /// keeps the requested casing. Windows paths are case-insensitive, so compare them that way.
+    /// keeps the requested casing. Compare through the production comparer so Windows is
+    /// case-insensitive and other platforms stay ordinal, while distinct paths still fail.
     /// </summary>
-    private static void AssertPathEqual(string expected, string actual) =>
-        Assert.Equal(
-            Path.GetFullPath(expected),
-            Path.GetFullPath(actual),
-            ignoreCase: OperatingSystem.IsWindows());
+    private static void AssertPathEqual(string expected, string? actual)
+    {
+        Assert.True(
+            WorktreePathComparer.AreEquivalent(expected, actual),
+            $"Expected path '{expected}', but got '{actual ?? "<null>"}'.");
+    }
+
+    private static string ToggleAsciiCase(string path)
+    {
+        var characters = path.ToCharArray();
+        for (var index = 0; index < characters.Length; index++)
+        {
+            var character = characters[index];
+            if (!char.IsLetter(character))
+            {
+                continue;
+            }
+
+            characters[index] = char.IsUpper(character)
+                ? char.ToLowerInvariant(character)
+                : char.ToUpperInvariant(character);
+        }
+
+        return new string(characters);
+    }
 
     private static CommandResult Git(
         ToyRepoFixture repo,
