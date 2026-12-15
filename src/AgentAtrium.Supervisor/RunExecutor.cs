@@ -3636,8 +3636,17 @@ public sealed class RunExecutor(
 
         if (!result.Succeeded)
         {
-            if (result.InfrastructureFailure)
+            if (VerifyFailureClassifier.Classify(result) == VerifyFailureClass.Infrastructure)
             {
+                var infrastructureDetail = result.InfrastructureFailure
+                    ? "The verify command could not run through the worker lane."
+                    : result.TimedOut
+                        ? $"The verify command timed out after {timeout.TotalSeconds:0} seconds."
+                        : "The verify build could not copy a worktree DLL because a stale test host still holds it (MSB3026/MSB3027).";
+                var infrastructureOutput = string.Join(
+                    "\n",
+                    new[] { result.Stdout, result.Stderr }.Where(part => !string.IsNullOrWhiteSpace(part)));
+
                 await EmitSafeAsync(
                     runId,
                     "verify.failed",
@@ -3655,7 +3664,9 @@ public sealed class RunExecutor(
                 return await FailAsync(
                     execution,
                     RunFailureReason.Infrastructure,
-                    $"The verify command could not run through the worker lane: {result.Stderr}");
+                    infrastructureOutput.Length == 0
+                        ? infrastructureDetail
+                        : $"{infrastructureDetail} {CapText(infrastructureOutput, FeedbackCapBytes)}");
             }
 
             var detail = result.TimedOut

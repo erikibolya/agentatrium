@@ -17,6 +17,8 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Services;
+using VerifyFailureClassifier = AgentAtrium.Core.Processes.VerifyFailureClassifier;
+using CommandResult = AgentAtrium.Core.Processes.CommandResult;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -1353,6 +1355,36 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
         var branch = repo.RunGit("rev-parse", "--verify", $"refs/heads/{stored.Run.BranchName}");
         Assert.True(branch.Succeeded, branch.ToString());
+    }
+
+    [Fact]
+    public async Task Execute_VerifyLockedWorktreeDll_IsInfrastructureInsteadOfATaskFailure()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+        var seeded = await SeedAsync(repo);
+        var commands = new FixedCommandRunner(new CommandResult(
+            1,
+            "error MSB3026: Could not copy \"bin/AgentAtrium.dll\" to \"bin/AgentAtrium.dll\". The file is being used by another process.",
+            string.Empty,
+            TimeSpan.FromMilliseconds(25),
+            TimedOut: false,
+            Truncated: false));
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            commands: commands);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.Infrastructure, outcome.FailureReason);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("Infrastructure", stored.Run.FailureReason);
+        Assert.Contains(VerifyFailureClassifier.Msb3026Marker, stored.Run.Feedback, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -3132,7 +3164,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         IWorktreeService? worktrees = null,
         IRunEventSink? events = null,
         IDbContextFactory<AtriumDbContext>? factory = null,
-        ILanguageSettingSource? language = null)
+        ILanguageSettingSource? language = null,
+        AgentAtrium.Core.Processes.ICommandRunner? commands = null)
     {
         factory ??= Database.CreateFactory();
         var time = clock ?? TimeProvider.System;
@@ -3143,7 +3176,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             queue ?? new DapperTaskQueue(factory),
             worktreeService,
             openCode,
-            new ProcessCommandRunner(),
+            commands ?? new ProcessCommandRunner(),
             events ?? new RunEventStore(factory, time),
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
             new WorkerPathMapper(factory),
@@ -4339,6 +4372,16 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             throw new InvalidOperationException(
                 $"git {string.Join(' ', arguments)} failed with {process.ExitCode}: {error}{output}");
         }
+    }
+
+    private sealed class FixedCommandRunner(CommandResult result) : AgentAtrium.Core.Processes.ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(
+            string commandLine,
+            string workingDirectory,
+            TimeSpan timeout,
+            IReadOnlyDictionary<string, string>? environment,
+            CancellationToken cancellationToken) => Task.FromResult(result);
     }
 
     private sealed class OfflineOpenCodeClient : IOpenCodeClient

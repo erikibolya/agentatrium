@@ -148,9 +148,13 @@ public sealed class ProcessCommandRunnerTests
             // for the full budget. The elapsed assertion below proves it did not.
             OutputDrainTimeout = TimeSpan.FromSeconds(10)
         });
+        // Let the runner finish attaching the OS container before the shell spawns the background
+        // child: the Windows job guarantee covers descendants created after assignment (see
+        // WindowsJobObject remarks), and spawning one during CreateProcess startup is inherently
+        // racy on a loaded host. The containment assertion itself is unchanged.
         var command = OperatingSystem.IsWindows()
-            ? "start \"\" /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo late>" + ChildLateMarker + " & echo late-stdout-line\" & echo shell-exited>shell-exited.txt & exit /b 0"
-            : "(sleep 2; echo late > " + ChildLateMarker + "; echo late-stdout-line) & echo shell-exited > shell-exited.txt";
+            ? "ping -n 2 127.0.0.1 >nul & start \"\" /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo late>" + ChildLateMarker + " & echo late-stdout-line\" & echo shell-exited>shell-exited.txt & exit /b 0"
+            : "sleep 0.5; (sleep 2; echo late > " + ChildLateMarker + "; echo late-stdout-line) & echo shell-exited > shell-exited.txt";
         var shellExitedPath = Path.Combine(directory.Path, "shell-exited.txt");
         var latePath = Path.Combine(directory.Path, ChildLateMarker);
 

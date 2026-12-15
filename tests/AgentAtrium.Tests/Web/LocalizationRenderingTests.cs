@@ -45,7 +45,8 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         Assert.Contains(">Nástěnka</a>", czech);
         Assert.Contains(">Kancelář</a>", czech);
         Assert.Contains(">Běhy</a>", czech);
-        Assert.Contains(">Nastavení</a>", czech);
+        Assert.DoesNotContain("data-testid=\"nav-settings\"", czech);
+        Assert.DoesNotContain("data-testid=\"nav-workers\"", czech);
         Assert.Contains("Hledat", czech);
         Assert.Contains(">Ve frontě</span>", czech);
         Assert.Contains(">V průběhu</span>", czech);

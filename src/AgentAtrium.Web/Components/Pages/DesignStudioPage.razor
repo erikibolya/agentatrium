@@ -5,6 +5,7 @@
 @using AgentAtrium.Web.Services
 @inject IDesignService Designs
 @inject IDesignPreviewService Previews
+@inject IDesignVariantRecoveryService Recoveries
 @inject IProjectAccess Access
 @inject NavigationManager Navigation
 
@@ -169,7 +170,15 @@
                                 }
                                 else
                                 {
-                                    <p data-testid="design-variant-preview-missing" class="mt-3 rounded-xl border border-dashed border-[#334155] bg-[#0b1120]/60 px-3 py-6 text-center text-[11px] leading-4 text-[#94a3b8]">@UiText.Design.PreviewUnavailable</p>
+                                    <p data-testid="design-variant-preview-missing" class="mt-3 rounded-xl border border-dashed border-[#334155] bg-[#0b1120]/60 px-3 py-6 text-center text-[11px] leading-4 text-[#94a3b8]">@(variant.CanRebuild ? UiText.Design.PreviewMissing : UiText.Design.PreviewUnavailable)</p>
+                                    @if (_canManage && variant.CanRebuild)
+                                    {
+                                        <button type="button"
+                                                data-testid="design-rebuild-@variant.Index"
+                                                disabled="@_busy"
+                                                class="mt-2 inline-flex items-center gap-1 self-start rounded-lg border border-[#38bdf8]/35 bg-[#38bdf8]/10 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#bae6fd] transition hover:border-[#38bdf8]/70 disabled:opacity-40"
+                                                @onclick="() => RebuildVariantAsync(variant.Id)">@(_busy ? UiText.Design.RebuildingPreview : UiText.Design.RebuildPreview)</button>
+                                    }
                                 }
 
                                 @if (_canManage && studio.IsInReview)
@@ -702,6 +711,41 @@
         catch (Exception)
         {
             _error = UiText.Design.RevisionNoteRequired;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RebuildVariantAsync(Guid variantId)
+    {
+        if (_busy || _studio is not { } studio)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Recoveries.RebuildVariantAsync(
+                studio.Study.ProjectId,
+                studio.Study.Id,
+                variantId);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? UiText.Design.RebuildPreviewFailed;
+                return;
+            }
+
+            _message = UiText.Design.RebuildPreviewSucceeded;
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = UiText.Design.RebuildPreviewFailed;
         }
         finally
         {

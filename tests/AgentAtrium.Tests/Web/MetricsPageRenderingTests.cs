@@ -75,6 +75,25 @@ public sealed class MetricsPageRenderingTests
         Assert.Contains("data-testid=\"chart-completed-bar-0\"", html);
         Assert.Contains("data-testid=\"chart-cost-point-0\"", html);
         Assert.Contains("aria-label=\"Queue depth over time chart", html);
+
+        // A normal User gets no direct link into the admin-only Atrium settings page; the
+        // top-right account menu is the only entry to administration.
+        Assert.DoesNotContain("data-testid=\"metrics-hiring-thresholds-link\"", html);
+        Assert.DoesNotContain("data-testid=\"metrics-edit-thresholds-link\"", html);
+        Assert.DoesNotContain("href=\"/admin/settings", html);
+    }
+
+    [Fact]
+    public async Task MetricsPage_AdminSeesHiringThresholdLinks_UserDoesNot()
+    {
+        var userHtml = WebUtility.HtmlDecode(await RenderAsync(new StubMetricsService(Dashboard())));
+        Assert.DoesNotContain("data-testid=\"metrics-hiring-thresholds-link\"", userHtml);
+        Assert.DoesNotContain("data-testid=\"metrics-edit-thresholds-link\"", userHtml);
+
+        var adminHtml = WebUtility.HtmlDecode(await RenderAsync(new StubMetricsService(Dashboard()), isAdmin: true));
+        Assert.Contains("data-testid=\"metrics-hiring-thresholds-link\"", adminHtml);
+        Assert.Contains("data-testid=\"metrics-edit-thresholds-link\"", adminHtml);
+        Assert.Contains("href=\"/admin/settings#metrics-thresholds\"", adminHtml);
     }
 
     [Fact]
@@ -444,9 +463,9 @@ public sealed class MetricsPageRenderingTests
         return html[(open + 1)..close].Trim();
     }
 
-    private static async Task<string> RenderAsync(IMetricsService service)
+    private static async Task<string> RenderAsync(IMetricsService service, bool isAdmin = false)
     {
-        await using var provider = BuildServices(service);
+        await using var provider = BuildServices(service, isAdmin);
         await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
         return await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -462,14 +481,45 @@ public sealed class MetricsPageRenderingTests
         return (renderer, rendered);
     }
 
-    private static ServiceProvider BuildServices(IMetricsService metrics)
+    private static ServiceProvider BuildServices(IMetricsService metrics, bool isAdmin = false)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(metrics);
+        services.AddSingleton<IProjectAccess>(new FixedAccess(isAdmin));
         services.AddSingleton<IJSRuntime>(new FixedTimeZoneJs());
         services.AddSingleton<NavigationManager>(new StubNavigationManager());
         return services.BuildServiceProvider();
+    }
+
+    private sealed class FixedAccess(bool isAdmin) : IProjectAccess
+    {
+        public Task<ProjectAccessDecision> CheckAsync(
+            Guid projectId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.Forbidden, projectId));
+
+        public Task<ProjectAccessDecision> CheckRunAsync(
+            Guid runId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.ProjectNotFound, Guid.Empty));
+
+        public Task<ProjectAccessDecision> CheckAutonomySessionAsync(
+            Guid sessionId,
+            ProjectCapability capability,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectAccessDecision.Denied(ProjectAccessError.ProjectNotFound, Guid.Empty));
+
+        public Task<bool> IsAdminAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(isAdmin);
+
+        public Task<Guid?> GetAccountIdAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<Guid?>(null);
+
+        public Task<IReadOnlySet<Guid>?> GetVisibleProjectIdsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlySet<Guid>?>(new HashSet<Guid>());
     }
 
     private sealed class FixedTimeZoneJs : IJSRuntime

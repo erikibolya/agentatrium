@@ -40,6 +40,8 @@ The product is not a new agent runtime. OpenCode owns sessions, tools, permissio
 | **Run** | One attempt at a task by one agent instance. Maps to an OpenCode session. |
 | **Run event** | A normalized event from OpenCode: tool call, message, reasoning summary, usage, permission. |
 | **Approval** | A persisted decision that gates a run: a human decision, a reviewer verdict or an automatic review retry. |
+| **Account** | A first-party human login with a global role (`Admin` or `User`), display name, email, password hash, security stamp and lockout/deactivation state. |
+| **Project membership** | The unique `(Project, Account)` row that shares a project with a `User` and separately grants `CanReview`; administrators bypass membership. |
 
 An agent instance is always `role × team × project`. Two programmers on two projects are two instances, two desks and two independent state machines; two programmers in two teams of one project are also two instances. A task likewise belongs to exactly one team, and a team belongs to exactly one project.
 
@@ -445,7 +447,7 @@ The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with ti
 - Deep navy chrome (`#0f172a` / `#111827`), `#172033` cards, `#334155` borders, `#e2e8f0` text and `#94a3b8` muted text.
 - Cyan `#38bdf8` is the brand, link and selection accent; lime `#a3e635` is working/healthy, pink `#f472b6` is review/thinking, amber `#fbbf24` needs a human, emerald `#34d399` is done and red `#f87171` is a failure.
 - Cards use `rounded-2xl` with 16-20 px padding; section labels are 10-11 px uppercase, body 12-13 px, titles 15-16 px and buttons 12 px. The full contract is in `docs/UI_POLISH.md`.
-- `Components/Layout/AppNavigation.razor` renders Board / Office / Runs / Metrics / Projects / Settings / Workers on every page. Board is `/`, Office is `/office`, Runs is `/runs`, Metrics is `/metrics`, Projects is `/projects`; the active item uses a cyan tint and `aria-current="page"`. The run pages keep the read-only / review-gate badge. A `◐ Theme` button toggles the light palette; the choice is stored in `localStorage` and applied before the first paint.
+- `Components/Layout/AppNavigation.razor` renders Board / Office / Designs / Audits / Runs / Knowledge / Metrics / Settings / Workers on every page. Board is `/`, Office is `/office`, Runs is `/runs`, Metrics is `/metrics`, Settings is `/settings`, Workers is `/workers`; the active item uses a cyan tint and `aria-current="page"`. There is no Projects tab: the shared header switcher (`Components/Layout/ProjectSwitcher.razor`) lists the same permitted projects as the board and changes the current project in place, keeping the page, route parameters and query string. The run pages keep the read-only / review-gate badge. A `◐ Theme` button toggles the light palette; the choice is stored in `localStorage` and applied before the first paint.
 
 ### Board (default)
 
@@ -515,7 +517,8 @@ The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with ti
 
 ### Settings (M3+)
 
-- `/settings` (or `/settings/{projectId}`) edits the selected project, its teams, its agents, and the role library (shared plus team-scoped). A global project switcher in the header preserves the page and selects the project; `/projects` lists every project and creates a new one with its default team and Aria/Milo/Nova/Iris/Lina roster. Team management and the AI role assistant are specified in [`TEAMS.md`](TEAMS.md).
+- `/settings` (or `/settings/{projectId}`) edits the selected project, its teams, its agents, and the role library (shared plus team-scoped). The header project switcher lists every permitted project, highlights the current one and selects it without leaving the page (preserving the current page, route parameters and query string); its Admin-only **New project** action opens the project dialog and creates the project with its default team and Aria/Milo/Nova/Iris/Lina roster. There is no standalone project list page. Team management and the AI role assistant are specified in [`TEAMS.md`](TEAMS.md).
+- **Accounts, roles and project access.** Two global roles exist: `Admin` (every project, project creation/settings, instance-wide Workers and hiring settings, account administration, any review decision) and `User` (only projects shared with it by an explicit `ProjectMembership`). A membership can grant `CanReview` separately; without it a member reads and submits tasks but never sees or passes review decisions. The first administrator is created only by the environment-gated bootstrap; open registration always creates a `User`; the last active administrator cannot be demoted or deactivated. The primary navigation has no Projects, Workers or Settings entries: Workers and instance settings are reachable only from the account menu's Administration entry (`/admin/settings`), which is Admin-only, and the account menu carries profile and sign-out for both roles. See `docs/SECURITY.md`, `docs/AUTH.md` and `docs/PROJECT_ACCESS.md`.
 - Agents and roles are compact collapsible cards; opening a card reveals the fields, and `+ Add agent` is a visible expander. A shared role applies to every team; a team role applies only to its team. The per-project agent model override remains the escape hatch.
 - Themes: the dark operations floor is the default; the header toggle switches the chrome to the documented light palette. The office canvas keeps its own light floor in both themes.
 - Start/Pause/Stop the loop per project is available on the board from M2.12a.
@@ -526,9 +529,9 @@ A project is **active** while `Projects.ArchivedAt IS NULL` and **archived** whe
 permanent delete removes the row; there is no persisted `Deleting` state. Archive, restore and
 delete are human-only owner actions on the LAN/VPN control surface; agents, the supervisor and API
 clients cannot invoke them. The backend lives in `ProjectLifecycleService`; its read-only preview
-helpers (`GetArtifactCountsAsync`, `PreviewDeleteAsync`), the `/projects` card menu, the
-`/settings/{projectId}` Danger zone, their dialogs and the project-filtered `/runs` view are
-specified in `docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
+helpers (`GetArtifactCountsAsync`, `PreviewDeleteAsync`), the `/settings/{projectId}` Danger zone,
+their dialogs and the project-filtered `/runs` view are specified in
+`docs/PROJECT_LIFECYCLE.md`.
 
 - **Archive** refuses the last active project (`LastActiveProject`: at least one project must stay
   active). Otherwise it stops a Running or Paused loop as a human (`StoppedByHuman`, actor
@@ -568,10 +571,9 @@ specified in `docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
   leases and sessions under that lock, so a claim that commits after the preflight is caught
   before any row is removed. The full ordering and its failure cases are in
   `docs/PROJECT_LIFECYCLE.md` §5.5.
-- Archived projects appear only under the `/projects` Archived filter and read-only routes; they
-  are excluded from the switcher, the board/office default and supervisor selection. Their run
-  history stays readable at `/runs?project={projectId}`, and `/runs` remains the all-project
-  history.
+- Archived projects are absent from the switcher and from the board/office default and supervisor
+  selection; their read-only route is `/settings/{projectId}`. Their run history stays readable at
+  `/runs?project={projectId}`, and `/runs` remains the all-project history.
 - The explicit human actor is enforced by the service (the constant `human`) and is observable on
   the loop row (`UpdatedBy = human`, `StopReason = StoppedByHuman`) and in the structured log. The
   shipped schema has no separate audit table; a permanent delete leaves no project row.
@@ -593,7 +595,7 @@ Exact confirmation copy, blocker copy, the file/branch policy table, keyboard/AR
 - One git worktree per task run. Never let two coding agents share a checkout. The run worktree and branch are retained until review/merge; the human approve path prunes them only after a successful merge into the project default branch, and a reject keeps them for the retry.
 - No autonomous merge, deploy or destructive command without a project policy and, by default, a human gate. M3's merge is a human action. It never auto-merges `main`/`master`, refuses a dirty or wrong-branch checkout, aborts a conflict and leaves the checkout clean.
 - Provider keys stay in OpenCode's configuration. AgentAtrium never stores them.
-- The app is a control surface for shell-capable agents. First-party accounts and the cookie session are the application boundary: the loop API (`/api/loop/...`), review API (`/api/runs/{id}/review...`) and board pages require a session and return `401`/redirect when anonymous. Keep the host LAN/VPN-only as defense in depth; see `docs/AUTH.md`.
+- The app is a control surface for shell-capable agents. First-party accounts and the cookie session are the application boundary: the loop API (`/api/loop/...`), review API (`/api/runs/{id}/review...`) and board pages require a session and return `401`/redirect when anonymous. `Admin` and `User` are separated by the project-membership ACL (`CanReview` gates review decisions, non-members get `404`, missing capabilities get `403`), the last active Admin is protected, and instance-wide workers/hiring settings are Admin-only under the account menu's Administration section. Keep the host LAN/VPN-only as defense in depth; see `docs/AUTH.md`, `docs/SECURITY.md` and `docs/PROJECT_ACCESS.md`.
 - Budgets: task, project and per-day hard stops are enforced by the supervisor and the run executor. The project gate sums the persisted cost of terminal runs plus the live builder reservations before each claim; the daily gate does the same for runs and reservations started in the current UTC day. A task can carry an optional `BudgetUsd` cap (`null` = no cap, `0` = no spend); reaching it blocks the task before a run starts. While a run is in flight its reservation holds the estimated cost and the live poll raises it to the observed cost; the executor adds the live cost and the other reservations to the project and daily totals, and at or above any limit it interrupts the session once, persists the accrued cost, fails the run with `BudgetExhausted`, and the lifecycle blocks the task with `TaskStopReason.BudgetExhausted` without a retry. The lifecycle releases the reservation on every terminal outcome and lease recovery releases a crashed run's reservation. All scopes stop at equality, use decimal arithmetic and persist `BudgetExhausted` with the limit and spend. Zero is a valid no-spend limit; a negative limit is invalid and is treated as an exhausted budget stop with an explicit detail. Budget alerts are later work.
 - The M2.17 preview (`agent-atrium.ibolya.cz`) uses the same first-party account boundary and must be bootstrapped with an administrator (`docs/AUTH.md`); it remains a LAN/VPN-only route. The stack is managed by Komodo in the real deployment. It runs a dedicated, isolated OpenCode server with only the preview clone visible and a read-only model auth file; never the shared OpenCode container or its config directory.
 - Kill switch: Stop detaches the supervisor, cancels the run and leaves the worktree for inspection.

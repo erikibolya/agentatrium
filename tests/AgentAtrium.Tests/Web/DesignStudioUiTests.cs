@@ -320,6 +320,49 @@ public sealed class DesignStudioUiTests
     }
 
     [Fact]
+    public async Task DS22_MissingPreviewArtifactHidesTheIframeAndOffersManagerRebuild()
+    {
+        var studio = Studio(DesignStudyStatus.Review);
+        var missing = studio with
+        {
+            Variants =
+            [
+                Variant(0, "Compact rail", "Keeps the queue visible while the office gets more room.", previewAvailable: false),
+                Variant(1, "Editorial grid", "A calmer hierarchy with the same persisted data."),
+                Variant(2, "Soft cards", "Airy spacing around the board columns.")
+            ]
+        };
+        var service = new FakeDesignService(missing);
+        var recovery = new FakeDesignVariantRecoveryService();
+        await using var renderer = CreateStudioRenderer(service, canManage: true, recovery: recovery);
+        var page = await renderer.RenderAsync<DesignStudioPage>(StudioParameters());
+
+        var html = renderer.GetHtml(page.ComponentId);
+        // Two previewable variants keep their iframes; the missing artifact is shown as missing
+        // instead of a broken preview URL that would answer with JSON.
+        Assert.Equal(2, CountOccurrences(html, "data-testid=\"design-variant-preview\""));
+        Assert.Equal(2, CountOccurrences(html, "<iframe"));
+        Assert.Contains("data-testid=\"design-variant-preview-missing\"", html);
+        Assert.DoesNotContain($"/api/designs/{StudyId}/variants/{VariantId(0)}/preview", html);
+        Assert.Contains("data-testid=\"design-rebuild-0\"", html);
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(page.ComponentId, "design-rebuild-0"));
+        Assert.Equal(1, recovery.Calls);
+        Assert.Contains("Preview rebuilt from the retained design source.", renderer.GetHtml(page.ComponentId));
+
+        // A plain member never gets the rebuild action.
+        await using var memberRenderer = CreateStudioRenderer(
+            new FakeDesignService(missing),
+            canManage: false,
+            recovery: new FakeDesignVariantRecoveryService());
+        var memberPage = await memberRenderer.RenderAsync<DesignStudioPage>(StudioParameters());
+        var memberHtml = memberRenderer.GetHtml(memberPage.ComponentId);
+        Assert.Contains("data-testid=\"design-variant-preview-missing\"", memberHtml);
+        Assert.DoesNotContain("data-testid=\"design-rebuild-0\"", memberHtml);
+        Assert.DoesNotContain($"/api/designs/{StudyId}/variants/{VariantId(0)}/preview", memberHtml);
+    }
+
+    [Fact]
     public async Task DS18_LivePreviewIsHiddenWhenDisabledAndShownOnlyWhenEnabled()
     {
         var service = new FakeDesignService(Studio(DesignStudyStatus.Review));
@@ -451,7 +494,11 @@ public sealed class DesignStudioUiTests
         ],
         []);
 
-    private static DesignVariantView Variant(int index, string name, string rationale) => new(
+    private static DesignVariantView Variant(
+        int index,
+        string name,
+        string rationale,
+        bool previewAvailable = true) => new(
         VariantId(index),
         1,
         index,
@@ -459,7 +506,8 @@ public sealed class DesignStudioUiTests
         rationale,
         DesignVariantStatus.Rendered,
         $"render/{index}",
-        $"hash-{index}");
+        $"hash-{index}",
+        PreviewAvailable: previewAvailable);
 
     private static Guid VariantId(int index) =>
         Guid.Parse($"aaaaaaaa-aaaa-4aaa-8aaa-{index:D12}");
@@ -473,18 +521,21 @@ public sealed class DesignStudioUiTests
     private static ComponentTestRenderer CreateStudioRenderer(
         FakeDesignService service,
         bool canManage,
-        FakeDesignPreviewService? previews = null) =>
-        new(Services(service, canManage, previews));
+        FakeDesignPreviewService? previews = null,
+        FakeDesignVariantRecoveryService? recovery = null) =>
+        new(Services(service, canManage, previews, recovery));
 
     private static ServiceProvider Services(
         FakeDesignService service,
         bool canManage,
-        FakeDesignPreviewService? previews = null)
+        FakeDesignPreviewService? previews = null,
+        FakeDesignVariantRecoveryService? recovery = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IDesignService>(service);
         services.AddSingleton<IDesignPreviewService>(previews ?? new FakeDesignPreviewService());
+        services.AddSingleton<IDesignVariantRecoveryService>(recovery ?? new FakeDesignVariantRecoveryService());
         services.AddSingleton<IDesignMetricsService>(new FakeDesignMetricsService());
         services.AddSingleton<IProjectAccess>(new FakeProjectAccess(canManage));
         services.AddSingleton<IProjectDirectory>(new FakeProjectDirectory());
@@ -552,6 +603,32 @@ public sealed class DesignStudioUiTests
         }
 
         return count;
+    }
+
+    private sealed class FakeDesignVariantRecoveryService : IDesignVariantRecoveryService
+    {
+        public int Calls { get; private set; }
+
+        public Task<DesignVariantRecoveryResult> RebuildVariantAsync(
+            Guid projectId,
+            Guid studyId,
+            Guid variantId,
+            Guid? actorAccountId = null,
+            CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.FromResult(DesignVariantRecoveryResult.Ok(
+                new DesignVariantView(
+                    variantId,
+                    1,
+                    0,
+                    "Compact rail",
+                    "Keeps the queue visible.",
+                    DesignVariantStatus.Rendered,
+                    "render/0",
+                    "hash-0",
+                    PreviewAvailable: true)));
+        }
     }
 
     private sealed class FakeDesignService : IDesignService
