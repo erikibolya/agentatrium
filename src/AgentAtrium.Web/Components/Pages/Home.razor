@@ -1559,12 +1559,12 @@ else
         BoardOrdering.Sort(TopLevelTasks("queued"), _ => 0);
 
     /// <summary>
-    /// Live work: Review first, then Running. Blocked work belongs to the Failed tab; a goal's own
-    /// status is already the reconciled projection of its children, so the goal needs no special
-    /// band.
+    /// Live work: Review first, then Running. Blocked work belongs to the Failed tab. A Backlog goal
+    /// with an active child step projects into this tab; a goal with a Review step keeps the Review
+    /// band, otherwise the Running band.
     /// </summary>
     private IReadOnlyList<TaskCard> ProgressTasks =>
-        BoardOrdering.Sort(TopLevelTasks("progress"), ProgressRank);
+        BoardOrdering.Sort(TopLevelTasks("progress"), task => ProgressRank(task, _snapshot?.Tasks ?? []));
 
     /// <summary>
     /// Blocked top-level work: the persisted state of a task that attempted a run and got stuck.
@@ -1641,13 +1641,21 @@ else
 
     /// <summary>
     /// The single status-to-tab placement function. Children never own a tab; callers pass only
-    /// top-level rows. The goal status is the persisted reconciled value.
+    /// top-level rows. The goal status is the persisted reconciled value, except that a Backlog
+    /// goal with at least one child step in Running or Review projects into In progress while the
+    /// persisted row stays Backlog. Child activity comes from the same snapshot's child task rows.
     /// </summary>
-    private static string TabOf(TaskCard task)
+    private static string TabOf(TaskCard task, IReadOnlyList<TaskCard> snapshotTasks)
     {
         if (task.ParentTaskId is not null)
         {
             throw new InvalidOperationException("A child row never owns a board tab.");
+        }
+
+        if (task.Status == WorkItemStatus.Backlog &&
+            HasActiveChildStep(task, snapshotTasks))
+        {
+            return "progress";
         }
 
         return task.Status switch
@@ -1659,17 +1667,50 @@ else
         };
     }
 
-    private IReadOnlyList<TaskCard> TopLevelTasks(string tab) =>
-        _snapshot is null
-            ? []
-            : _snapshot.Tasks
-                .Where(task => task.ParentTaskId is null &&
-                    string.Equals(TabOf(task), tab, StringComparison.Ordinal))
-                .ToArray();
+    private static bool HasActiveChildStep(TaskCard goal, IReadOnlyList<TaskCard> snapshotTasks) =>
+        snapshotTasks.Any(candidate => candidate.ParentTaskId == goal.Id &&
+            candidate.Status is WorkItemStatus.Running or WorkItemStatus.Review);
 
-    /// <summary>Band 0 is the open review gate; band 1 is a plain Running row.</summary>
-    private static int ProgressRank(TaskCard task) =>
-        task.Status == WorkItemStatus.Review ? 0 : 1;
+    private static bool HasChildInStatus(
+        TaskCard goal,
+        IReadOnlyList<TaskCard> snapshotTasks,
+        WorkItemStatus status) =>
+        snapshotTasks.Any(candidate => candidate.ParentTaskId == goal.Id && candidate.Status == status);
+
+    private IReadOnlyList<TaskCard> TopLevelTasks(string tab)
+    {
+        if (_snapshot is null)
+        {
+            return [];
+        }
+
+        var snapshotTasks = _snapshot.Tasks;
+        return snapshotTasks
+            .Where(task => task.ParentTaskId is null &&
+                string.Equals(TabOf(task, snapshotTasks), tab, StringComparison.Ordinal))
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Band 0 is the open review gate: a persisted Review row, or a projected Backlog goal with a
+    /// Review child step. Band 1 is everything else in progress (Running rows and goals whose
+    /// active steps are only Running).
+    /// </summary>
+    private static int ProgressRank(TaskCard task, IReadOnlyList<TaskCard> snapshotTasks)
+    {
+        if (task.Status == WorkItemStatus.Review)
+        {
+            return 0;
+        }
+
+        if (task.Status == WorkItemStatus.Backlog &&
+            HasChildInStatus(task, snapshotTasks, WorkItemStatus.Review))
+        {
+            return 0;
+        }
+
+        return 1;
+    }
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 
@@ -2136,7 +2177,7 @@ else
             await ReplaceUrlAsync(ProjectId);
         }
 
-        _boardTab = TabOf(owner);
+        _boardTab = TabOf(owner, _snapshot?.Tasks ?? []);
         if (task.ParentTaskId is { } goalId)
         {
             _expandedGoalIds.Add(goalId);
@@ -2273,7 +2314,7 @@ else
 
         if (_snapshot?.Tasks.FirstOrDefault(task => task.Id == taskId && task.ParentTaskId is null) is { } created)
         {
-            _boardTab = TabOf(created);
+            _boardTab = TabOf(created, _snapshot?.Tasks ?? []);
             _selectedTaskId = created.Id;
             StateHasChanged();
             _pendingScrollTaskId = created.Id;
@@ -2616,7 +2657,7 @@ else
                 _snapshot?.Tasks.FirstOrDefault(candidate =>
                     candidate.Id == createdId && candidate.ParentTaskId is null) is { } created)
             {
-                _boardTab = TabOf(created);
+                _boardTab = TabOf(created, _snapshot?.Tasks ?? []);
                 StateHasChanged();
                 _pendingScrollTaskId = created.Id;
             }
