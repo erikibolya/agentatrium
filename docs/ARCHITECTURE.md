@@ -443,6 +443,47 @@ requeues the task without spending an agent attempt. The design prompt, brief ga
 machine, artifact store and server-local sandbox are unchanged. `docs/WORKERS.md` covers the
 command lane, deadline and deployment order.
 
+### 3.18 Human accounts, roles and project ACL
+
+AgentAtrium has two global account roles and one per-project membership relation. `AccountManager`
+(Infrastructure) owns registration, PBKDF2 password verification, lockout and security-stamp
+rotation; ASP.NET Core cookie authentication (`atrium.auth`) is the HTTP session boundary and
+`AtriumAuthPaths` is the explicit anonymous allowlist. Every other page redirects to `/login` and
+every other API returns `401`; the only other anonymous endpoints are `/api/health`, the static
+asset allowlist and the machine surfaces (`/api/maintenance` with `Maintenance:ApiKey`,
+`/api/worker` with a per-worker token, `/mcp` read-only with its own token/loopback guard). Auth
+forms carry antiforgery tokens, and `AtriumApiCsrfGuard` refuses cross-origin cookie-authenticated
+unsafe `/api` requests with typed `403 cross_origin`.
+
+- **Roles.** `Admin` may read and write every project without membership. `User` sees only projects
+  with a `ProjectMembership` row. Open registration always creates `User`; the first `Admin` comes
+  only from the environment-gated `AdminBootstrapService` (or one-shot recovery for an existing
+  account), and the last active administrator is protected in a transaction. Role changes and
+  deactivation rotate the security stamp, so old cookies and live circuits stop validating.
+- **Membership and review permission.** `ProjectMembership` is the unique `(ProjectId, AccountId)`
+  row with audit timestamps/actors and the separate `CanReview` bit. `IProjectAccess` is the single
+  authorization authority: a non-member or unknown project id returns `404`, a member missing a
+  capability returns `403`, and only a member with `CanReview` (or an Admin) may approve, reject or
+  request changes on reviewer-approved work. The same rule is enforced by `ProjectApiAuthorization`
+  at the HTTP API guard, by every project-scoped service (`TaskService`, `ReviewService`,
+  `ProjectSettingsService`, `ProjectDirectory`, `DashboardService`, `RunQueryService`,
+  `LoopControlService`, `ProjectLifecycleService`, `WorkerRegistryService`, temporary boosts,
+  autonomy and metrics), and by the Blazor pages' rendered state. Hiding a control is never the
+  authority.
+- **Navigation and admin boundary.** The primary navigation has no Projects, Workers or Settings
+  tab. The header `ProjectSwitcher` lists only permitted projects and switches in place on Home
+  (`OnSelect` -> `SelectProjectByIdAsync`, address bar updated with `history.replaceState`) or
+  preserves the current path/route/query on other pages. `New project` and project settings are
+  Admin-only. Instance-wide Workers and hiring thresholds live only under the account menu's
+  Administration entry (`/admin/settings`, aliases `/workers` and `/administration`) behind the
+  `InstanceAdmin` policy; a `User` opening the URL directly gets forbidden markup without instance
+  data. The account menu carries profile/sign-out for both roles and Administration only for Admin.
+- **Secrets and machine identity.** Passwords are stored only as hashes; password hashes, security
+  stamps and cookie values are never returned in HTML/JSON or written to logs. The MCP machine
+  principal is a read-only instance reader with `IsAdmin=false` and `CanReview=false`. The short
+  operational summary lives in `docs/SECURITY.md`; the session/account contract is in
+  `docs/AUTH.md` and the role/membership contract in `docs/PROJECT_ACCESS.md`.
+
 ## 4. Key decisions
 
 ### ADR-001: Blazor Server, not Blazor WASM
@@ -500,7 +541,8 @@ Agent memory is shared, durable and project-scoped, not private to an agent or a
 ## 6. Security boundaries
 
 - The app controls shell-capable agents. Treat it as an admin surface.
-- First-party accounts and a cookie session are the application boundary. Passwords use ASP.NET Core Identity's PBKDF2 hasher; only the hash is stored. The documented policy, lockout, rate limiting, antiforgery, session lifetime, anonymous allowlist, administrator bootstrap and recovery runbook live in `docs/AUTH.md`.
+- First-party accounts and a cookie session are the application boundary. Passwords use ASP.NET Core Identity's PBKDF2 hasher; only the hash is stored. The documented policy, lockout, rate limiting, antiforgery, session lifetime, anonymous allowlist, administrator bootstrap and recovery runbook live in `docs/AUTH.md`; the roles/project-membership ACL, `CanReview`, the account-menu/navigation boundary and the worker/hiring admin surface are summarized in `docs/SECURITY.md` and specified in `docs/PROJECT_ACCESS.md`.
+- The two global roles are `Admin` (every project, project creation/settings, instance-wide workers/hiring, account administration) and `User` (only projects with a `ProjectMembership` row). A member without `CanReview` can read and submit tasks but cannot decide reviews; non-members receive `404` and capability refusals receive `403`. The last active administrator cannot be demoted or deactivated. The primary navigation has no Projects/Workers/Settings entries; the header switcher changes project in place and preserves the current page/query, and Workers/instance settings are reachable only through profile -> Administration (`/admin/settings`) under the `InstanceAdmin` policy.
 - Anonymous visitors can reach only sign-in, registration, health and static assets. Every other page redirects to `/login` with a safe local return URL; every app API returns `401`. The maintenance API and the worker API are machine surfaces with their own credentials and also return `401` without them.
 - The first administrator is created by the environment-gated bootstrap only while the account table is empty. Open registration always creates a normal `User`. The bootstrap/recovery flags never appear on a web form, and the first admin owns the pre-auth projects and tasks.
 - `atrium.auth` is `HttpOnly`, `SameSite=Lax`, `Secure` in production and sliding. Password changes and "sign out everywhere" rotate the security stamp, so every existing cookie is rejected on its next request. Open Blazor circuits revalidate the same account, stamp and role every two minutes and are revoked immediately by the auth endpoints' `AtriumCircuitAuthSignal`, so a live tab cannot keep its old claims. The maintenance API requires `Maintenance:ApiKey` in `X-Atrium-Maintenance-Key`.
