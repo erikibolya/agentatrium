@@ -326,6 +326,12 @@ public sealed class ProcessCommandRunner : ICommandRunner
             }
         }
 
+        // .NET SDK first-run appends <DOTNET_CLI_HOME>\.dotnet\tools to the persistent Windows user
+        // PATH for every new home directory (dotnet/sdk#56512). Isolated worktree/temp homes would
+        // otherwise grow HKCU\Environment\Path until Windows cannot start processes at all. Every
+        // child command is isolated from the host user PATH, so never persist global tools there.
+        startInfo.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
+
         if (environment is null)
         {
             return;
@@ -340,6 +346,10 @@ public sealed class ProcessCommandRunner : ICommandRunner
 
             startInfo.Environment[key] = value;
         }
+
+        // Enforced after the caller's environment too: an agent-controlled verify command cannot
+        // re-enable the global tools PATH write for its isolated DOTNET_CLI_HOME.
+        startInfo.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
     }
 
     private static async Task<(CapturedOutput Stdout, CapturedOutput Stderr)> DrainOutputAsync(

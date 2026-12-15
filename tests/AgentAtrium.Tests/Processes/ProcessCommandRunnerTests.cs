@@ -64,6 +64,28 @@ public sealed class ProcessCommandRunnerTests
     }
 
     [Fact]
+    public async Task RunAsync_DisablesDotnetGlobalToolsPathWrite_InEveryChildCommand()
+    {
+        using var directory = new TemporaryDirectory();
+        var command = OperatingSystem.IsWindows()
+            ? "echo %DOTNET_ADD_GLOBAL_TOOLS_TO_PATH%"
+            : "printf '%s' \"$DOTNET_ADD_GLOBAL_TOOLS_TO_PATH\"";
+
+        var result = await _runner.RunAsync(
+            command,
+            directory.Path,
+            DefaultTimeout,
+            environment: new Dictionary<string, string>
+            {
+                ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "true"
+            },
+            CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("false", result.Stdout.Trim());
+    }
+
+    [Fact]
     public async Task RunAsync_ExitZero_CapturesStdoutWithoutThrowing()
     {
         using var directory = new TemporaryDirectory();

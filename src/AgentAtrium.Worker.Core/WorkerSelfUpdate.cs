@@ -167,6 +167,9 @@ public sealed class WorkerUpdateProcess(WorkerConfig config) : IWorkerUpdateProc
         process.StartInfo.ArgumentList.Add("/p:UseAppHost=true");
         process.StartInfo.ArgumentList.Add("--nologo");
 
+        process.StartInfo.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
+        process.StartInfo.Environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1";
+        process.StartInfo.Environment["DOTNET_NOLOGO"] = "1";
         process.Start();
         var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
