@@ -1,182 +1,181 @@
-# Independent verification — three board tabs
+# Independent verification — four-tab board
 
-Date: 2026-12-08
-Verifier: Builder (verification task; `git show --stat` on this branch lists only this report and
-the evidence images — no production file, test or migration is touched)
+Date: 2026-12-15
+Verifier: Builder (verification task; this branch changes only this report, `docs/TESTING.md` and
+the evidence under `docs/evidence/board-tabs-four/` — no production file, test or migration is touched)
 
-## What was verified
+## Result: **FAIL — the four-tab implementation is not present in this tree**
 
-The three-tab board delivered by the implementation branch tip `3263c0e`
-(`docs: describe the in-progress rank shared by incomplete goals`) — the feature commit
-`a76cfd5` (`feat: split the board into queued, in-progress and done tabs`) plus the six follow-up
-commits that fixed membership, the unknown-tab fallback, office wording and the tests. The worktree
-was detached at `3263c0e` for the browser run and the suite, then returned to this verification
-branch for the report. This supersedes the earlier `24a1b0e` run.
+The task expected the board after the four-tab implementation (Queued, In progress, Failed, Done)
+had merged. The checked worktree HEAD is `0c85c822d3427a2c9a58a5849cf9badeab19b109` (`dev`,
+`chore: merge reviewed run atrium/37aa5e8c9fa44252b20cbdfebb7dbfc6`), and that tree still contains
+the **three-tab** board:
 
-- Browser: Google Chrome 158.0.0.0 on Windows 11 x64, UA
-  `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36`
-  (`navigator.userAgentData`: Google Chrome 158, platform Windows), device pixel ratio 1, driven in
-  the real Chrome instance through the `browse` relay.
-- Viewports: 1440 × 900; narrow 390 × 844, 375 × 667 and 360 × 640 (device emulation).
-- Routes: `/` (board) and `/office` (approval desk).
+- `src/AgentAtrium.Web/Components/Pages/Home.razor` (lines 244–290) renders exactly three tab
+  buttons: `queued`, `progress`, `done`. There is no `board-tab-failed`,
+  `data-board-tab="failed"`, Failed count or Failed panel.
+- `Home.razor` `TabOf` (lines 1612–1624) still maps `WorkItemStatus.Blocked` to `progress`, and
+  `SelectBoardTab` (lines 2880–2890) accepts only `queued`, `progress` and `done`.
+- `AtriumText` / `CzechText` define only `QueuedTab`, `ProgressTab` and `DoneTab`; there is no
+  Failed tab label, hint or empty-state string in either language.
+- No commit in the repository refs adds `board-tab-failed` or `FailedTab` (`git log --all
+  -S'board-tab-failed'` and `-S'FailedTab'` returned no commits). The four-tab implementation
+  branch has not landed in this worktree's base. `docs/BOARD_TABS.md` and the board-tab rows in
+  `docs/TESTING.md` also still describe the three-tab contract.
 
-## How the app was started
+All four-tab browser checks therefore fail on the missing surface, even where the existing
+three-tab behaviour still passes. The full automated suite is green because this tree also has no
+four-tab tests yet; see the test inventory in `docs/TESTING.md`.
 
-`docker-compose.yml` hard-codes `container_name: agentatrium-db`, and a healthy `agentatrium-db`
-from the main checkout is already listening on 5433. `docker compose up -d --wait db` from this
-worktree would collide with it, so the app was pointed at an isolated PostgreSQL 17 container; the
-shared development database was not touched. The container below was already up from the isolated
-fixture and was reused:
+## Browser method
 
-```bash
-docker run -d --name agentatrium-verify3-db \
-  -e POSTGRES_DB=agentatrium -e POSTGRES_USER=agentatrium -e POSTGRES_PASSWORD=agentatrium \
-  -p 5457:5432 postgres:17
+- Browser: Google Chrome **159.0.8154.59** on Windows 11 x64, launched as the real installed
+  Chrome (`chromium.launch(channel="chrome")`) through Playwright, headless, device pixel ratio 1.
+  The configured `browse` relay returned 401 (`Missing or invalid browse relay token`) in this
+  session, so Playwright drove the installed Chrome directly.
+- Viewports: **1440 × 900** (desktop) and **375 × 667** (narrow).
+- Routes: `/` (board), `/office` (approval desk) and `/account` (Preferences language switcher).
+- Authenticated as the seeded bootstrap-admin account `verify@example.local`; every view used
+  the real rendered UI.
+- App start: `dotnet run --no-build --project src/AgentAtrium.Web --no-launch-profile --urls
+  http://127.0.0.1:8091` with `ConnectionStrings__Atrium` pointing at an isolated PostgreSQL 17
+  container `agentatrium-verify4-db` on port **5461** (not the shared Compose database on 5433),
+  `OpenCode__BaseUrl=http://127.0.0.1:9`, `ASPNETCORE_ENVIRONMENT=Development` and
+  `AgentAtrium__Security__BootstrapAdmin__Enabled=true`. The demo seed plus a deterministic fixture
+  were used; the project loop was stopped with `StoppedByHuman` so the supervisor could not claim
+  work while the screens were checked.
+- A separate empty verification project (`Empty Verification`, id
+  `44444444-4444-4444-8444-444444444444`) was added to the isolated database to verify the
+  empty-state copy without changing product code.
 
-git checkout --detach 3263c0e
+### Persisted fixture rows (14 top-level rows + 2 child steps)
 
-ConnectionStrings__Atrium='Host=localhost;Port=5457;Database=agentatrium;Username=agentatrium;Password=agentatrium;Timeout=3' \
-OpenCode__BaseUrl='http://127.0.0.1:9' ASPNETCORE_ENVIRONMENT=Development \
-dotnet run --project src/AgentAtrium.Web --no-launch-profile --urls http://127.0.0.1:8088
-```
+| Expected four-tab placement | Row | Status | Priority | Notes |
+| --- | --- | --- | --- | --- |
+| Queued | Verify goal · invoice intake end to end | Backlog | P1 | Goal with one Running and one Done child; `Goal 1/2`, `Working · 1 step` |
+| Queued | Design the office view | Ready | P1 | demo seed |
+| Queued | Add the review gate | Ready | P2 | demo seed |
+| Queued | Write supervisor integration tests | Backlog | P2 | demo seed |
+| Queued | Add budget guards | Backlog | P3 | demo seed |
+| In progress | Review the database schema | Review | P2 | demo seed, run `97f9d6e4-737e-49a3-83aa-daadb79ecdd1` |
+| In progress | Wire the OpenCode event stream | Running | P1 | demo seed |
+| In progress | Plan the supervisor loop | Running | P1 | demo seed |
+| Failed | Verify blocked · receipt parser verify failure | Blocked | P1 | persisted `Blocked` pill, failed run exit 1 |
+| Failed | Verify blocked · OCR worker lane offline | Blocked | P2 | persisted `Blocked` pill, failed run exit 1 |
+| Done | Verify cancelled · retired vendor export | Cancelled | P3 | added fixture |
+| Done | Draft the README | Done | P3 | demo seed |
+| Done | Set up Postgres, EF Core and migrations | Done | P3 | demo seed |
+| Done | Scaffold the AgentAtrium solution | Done | P3 | demo seed |
+| Child step | Verify goal step · parse a scanned receipt | Running | P1 | child of the verification goal, run `bb000001-0000-4000-8000-000000000002` |
+| Child step | Verify goal step · store the parsed line items | Done | P2 | child of the verification goal |
 
-The first start applied all migrations and the demo seed. A deterministic fixture was written into
-the isolated database on top of that seed: a goal with two steps (one Running, one Done) and a
-Blocked QA task with a failed run. The supervisor loop was left Stopped (`StoppedByHuman`) so it
-could not claim work while the screens were checked. The persisted rows the browser saw were:
+Top-level rows total **14** (5 Queued + 3 In progress + 2 Failed-expected + 4 Done). The current
+board renders counts **Queued 5 / In progress 5 / Done 4**; its counts sum to 14, but the
+In progress count includes the two `Blocked` rows that belong in Failed under the requested
+four-tab contract, and there is no Failed count. The two child steps are not top-level and are
+only rendered inside the expanded goal.
 
-| Tab | Row | Status | Priority |
-| --- | --- | --- | --- |
-| Queued | Design the office view | Ready | P1 |
-| Queued | Add the review gate | Ready | P2 |
-| Queued | Write supervisor integration tests | Backlog | P2 |
-| Queued | Add budget guards | Backlog | P3 |
-| In progress | Verify goal · invoice intake end to end (`Goal 1/2`, `Working · 1 step`) | Running, Delegated | P1 |
-| In progress | Review the database schema | Review (`Needs approval`, run `b3380371`) | P2 |
-| In progress | Verify blocked · OCR worker lane offline | Blocked (`HumanBlocked`, exit 1, `opencode`) | P2 |
-| In progress | Wire the OpenCode event stream | Running | P1 |
-| In progress | Plan the supervisor loop | Running | P1 |
-| Done | Draft the README | Done (run ended 10:52:51Z) | P3 |
-| Done | Set up Postgres, EF Core and migrations | Done (run ended 10:02:51Z) | P3 |
-| Done | Scaffold the AgentAtrium solution | Done (run ended 09:32:51Z) | P3 |
+## Browser verification matrix
 
-The goal has two nested steps: `Verify goal step · parse a scanned receipt` (Running, run
-`bb000001-…0002`, summary "Parsing the first scanned receipt.") and `Verify goal step · store the
-parsed line items` (Done, succeeded run with `exit 0`). Top-level rows total 4 + 5 + 3 = 12; the
-project card shows 14 tasks because the two nested steps are part of the same project.
+Every check below was exercised at both viewports. Screenshots are under
+`docs/evidence/board-tabs-four/` (see [`manifest.md`](evidence/board-tabs-four/manifest.md)); raw
+DOM measurements are in `docs/evidence/board-tabs-four/browser-results.json` and
+`empty-results.json`.
 
-## Results
+| # | Check | 1440 px | 375 px | Observed result and evidence |
+| --- | --- | --- | --- | --- |
+| 1 | Exactly four tabs visible in order Queued, In progress, Failed, Done, each with its count; counts match top-level rows | **FAIL** | **FAIL** | Exactly **3** `role="tab"` elements exist: `Queued 5`, `In progress 5`, `Done 4`. No `board-tab-failed`. Counts match the three-tab partition of the 14 top-level rows, but not the requested four-tab partition (Failed 2 missing; In progress has 5 instead of 3). `1440-default-queued.png`, `375-default-queued.png`. |
+| 2 | Queued shows Backlog/Ready | **PASS** | **PASS** | Five rows, all Backlog or Ready, in order: goal `Backlog` P1, Design the office view `Ready` P1, Add the review gate `Ready` P2, Write supervisor integration tests `Backlog` P2, Add budget guards `Backlog` P3. `1440-default-queued.png`, `375-default-queued.png`. |
+| 3 | In progress shows Running/Review (not Blocked) | **FAIL** | **FAIL** | In progress shows all five rows: `Blocked` P1 receipt parser, `Review` P2 schema, `Blocked` P2 OCR lane, `Running` P1 OpenCode stream, `Running` P1 supervisor loop. The two Blocked rows are still in In progress. `1440-progress.png`, `375-progress.png`. |
+| 4 | Failed shows only Blocked rows with the persisted Blocked pill | **FAIL** | **FAIL** | No Failed tab or Failed panel exists. The two Blocked rows render in In progress with `data-display-status="Blocked"` and pill text `Blocked`, plus their persisted stop reasons (`Verify failed` / `Configuration blocked`). `1440-progress.png`, `375-progress.png`. |
+| 5 | Done shows Done/Cancelled | **PASS** | **PASS** | Four rows: `Verify cancelled · retired vendor export` (`Cancelled`, pill `CANCELLED`), `Draft the README`, `Set up Postgres, EF Core and migrations`, `Scaffold the AgentAtrium solution` (`Done`, pill `DONE`), newest first. `1440-done.png`, `375-done.png`. |
+| 6 | Default is Queued | **PASS** | **PASS** | Fresh authenticated load of `/` has panel `data-board-tab="queued"`, exactly one tab with `aria-selected="true"` (`board-tab-queued`), and no selected task. |
+| 7 | Switching through all four tabs works | **FAIL** | **FAIL** | Only three tab buttons exist. Queued → In progress → Done → Queued works by click; there is no Failed tab to switch to (`failedTabElementCount = 0`). |
+| 8 | Selection, run evidence and expanded goal survive a four-way round trip | **FAIL** | **FAIL** | A four-way round trip is impossible because Failed does not exist. The available three-way round trip Queued → In progress → Done → Queued was measured and passes: expanded goal stayed `aria-expanded="true"` with both child rows; selected `Review the database schema` stayed selected (`aria-pressed="true"`) with run evidence `97f9d6e4-737e-49a3-83aa-daadb79ecdd1`; at 1440 the sidebar run panel kept the same run id. `1440-roundtrip-queued.png`, `375-roundtrip-queued.png`, `1440-progress-selected.png`, `375-progress-selected.png`. |
+| 9 | Failed ordering and empty state render correctly | **FAIL** | **FAIL** | No Failed tab, panel, ordering or Failed empty copy exists. A separate empty project verified the existing empty states only: Queued EN `Nothing queued yet.` / CS `Zatím nic nečeká ve frontě.`, In progress EN `Nothing in progress.` / CS `Nic není v průběhu.`, Done EN `Nothing has shipped yet.` / CS `Zatím nic nebylo dokončeno.` — there is no fourth empty state. `1440-empty-en-queued.png`, `1440-empty-cs-queued.png`, `375-empty-en-queued.png`, `375-empty-cs-queued.png`. |
+| 10 | In progress order shows Review before Running | **PASS** | **PASS** | Observed row order: Blocked P1 (index 0), Review P2 (index 1), Blocked P2 (index 2), Running P1 Wire (index 3), Running P1 Plan (index 4). Review precedes both Running rows. (The leading/trailing Blocked rows are the defect from checks 3–4; under the four-tab contract they move to Failed.) `1440-progress.png`, `375-progress.png`. |
+| 11 | Search finds a Blocked task, selecting the result opens the Failed tab and selects the row | **FAIL** | **FAIL** | Searching `OCR worker` does find `Verify blocked · OCR worker lane offline` (Blocked, LINA, failure `OpenCodeFailed`, exit 1, $0.21). Selecting it closes the dialog, selects the row with persisted `Blocked` pill and run evidence `#1 · Failed · exit 1`, but lands on **In progress** (`data-board-tab="progress"`), not Failed. `1440-search-dialog.png`, `1440-search-landed.png`, `375-search-dialog.png`, `375-search-landed.png`. |
+| 12 | Office “Open board review” opens In progress | **PASS** | **PASS** | From a fresh `/office` load, activating the approval desk selection and clicking the visible `Open board review` returns to `/` with panel `data-board-tab="progress"`, no selected row and no sidebar selection. `1440-office-approval-selected.png`, `1440-office-review-landed.png`, `375-office-approval-selected.png`, `375-office-review-landed.png`. |
+| 13 | EN and Czech labels/hints/empty states for the four tabs and search copy render correctly in the language switcher | **FAIL** | **FAIL** | Overall FAIL because no Failed label, hint, empty state or copy exists in either language. The existing three tabs and search copy do render in both languages through `/account` Preferences → language switcher: EN labels `Queued` / `In progress` / `Done`, hints `Backlog and ready work · priority first` / `Review and blocked first · then running` / `Newest first · shipped this cycle`; CS labels `Ve frontě` / `V průběhu` / `Hotové`, hints `Backlog a připravené · nejprve priorita` / `Nejprve revize a blokované · potom běžící` / `Nejnovější první · dokončeno v tomto cyklu`. Search copy EN: title `Search queued and in-progress tasks · Ctrl/Cmd+K`, heading `Search queued and in-progress tasks`, placeholder `Search queued and in-progress tasks…`, aria-label `Search queued and in-progress tasks`, suggestions `Queued and in-progress task suggestions`, no-results `No queued or in-progress task matches "zzzz-no-match-xyz". Done and cancelled tasks are never searched.` CS: title `Hledat úkoly ve frontě a v průběhu · Ctrl/Cmd+K`, heading `Hledat úkoly ve frontě a v průběhu`, placeholder `Hledat úkoly ve frontě a v průběhu…`, aria-label `Hledat úkoly ve frontě a v průběhu`, suggestions `Návrhy úkolů ve frontě a v průběhu`, no-results `Žádný úkol ve frontě ani v průběhu neodpovídá "zzzz-no-match-xyz". Hotové a zrušené úkoly se nikdy neprohledávají.` `1440-cs-queued.png`, `1440-cs-progress.png`, `1440-cs-done.png`, `1440-cs-search-dialog.png`, `375-cs-queued.png`, `375-cs-progress.png`, `375-cs-done.png`, `375-cs-search-dialog.png`. |
+| 14 | At 1440 px and 375 px all four tabs are reachable/visible with no page horizontal overflow | **FAIL** | **FAIL** | Four-tab visibility fails because the Failed tab does not exist. Horizontal overflow: **PASS** at both widths. 1440: document client/scroll `1440 / 1440`, `main` `720 / 720`, `scrollLeft 0`; three tab buttons span `left 353` to `right 702.55`. 375: document client/scroll `375 / 375`, `main` `375 / 375`, `scrollLeft 0`; tab strip spans `left 20` to `right 365.73`; three tab buttons span `left 25` to `right 360.73`, all inside 375 px. At 375 the tab strip sits below the top fold (tab top `361` after scrolling the strip vertically into view) and is reachable by vertical scroll; no horizontal scroll is needed. `1440-final-queued.png`, `375-final-queued.png`. |
 
-| # | Check | Result |
-| --- | --- | --- |
-| 1 | Three tabs visible with counts | PASS — `Queued 4`, `In progress 5`, `Done 3`; exactly three `role=tab` elements |
-| 2 | The old `Active` tab is gone; no empty dead tab | PASS — `#board-tab-active` is absent; exactly three tabs and every count is non-zero |
-| 3 | Default tab is In progress | PASS — `aria-selected="true"` on `board-tab-progress`; panel `data-board-tab="progress"` |
-| 4 | Queued lists only Backlog/Ready work | PASS — Ready P1, Ready P2, Backlog P2, Backlog P3 in that order; hint “Backlog and ready work · ready first, then priority” (Ready before Backlog, then priority within the status band) |
-| 5 | In progress lists Running/Review/Blocked work and the goal rows/badges | PASS — `GOAL 1/2`, `WORKING · 1 STEP`, Review (`NEEDS APPROVAL`), Blocked (`HUMANBLOCKED`, `exit 1`), two Running rows |
-| 6 | Done is unchanged and newest-first | PASS — `Draft the README`, then Postgres, then Scaffold; matches the run end times 10:52 / 10:02 / 09:32 (UTC); hint “Newest first · shipped this cycle” |
-| 7 | Counts add up to the tasks on screen | PASS — 4 + 5 + 3 = 12 top-level tasks; the two goal steps are nested and counted once in the project's 14. `IN FLIGHT 5` equals the progress count, `NEEDS YOU 2` equals Review + Blocked |
-| 8 | Tab switching keeps the selected task's detail/run evidence | PASS — `Review the database schema` stayed selected (the only `aria-pressed="true"` row) and the sidebar kept `run b3380371` across Queued → Done → In progress |
-| 9 | Tab switching keeps expanded goal steps | PASS — both `goal-steps` rows were still present, `aria-expanded="true"`, after returning to In progress |
-| 10 | A Search result lands on the tab containing the target | PASS — `budget guards` → Queued selects `Add budget guards`; `OCR worker` → In progress selects the Blocked task with `EXIT 1` and failure `opencode`; `parse a scanned receipt` → In progress, parent goal expanded, step selected with run `bb000001-…0002` |
-| 11 | Office “Open board review” lands on the tab containing the target | PASS — office canvas approval desk (`1 in review`) → visible overlay `Open board review` → `/` on In progress with the Review and Blocked rows present |
-| 12 | Narrow-width layout does not overflow | **FAIL at 360 × 640**; PASS at 390 × 844 and 375 × 667 — see below |
+## Defect — four-tab board not present
 
-### Narrow width — reproducible failure at 360 px
+**Steps to reproduce (from the worktree HEAD `0c85c822d3427a2c9a58a5849cf9badeab19b109`)**
 
-Measured from the live DOM with the board column at horizontal offset 0 (do **not** call
-`scrollIntoView` first: in Chrome it also scrolls the overflowed column sideways and hides the
-problem):
+1. Start the app against the isolated fixture database as described above and sign in as
+   `verify@example.local`.
+2. Open `http://127.0.0.1:8091/`. Open DevTools and query
+   `document.querySelectorAll('[role="tab"]').length`; it returns `3`, not `4`.
+   `getElementById('board-tab-failed')` and `querySelector('[data-board-tab="failed"]')` are
+   `null`; the tab strip only shows `Queued 5`, `In progress 5`, `Done 4`.
+3. Click `In progress`. Both `Blocked` fixture rows (`Verify blocked · receipt parser verify
+   failure` and `Verify blocked · OCR worker lane offline`) render in the In progress panel with
+   their persisted `Blocked` pills instead of in a Failed tab.
+4. Click `Search`, type `OCR worker`, and click the Blocked result. The dialog closes, the row is
+   selected with its failed-run evidence, and `[data-testid="board-panel"]` has
+   `data-board-tab="progress"` instead of `failed`.
+5. Inspect `src/AgentAtrium.Web/Components/Pages/Home.razor:244-290` (three tab buttons),
+   `Home.razor:1612-1624` (`TabOf` maps Blocked to `progress`), `Home.razor:2880-2890`
+   (`SelectBoardTab` whitelist) and `src/AgentAtrium.Web/Localization/AtriumText.cs` /
+   `CzechText.cs` (only three tab keys and three hints/empty states).
 
-| Viewport | Document | `main` client / scroll | Tab list left → right | Done tab right | Result |
-| --- | --- | --- | --- | --- | --- |
-| 1440 × 900 | 1440 / 1440 | 710 / 710 | — | — | no overflow |
-| 390 × 844 | 390 / 390 | 380 / 380 | 20 → 373.3 | 368.3 | all three tabs inside the viewport; no horizontal scroll — PASS |
-| 375 × 667 | 375 / 375 | 365 / 373 | 20 → 373.3 | 368.3 | all three tabs inside the 375 px viewport; the column has 8 px of internal scroll because the 10 px vertical scrollbar narrows its content box, but no tab is clipped by the viewport — PASS |
-| 360 × 640 | 360 / 360 | 350 / 373 | 20 → 373.3 | 368.3 | 23 px internal overflow; the Done tab right edge is 8.3 px past the 360 px viewport — **FAIL** |
-
-**Steps to reproduce**
-
-1. Start the app on `3263c0e` as above and open `http://127.0.0.1:8088/`.
-2. Emulate a 360 × 640 viewport (Chrome device toolbar or CDP `Emulation.setDeviceMetricsOverride`).
-3. Scroll the page/board column down so the tab strip is visible. Ensure `main.scrollLeft === 0`.
-4. Measure `#board-tab-done`. Its `getBoundingClientRect().right` is `368.27` against
-   `innerWidth = 360`; `main.clientWidth` is `350` and `main.scrollWidth` is `373`.
-5. Observe the Done tab and its count badge cut off at the right edge; `main.scrollLeft` ranges
-   0 → 23 and a sideways scroll is needed to reveal it.
-
-**Expected:** all three tabs, including the Done count, fit inside the 360 px viewport without a
-horizontal scroll. `docs/UI_POLISH.md` treats 360 px as the small-screen baseline (“the doorway is
-present from 360 px”).
-
-**Actual:** the fixed `inline-flex` tab strip is 353.3 px wide; with the 20 px left inset it ends at
-373.3 px. The board column is only 350 px wide inside 360 px because of the vertical scrollbar, so
-the Done tab is clipped by 8.3 px (and the column overflows by 23 px internally). The tab still
-works after a 23 px sideways scroll (`board-narrow-360-scrolled.png`), but the initial layout does
-not meet the baseline. No production code was changed by this verification task; a fix would need
-the tab strip to wrap or shrink (for example smaller padding/labels at `< 375 px`), which is left
-to the implementation branch.
-
-At 390 and 375 px all three tabs are fully visible and the document itself never scrolls
-horizontally; screenshots `board-narrow-390-tabs.png`, `board-narrow-375-tabs.png` and
-`board-narrow-360-tabs.png` show the three tab strips.
-
-### Counts and the attention panel
-
-The Blocked task also appears in the red **Needs attention** panel above the board (with its
-`RETRY` action). That panel is a separate action surface, not a fourth board list; it is why the
-screen shows the blocked row twice. It is not counted in any tab.
+**Expected:** four tabs `Queued`, `In progress`, `Failed`, `Done`; Blocked rows only in Failed;
+Search selecting a Blocked row opens Failed; a Failed label/hint/empty state exists in EN and CS;
+all four tabs fit at 1440 and 375. **Actual:** only three tabs exist; Blocked rows remain in
+In progress; search lands in In progress; no Failed copy exists. No production code was changed
+by this verification task; the implementation branch must be merged before the four-tab contract
+can pass.
 
 ## Commands and output
 
-### Full suite (on the verified commit `3263c0e`)
-
-```text
-$ dotnet test AgentAtrium.slnx
-  AgentAtrium.Core -> ...\src\AgentAtrium.Core\bin\Debug\net10.0\AgentAtrium.Core.dll
-  AgentAtrium.Infrastructure -> ...\src\AgentAtrium.Infrastructure\bin\Debug\net10.0\AgentAtrium.Infrastructure.dll
-  AgentAtrium.Worker.Core -> ...\src\AgentAtrium.Worker.Core\bin\Debug\net10.0\AgentAtrium.Worker.Core.dll
-  AgentAtrium.Supervisor -> ...\src\AgentAtrium.Supervisor\bin\Debug\net10.0\AgentAtrium.Supervisor.dll
-  AgentAtrium.Web -> ...\src\AgentAtrium.Web\bin\Debug\net10.0\AgentAtrium.Web.dll
-  AgentAtrium.Tests -> ...\tests\AgentAtrium.Tests\bin\Debug\net10.0\AgentAtrium.Tests.dll
-Testovací běh pro ...\AgentAtrium.Tests.dll (.NETCoreApp,Version=v10.0)
-Celkový počet testovacích souborů, které odpovídají zadanému vzoru: 1
-
-Úspěšné!    - Neúspěšné:     0, Úspěšné:  1488, Přeskočeno:     0, Celkem:  1488, Doba trvání: 3 m 55 s - AgentAtrium.Tests.dll (net10.0)
-EXIT=0
-```
-
-1488 passed, 0 failed, 0 skipped (the previous attempt recorded 1487 on `24a1b0e`; the later
-commits add `Home_BoardTabs_...` coverage).
-
-### Verify command (on the report commit, docs-only branch)
+### Full build
 
 ```text
 $ dotnet build AgentAtrium.slnx
-    17 upozornění
+    46 upozornění
     Počet chyb: 0
-Uplynulý čas 00:00:08.21
-EXIT=0
+
+Uplynulý čas 00:00:22.21
+BUILD_EXIT=0
 ```
 
-0 errors. The 17 warnings are the `NU1900` restore warnings for the unreachable
-`https://gitea.vpn.actijobs.com/...` NuGet feed plus the pre-existing `CS8604`/`EF1002` test
-warnings; none comes from production code changed by the board tabs. This is the final full run of
-the verify command on the committed report tree, quoted verbatim from the log. Warning counts depend
-on whether NuGet restore and compilation actually run; an up-to-date incremental verify build of the
-same tree can report 0 warnings. Every run exited 0.
+0 errors. Warnings are the existing NuGet vulnerability/restore notices (NU1902/NU1903) and
+pre-existing compiler/analyzer warnings in product/test code; none comes from this docs-only
+verification branch.
 
-## Evidence
+### Full test suite
 
-Screenshots and captions: [`docs/evidence/board-tabs/manifest.md`](evidence/board-tabs/manifest.md).
-The same images with a JSON manifest are in `.agentatrium/evidence/` for the review UI.
+```text
+$ dotnet test AgentAtrium.slnx --no-build
+Testovací běh pro ...\AgentAtrium.Tests.dll (.NETCoreApp,Version=v10.0)
+Celkový počet testovacích souborů, které odpovídají zadanému vzoru: 1
+
+Úspěšné!    - Neúspěšné:     0, Úspěšné:  3191, Přeskočeno:     0, Celkem:  3191, Doba trvání: 20 m 57 s - AgentAtrium.Tests.dll (net10.0)
+TEST_EXIT=0
+```
+
+3191 passed, 0 failed, 0 skipped (duration 20 m 57 s). The suite is green on this tree because it
+tests the existing three-tab board; there are no four-tab tests in this tree (see the note in
+`docs/TESTING.md`).
 
 ## Deviations
 
-- The app was started against an isolated PostgreSQL container on port 5457 instead of
-  `docker compose up -d --wait db`, because the compose container name is already in use by the
-  main checkout's database on port 5433.
-- The demo seed plus a small deterministic fixture were used so that every tab, a Blocked row and
-  a goal with expanded steps are present without the supervisor claiming work.
-- Check 12 is reported as **FAIL at 360 × 640**. This is a real, reproducible layout limitation of
-  the implementation branch; no production or test file was modified by this task.
+- The `browse` relay returned `401 Missing or invalid browse relay token`, so the browser checks
+  used Playwright driving the installed Google Chrome 159 directly; no product state was mocked.
+- The app was started with an isolated PostgreSQL 17 container (`agentatrium-verify4-db`, port
+  5461) because `docker-compose.yml` hard-codes `container_name: agentatrium-db` and the shared
+  database on port 5433 is already in use. An earlier launch in this session inherited the
+  default connection string from `appsettings.json` (port 5433) and applied the pending
+  `AddWorkerTestSuiteCapacity` migration before it was stopped; all browser evidence and the
+  fixture above come from the isolated port-5461 database.
+- The demo seed plus the deterministic fixture and an empty verification project were used so
+  that every status (Backlog, Ready, Running, Review, Blocked, Done, Cancelled), a goal with
+  expandable steps, and empty states are present without the supervisor claiming work.
+
+## Evidence
+
+- Screenshots and captions: [`docs/evidence/board-tabs-four/manifest.md`](evidence/board-tabs-four/manifest.md).
+- Raw browser measurements: [`docs/evidence/board-tabs-four/browser-results.json`](evidence/board-tabs-four/browser-results.json)
+  and [`empty-results.json`](evidence/board-tabs-four/empty-results.json).
+- The same selected images with a JSON manifest are in `.agentatrium/evidence/` for the review UI.

@@ -587,6 +587,15 @@ clearing the override falls back to the worker default instead of feeding the wi
 | The office Open board review entry and a search result selection land on a tab that contains the target, and a successful intake lands on the created goal's tab | `HomeLiveRenderingTests.Home_BoardTabs_OfficeReviewEntryOpensProgressWithoutSelection` / `Home_BoardTabs_SearchSelectionOpensTheOwningTab` / `Home_BoardTabs_NewTaskLandsOnTheCreatedGoalsTab` | ✅ |
 | The Needs attention panel stays visible and independent of the selected board tab | `HomeLiveRenderingTests.Home_BoardTabs_NeedsAttentionStaysIndependent` | ✅ |
 | Selecting a goal lists its feature children and a child links back to the goal | `HomeLiveRenderingTests.Home_SelectedGoal_ListsItsFeatureChildrenAndTheChildLinksBack` | ✅ |
+
+> **Independent four-tab verification (2026-12-15): open, FAIL.** The requested four-tab board
+> (Queued, In progress, Failed, Done) was verified in a real browser against this tree's `dev`
+> tip `0c85c82`. The four-tab implementation is **not merged** in that tree: only the three-tab
+> contract above exists, `Blocked` rows render in In progress, Search lands a Blocked task in
+> In progress, and no Failed label/hint/empty state exists in EN or CS. The three-tab tests above
+> and the full suite remain green because no four-tab tests exist here yet. The browser matrix and
+> reproduction are in `docs/BOARD_TABS_VERIFICATION.md`; the four-tab feature → test rows must be
+> added with the implementation merge.
 | The admin New project dialog creates a project with its default roster and reports the new id | `ProjectServiceTests.CreateAsync_PersistsTheProjectAndTheMappedRoster` / `NewProjectDialogTests.NewProjectDialog_CreatesAProjectAndReportsItToTheSwitcher` / `ProjectService_RefusesCreateForANonAdminUser` | ✅ |
 | Settings agents and roles collapse to compact cards with an add-agent panel | `ProjectSettingsServiceTests.SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` / `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
 | Light mode has a persisted toggle and palette overrides | `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
@@ -2372,3 +2381,23 @@ and schema tests, the prompt and supervisor integration tests, and the web host 
 skipped and no network embedding provider was contacted.
 
 | Simplified header, Preferences, Supervisor/OpenCode modal and narrow layout browser verification | Desktop 1440x900 and narrow 390x844 / 360x640 in real Chrome against the live app and PostgreSQL | Primary nav is only Board, Office, Designs, Audits, Metrics; Runs/Knowledge open from the account menu; language and theme change in `/account` Preferences and persist across reload; no removed header controls; audits launch from the Audits page; boost remains in the left panel and autonomy opens from the adjacent panel trigger; Supervisor/OpenCode opens from the fixed bottom-left trigger on Board and Office with live values and Escape/close/backdrop behavior; below md the five-destination nav wraps onto its own full-width row with every link fully visible at 390 and 360 px and no horizontal overflow; project panel drawer and supervisor modal reachable at narrow widths. See `docs/HEADER_PREFERENCES_VERIFICATION.md`. | ✅ |
+
+## 18. Independent four-tab board browser verification (2026-12-15)
+
+Attempted verification of the four-tab board (Queued, In progress, Failed, Done) against the
+`dev` tip `0c85c82` in a real Chrome 159 instance at 1440 x 900 and 375 x 667. The four-tab
+implementation is absent from that tree, so the check matrix is **FAIL** for the tab set,
+counts/membership, Failed pill/ordering/empty state, four-way round trip, Failed search landing,
+four-tab EN/CS copy and four-tab narrow visibility; the existing three-tab behaviour (Queued
+Backlog/Ready, Done Done/Cancelled, default Queued, Review before Running, office "Open board
+review" opening In progress, EN/CS three-tab labels/hints/empty states and search copy, no
+horizontal overflow at 1440/375) passed. Full details, reproduction steps and evidence are in
+`docs/BOARD_TABS_VERIFICATION.md` and `docs/evidence/board-tabs-four/manifest.md`.
+
+| Browser verification | Result | Evidence |
+|---|---|---|
+| Four tabs Queued / In progress / Failed / Done with counts | FAIL — only Queued / In progress / Done exist | `docs/BOARD_TABS_VERIFICATION.md` matrix rows 1–4; `docs/evidence/board-tabs-four/` |
+| Failed search landing from a Blocked Search result | FAIL — lands on In progress | `1440-search-landed.png`, `375-search-landed.png` |
+| Four-tab EN/CS labels, hints, empty states and search copy | FAIL — Failed copy absent; three-tab copy passes in EN and CS | `1440-cs-queued.png`, `1440-empty-en-queued.png`, `1440-empty-cs-queued.png` |
+| Four tabs visible at 1440 and 375 with no horizontal overflow | FAIL — Failed absent; no horizontal overflow at either width | `1440-final-queued.png`, `375-final-queued.png` |
+| Office "Open board review" opens In progress | PASS | `1440-office-review-landed.png`, `375-office-review-landed.png` |

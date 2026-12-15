@@ -1,0 +1,338 @@
+{
+  "1440-en": {
+    "viewport": "1440x900",
+    "lang": "en",
+    "tabs": {
+      "queued": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Queued",
+            "count": "0",
+            "selected": "true"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "In progress",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Done",
+            "count": "0",
+            "selected": "false"
+          }
+        ],
+        "panel": "queued",
+        "empty": "Nothing queued yet.",
+        "hint": "Backlog and ready work · priority first",
+        "rowCount": 0
+      },
+      "progress": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Queued",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "In progress",
+            "count": "0",
+            "selected": "true"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Done",
+            "count": "0",
+            "selected": "false"
+          }
+        ],
+        "panel": "progress",
+        "empty": "Nothing in progress.",
+        "hint": "Review and blocked first · then running",
+        "rowCount": 0
+      },
+      "done": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Queued",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "In progress",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Done",
+            "count": "0",
+            "selected": "true"
+          }
+        ],
+        "panel": "done",
+        "empty": "Nothing has shipped yet.",
+        "hint": "Newest first · shipped this cycle",
+        "rowCount": 0
+      }
+    }
+  },
+  "1440-cs": {
+    "viewport": "1440x900",
+    "lang": "cs",
+    "tabs": {
+      "queued": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Ve frontě",
+            "count": "0",
+            "selected": "true"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "V průběhu",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Hotové",
+            "count": "0",
+            "selected": "false"
+          }
+        ],
+        "panel": "queued",
+        "empty": "Zatím nic nečeká ve frontě.",
+        "hint": "Backlog a připravené · nejprve priorita",
+        "rowCount": 0
+      },
+      "progress": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Ve frontě",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "V průběhu",
+            "count": "0",
+            "selected": "true"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Hotové",
+            "count": "0",
+            "selected": "false"
+          }
+        ],
+        "panel": "progress",
+        "empty": "Nic není v průběhu.",
+        "hint": "Nejprve revize a blokované · potom běžící",
+        "rowCount": 0
+      },
+      "done": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Ve frontě",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "V průběhu",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Hotové",
+            "count": "0",
+            "selected": "true"
+          }
+        ],
+        "panel": "done",
+        "empty": "Zatím nic nebylo dokončeno.",
+        "hint": "Nejnovější první · dokončeno v tomto cyklu",
+        "rowCount": 0
+      }
+    }
+  },
+  "375-en": {
+    "viewport": "375x667",
+    "lang": "en",
+    "tabs": {
+      "queued": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Queued",
+            "count": "0",
+            "selected": "true"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "In progress",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Done",
+            "count": "0",
+            "selected": "false"
+          }
+        ],
+        "panel": "queued",
+        "empty": "Nothing queued yet.",
+        "hint": "Backlog and ready work · priority first",
+        "rowCount": 0
+      },
+      "progress": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Queued",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "In progress",
+            "count": "0",
+            "selected": "true"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Done",
+            "count": "0",
+            "selected": "false"
+          }
+        ],
+        "panel": "progress",
+        "empty": "Nothing in progress.",
+        "hint": "Review and blocked first · then running",
+        "rowCount": 0
+      },
+      "done": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Queued",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "In progress",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Done",
+            "count": "0",
+            "selected": "true"
+          }
+        ],
+        "panel": "done",
+        "empty": "Nothing has shipped yet.",
+        "hint": "Newest first · shipped this cycle",
+        "rowCount": 0
+      }
+    }
+  },
+  "375-cs": {
+    "viewport": "375x667",
+    "lang": "cs",
+    "tabs": {
+      "queued": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Ve frontě",
+            "count": "0",
+            "selected": "true"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "V průběhu",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Hotové",
+            "count": "0",
+            "selected": "false"
+          }
+        ],
+        "panel": "queued",
+        "empty": "Zatím nic nečeká ve frontě.",
+        "hint": "Backlog a připravené · nejprve priorita",
+        "rowCount": 0
+      },
+      "progress": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Ve frontě",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "V průběhu",
+            "count": "0",
+            "selected": "true"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Hotové",
+            "count": "0",
+            "selected": "false"
+          }
+        ],
+        "panel": "progress",
+        "empty": "Nic není v průběhu.",
+        "hint": "Nejprve revize a blokované · potom běžící",
+        "rowCount": 0
+      },
+      "done": {
+        "tabs": [
+          {
+            "id": "board-tab-queued",
+            "label": "Ve frontě",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-progress",
+            "label": "V průběhu",
+            "count": "0",
+            "selected": "false"
+          },
+          {
+            "id": "board-tab-done",
+            "label": "Hotové",
+            "count": "0",
+            "selected": "true"
+          }
+        ],
+        "panel": "done",
+        "empty": "Zatím nic nebylo dokončeno.",
+        "hint": "Nejnovější první · dokončeno v tomto cyklu",
+        "rowCount": 0
+      }
+    }
+  }
+}
