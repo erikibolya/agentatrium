@@ -590,15 +590,6 @@ clearing the override falls back to the worker default instead of feeding the wi
 | The Needs attention panel stays visible and independent of the selected board tab while only Failed lists the Blocked row | `HomeLiveRenderingTests.Home_BoardTabs_NeedsAttentionStaysIndependent` | ✅ |
 | EN/CS Failed labels, hints, empty states and search pool copy are complete in both catalogs | `LocalizationCatalogTests.CzechCatalog_TranslatesTheVisibleChrome` / `LocalizationRenderingTests.Board_RendersCzechAndEnglishChrome` / `HomeLiveRenderingTests.Home_BoardTabs_FailedCopyIsLocalizedInEnglishAndCzech` | ✅ |
 | Selecting a goal lists its feature children and a child links back to the goal | `HomeLiveRenderingTests.Home_SelectedGoal_ListsItsFeatureChildrenAndTheChildLinksBack` | ✅ |
-
-> **Independent four-tab verification (2026-12-15): open, FAIL.** The requested four-tab board
-> (Queued, In progress, Failed, Done) was verified in a real browser against this tree's `dev`
-> tip `0c85c82`. The four-tab implementation is **not merged** in that tree: only the three-tab
-> contract above exists, `Blocked` rows render in In progress, Search lands a Blocked task in
-> In progress, and no Failed label/hint/empty state exists in EN or CS. The three-tab tests above
-> and the full suite remain green because no four-tab tests exist here yet. The browser matrix and
-> reproduction are in `docs/BOARD_TABS_VERIFICATION.md`; the four-tab feature → test rows must be
-> added with the implementation merge.
 | The admin New project dialog creates a project with its default roster and reports the new id | `ProjectServiceTests.CreateAsync_PersistsTheProjectAndTheMappedRoster` / `NewProjectDialogTests.NewProjectDialog_CreatesAProjectAndReportsItToTheSwitcher` / `ProjectService_RefusesCreateForANonAdminUser` | ✅ |
 | Settings agents and roles collapse to compact cards with an add-agent panel | `ProjectSettingsServiceTests.SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` / `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
 | Light mode has a persisted toggle and palette overrides | `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
@@ -1913,6 +1904,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Project audit service and API | Start, list, report, create-selected and dismiss over the real service/HTTP surface; manager, member and outsider | Orchestrator is required (typed conflict); start creates the audit task/report and signals the supervisor; a foreign project/audit is 404; writes require `ManageProject` (403 for a member); the report and findings round-trip through `/api/audits/{id}` (`AuditServiceTests`, `AuditApiTests`) |
 | Project audit UI | Open the Audits list/dialog, the report and the manager actions | History/status/severity counts and all dialog fields render; the report shows the read-only banner, summary and findings table; select-at/above creates tasks; dismiss sends the reason; a non-manager sees no selection/action controls; a foreign id renders not found (`AuditUiTests`) |
 | Project audit schema | Migrate an existing database and round-trip a `Kind=Audit` task/report | `ProjectAudits`/`AuditFindings` exist with the unique audit-task and remediation-task indexes, project/task cascades and `SetNull`; `AddProjectAudits` is applied; the audit task kind and report/scope/threshold enums round-trip (`AuditSchemaTests`) |
+| Simplified header, Preferences, Supervisor/OpenCode modal and narrow layout browser verification | Desktop 1440x900 and narrow 390x844 / 360x640 in real Chrome against the live app and PostgreSQL | Primary nav is only Board, Office, Designs, Audits, Metrics; Runs/Knowledge open from the account menu; language and theme change in `/account` Preferences and persist across reload; no removed header controls; audits launch from the Audits page; boost remains in the left panel and autonomy opens from the adjacent panel trigger; Supervisor/OpenCode opens from the fixed bottom-left trigger on Board and Office with live values and Escape/close/backdrop behavior; below md the five-destination nav wraps onto its own full-width row with every link fully visible at 390 and 360 px and no horizontal overflow; project panel drawer and supervisor modal reachable at narrow widths. See `docs/HEADER_PREFERENCES_VERIFICATION.md`. | ✅ |
 
 ## 7. Authentication and session foundation
 
@@ -2437,24 +2429,28 @@ The full run includes the PostgreSQL/Testcontainers database collection, the kno
 and schema tests, the prompt and supervisor integration tests, and the web host tests. No test was
 skipped and no network embedding provider was contacted.
 
-| Simplified header, Preferences, Supervisor/OpenCode modal and narrow layout browser verification | Desktop 1440x900 and narrow 390x844 / 360x640 in real Chrome against the live app and PostgreSQL | Primary nav is only Board, Office, Designs, Audits, Metrics; Runs/Knowledge open from the account menu; language and theme change in `/account` Preferences and persist across reload; no removed header controls; audits launch from the Audits page; boost remains in the left panel and autonomy opens from the adjacent panel trigger; Supervisor/OpenCode opens from the fixed bottom-left trigger on Board and Office with live values and Escape/close/backdrop behavior; below md the five-destination nav wraps onto its own full-width row with every link fully visible at 390 and 360 px and no horizontal overflow; project panel drawer and supervisor modal reachable at narrow widths. See `docs/HEADER_PREFERENCES_VERIFICATION.md`. | ✅ |
-
 ## 18. Independent four-tab board browser verification (2026-12-15)
 
-Attempted verification of the four-tab board (Queued, In progress, Failed, Done) against the
-`dev` tip `0c85c82` in a real Chrome 159 instance at 1440 x 900 and 375 x 667. The four-tab
-implementation is absent from that tree, so the check matrix is **FAIL** for the tab set,
-counts/membership, Failed pill/ordering/empty state, four-way round trip, Failed search landing,
-four-tab EN/CS copy and four-tab narrow visibility; the existing three-tab behaviour (Queued
-Backlog/Ready, Done Done/Cancelled, default Queued, Review before Running, office "Open board
-review" opening In progress, EN/CS three-tab labels/hints/empty states and search copy, no
-horizontal overflow at 1440/375) passed. Full details, reproduction steps and evidence are in
-`docs/BOARD_TABS_VERIFICATION.md` and `docs/evidence/board-tabs-four/manifest.md`.
+Re-ran the full independent browser verification of the landed four-tab board (Queued, In
+progress, Failed, Done) against the live app and isolated PostgreSQL 17 fixture at **1440 × 900**
+and **375 × 667** in headless Chromium 140.0.7339.16 via Playwright. All 14 checks **PASS** at
+both widths. The worktree branch was refreshed with `dev` (implementation commit `75cf00b`) before
+the run; this verification commit changes only docs and evidence.
 
 | Browser verification | Result | Evidence |
 |---|---|---|
-| Four tabs Queued / In progress / Failed / Done with counts | FAIL — only Queued / In progress / Done exist | `docs/BOARD_TABS_VERIFICATION.md` matrix rows 1–4; `docs/evidence/board-tabs-four/` |
-| Failed search landing from a Blocked Search result | FAIL — lands on In progress | `1440-search-landed.png`, `375-search-landed.png` |
-| Four-tab EN/CS labels, hints, empty states and search copy | FAIL — Failed copy absent; three-tab copy passes in EN and CS | `1440-cs-queued.png`, `1440-empty-en-queued.png`, `1440-empty-cs-queued.png` |
-| Four tabs visible at 1440 and 375 with no horizontal overflow | FAIL — Failed absent; no horizontal overflow at either width | `1440-final-queued.png`, `375-final-queued.png` |
-| Office "Open board review" opens In progress | PASS | `1440-office-review-landed.png`, `375-office-review-landed.png` |
+| Exactly four tabs Queued / In progress / Failed / Done in order with counts 5 / 3 / 2 / 4 matching 14 top-level rows; membership Queued=Backlog/Ready, In progress=Review/Running, Failed=Blocked only with persisted `Blocked` pill, Done=Done/Cancelled | PASS at 1440 and 375 | `docs/BOARD_TABS_VERIFICATION.md` rows 1–5; `1440-default-queued.png`, `1440-progress.png`, `1440-failed.png`, `1440-done.png`, `375-failed.png` |
+| Default Queued; all four tabs switchable; selection, run evidence and expanded goal survive the Queued→In progress→Failed→Done→Queued round trip | PASS at 1440 and 375 | `1440-roundtrip-queued.png`, `1440-progress-selected.png`, `1440-goal-expanded-selected.png`, `375-roundtrip-queued.png` |
+| Failed ordering (P1 then P2) and Failed empty state in EN and CS; all four empty states and counts `0` | PASS at 1440 and 375 | `1440-failed.png`, `1440-empty-en-failed.png`, `1440-empty-cs-failed.png`, `375-empty-en-failed.png`, `375-empty-cs-failed.png`; `empty-results.json` |
+| In progress order shows Review before Running | PASS at 1440 and 375 | `1440-progress.png`, `375-progress.png` |
+| Search finds a Blocked task (`OCR worker`), selecting the result opens Failed and selects the row with its failed-run evidence | PASS at 1440 and 375 | `1440-search-dialog.png`, `1440-search-landed.png`, `375-search-dialog.png`, `375-search-landed.png` |
+| Office “Open board review” opens In progress without selecting a row | PASS at 1440 and 375 | `1440-office-review-landed.png`, `375-office-review-landed.png` |
+| EN and Czech labels, hints, empty states and search copy via `/account` Preferences language switcher | PASS at 1440 and 375 | `1440-cs-queued.png`, `1440-cs-progress.png`, `1440-cs-failed.png`, `1440-cs-done.png`, `1440-cs-search-dialog.png`, matching `375-cs-*` files |
+| All four tabs visible/reachable with no page horizontal overflow at 1440 and 375 (375 wraps onto two rows) | PASS at 1440 and 375 | `1440-final-queued.png`, `375-final-queued.png`; `browser-results.json` |
+| `dotnet build AgentAtrium.slnx` | PASS — 0 errors, 47 warnings, exit 0 | `docs/BOARD_TABS_VERIFICATION.md` § Commands and output |
+| Targeted four-tab Web suite (`HomeLiveRenderingTests`, `BoardPrioritySearchTests`, localization and search tests) | PASS — 168 passed, 0 failed, 0 skipped, exit 0 | `docs/BOARD_TABS_VERIFICATION.md` § Commands and output |
+
+The full `dotnet test AgentAtrium.slnx` run is owned by the supervisor's official verify after this
+task; the builder ran the full build (exit 0) and the targeted four-tab suite (168 passed). Fresh
+screenshots and raw DOM measurements replace the stale three-tab evidence under
+`docs/evidence/board-tabs-four/` (`browser-results.json`, `empty-results.json`, `manifest.md`).
