@@ -1490,6 +1490,368 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_VerifyFailure_RecordsDetailedActionableFeedbackInRunEventsAndRequeue()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = "verify");
+
+        var noise = string.Join('\n', Enumerable.Range(0, 1200)
+            .Select(index => $"build warning CS8602: noisy line {index} {new string('x', 60)}"));
+        var stdout = noise
+            + "\r\n[xUnit.net 00:00:01.20]     AgentAtrium.Tests.LongTest [FAIL]"
+            + "\r\n  Error Message:"
+            + "\r\n   Assert.Equal() Failure: Values differ"
+            + "\r\nExpected: 42"
+            + "\r\nActual:   7"
+            + "\r\n  Stack Trace:"
+            + "\r\n     at AgentAtrium.Tests.LongTest.ShouldEqual() in /repo/tests/LongTest.cs:line 17"
+            + "\r\nFailed! - Failed: 1, Passed: 400, Total: 401";
+        var stderr = "password=super-secret-value\r\nstderr noise\r\n  Error Message:"
+            + "\r\n   Assert.True() Failure\r\nExpected: True\r\nActual:   False\r\nSTDERR-SUMMARY-MARKER";
+        var runner = new FixedCommandRunner(new CommandResult(
+            ExitCode: 1,
+            Stdout: stdout,
+            Stderr: stderr,
+            Duration: TimeSpan.FromMilliseconds(1234),
+            TimedOut: false,
+            Truncated: true));
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            commands: runner);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+        Assert.Contains("Assert.Equal() Failure", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("at AgentAtrium.Tests.LongTest.ShouldEqual()", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        var run = stored.Run;
+        Assert.Equal("VerifyFailed", run.FailureReason);
+        Assert.Equal(1, run.VerifyExitCode);
+        Assert.Equal(1234, run.VerifyDurationMs);
+        Assert.Contains("exitCode=1", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("timedOut=false", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("durationMs=1234", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("[FAIL]", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("Assert.Equal() Failure", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("Expected: 42", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("Actual:   7", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("at AgentAtrium.Tests.LongTest.ShouldEqual()", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("Assert.True() Failure", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("STDERR-SUMMARY-MARKER", run.Feedback, StringComparison.Ordinal);
+        Assert.DoesNotContain("super-secret-value", run.Feedback, StringComparison.Ordinal);
+        Assert.DoesNotContain("super-secret-value", run.VerifyStderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r", run.Feedback, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r", run.VerifyStdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r", run.VerifyStderr, StringComparison.Ordinal);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(run.Feedback!) <= RunExecutor.FeedbackCapBytes);
+        Assert.Contains("[redacted", run.Feedback, StringComparison.Ordinal);
+        Assert.Contains("[redacted", run.VerifyStderr, StringComparison.Ordinal);
+
+        using var failedEvent = await LoadEventPayloadAsync(outcome.RunId!.Value, "verify.failed");
+        Assert.Equal(1, failedEvent.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.Equal(1234, failedEvent.RootElement.GetProperty("durationMs").GetInt32());
+        Assert.False(failedEvent.RootElement.GetProperty("timedOut").GetBoolean());
+        Assert.True(failedEvent.RootElement.GetProperty("truncated").GetBoolean());
+        var eventFeedback = failedEvent.RootElement.GetProperty("feedback").GetString();
+        Assert.Contains("Assert.Equal() Failure", eventFeedback, StringComparison.Ordinal);
+        Assert.Contains("at AgentAtrium.Tests.LongTest.ShouldEqual()", eventFeedback, StringComparison.Ordinal);
+        Assert.Contains("Assert.True() Failure", failedEvent.RootElement.GetProperty("stderr").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("super-secret-value", failedEvent.RootElement.GetProperty("stdout").GetString(), StringComparison.Ordinal);
+
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, CancellationToken.None);
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+        using var transitioned = await LoadEventPayloadAsync(outcome.RunId!.Value, "task.transitioned");
+        var detail = transitioned.RootElement.GetProperty("detail").GetString();
+        Assert.Contains("Assert.Equal() Failure", detail, StringComparison.Ordinal);
+        Assert.Contains("durationMs=1234", detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Execute_VerifyFailure_StderrOnlyKeepsTheFailureDetails()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = "verify");
+        var runner = new FixedCommandRunner(new CommandResult(
+            ExitCode: 2,
+            Stdout: string.Empty,
+            Stderr: "[xUnit.net 00:00:02.00]     AgentAtrium.Tests.StderrOnly [FAIL]\n"
+                + "Assert.Equal() Failure: stderr only assertion\n"
+                + "   at AgentAtrium.Tests.StderrOnly.Run() in /repo/tests/StderrOnly.cs:line 42",
+            Duration: TimeSpan.FromMilliseconds(777),
+            TimedOut: false,
+            Truncated: false));
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            commands: runner);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+        Assert.Contains("exitCode=2", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("timedOut=false", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("durationMs=777", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("stderr only assertion", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("at AgentAtrium.Tests.StderrOnly.Run()", outcome.Feedback, StringComparison.Ordinal);
+        Assert.DoesNotContain("stdout:", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(2, stored.Run.VerifyExitCode);
+        Assert.Equal(777, stored.Run.VerifyDurationMs);
+        Assert.Equal(string.Empty, stored.Run.VerifyStdout);
+        Assert.Contains("stderr only assertion", stored.Run.VerifyStderr, StringComparison.Ordinal);
+        Assert.Contains("Assert.Equal() Failure: stderr only assertion", stored.Run.Feedback, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Execute_VerifyFailure_StdoutOnlyKeepsTheFailureDetails()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = "verify");
+        var runner = new FixedCommandRunner(new CommandResult(
+            ExitCode: 1,
+            Stdout: "[xUnit.net 00:00:02.00]     AgentAtrium.Tests.StdoutOnly [FAIL]\n"
+                + "Assert.True() Failure: stdout only assertion\n"
+                + "   at AgentAtrium.Tests.StdoutOnly.Run() in /repo/tests/StdoutOnly.cs:line 24\n"
+                + "Failed! - Failed: 1, Passed: 0, Total: 1",
+            Stderr: string.Empty,
+            Duration: TimeSpan.FromMilliseconds(555),
+            TimedOut: false,
+            Truncated: false));
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            commands: runner);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+        Assert.Contains("stdout only assertion", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("at AgentAtrium.Tests.StdoutOnly.Run()", outcome.Feedback, StringComparison.Ordinal);
+        Assert.DoesNotContain("stderr:", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(1, stored.Run.VerifyExitCode);
+        Assert.Equal(555, stored.Run.VerifyDurationMs);
+        Assert.Equal(string.Empty, stored.Run.VerifyStderr);
+        Assert.Contains("stdout only assertion", stored.Run.VerifyStdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Execute_VerifyFailure_CouldNotStartRedactsAndNormalizesFeedbackAndEvents()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = "verify password=super-secret-value");
+        var runner = new ThrowingCommandRunner(new AgentAtrium.Core.Processes.CommandExecutionException(
+            AgentAtrium.Core.Processes.CommandFailureKind.StartFailed,
+            "verify password=super-secret-value",
+            "/work",
+            "Could not start verify\r\npassword=another-secret-value"));
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            commands: runner);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+        Assert.Contains("Could not start verify", outcome.Feedback, StringComparison.Ordinal);
+        Assert.DoesNotContain("another-secret-value", outcome.Feedback, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r", outcome.Feedback, StringComparison.Ordinal);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(outcome.Feedback!) <= RunExecutor.FeedbackCapBytes);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.DoesNotContain("super-secret-value", stored.Run.VerifyCommand!, StringComparison.Ordinal);
+        Assert.DoesNotContain("another-secret-value", stored.Run.Feedback!, StringComparison.Ordinal);
+        Assert.Contains("[redacted", stored.Run.Feedback!, StringComparison.Ordinal);
+
+        using var failedEvent = await LoadEventPayloadAsync(outcome.RunId!.Value, "verify.failed");
+        Assert.DoesNotContain(
+            "another-secret-value",
+            failedEvent.RootElement.GetProperty("message").GetString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "super-secret-value",
+            failedEvent.RootElement.GetProperty("command").GetString(),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Could not start verify",
+            failedEvent.RootElement.GetProperty("feedback").GetString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Execute_VerifyTimeout_RecordsTimeoutFlagDurationFeedbackAndEvents()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = "verify");
+        var runner = new FixedCommandRunner(new CommandResult(
+            ExitCode: -1,
+            Stdout: "test host started",
+            Stderr: "test run did not finish\nAssert.Equal() Failure: partial timeout assertion\n"
+                + "   at AgentAtrium.Tests.HangingTest.Run() in /repo/tests/HangingTest.cs:line 9",
+            Duration: TimeSpan.FromMilliseconds(30000),
+            TimedOut: true,
+            Truncated: false));
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            settings: Settings(verifyTimeoutSeconds: 5),
+            commands: runner);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.Infrastructure, outcome.FailureReason);
+        Assert.Contains("timed out after 5 seconds", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("exitCode=-1", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("timedOut=true", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("durationMs=30000", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("partial timeout assertion", outcome.Feedback, StringComparison.Ordinal);
+        Assert.Contains("at AgentAtrium.Tests.HangingTest.Run()", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("Infrastructure", stored.Run.FailureReason);
+        Assert.Equal(-1, stored.Run.VerifyExitCode);
+        Assert.Equal(30000, stored.Run.VerifyDurationMs);
+        Assert.Contains("partial timeout assertion", stored.Run.Feedback, StringComparison.Ordinal);
+
+        using var failedEvent = await LoadEventPayloadAsync(outcome.RunId!.Value, "verify.failed");
+        Assert.True(failedEvent.RootElement.GetProperty("timedOut").GetBoolean());
+        Assert.Equal(-1, failedEvent.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.Equal(30000, failedEvent.RootElement.GetProperty("durationMs").GetInt32());
+        Assert.Contains(
+            "partial timeout assertion",
+            failedEvent.RootElement.GetProperty("feedback").GetString(),
+            StringComparison.Ordinal);
+
+        using var timeoutEvent = await LoadEventPayloadAsync(outcome.RunId!.Value, "verify.timed_out");
+        Assert.True(timeoutEvent.RootElement.GetProperty("timedOut").GetBoolean());
+        Assert.Contains(
+            "at AgentAtrium.Tests.HangingTest.Run()",
+            timeoutEvent.RootElement.GetProperty("feedback").GetString(),
+            StringComparison.Ordinal);
+
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, CancellationToken.None);
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+        Assert.Contains("partial timeout assertion", applied.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Execute_Retry_PromptIncludesTheDetailedVerifyFailureFromThePreviousAttempt()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = "verify");
+        var failingRunner = new FixedCommandRunner(new CommandResult(
+            ExitCode: 1,
+            Stdout: "[xUnit.net 00:00:01.00]     AgentAtrium.Tests.NextPromptTest [FAIL]\n"
+                + "Assert.Equal() Failure: expected 3, actual 4\n"
+                + "   at AgentAtrium.Tests.NextPromptTest.Run() in /repo/tests/NextPromptTest.cs:line 88\n"
+                + "Failed! - Failed: 1, Passed: 2, Total: 3",
+            Stderr: "stderr detail for next prompt",
+            Duration: TimeSpan.FromMilliseconds(1234),
+            TimedOut: false,
+            Truncated: false));
+
+        using var client = CreateClient(server);
+        var firstExecutor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            commands: failingRunner);
+
+        RunOutcome firstOutcome;
+        using (var timeout = new CancellationTokenSource(TestTimeout))
+        {
+            firstOutcome = await firstExecutor.ExecuteAsync(seeded.Claim, timeout.Token);
+        }
+
+        Assert.Equal(RunStatus.Failed, firstOutcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, firstOutcome.FailureReason);
+
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(firstOutcome, seeded.Claim, CancellationToken.None);
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var retryClaim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(5));
+        Assert.NotNull(retryClaim);
+        Assert.Equal(2, retryClaim!.Attempt);
+
+        var passingRunner = new FixedCommandRunner(new CommandResult(
+            ExitCode: 0,
+            Stdout: "Passed! - Failed: 0, Passed: 3",
+            Stderr: string.Empty,
+            Duration: TimeSpan.FromMilliseconds(10),
+            TimedOut: false,
+            Truncated: false));
+        var retryExecutor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue,
+            commands: passingRunner);
+
+        using (var timeout = new CancellationTokenSource(TestTimeout))
+        {
+            var retryOutcome = await retryExecutor.ExecuteAsync(retryClaim, timeout.Token);
+            Assert.True(
+                retryOutcome.Succeeded,
+                $"{retryOutcome.Status} {retryOutcome.FailureReason} {retryOutcome.Feedback}");
+            var retryRun = await LoadRunAsync(retryOutcome.RunId!.Value);
+            Assert.Contains("Previous attempt", retryRun.Run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("VerifyFailed", retryRun.Run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("exitCode=1", retryRun.Run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("durationMs=1234", retryRun.Run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("Assert.Equal() Failure: expected 3, actual 4", retryRun.Run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("at AgentAtrium.Tests.NextPromptTest.Run()", retryRun.Run.PromptText, StringComparison.Ordinal);
+            Assert.Contains("stderr detail for next prompt", retryRun.Run.PromptText, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task Execute_VerifyWritesIntoTheWorktree_FailsWithVerifyDirtyTreeAndKeepsTheVerifiedCommit()
     {
         using var repo = new ToyRepoFixture();
@@ -1830,7 +2192,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         var stored = await LoadRunAsync(outcome.RunId!.Value);
 
         Assert.Equal("WorktreeFailed", stored.Run.FailureReason);
-        Assert.Equal(path, stored.Run.WorktreePath);
+        AssertPathEqual(path, stored.Run.WorktreePath);
         Assert.Equal("atrium/" + seeded.Task.Id.ToString("N"), stored.Run.BranchName);
         Assert.Contains("DuplicatePath", stored.Run.Feedback, StringComparison.Ordinal);
         Assert.Contains("run.failed", stored.Events);
@@ -4566,13 +4928,15 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
     /// <summary>
     /// The worktree helper and git can report the same Windows path with different casing.
-    /// Compare case-insensitively on Windows instead of treating that as a different checkout.
+    /// Compare with the production path comparer: case-insensitive on Windows, ordinal elsewhere,
+    /// while distinct paths still fail.
     /// </summary>
-    private static void AssertPathEqual(string expected, string actual) =>
-        Assert.Equal(
-            Path.GetFullPath(expected),
-            Path.GetFullPath(actual),
-            ignoreCase: OperatingSystem.IsWindows());
+    private static void AssertPathEqual(string expected, string? actual)
+    {
+        Assert.True(
+            WorktreePathComparer.AreEquivalent(expected, actual),
+            $"Expected path '{expected}', but got '{actual ?? "<null>"}'.");
+    }
 
     private sealed class FixedCommandRunner(CommandResult result) : AgentAtrium.Core.Processes.ICommandRunner
     {
@@ -4582,6 +4946,16 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             TimeSpan timeout,
             IReadOnlyDictionary<string, string>? environment,
             CancellationToken cancellationToken) => Task.FromResult(result);
+    }
+
+    private sealed class ThrowingCommandRunner(Exception error) : AgentAtrium.Core.Processes.ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(
+            string commandLine,
+            string workingDirectory,
+            TimeSpan timeout,
+            IReadOnlyDictionary<string, string>? environment,
+            CancellationToken cancellationToken) => Task.FromException<CommandResult>(error);
     }
 
     private sealed class OfflineOpenCodeClient : IOpenCodeClient

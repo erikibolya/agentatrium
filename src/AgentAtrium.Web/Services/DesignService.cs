@@ -99,6 +99,14 @@ public sealed record DesignListItem(
     Guid? SelectedVariantId,
     DateTimeOffset UpdatedAt);
 
+/// <summary>Whether a variant's static preview artifact can be embedded right now.</summary>
+public enum DesignPreviewAvailability
+{
+    Available,
+    NotRendered,
+    Missing
+}
+
 /// <summary>One rendered variant as the studio card reads it.</summary>
 public sealed record DesignVariantView(
     Guid Id,
@@ -123,6 +131,19 @@ public sealed record DesignVariantView(
 
     /// <summary>A rendered variant whose stored artifacts are missing can be rebuilt from source.</summary>
     public bool CanRebuild => Status is DesignVariantStatus.Rendered or DesignVariantStatus.Selected;
+
+    /// <summary>
+    /// Server-reported availability: <see cref="DesignPreviewAvailability.Available"/> has the
+    /// static artifact, <see cref="DesignPreviewAvailability.Missing"/> was rendered but its file
+    /// disappeared (rebuildable), and <see cref="DesignPreviewAvailability.NotRendered"/> has no
+    /// preview yet. Default when callers do not supply PreviewAvailable: NotRendered.
+    /// </summary>
+    public DesignPreviewAvailability PreviewAvailability =>
+        IsPreviewable
+            ? DesignPreviewAvailability.Available
+            : CanRebuild
+                ? DesignPreviewAvailability.Missing
+                : DesignPreviewAvailability.NotRendered;
 }
 
 /// <summary>One persisted comment with the author label the studio displays.</summary>
