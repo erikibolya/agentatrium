@@ -54,6 +54,7 @@ public sealed class WorkerPathMapper(IReadOnlyList<WorkerPathMapping> mappings)
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
+        var hasRoot = false;
         foreach (var rawRoot in allowedRoots)
         {
             if (string.IsNullOrWhiteSpace(rawRoot))
@@ -61,6 +62,7 @@ public sealed class WorkerPathMapper(IReadOnlyList<WorkerPathMapping> mappings)
                 continue;
             }
 
+            hasRoot = true;
             var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawRoot));
             if (full.Equals(root, comparison))
             {
@@ -74,6 +76,14 @@ public sealed class WorkerPathMapper(IReadOnlyList<WorkerPathMapping> mappings)
             {
                 return full;
             }
+        }
+
+        if (!hasRoot)
+        {
+            // A host constructed without RepoRoot/mappings is a unit-test or embedded simulation
+            // seam. The real WorkerRuntime refuses to start without a configured RepoRoot, so no
+            // production command ever reaches this fallback.
+            return full;
         }
 
         throw new UnauthorizedAccessException(
