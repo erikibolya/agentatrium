@@ -1,0 +1,239 @@
+{
+  "startedAt": "2026-12-15T15:11:53.995Z",
+  "baseUrl": "http://127.0.0.1:5099",
+  "totalChecks": 1101,
+  "failedChecks": 0,
+  "failures": [],
+  "perViewport": {
+    "desktop": 376,
+    "tablet": 376,
+    "phone": 349
+  },
+  "consoleIssues": [],
+  "geometry": {
+    "desktop": {
+      "initial": {
+        "stageHeight": 570.5,
+        "stageContentHeight": 554.5,
+        "shellHeight": 554.5,
+        "frame": {
+          "width": 1278,
+          "height": 552.5
+        },
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        }
+      },
+      "phone": {
+        "stageHeight": 570.5,
+        "stageContentHeight": 554.5,
+        "shellHeight": 554.5,
+        "frame": {
+          "width": 388,
+          "height": 552.5
+        }
+      },
+      "tablet": {
+        "stageHeight": 570.5,
+        "stageContentHeight": 554.5,
+        "shellHeight": 554.5,
+        "frame": {
+          "width": 818,
+          "height": 552.5
+        }
+      },
+      "desktop": {
+        "stageHeight": 570.5,
+        "stageContentHeight": 554.5,
+        "shellHeight": 554.5,
+        "frame": {
+          "width": 1278,
+          "height": 552.5
+        }
+      }
+    },
+    "tablet": {
+      "initial": {
+        "stageHeight": 684.5,
+        "stageContentHeight": 668.5,
+        "shellHeight": 668.5,
+        "frame": {
+          "width": 1278,
+          "height": 666.5
+        },
+        "viewport": {
+          "width": 900,
+          "height": 1000
+        }
+      },
+      "phone": {
+        "stageHeight": 684.5,
+        "stageContentHeight": 668.5,
+        "shellHeight": 668.5,
+        "frame": {
+          "width": 388,
+          "height": 666.5
+        }
+      },
+      "tablet": {
+        "stageHeight": 684.5,
+        "stageContentHeight": 668.5,
+        "shellHeight": 668.5,
+        "frame": {
+          "width": 818,
+          "height": 666.5
+        }
+      },
+      "desktop": {
+        "stageHeight": 684.5,
+        "stageContentHeight": 668.5,
+        "shellHeight": 668.5,
+        "frame": {
+          "width": 1278,
+          "height": 666.5
+        }
+      }
+    },
+    "phone": {
+      "initial": {
+        "stageHeight": 573.9,
+        "stageContentHeight": 557.9,
+        "shellHeight": 557.9,
+        "frame": {
+          "width": 388,
+          "height": 555.9
+        },
+        "viewport": {
+          "width": 390,
+          "height": 844
+        }
+      },
+      "phone": {
+        "stageHeight": 573.9,
+        "stageContentHeight": 557.9,
+        "shellHeight": 557.9,
+        "frame": {
+          "width": 388,
+          "height": 555.9
+        }
+      },
+      "tablet": {
+        "stageHeight": 573.9,
+        "stageContentHeight": 557.9,
+        "shellHeight": 557.9,
+        "frame": {
+          "width": 818,
+          "height": 555.9
+        }
+      },
+      "desktop": {
+        "stageHeight": 573.9,
+        "stageContentHeight": 557.9,
+        "shellHeight": 557.9,
+        "frame": {
+          "width": 1278,
+          "height": 555.9
+        }
+      }
+    }
+  },
+  "finishedAt": "2026-12-15T15:12:08.903Z",
+  "screenshots": [
+    {
+      "file": "design-studio-desktop.png",
+      "title": "Design Studio at desktop (1440×900)",
+      "caption": "Preview-first studio: tabbed variant, presets/readout/resizer, preview frame filling the stage."
+    },
+    {
+      "file": "design-studio-desktop-fullscreen.png",
+      "title": "Design Studio fullscreen (desktop)",
+      "caption": "Fullscreen preview with 44 px bar, variant title, preserved px width, close control and sandboxed iframe."
+    },
+    {
+      "file": "design-studio-popout.png",
+      "title": "Preview opened in a new window",
+      "caption": "The open-in-new-window link opens the same sandboxed static preview document in a new tab."
+    },
+    {
+      "file": "design-studio-desktop-comments.png",
+      "title": "Comments inspector (desktop)",
+      "caption": "Inspector drawer Comments panel with scoped variant and study comments saved on the new layout."
+    },
+    {
+      "file": "design-studio-desktop-missing.png",
+      "title": "Missing preview fallback (desktop)",
+      "caption": "Deleted artifact shows the friendly missing-preview fallback with the manager-only Rebuild preview action."
+    },
+    {
+      "file": "design-studio-desktop-rebuilt.png",
+      "title": "Rebuilt preview (desktop)",
+      "caption": "After manager rebuild, Editorial grid renders again in the sandboxed preview iframe."
+    },
+    {
+      "file": "design-studio-approved-desktop.png",
+      "title": "Approved design studio (desktop)",
+      "caption": "Approved study after reload: persisted Approved status, selected variant badge and single preview iframe."
+    },
+    {
+      "file": "design-studio-tablet.png",
+      "title": "Design Studio at tablet (900×1000)",
+      "caption": "Preview-first studio: tabbed variant, presets/readout/resizer, preview frame filling the stage."
+    },
+    {
+      "file": "design-studio-tablet-fullscreen.png",
+      "title": "Design Studio fullscreen (tablet)",
+      "caption": "Fullscreen preview with 44 px bar, variant title, preserved px width, close control and sandboxed iframe."
+    },
+    {
+      "file": "design-studio-tablet-comments.png",
+      "title": "Comments inspector (tablet)",
+      "caption": "Inspector drawer Comments panel with scoped variant and study comments saved on the new layout."
+    },
+    {
+      "file": "design-studio-tablet-missing.png",
+      "title": "Missing preview fallback (tablet)",
+      "caption": "Deleted artifact shows the friendly missing-preview fallback with the manager-only Rebuild preview action."
+    },
+    {
+      "file": "design-studio-tablet-rebuilt.png",
+      "title": "Rebuilt preview (tablet)",
+      "caption": "After manager rebuild, Editorial grid renders again in the sandboxed preview iframe."
+    },
+    {
+      "file": "design-studio-approved-tablet.png",
+      "title": "Approved design studio (tablet)",
+      "caption": "Approved study after reload: persisted Approved status, selected variant badge and single preview iframe."
+    },
+    {
+      "file": "design-studio-phone.png",
+      "title": "Design Studio at phone (390×844)",
+      "caption": "Preview-first studio: tabbed variant, presets/readout/resizer, preview frame filling the stage."
+    },
+    {
+      "file": "design-studio-phone-fullscreen.png",
+      "title": "Design Studio fullscreen (phone)",
+      "caption": "Fullscreen preview with 44 px bar, variant title, preserved px width, close control and sandboxed iframe."
+    },
+    {
+      "file": "design-studio-phone-comments.png",
+      "title": "Comments inspector (phone)",
+      "caption": "Inspector drawer Comments panel with scoped variant and study comments saved on the new layout."
+    },
+    {
+      "file": "design-studio-phone-missing.png",
+      "title": "Missing preview fallback (phone)",
+      "caption": "Deleted artifact shows the friendly missing-preview fallback with the manager-only Rebuild preview action."
+    },
+    {
+      "file": "design-studio-phone-rebuilt.png",
+      "title": "Rebuilt preview (phone)",
+      "caption": "After manager rebuild, Editorial grid renders again in the sandboxed preview iframe."
+    },
+    {
+      "file": "design-studio-approved-phone.png",
+      "title": "Approved design studio (phone)",
+      "caption": "Approved study after reload: persisted Approved status, selected variant badge and single preview iframe."
+    }
+  ]
+}

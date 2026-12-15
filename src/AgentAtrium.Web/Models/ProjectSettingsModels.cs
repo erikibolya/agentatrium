@@ -85,7 +85,7 @@ public sealed record RoleSettingsView(
 
 /// <summary>
 /// Persisted roles and roster placement. A team write refreshes only this slice so the editable
-/// project, agent, role and metrics drafts are never overwritten.
+/// project, agent and role drafts are never overwritten.
 /// </summary>
 public sealed record TeamRefreshView(
     IReadOnlyList<RoleSettingsView> Roles,

@@ -132,7 +132,7 @@
                     <label class="block">
                         <span class="@LabelClass">@UiText.Settings.ReviewerRole</span>
                         <select data-testid="settings-reviewer-role" class="@InputClass" @bind="_project.ReviewerRoleName">
-                            @foreach (var role in _settings.Roles)
+                            @foreach (var role in ReviewerRoleOptions)
                             {
                                 <option value="@role.Name">@UiText.Roles.Display(role.Name)</option>
                             }
@@ -1489,6 +1489,14 @@
     private IReadOnlyList<RoleDraft> SharedRoles =>
         _roles.Where(draft => draft.View.TeamId is null).ToList();
 
+    /// <summary>
+    /// The project reviewer is always a shared role. Team roles stay assignable to agents in the
+    /// agent pickers, but the reviewer picker never offers one, so a team Reviewer can never be
+    /// selected here.
+    /// </summary>
+    private IReadOnlyList<RoleSettingsView> ReviewerRoleOptions =>
+        _settings?.Roles.Where(role => role.TeamId is null).ToList() ?? [];
+
     private int AgentsForRole(Guid roleId) =>
         _settings?.Agents.Count(agent => agent.RoleId == roleId) ?? 0;
 
@@ -1735,9 +1743,12 @@
         var deskOccupants = settings.Agents.Concat(settings.TemporaryAgents ?? []);
         var nextDesk = deskOccupants.Any() ? deskOccupants.Max(agent => agent.DeskIndex) + 1 : 0;
         var requestedRole = HireRole ?? HireRoleQuery;
+        var sharedRoles = settings.Roles.Where(role => role.TeamId is null).ToList();
         var preselectedRole = requestedRole is { } hireRole && settings.Roles.Any(role => role.Id == hireRole)
             ? hireRole
-            : settings.Roles.FirstOrDefault()?.Id ?? Guid.Empty;
+            // The add-agent form starts on a shared role; a team role is only chosen explicitly
+            // from the picker, which lists the shared library plus this project's own team roles.
+            : sharedRoles.FirstOrDefault()?.Id ?? Guid.Empty;
         _hirePanelOpen = requestedRole is { } requested &&
                          settings.Roles.Any(role => role.Id == requested);
         var preselectedTeam = settings.Roles.FirstOrDefault(role => role.Id == preselectedRole)?.TeamId

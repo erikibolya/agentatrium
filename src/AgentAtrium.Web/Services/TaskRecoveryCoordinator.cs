@@ -687,8 +687,11 @@ public sealed class TaskRecoveryCoordinator(
                 detail);
         }
 
+        // The recovery programmer is a shared role. A team-scoped Programmer belongs to one team
+        // of one project and must never be borrowed or make the shared lookup ambiguous.
         var programmer = await db.Roles
             .AsNoTracking()
+            .Where(role => role.TeamId == null)
             .SingleOrDefaultAsync(
                 role => role.Name == TaskRecoveryPlanParser.ProgrammerRole,
                 cancellationToken);

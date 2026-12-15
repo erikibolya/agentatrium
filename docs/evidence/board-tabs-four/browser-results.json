@@ -1,0 +1,4097 @@
+{
+  "ranAt": "2026-12-15T14:24:22.153Z",
+  "appUrl": "http://127.0.0.1:8091",
+  "browser": "140.0.7339.16",
+  "viewports": {
+    "1440x900": {
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "browser": "140.0.7339.16",
+      "checks": {
+        "1_tabs_and_counts": {
+          "tabs": {
+            "hint": "Backlog and ready work · priority first",
+            "tabs": [
+              {
+                "id": "board-tab-queued",
+                "key": "queued",
+                "label": "Queued",
+                "count": 5,
+                "countText": "5",
+                "selected": "true",
+                "ariaControls": "board-panel",
+                "text": "Queued\n5",
+                "rect": {
+                  "left": 353,
+                  "right": 475.1875,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 122.1875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-progress",
+                "key": "progress",
+                "label": "In progress",
+                "count": 3,
+                "countText": "3",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "In progress\n3",
+                "rect": {
+                  "left": 479.1875,
+                  "right": 615.984375,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 136.796875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-failed",
+                "key": "failed",
+                "label": "Failed",
+                "count": 2,
+                "countText": "2",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Failed\n2",
+                "rect": {
+                  "left": 619.984375,
+                  "right": 724.84375,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 104.859375,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-done",
+                "key": "done",
+                "label": "Done",
+                "count": 4,
+                "countText": "4",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Done\n4",
+                "rect": {
+                  "left": 728.84375,
+                  "right": 830.453125,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 101.609375,
+                  "height": 35
+                },
+                "visible": true
+              }
+            ],
+            "stripRect": {
+              "left": 348,
+              "right": 835.453125,
+              "top": 886.5,
+              "bottom": 931.5,
+              "width": 487.453125,
+              "height": 45
+            },
+            "panelTab": "queued"
+          },
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "title": "Verify goal · invoice intake end to end",
+              "status": "Backlog",
+              "priority": 1,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000002",
+              "title": "Design the office view",
+              "status": "Ready",
+              "priority": 1,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000003",
+              "title": "Add the review gate",
+              "status": "Ready",
+              "priority": 2,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000004",
+              "title": "Write supervisor integration tests",
+              "status": "Backlog",
+              "priority": 2,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000005",
+              "title": "Add budget guards",
+              "status": "Backlog",
+              "priority": 3,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            }
+          ]
+        },
+        "6_default_queued": {
+          "tabs": {
+            "hint": "Backlog and ready work · priority first",
+            "tabs": [
+              {
+                "id": "board-tab-queued",
+                "key": "queued",
+                "label": "Queued",
+                "count": 5,
+                "countText": "5",
+                "selected": "true",
+                "ariaControls": "board-panel",
+                "text": "Queued\n5",
+                "rect": {
+                  "left": 353,
+                  "right": 475.1875,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 122.1875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-progress",
+                "key": "progress",
+                "label": "In progress",
+                "count": 3,
+                "countText": "3",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "In progress\n3",
+                "rect": {
+                  "left": 479.1875,
+                  "right": 615.984375,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 136.796875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-failed",
+                "key": "failed",
+                "label": "Failed",
+                "count": 2,
+                "countText": "2",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Failed\n2",
+                "rect": {
+                  "left": 619.984375,
+                  "right": 724.84375,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 104.859375,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-done",
+                "key": "done",
+                "label": "Done",
+                "count": 4,
+                "countText": "4",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Done\n4",
+                "rect": {
+                  "left": 728.84375,
+                  "right": 830.453125,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 101.609375,
+                  "height": 35
+                },
+                "visible": true
+              }
+            ],
+            "stripRect": {
+              "left": 348,
+              "right": 835.453125,
+              "top": 886.5,
+              "bottom": 931.5,
+              "width": 487.453125,
+              "height": 45
+            },
+            "panelTab": "queued"
+          },
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "title": "Verify goal · invoice intake end to end",
+              "status": "Backlog",
+              "priority": 1,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000002",
+              "title": "Design the office view",
+              "status": "Ready",
+              "priority": 1,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000003",
+              "title": "Add the review gate",
+              "status": "Ready",
+              "priority": 2,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000004",
+              "title": "Write supervisor integration tests",
+              "status": "Backlog",
+              "priority": 2,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000005",
+              "title": "Add budget guards",
+              "status": "Backlog",
+              "priority": 3,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "selection": {
+            "selectedRowCount": 0,
+            "selectedRowTaskIds": [],
+            "selectedRowTitles": [],
+            "sidebarRunId": null,
+            "sidebarRunPanelRunId": null,
+            "sidebarVisible": false,
+            "runPanelText": null
+          }
+        },
+        "7_switch_all_four": {
+          "sequence": [
+            {
+              "clicked": "queued",
+              "panelTab": "queued",
+              "selectedTabs": [
+                "queued"
+              ]
+            },
+            {
+              "clicked": "progress",
+              "panelTab": "progress",
+              "selectedTabs": [
+                "progress"
+              ]
+            },
+            {
+              "clicked": "failed",
+              "panelTab": "failed",
+              "selectedTabs": [
+                "failed"
+              ]
+            },
+            {
+              "clicked": "done",
+              "panelTab": "done",
+              "selectedTabs": [
+                "done"
+              ]
+            },
+            {
+              "clicked": "queued",
+              "panelTab": "queued",
+              "selectedTabs": [
+                "queued"
+              ]
+            }
+          ]
+        },
+        "2_queued_membership": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "title": "Verify goal · invoice intake end to end",
+              "status": "Backlog",
+              "priority": 1,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000002",
+              "title": "Design the office view",
+              "status": "Ready",
+              "priority": 1,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000003",
+              "title": "Add the review gate",
+              "status": "Ready",
+              "priority": 2,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000004",
+              "title": "Write supervisor integration tests",
+              "status": "Backlog",
+              "priority": 2,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000005",
+              "title": "Add budget guards",
+              "status": "Backlog",
+              "priority": 3,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "hint": "Backlog and ready work · priority first"
+        },
+        "3_progress_membership": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000011",
+              "title": "Review the database schema",
+              "status": "Review",
+              "priority": 2,
+              "displayStatus": "Review",
+              "pillText": "Review",
+              "pillInnerText": "REVIEW",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000012",
+              "title": "Wire the OpenCode event stream",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd2",
+              "evidenceText": "run #1 · Running · exit — · $0.84",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000013",
+              "title": "Plan the supervisor loop",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd3",
+              "evidenceText": "run #1 · Running · exit — · $0.42",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "hint": "Review first · then running"
+        },
+        "4_failed_membership": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000021",
+              "title": "Verify blocked · receipt parser verify failure",
+              "status": "Blocked",
+              "priority": 1,
+              "displayStatus": "Blocked",
+              "pillText": "Blocked",
+              "pillInnerText": "BLOCKED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000001",
+              "evidenceText": "run #1 · Failed · exit 1 · $0.15",
+              "stopText": "VERIFY FAILED\nThis task is blocked for the persisted reason.",
+              "stopDetail": "dotnet test AgentAtrium.slnx failed with exit code 1."
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000022",
+              "title": "Verify blocked · OCR worker lane offline",
+              "status": "Blocked",
+              "priority": 2,
+              "displayStatus": "Blocked",
+              "pillText": "Blocked",
+              "pillInnerText": "BLOCKED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000002",
+              "evidenceText": "run #1 · Failed · exit 1 · $0.21",
+              "stopText": "CONFIGURATION BLOCKED\nThis task is blocked for the persisted reason.",
+              "stopDetail": "The OCR worker lane is offline and needs a human decision."
+            }
+          ],
+          "hint": "Blocked work · retry or resolve"
+        },
+        "5_done_membership": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000031",
+              "title": "Verify cancelled · retired vendor export",
+              "status": "Cancelled",
+              "priority": 3,
+              "displayStatus": "Cancelled",
+              "pillText": "Cancelled",
+              "pillInnerText": "CANCELLED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000003",
+              "evidenceText": "run #1 · Cancelled · exit — · $0.08",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000032",
+              "title": "Draft the README",
+              "status": "Done",
+              "priority": 3,
+              "displayStatus": "Done",
+              "pillText": "Done",
+              "pillInnerText": "DONE",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000004",
+              "evidenceText": "run #1 · Succeeded · exit 0 · $0.33",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000033",
+              "title": "Set up Postgres, EF Core and migrations",
+              "status": "Done",
+              "priority": 3,
+              "displayStatus": "Done",
+              "pillText": "Done",
+              "pillInnerText": "DONE",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000005",
+              "evidenceText": "run #1 · Succeeded · exit 0 · $1.12",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000034",
+              "title": "Scaffold the AgentAtrium solution",
+              "status": "Done",
+              "priority": 3,
+              "displayStatus": "Done",
+              "pillText": "Done",
+              "pillInnerText": "DONE",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000006",
+              "evidenceText": "run #1 · Succeeded · exit 0 · $0.61",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "hint": "Newest first · shipped this cycle"
+        },
+        "8_roundtrip": {
+          "goalExpandedBefore": {
+            "goalId": "b1000000-0000-4000-8000-000000000001",
+            "present": true,
+            "expanded": "true",
+            "toggleText": "▴",
+            "stepRows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000041",
+                "title": "Verify goal step · parse a scanned receipt",
+                "status": "Running",
+                "runId": "bb000001-0000-4000-8000-000000000002"
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000042",
+                "title": "Verify goal step · store the parsed line items",
+                "status": "Done",
+                "runId": "bb000001-0000-4000-8000-000000000003"
+              }
+            ],
+            "rowBadges": [
+              "Goal 1/2",
+              "Working · 1 step"
+            ]
+          },
+          "selectedBefore": {
+            "selectedRowCount": 1,
+            "selectedRowTaskIds": [
+              "b1000000-0000-4000-8000-000000000011"
+            ],
+            "selectedRowTitles": [
+              "Review the database schema"
+            ],
+            "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarVisible": true,
+            "runPanelText": "RUN EVIDENCE\n\nrun 97f9d6e4\n\nRUN #1\n\nNEEDS APPROVAL\n\n2026-12-10 10:10:00 → — · — · $0.37\n\nSUMMARY\n\nReviewer is waiting on the migration permission approval.\n\nDIFF STAT\n 3 files changed, 42 insertions(+)\nCOMMIT AND BRANCH\nCOMMIT\na1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\nBRANCH\natrium/schema-review\nWORK"
+          },
+          "reviewRow": {
+            "id": "b1000000-0000-4000-8000-000000000011",
+            "title": "Review the database schema",
+            "status": "Review",
+            "priority": 2,
+            "displayStatus": "Review",
+            "pillText": "Review",
+            "pillInnerText": "REVIEW",
+            "pillTransform": "uppercase",
+            "selected": false,
+            "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+            "stopText": null,
+            "stopDetail": null
+          },
+          "progressSelectedRows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000011",
+              "title": "Review the database schema",
+              "status": "Review",
+              "priority": 2,
+              "displayStatus": "Review",
+              "pillText": "Review",
+              "pillInnerText": "REVIEW",
+              "pillTransform": "uppercase",
+              "selected": true,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000012",
+              "title": "Wire the OpenCode event stream",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd2",
+              "evidenceText": "run #1 · Running · exit — · $0.84",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000013",
+              "title": "Plan the supervisor loop",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd3",
+              "evidenceText": "run #1 · Running · exit — · $0.42",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "roundTripFailed": {
+            "rows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000021",
+                "title": "Verify blocked · receipt parser verify failure",
+                "status": "Blocked",
+                "priority": 1,
+                "displayStatus": "Blocked",
+                "pillText": "Blocked",
+                "pillInnerText": "BLOCKED",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000001",
+                "evidenceText": "run #1 · Failed · exit 1 · $0.15",
+                "stopText": "VERIFY FAILED\nThis task is blocked for the persisted reason.",
+                "stopDetail": "dotnet test AgentAtrium.slnx failed with exit code 1."
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000022",
+                "title": "Verify blocked · OCR worker lane offline",
+                "status": "Blocked",
+                "priority": 2,
+                "displayStatus": "Blocked",
+                "pillText": "Blocked",
+                "pillInnerText": "BLOCKED",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000002",
+                "evidenceText": "run #1 · Failed · exit 1 · $0.21",
+                "stopText": "CONFIGURATION BLOCKED\nThis task is blocked for the persisted reason.",
+                "stopDetail": "The OCR worker lane is offline and needs a human decision."
+              }
+            ],
+            "selection": {
+              "selectedRowCount": 0,
+              "selectedRowTaskIds": [],
+              "selectedRowTitles": [],
+              "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "sidebarVisible": true,
+              "runPanelText": "RUN EVIDENCE\n\nrun 97f9d6e4\n\nRUN #1\n\nNEEDS APPROVAL\n\n2026-12-10 10:10:00 → — · — · $0.37\n\nSUMMARY\n\nReviewer is waiting on the migration permission approval.\n\nDIFF STAT\n 3 files changed, 42 insertions(+)\nCOMMIT AND BRANCH\nCOMMIT\na1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\nBRANCH\natrium/schema-review\nWORK"
+            }
+          },
+          "roundTripDone": {
+            "rows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000031",
+                "title": "Verify cancelled · retired vendor export",
+                "status": "Cancelled",
+                "priority": 3,
+                "displayStatus": "Cancelled",
+                "pillText": "Cancelled",
+                "pillInnerText": "CANCELLED",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000003",
+                "evidenceText": "run #1 · Cancelled · exit — · $0.08",
+                "stopText": null,
+                "stopDetail": null
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000032",
+                "title": "Draft the README",
+                "status": "Done",
+                "priority": 3,
+                "displayStatus": "Done",
+                "pillText": "Done",
+                "pillInnerText": "DONE",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000004",
+                "evidenceText": "run #1 · Succeeded · exit 0 · $0.33",
+                "stopText": null,
+                "stopDetail": null
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000033",
+                "title": "Set up Postgres, EF Core and migrations",
+                "status": "Done",
+                "priority": 3,
+                "displayStatus": "Done",
+                "pillText": "Done",
+                "pillInnerText": "DONE",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000005",
+                "evidenceText": "run #1 · Succeeded · exit 0 · $1.12",
+                "stopText": null,
+                "stopDetail": null
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000034",
+                "title": "Scaffold the AgentAtrium solution",
+                "status": "Done",
+                "priority": 3,
+                "displayStatus": "Done",
+                "pillText": "Done",
+                "pillInnerText": "DONE",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000006",
+                "evidenceText": "run #1 · Succeeded · exit 0 · $0.61",
+                "stopText": null,
+                "stopDetail": null
+              }
+            ],
+            "selection": {
+              "selectedRowCount": 0,
+              "selectedRowTaskIds": [],
+              "selectedRowTitles": [],
+              "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "sidebarVisible": true,
+              "runPanelText": "RUN EVIDENCE\n\nrun 97f9d6e4\n\nRUN #1\n\nNEEDS APPROVAL\n\n2026-12-10 10:10:00 → — · — · $0.37\n\nSUMMARY\n\nReviewer is waiting on the migration permission approval.\n\nDIFF STAT\n 3 files changed, 42 insertions(+)\nCOMMIT AND BRANCH\nCOMMIT\na1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\nBRANCH\natrium/schema-review\nWORK"
+            }
+          },
+          "goalAfterRoundTripQueued": {
+            "goalId": "b1000000-0000-4000-8000-000000000001",
+            "present": true,
+            "expanded": "true",
+            "toggleText": "▴",
+            "stepRows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000041",
+                "title": "Verify goal step · parse a scanned receipt",
+                "status": "Running",
+                "runId": "bb000001-0000-4000-8000-000000000002"
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000042",
+                "title": "Verify goal step · store the parsed line items",
+                "status": "Done",
+                "runId": "bb000001-0000-4000-8000-000000000003"
+              }
+            ],
+            "rowBadges": [
+              "Goal 1/2",
+              "Working · 1 step"
+            ]
+          },
+          "selectionAfterRoundTripQueued": {
+            "selectedRowCount": 0,
+            "selectedRowTaskIds": [],
+            "selectedRowTitles": [],
+            "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarVisible": true,
+            "runPanelText": "RUN EVIDENCE\n\nrun 97f9d6e4\n\nRUN #1\n\nNEEDS APPROVAL\n\n2026-12-10 10:10:00 → — · — · $0.37\n\nSUMMARY\n\nReviewer is waiting on the migration permission approval.\n\nDIFF STAT\n 3 files changed, 42 insertions(+)\nCOMMIT AND BRANCH\nCOMMIT\na1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\nBRANCH\natrium/schema-review\nWORK"
+          },
+          "selectionAfterRoundTripProgress": {
+            "selectedRowCount": 1,
+            "selectedRowTaskIds": [
+              "b1000000-0000-4000-8000-000000000011"
+            ],
+            "selectedRowTitles": [
+              "Review the database schema"
+            ],
+            "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarVisible": true,
+            "runPanelText": "RUN EVIDENCE\n\nrun 97f9d6e4\n\nRUN #1\n\nNEEDS APPROVAL\n\n2026-12-10 10:10:00 → — · — · $0.37\n\nSUMMARY\n\nReviewer is waiting on the migration permission approval.\n\nDIFF STAT\n 3 files changed, 42 insertions(+)\nCOMMIT AND BRANCH\nCOMMIT\na1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\nBRANCH\natrium/schema-review\nWORK"
+          },
+          "selectedAfterRow": {
+            "id": "b1000000-0000-4000-8000-000000000011",
+            "title": "Review the database schema",
+            "status": "Review",
+            "priority": 2,
+            "displayStatus": "Review",
+            "pillText": "Review",
+            "pillInnerText": "REVIEW",
+            "pillTransform": "uppercase",
+            "selected": true,
+            "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+            "stopText": null,
+            "stopDetail": null
+          }
+        },
+        "11_search_blocked_failed": {
+          "searchResult": {
+            "taskId": "b1000000-0000-4000-8000-000000000022",
+            "title": "Verify blocked · OCR worker lane offline",
+            "text": "Verify blocked · OCR worker lane offline\nTITLE\nFixture blocked task whose OCR worker lane is offline.\nQA\nP2\nLINA\nBLOCKED",
+            "status": "Blocked",
+            "statusText": "Blocked"
+          },
+          "searchLanded": {
+            "panelTab": "failed",
+            "rows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000021",
+                "title": "Verify blocked · receipt parser verify failure",
+                "status": "Blocked",
+                "priority": 1,
+                "displayStatus": "Blocked",
+                "pillText": "Blocked",
+                "pillInnerText": "BLOCKED",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000001",
+                "evidenceText": "run #1 · Failed · exit 1 · $0.15",
+                "stopText": "VERIFY FAILED\nThis task is blocked for the persisted reason.",
+                "stopDetail": "dotnet test AgentAtrium.slnx failed with exit code 1."
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000022",
+                "title": "Verify blocked · OCR worker lane offline",
+                "status": "Blocked",
+                "priority": 2,
+                "displayStatus": "Blocked",
+                "pillText": "Blocked",
+                "pillInnerText": "BLOCKED",
+                "pillTransform": "uppercase",
+                "selected": true,
+                "runId": "b2000000-0000-4000-8000-000000000002",
+                "evidenceText": "run #1 · Failed · exit 1 · $0.21",
+                "stopText": "CONFIGURATION BLOCKED\nThis task is blocked for the persisted reason.",
+                "stopDetail": "The OCR worker lane is offline and needs a human decision."
+              }
+            ],
+            "selection": {
+              "selectedRowCount": 1,
+              "selectedRowTaskIds": [
+                "b1000000-0000-4000-8000-000000000022"
+              ],
+              "selectedRowTitles": [
+                "Verify blocked · OCR worker lane offline"
+              ],
+              "sidebarRunId": "b2000000-0000-4000-8000-000000000002",
+              "sidebarRunPanelRunId": "b2000000-0000-4000-8000-000000000002",
+              "sidebarVisible": true,
+              "runPanelText": "RUN EVIDENCE\n\nrun b2000000\n\nRUN #1\n\nFAILED\n\n2026-12-10 10:35:00 → 2026-12-10 10:38:00 · 3m 00s · $0.21\n\nSUMMARY\n\nOCR worker lane went offline during verify.\n\nDIFF STAT\n 1 file changed, 8 insertions(+)\nCOMMIT AND BRANCH\nCOMMIT\ne5f6a7b8c9d0e5f6a7b8c9d0e5f6a7b8c9d0e5f6\nBRANCH\natrium/verify-ocr\nWORKTREE"
+            },
+            "tabs": {
+              "hint": "Blocked work · retry or resolve",
+              "tabs": [
+                {
+                  "id": "board-tab-queued",
+                  "key": "queued",
+                  "label": "Queued",
+                  "count": 5,
+                  "countText": "5",
+                  "selected": "false",
+                  "ariaControls": "board-panel",
+                  "text": "Queued\n5",
+                  "rect": {
+                    "left": 353,
+                    "right": 470.078125,
+                    "top": 590.5,
+                    "bottom": 625.5,
+                    "width": 117.078125,
+                    "height": 35
+                  },
+                  "visible": true
+                },
+                {
+                  "id": "board-tab-progress",
+                  "key": "progress",
+                  "label": "In progress",
+                  "count": 3,
+                  "countText": "3",
+                  "selected": "false",
+                  "ariaControls": "board-panel",
+                  "text": "In progress\n3",
+                  "rect": {
+                    "left": 474.078125,
+                    "right": 610.875,
+                    "top": 590.5,
+                    "bottom": 625.5,
+                    "width": 136.796875,
+                    "height": 35
+                  },
+                  "visible": true
+                },
+                {
+                  "id": "board-tab-failed",
+                  "key": "failed",
+                  "label": "Failed",
+                  "count": 2,
+                  "countText": "2",
+                  "selected": "true",
+                  "ariaControls": "board-panel",
+                  "text": "Failed\n2",
+                  "rect": {
+                    "left": 614.875,
+                    "right": 725.453125,
+                    "top": 590.5,
+                    "bottom": 625.5,
+                    "width": 110.578125,
+                    "height": 35
+                  },
+                  "visible": true
+                },
+                {
+                  "id": "board-tab-done",
+                  "key": "done",
+                  "label": "Done",
+                  "count": 4,
+                  "countText": "4",
+                  "selected": "false",
+                  "ariaControls": "board-panel",
+                  "text": "Done\n4",
+                  "rect": {
+                    "left": 729.453125,
+                    "right": 831.0625,
+                    "top": 590.5,
+                    "bottom": 625.5,
+                    "width": 101.609375,
+                    "height": 35
+                  },
+                  "visible": true
+                }
+              ],
+              "stripRect": {
+                "left": 348,
+                "right": 836.0625,
+                "top": 585.5,
+                "bottom": 630.5,
+                "width": 488.0625,
+                "height": 45
+              },
+              "panelTab": "failed"
+            }
+          }
+        },
+        "12_office_review": {
+          "url": "http://127.0.0.1:8091/?project=3cf1240f-1bfd-4f08-b3be-d18cc34f5fca",
+          "panelTab": "progress",
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000011",
+              "title": "Review the database schema",
+              "status": "Review",
+              "priority": 2,
+              "displayStatus": "Review",
+              "pillText": "Review",
+              "pillInnerText": "REVIEW",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000012",
+              "title": "Wire the OpenCode event stream",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd2",
+              "evidenceText": "run #1 · Running · exit — · $0.84",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000013",
+              "title": "Plan the supervisor loop",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd3",
+              "evidenceText": "run #1 · Running · exit — · $0.42",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "selection": {
+            "selectedRowCount": 0,
+            "selectedRowTaskIds": [],
+            "selectedRowTitles": [],
+            "sidebarRunId": null,
+            "sidebarRunPanelRunId": null,
+            "sidebarVisible": false,
+            "runPanelText": null
+          },
+          "tabs": {
+            "hint": "Review first · then running",
+            "tabs": [
+              {
+                "id": "board-tab-queued",
+                "key": "queued",
+                "label": "Queued",
+                "count": 5,
+                "countText": "5",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Queued\n5",
+                "rect": {
+                  "left": 353,
+                  "right": 470.078125,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 117.078125,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-progress",
+                "key": "progress",
+                "label": "In progress",
+                "count": 3,
+                "countText": "3",
+                "selected": "true",
+                "ariaControls": "board-panel",
+                "text": "In progress\n3",
+                "rect": {
+                  "left": 474.078125,
+                  "right": 620.984375,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 146.90625,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-failed",
+                "key": "failed",
+                "label": "Failed",
+                "count": 2,
+                "countText": "2",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Failed\n2",
+                "rect": {
+                  "left": 624.984375,
+                  "right": 729.84375,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 104.859375,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-done",
+                "key": "done",
+                "label": "Done",
+                "count": 4,
+                "countText": "4",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Done\n4",
+                "rect": {
+                  "left": 733.84375,
+                  "right": 835.453125,
+                  "top": 891.5,
+                  "bottom": 926.5,
+                  "width": 101.609375,
+                  "height": 35
+                },
+                "visible": true
+              }
+            ],
+            "stripRect": {
+              "left": 348,
+              "right": 840.453125,
+              "top": 886.5,
+              "bottom": 931.5,
+              "width": 492.453125,
+              "height": 45
+            },
+            "panelTab": "progress"
+          }
+        },
+        "13_localization_en_cs": {
+          "en": {
+            "ui": {
+              "labels": {
+                "queued": "Queued",
+                "progress": "In progress",
+                "failed": "Failed",
+                "done": "Done"
+              },
+              "hints": {
+                "queued": "Backlog and ready work · priority first",
+                "progress": "Review first · then running",
+                "failed": "Blocked work · retry or resolve",
+                "done": "Newest first · shipped this cycle"
+              },
+              "tabs": {
+                "hint": "Backlog and ready work · priority first",
+                "tabs": [
+                  {
+                    "id": "board-tab-queued",
+                    "key": "queued",
+                    "label": "Queued",
+                    "count": 5,
+                    "countText": "5",
+                    "selected": "true",
+                    "ariaControls": "board-panel",
+                    "text": "Queued\n5",
+                    "rect": {
+                      "left": 353,
+                      "right": 475.1875,
+                      "top": 864.5,
+                      "bottom": 899.5,
+                      "width": 122.1875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-progress",
+                    "key": "progress",
+                    "label": "In progress",
+                    "count": 3,
+                    "countText": "3",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "In progress\n3",
+                    "rect": {
+                      "left": 479.1875,
+                      "right": 615.984375,
+                      "top": 864.5,
+                      "bottom": 899.5,
+                      "width": 136.796875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-failed",
+                    "key": "failed",
+                    "label": "Failed",
+                    "count": 2,
+                    "countText": "2",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Failed\n2",
+                    "rect": {
+                      "left": 619.984375,
+                      "right": 724.84375,
+                      "top": 864.5,
+                      "bottom": 899.5,
+                      "width": 104.859375,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-done",
+                    "key": "done",
+                    "label": "Done",
+                    "count": 4,
+                    "countText": "4",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Done\n4",
+                    "rect": {
+                      "left": 728.84375,
+                      "right": 830.453125,
+                      "top": 864.5,
+                      "bottom": 899.5,
+                      "width": 101.609375,
+                      "height": 35
+                    },
+                    "visible": true
+                  }
+                ],
+                "stripRect": {
+                  "left": 348,
+                  "right": 835.453125,
+                  "top": 859.5,
+                  "bottom": 904.5,
+                  "width": 487.453125,
+                  "height": 45
+                },
+                "panelTab": "queued"
+              }
+            },
+            "search": {
+              "triggerTitle": "Search queued, in-progress and failed tasks · Ctrl/Cmd+K",
+              "heading": "Search queued, in-progress and failed tasks",
+              "description": "Title, description, acceptance criteria, role, agent or parent goal. Done and cancelled work stays out.",
+              "placeholder": "Search queued, in-progress and failed tasks…",
+              "ariaLabel": "Search queued, in-progress and failed tasks",
+              "hint": "Type to search queued, in-progress and failed tasks. Try a task title, an agent name or a word from the acceptance criteria.",
+              "noResults": "No queued, in-progress or failed task matches \"zzzz-no-match-xyz\". Done and cancelled tasks are never searched.",
+              "resultsAria": "Queued, in-progress and failed task suggestions"
+            },
+            "empty": {
+              "states": {
+                "queued": "Nothing queued yet.",
+                "progress": "Nothing in progress.",
+                "failed": "Nothing is stuck right now.",
+                "done": "Nothing has shipped yet."
+              },
+              "tabs": {
+                "hint": "Newest first · shipped this cycle",
+                "tabs": [
+                  {
+                    "id": "board-tab-queued",
+                    "key": "queued",
+                    "label": "Queued",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Queued\n0",
+                    "rect": {
+                      "left": 353,
+                      "right": 470.078125,
+                      "top": 561,
+                      "bottom": 596,
+                      "width": 117.078125,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-progress",
+                    "key": "progress",
+                    "label": "In progress",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "In progress\n0",
+                    "rect": {
+                      "left": 474.078125,
+                      "right": 610.875,
+                      "top": 561,
+                      "bottom": 596,
+                      "width": 136.796875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-failed",
+                    "key": "failed",
+                    "label": "Failed",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Failed\n0",
+                    "rect": {
+                      "left": 614.875,
+                      "right": 719.734375,
+                      "top": 561,
+                      "bottom": 596,
+                      "width": 104.859375,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-done",
+                    "key": "done",
+                    "label": "Done",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "true",
+                    "ariaControls": "board-panel",
+                    "text": "Done\n0",
+                    "rect": {
+                      "left": 723.734375,
+                      "right": 828.65625,
+                      "top": 561,
+                      "bottom": 596,
+                      "width": 104.921875,
+                      "height": 35
+                    },
+                    "visible": true
+                  }
+                ],
+                "stripRect": {
+                  "left": 348,
+                  "right": 833.65625,
+                  "top": 556,
+                  "bottom": 601,
+                  "width": 485.65625,
+                  "height": 45
+                },
+                "panelTab": "done"
+              }
+            },
+            "expected": {
+              "labels": {
+                "queued": "Queued",
+                "progress": "In progress",
+                "failed": "Failed",
+                "done": "Done"
+              },
+              "hints": {
+                "queued": "Backlog and ready work · priority first",
+                "progress": "Review first · then running",
+                "failed": "Blocked work · retry or resolve",
+                "done": "Newest first · shipped this cycle"
+              },
+              "empty": {
+                "queued": "Nothing queued yet.",
+                "progress": "Nothing in progress.",
+                "failed": "Nothing is stuck right now.",
+                "done": "Nothing has shipped yet."
+              },
+              "search": {
+                "title": "Search queued, in-progress and failed tasks · Ctrl/Cmd+K",
+                "heading": "Search queued, in-progress and failed tasks",
+                "placeholder": "Search queued, in-progress and failed tasks…",
+                "aria": "Search queued, in-progress and failed tasks",
+                "suggestions": "Queued, in-progress and failed task suggestions",
+                "hint": "Type to search queued, in-progress and failed tasks. Try a task title, an agent name or a word from the acceptance criteria.",
+                "noResults": "No queued, in-progress or failed task matches \"zzzz-no-match-xyz\". Done and cancelled tasks are never searched."
+              }
+            }
+          },
+          "cs": {
+            "ui": {
+              "labels": {
+                "queued": "Ve frontě",
+                "progress": "V průběhu",
+                "failed": "Selhané",
+                "done": "Hotové"
+              },
+              "hints": {
+                "queued": "Backlog a připravené · nejprve priorita",
+                "progress": "Nejprve revize · potom běžící",
+                "failed": "Zablokovaná práce · zkusit znovu nebo vyřešit",
+                "done": "Nejnovější první · dokončeno v tomto cyklu"
+              },
+              "tabs": {
+                "hint": "Nejnovější první · dokončeno v tomto cyklu",
+                "tabs": [
+                  {
+                    "id": "board-tab-queued",
+                    "key": "queued",
+                    "label": "Ve frontě",
+                    "count": 5,
+                    "countText": "5",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Ve frontě\n5",
+                    "rect": {
+                      "left": 353,
+                      "right": 477.4375,
+                      "top": 859.5,
+                      "bottom": 894.5,
+                      "width": 124.4375,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-progress",
+                    "key": "progress",
+                    "label": "V průběhu",
+                    "count": 3,
+                    "countText": "3",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "V průběhu\n3",
+                    "rect": {
+                      "left": 481.4375,
+                      "right": 613.859375,
+                      "top": 859.5,
+                      "bottom": 894.5,
+                      "width": 132.421875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-failed",
+                    "key": "failed",
+                    "label": "Selhané",
+                    "count": 2,
+                    "countText": "2",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Selhané\n2",
+                    "rect": {
+                      "left": 617.859375,
+                      "right": 736.171875,
+                      "top": 859.5,
+                      "bottom": 894.5,
+                      "width": 118.3125,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-done",
+                    "key": "done",
+                    "label": "Hotové",
+                    "count": 4,
+                    "countText": "4",
+                    "selected": "true",
+                    "ariaControls": "board-panel",
+                    "text": "Hotové\n4",
+                    "rect": {
+                      "left": 740.171875,
+                      "right": 858.4375,
+                      "top": 859.5,
+                      "bottom": 894.5,
+                      "width": 118.265625,
+                      "height": 35
+                    },
+                    "visible": true
+                  }
+                ],
+                "stripRect": {
+                  "left": 348,
+                  "right": 863.4375,
+                  "top": 854.5,
+                  "bottom": 899.5,
+                  "width": 515.4375,
+                  "height": 45
+                },
+                "panelTab": "done"
+              }
+            },
+            "search": {
+              "triggerTitle": "Hledat úkoly ve frontě, v průběhu a selhané · Ctrl/Cmd+K",
+              "heading": "Hledat úkoly ve frontě, v průběhu a selhané",
+              "placeholder": "Hledat úkoly ve frontě, v průběhu a selhané…",
+              "ariaLabel": "Hledat úkoly ve frontě, v průběhu a selhané",
+              "hint": "Začněte psát a hledejte úkoly ve frontě, v průběhu a selhané. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.",
+              "noResults": "Žádný úkol ve frontě, v průběhu ani selhaný neodpovídá \"zzzz-no-match-xyz\". Hotové a zrušené úkoly se nikdy neprohledávají.",
+              "resultsAria": "Návrhy úkolů ve frontě, v průběhu a selhaných"
+            },
+            "empty": {
+              "states": {
+                "queued": "Zatím nic nečeká ve frontě.",
+                "progress": "Nic není v průběhu.",
+                "failed": "Nic se nezaseklo.",
+                "done": "Zatím nic nebylo dokončeno."
+              },
+              "tabs": {
+                "hint": "Nejnovější první · dokončeno v tomto cyklu",
+                "tabs": [
+                  {
+                    "id": "board-tab-queued",
+                    "key": "queued",
+                    "label": "Ve frontě",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Ve frontě\n0",
+                    "rect": {
+                      "left": 353,
+                      "right": 477.4375,
+                      "top": 561,
+                      "bottom": 596,
+                      "width": 124.4375,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-progress",
+                    "key": "progress",
+                    "label": "V průběhu",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "V průběhu\n0",
+                    "rect": {
+                      "left": 481.4375,
+                      "right": 613.859375,
+                      "top": 561,
+                      "bottom": 596,
+                      "width": 132.421875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-failed",
+                    "key": "failed",
+                    "label": "Selhané",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Selhané\n0",
+                    "rect": {
+                      "left": 617.859375,
+                      "right": 736.171875,
+                      "top": 561,
+                      "bottom": 596,
+                      "width": 118.3125,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-done",
+                    "key": "done",
+                    "label": "Hotové",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "true",
+                    "ariaControls": "board-panel",
+                    "text": "Hotové\n0",
+                    "rect": {
+                      "left": 740.171875,
+                      "right": 858.4375,
+                      "top": 561,
+                      "bottom": 596,
+                      "width": 118.265625,
+                      "height": 35
+                    },
+                    "visible": true
+                  }
+                ],
+                "stripRect": {
+                  "left": 348,
+                  "right": 863.4375,
+                  "top": 556,
+                  "bottom": 601,
+                  "width": 515.4375,
+                  "height": 45
+                },
+                "panelTab": "done"
+              }
+            },
+            "expected": {
+              "labels": {
+                "queued": "Ve frontě",
+                "progress": "V průběhu",
+                "failed": "Selhané",
+                "done": "Hotové"
+              },
+              "hints": {
+                "queued": "Backlog a připravené · nejprve priorita",
+                "progress": "Nejprve revize · potom běžící",
+                "failed": "Zablokovaná práce · zkusit znovu nebo vyřešit",
+                "done": "Nejnovější první · dokončeno v tomto cyklu"
+              },
+              "empty": {
+                "queued": "Zatím nic nečeká ve frontě.",
+                "progress": "Nic není v průběhu.",
+                "failed": "Nic se nezaseklo.",
+                "done": "Zatím nic nebylo dokončeno."
+              },
+              "search": {
+                "title": "Hledat úkoly ve frontě, v průběhu a selhané · Ctrl/Cmd+K",
+                "heading": "Hledat úkoly ve frontě, v průběhu a selhané",
+                "placeholder": "Hledat úkoly ve frontě, v průběhu a selhané…",
+                "aria": "Hledat úkoly ve frontě, v průběhu a selhané",
+                "suggestions": "Návrhy úkolů ve frontě, v průběhu a selhaných",
+                "hint": "Začněte psát a hledejte úkoly ve frontě, v průběhu a selhané. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.",
+                "noResults": "Žádný úkol ve frontě, v průběhu ani selhaný neodpovídá \"zzzz-no-match-xyz\". Hotové a zrušené úkoly se nikdy neprohledávají."
+              }
+            }
+          }
+        },
+        "14_four_tabs_no_overflow": {
+          "tabs": {
+            "hint": "Backlog and ready work · priority first",
+            "tabs": [
+              {
+                "id": "board-tab-queued",
+                "key": "queued",
+                "label": "Queued",
+                "count": 5,
+                "countText": "5",
+                "selected": "true",
+                "ariaControls": "board-panel",
+                "text": "Queued\n5",
+                "rect": {
+                  "left": 353,
+                  "right": 475.1875,
+                  "top": 859.5,
+                  "bottom": 894.5,
+                  "width": 122.1875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-progress",
+                "key": "progress",
+                "label": "In progress",
+                "count": 3,
+                "countText": "3",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "In progress\n3",
+                "rect": {
+                  "left": 479.1875,
+                  "right": 615.984375,
+                  "top": 859.5,
+                  "bottom": 894.5,
+                  "width": 136.796875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-failed",
+                "key": "failed",
+                "label": "Failed",
+                "count": 2,
+                "countText": "2",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Failed\n2",
+                "rect": {
+                  "left": 619.984375,
+                  "right": 724.84375,
+                  "top": 859.5,
+                  "bottom": 894.5,
+                  "width": 104.859375,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-done",
+                "key": "done",
+                "label": "Done",
+                "count": 4,
+                "countText": "4",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Done\n4",
+                "rect": {
+                  "left": 728.84375,
+                  "right": 830.453125,
+                  "top": 859.5,
+                  "bottom": 894.5,
+                  "width": 101.609375,
+                  "height": 35
+                },
+                "visible": true
+              }
+            ],
+            "stripRect": {
+              "left": 348,
+              "right": 835.453125,
+              "top": 854.5,
+              "bottom": 899.5,
+              "width": 487.453125,
+              "height": 45
+            },
+            "panelTab": "queued"
+          },
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "title": "Verify goal · invoice intake end to end",
+              "status": "Backlog",
+              "priority": 1,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000002",
+              "title": "Design the office view",
+              "status": "Ready",
+              "priority": 1,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000003",
+              "title": "Add the review gate",
+              "status": "Ready",
+              "priority": 2,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000004",
+              "title": "Write supervisor integration tests",
+              "status": "Backlog",
+              "priority": 2,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000005",
+              "title": "Add budget guards",
+              "status": "Backlog",
+              "priority": 3,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "geometry": {
+            "viewport": {
+              "width": 1440,
+              "height": 900
+            },
+            "document": {
+              "clientWidth": 1440,
+              "scrollWidth": 1440,
+              "clientHeight": 900,
+              "scrollHeight": 900,
+              "scrollLeft": 0
+            },
+            "body": {
+              "clientWidth": 1440,
+              "scrollWidth": 1440,
+              "scrollLeft": 0
+            },
+            "main": {
+              "clientWidth": 720,
+              "scrollWidth": 720,
+              "scrollLeft": 0,
+              "rectLeft": 320,
+              "rectRight": 1040
+            },
+            "strip": {
+              "left": 348,
+              "right": 835.453125,
+              "top": 854.5,
+              "bottom": 899.5,
+              "width": 487.453125,
+              "height": 45
+            },
+            "tabs": [
+              {
+                "key": "queued",
+                "left": 353,
+                "right": 475.1875,
+                "top": 859.5,
+                "bottom": 894.5,
+                "width": 122.1875,
+                "height": 35
+              },
+              {
+                "key": "progress",
+                "left": 479.1875,
+                "right": 615.984375,
+                "top": 859.5,
+                "bottom": 894.5,
+                "width": 136.796875,
+                "height": 35
+              },
+              {
+                "key": "failed",
+                "left": 619.984375,
+                "right": 724.84375,
+                "top": 859.5,
+                "bottom": 894.5,
+                "width": 104.859375,
+                "height": 35
+              },
+              {
+                "key": "done",
+                "left": 728.84375,
+                "right": 830.453125,
+                "top": 859.5,
+                "bottom": 894.5,
+                "width": 101.609375,
+                "height": 35
+              }
+            ],
+            "horizontalOverflow": false,
+            "allTabsInsideViewport": true
+          }
+        },
+        "9_failed_order_empty": {
+          "failedRows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000021",
+              "title": "Verify blocked · receipt parser verify failure",
+              "status": "Blocked",
+              "priority": 1,
+              "displayStatus": "Blocked",
+              "pillText": "Blocked",
+              "pillInnerText": "BLOCKED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000001",
+              "evidenceText": "run #1 · Failed · exit 1 · $0.15",
+              "stopText": "VERIFY FAILED\nThis task is blocked for the persisted reason.",
+              "stopDetail": "dotnet test AgentAtrium.slnx failed with exit code 1."
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000022",
+              "title": "Verify blocked · OCR worker lane offline",
+              "status": "Blocked",
+              "priority": 2,
+              "displayStatus": "Blocked",
+              "pillText": "Blocked",
+              "pillInnerText": "BLOCKED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000002",
+              "evidenceText": "run #1 · Failed · exit 1 · $0.21",
+              "stopText": "CONFIGURATION BLOCKED\nThis task is blocked for the persisted reason.",
+              "stopDetail": "The OCR worker lane is offline and needs a human decision."
+            }
+          ],
+          "failedHint": "Blocked work · retry or resolve",
+          "enEmptyFailed": "Nothing is stuck right now.",
+          "csEmptyFailed": "Nic se nezaseklo.",
+          "enEmptyAll": {
+            "queued": "Nothing queued yet.",
+            "progress": "Nothing in progress.",
+            "failed": "Nothing is stuck right now.",
+            "done": "Nothing has shipped yet."
+          },
+          "csEmptyAll": {
+            "queued": "Zatím nic nečeká ve frontě.",
+            "progress": "Nic není v průběhu.",
+            "failed": "Nic se nezaseklo.",
+            "done": "Zatím nic nebylo dokončeno."
+          },
+          "enEmptyCounts": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "csEmptyCounts": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "10_progress_review_before_running": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000011",
+              "title": "Review the database schema",
+              "status": "Review",
+              "priority": 2,
+              "displayStatus": "Review",
+              "pillText": "Review",
+              "pillInnerText": "REVIEW",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000012",
+              "title": "Wire the OpenCode event stream",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd2",
+              "evidenceText": "run #1 · Running · exit — · $0.84",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000013",
+              "title": "Plan the supervisor loop",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd3",
+              "evidenceText": "run #1 · Running · exit — · $0.42",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "urlAfterLogin": "http://127.0.0.1:8091/",
+      "consoleErrors": [
+        "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+        "pageerror: Failed to execute 'json' on 'Response': Unexpected end of JSON input"
+      ]
+    },
+    "375x667": {
+      "viewport": {
+        "width": 375,
+        "height": 667
+      },
+      "browser": "140.0.7339.16",
+      "checks": {
+        "1_tabs_and_counts": {
+          "tabs": {
+            "hint": "Backlog and ready work · priority first",
+            "tabs": [
+              {
+                "id": "board-tab-queued",
+                "key": "queued",
+                "label": "Queued",
+                "count": 5,
+                "countText": "5",
+                "selected": "true",
+                "ariaControls": "board-panel",
+                "text": "Queued\n5",
+                "rect": {
+                  "left": 25,
+                  "right": 147.1875,
+                  "top": 1301.5,
+                  "bottom": 1336.5,
+                  "width": 122.1875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-progress",
+                "key": "progress",
+                "label": "In progress",
+                "count": 3,
+                "countText": "3",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "In progress\n3",
+                "rect": {
+                  "left": 151.1875,
+                  "right": 287.984375,
+                  "top": 1301.5,
+                  "bottom": 1336.5,
+                  "width": 136.796875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-failed",
+                "key": "failed",
+                "label": "Failed",
+                "count": 2,
+                "countText": "2",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Failed\n2",
+                "rect": {
+                  "left": 25,
+                  "right": 129.859375,
+                  "top": 1340.5,
+                  "bottom": 1375.5,
+                  "width": 104.859375,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-done",
+                "key": "done",
+                "label": "Done",
+                "count": 4,
+                "countText": "4",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Done\n4",
+                "rect": {
+                  "left": 133.859375,
+                  "right": 235.46875,
+                  "top": 1340.5,
+                  "bottom": 1375.5,
+                  "width": 101.609375,
+                  "height": 35
+                },
+                "visible": true
+              }
+            ],
+            "stripRect": {
+              "left": 20,
+              "right": 355,
+              "top": 1296.5,
+              "bottom": 1380.5,
+              "width": 335,
+              "height": 84
+            },
+            "panelTab": "queued"
+          },
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "title": "Verify goal · invoice intake end to end",
+              "status": "Backlog",
+              "priority": 1,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000002",
+              "title": "Design the office view",
+              "status": "Ready",
+              "priority": 1,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000003",
+              "title": "Add the review gate",
+              "status": "Ready",
+              "priority": 2,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000004",
+              "title": "Write supervisor integration tests",
+              "status": "Backlog",
+              "priority": 2,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000005",
+              "title": "Add budget guards",
+              "status": "Backlog",
+              "priority": 3,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            }
+          ]
+        },
+        "6_default_queued": {
+          "tabs": {
+            "hint": "Backlog and ready work · priority first",
+            "tabs": [
+              {
+                "id": "board-tab-queued",
+                "key": "queued",
+                "label": "Queued",
+                "count": 5,
+                "countText": "5",
+                "selected": "true",
+                "ariaControls": "board-panel",
+                "text": "Queued\n5",
+                "rect": {
+                  "left": 25,
+                  "right": 147.1875,
+                  "top": 1301.5,
+                  "bottom": 1336.5,
+                  "width": 122.1875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-progress",
+                "key": "progress",
+                "label": "In progress",
+                "count": 3,
+                "countText": "3",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "In progress\n3",
+                "rect": {
+                  "left": 151.1875,
+                  "right": 287.984375,
+                  "top": 1301.5,
+                  "bottom": 1336.5,
+                  "width": 136.796875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-failed",
+                "key": "failed",
+                "label": "Failed",
+                "count": 2,
+                "countText": "2",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Failed\n2",
+                "rect": {
+                  "left": 25,
+                  "right": 129.859375,
+                  "top": 1340.5,
+                  "bottom": 1375.5,
+                  "width": 104.859375,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-done",
+                "key": "done",
+                "label": "Done",
+                "count": 4,
+                "countText": "4",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Done\n4",
+                "rect": {
+                  "left": 133.859375,
+                  "right": 235.46875,
+                  "top": 1340.5,
+                  "bottom": 1375.5,
+                  "width": 101.609375,
+                  "height": 35
+                },
+                "visible": true
+              }
+            ],
+            "stripRect": {
+              "left": 20,
+              "right": 355,
+              "top": 1296.5,
+              "bottom": 1380.5,
+              "width": 335,
+              "height": 84
+            },
+            "panelTab": "queued"
+          },
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "title": "Verify goal · invoice intake end to end",
+              "status": "Backlog",
+              "priority": 1,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000002",
+              "title": "Design the office view",
+              "status": "Ready",
+              "priority": 1,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000003",
+              "title": "Add the review gate",
+              "status": "Ready",
+              "priority": 2,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000004",
+              "title": "Write supervisor integration tests",
+              "status": "Backlog",
+              "priority": 2,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000005",
+              "title": "Add budget guards",
+              "status": "Backlog",
+              "priority": 3,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "selection": {
+            "selectedRowCount": 0,
+            "selectedRowTaskIds": [],
+            "selectedRowTitles": [],
+            "sidebarRunId": null,
+            "sidebarRunPanelRunId": null,
+            "sidebarVisible": false,
+            "runPanelText": null
+          }
+        },
+        "7_switch_all_four": {
+          "sequence": [
+            {
+              "clicked": "queued",
+              "panelTab": "queued",
+              "selectedTabs": [
+                "queued"
+              ]
+            },
+            {
+              "clicked": "progress",
+              "panelTab": "progress",
+              "selectedTabs": [
+                "progress"
+              ]
+            },
+            {
+              "clicked": "failed",
+              "panelTab": "failed",
+              "selectedTabs": [
+                "failed"
+              ]
+            },
+            {
+              "clicked": "done",
+              "panelTab": "done",
+              "selectedTabs": [
+                "done"
+              ]
+            },
+            {
+              "clicked": "queued",
+              "panelTab": "queued",
+              "selectedTabs": [
+                "queued"
+              ]
+            }
+          ]
+        },
+        "2_queued_membership": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "title": "Verify goal · invoice intake end to end",
+              "status": "Backlog",
+              "priority": 1,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000002",
+              "title": "Design the office view",
+              "status": "Ready",
+              "priority": 1,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000003",
+              "title": "Add the review gate",
+              "status": "Ready",
+              "priority": 2,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000004",
+              "title": "Write supervisor integration tests",
+              "status": "Backlog",
+              "priority": 2,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000005",
+              "title": "Add budget guards",
+              "status": "Backlog",
+              "priority": 3,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "hint": "Backlog and ready work · priority first"
+        },
+        "3_progress_membership": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000011",
+              "title": "Review the database schema",
+              "status": "Review",
+              "priority": 2,
+              "displayStatus": "Review",
+              "pillText": "Review",
+              "pillInnerText": "REVIEW",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000012",
+              "title": "Wire the OpenCode event stream",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd2",
+              "evidenceText": "run #1 · Running · exit — · $0.84",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000013",
+              "title": "Plan the supervisor loop",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd3",
+              "evidenceText": "run #1 · Running · exit — · $0.42",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "hint": "Review first · then running"
+        },
+        "4_failed_membership": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000021",
+              "title": "Verify blocked · receipt parser verify failure",
+              "status": "Blocked",
+              "priority": 1,
+              "displayStatus": "Blocked",
+              "pillText": "Blocked",
+              "pillInnerText": "BLOCKED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000001",
+              "evidenceText": "run #1 · Failed · exit 1 · $0.15",
+              "stopText": "VERIFY FAILED\nThis task is blocked for the persisted reason.",
+              "stopDetail": "dotnet test AgentAtrium.slnx failed with exit code 1."
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000022",
+              "title": "Verify blocked · OCR worker lane offline",
+              "status": "Blocked",
+              "priority": 2,
+              "displayStatus": "Blocked",
+              "pillText": "Blocked",
+              "pillInnerText": "BLOCKED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000002",
+              "evidenceText": "run #1 · Failed · exit 1 · $0.21",
+              "stopText": "CONFIGURATION BLOCKED\nThis task is blocked for the persisted reason.",
+              "stopDetail": "The OCR worker lane is offline and needs a human decision."
+            }
+          ],
+          "hint": "Blocked work · retry or resolve"
+        },
+        "5_done_membership": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000031",
+              "title": "Verify cancelled · retired vendor export",
+              "status": "Cancelled",
+              "priority": 3,
+              "displayStatus": "Cancelled",
+              "pillText": "Cancelled",
+              "pillInnerText": "CANCELLED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000003",
+              "evidenceText": "run #1 · Cancelled · exit — · $0.08",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000032",
+              "title": "Draft the README",
+              "status": "Done",
+              "priority": 3,
+              "displayStatus": "Done",
+              "pillText": "Done",
+              "pillInnerText": "DONE",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000004",
+              "evidenceText": "run #1 · Succeeded · exit 0 · $0.33",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000033",
+              "title": "Set up Postgres, EF Core and migrations",
+              "status": "Done",
+              "priority": 3,
+              "displayStatus": "Done",
+              "pillText": "Done",
+              "pillInnerText": "DONE",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000005",
+              "evidenceText": "run #1 · Succeeded · exit 0 · $1.12",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000034",
+              "title": "Scaffold the AgentAtrium solution",
+              "status": "Done",
+              "priority": 3,
+              "displayStatus": "Done",
+              "pillText": "Done",
+              "pillInnerText": "DONE",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000006",
+              "evidenceText": "run #1 · Succeeded · exit 0 · $0.61",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "hint": "Newest first · shipped this cycle"
+        },
+        "8_roundtrip": {
+          "goalExpandedBefore": {
+            "goalId": "b1000000-0000-4000-8000-000000000001",
+            "present": true,
+            "expanded": "true",
+            "toggleText": "▴",
+            "stepRows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000041",
+                "title": "Verify goal step · parse a scanned receipt",
+                "status": "Running",
+                "runId": "bb000001-0000-4000-8000-000000000002"
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000042",
+                "title": "Verify goal step · store the parsed line items",
+                "status": "Done",
+                "runId": "bb000001-0000-4000-8000-000000000003"
+              }
+            ],
+            "rowBadges": [
+              "Goal 1/2",
+              "Working · 1 step"
+            ]
+          },
+          "selectedBefore": {
+            "selectedRowCount": 1,
+            "selectedRowTaskIds": [
+              "b1000000-0000-4000-8000-000000000011"
+            ],
+            "selectedRowTitles": [
+              "Review the database schema"
+            ],
+            "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarVisible": false,
+            "runPanelText": "Run evidencerun 97f9d6e4Run #1\n                                    \n    Needs approval\n                                2026-12-10 10:10:00 → — · — · $0.37\n\n                                Summary\n                                Reviewer is waiting on the migration permission approval.\n\n             "
+          },
+          "reviewRow": {
+            "id": "b1000000-0000-4000-8000-000000000011",
+            "title": "Review the database schema",
+            "status": "Review",
+            "priority": 2,
+            "displayStatus": "Review",
+            "pillText": "Review",
+            "pillInnerText": "REVIEW",
+            "pillTransform": "uppercase",
+            "selected": false,
+            "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+            "stopText": null,
+            "stopDetail": null
+          },
+          "progressSelectedRows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000011",
+              "title": "Review the database schema",
+              "status": "Review",
+              "priority": 2,
+              "displayStatus": "Review",
+              "pillText": "Review",
+              "pillInnerText": "REVIEW",
+              "pillTransform": "uppercase",
+              "selected": true,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000012",
+              "title": "Wire the OpenCode event stream",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd2",
+              "evidenceText": "run #1 · Running · exit — · $0.84",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000013",
+              "title": "Plan the supervisor loop",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd3",
+              "evidenceText": "run #1 · Running · exit — · $0.42",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "roundTripFailed": {
+            "rows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000021",
+                "title": "Verify blocked · receipt parser verify failure",
+                "status": "Blocked",
+                "priority": 1,
+                "displayStatus": "Blocked",
+                "pillText": "Blocked",
+                "pillInnerText": "BLOCKED",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000001",
+                "evidenceText": "run #1 · Failed · exit 1 · $0.15",
+                "stopText": "VERIFY FAILED\nThis task is blocked for the persisted reason.",
+                "stopDetail": "dotnet test AgentAtrium.slnx failed with exit code 1."
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000022",
+                "title": "Verify blocked · OCR worker lane offline",
+                "status": "Blocked",
+                "priority": 2,
+                "displayStatus": "Blocked",
+                "pillText": "Blocked",
+                "pillInnerText": "BLOCKED",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000002",
+                "evidenceText": "run #1 · Failed · exit 1 · $0.21",
+                "stopText": "CONFIGURATION BLOCKED\nThis task is blocked for the persisted reason.",
+                "stopDetail": "The OCR worker lane is offline and needs a human decision."
+              }
+            ],
+            "selection": {
+              "selectedRowCount": 0,
+              "selectedRowTaskIds": [],
+              "selectedRowTitles": [],
+              "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "sidebarVisible": false,
+              "runPanelText": "Run evidencerun 97f9d6e4Run #1\n                                    \n    Needs approval\n                                2026-12-10 10:10:00 → — · — · $0.37\n\n                                Summary\n                                Reviewer is waiting on the migration permission approval.\n\n             "
+            }
+          },
+          "roundTripDone": {
+            "rows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000031",
+                "title": "Verify cancelled · retired vendor export",
+                "status": "Cancelled",
+                "priority": 3,
+                "displayStatus": "Cancelled",
+                "pillText": "Cancelled",
+                "pillInnerText": "CANCELLED",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000003",
+                "evidenceText": "run #1 · Cancelled · exit — · $0.08",
+                "stopText": null,
+                "stopDetail": null
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000032",
+                "title": "Draft the README",
+                "status": "Done",
+                "priority": 3,
+                "displayStatus": "Done",
+                "pillText": "Done",
+                "pillInnerText": "DONE",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000004",
+                "evidenceText": "run #1 · Succeeded · exit 0 · $0.33",
+                "stopText": null,
+                "stopDetail": null
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000033",
+                "title": "Set up Postgres, EF Core and migrations",
+                "status": "Done",
+                "priority": 3,
+                "displayStatus": "Done",
+                "pillText": "Done",
+                "pillInnerText": "DONE",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000005",
+                "evidenceText": "run #1 · Succeeded · exit 0 · $1.12",
+                "stopText": null,
+                "stopDetail": null
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000034",
+                "title": "Scaffold the AgentAtrium solution",
+                "status": "Done",
+                "priority": 3,
+                "displayStatus": "Done",
+                "pillText": "Done",
+                "pillInnerText": "DONE",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000006",
+                "evidenceText": "run #1 · Succeeded · exit 0 · $0.61",
+                "stopText": null,
+                "stopDetail": null
+              }
+            ],
+            "selection": {
+              "selectedRowCount": 0,
+              "selectedRowTaskIds": [],
+              "selectedRowTitles": [],
+              "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "sidebarVisible": false,
+              "runPanelText": "Run evidencerun 97f9d6e4Run #1\n                                    \n    Needs approval\n                                2026-12-10 10:10:00 → — · — · $0.37\n\n                                Summary\n                                Reviewer is waiting on the migration permission approval.\n\n             "
+            }
+          },
+          "goalAfterRoundTripQueued": {
+            "goalId": "b1000000-0000-4000-8000-000000000001",
+            "present": true,
+            "expanded": "true",
+            "toggleText": "▴",
+            "stepRows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000041",
+                "title": "Verify goal step · parse a scanned receipt",
+                "status": "Running",
+                "runId": "bb000001-0000-4000-8000-000000000002"
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000042",
+                "title": "Verify goal step · store the parsed line items",
+                "status": "Done",
+                "runId": "bb000001-0000-4000-8000-000000000003"
+              }
+            ],
+            "rowBadges": [
+              "Goal 1/2",
+              "Working · 1 step"
+            ]
+          },
+          "selectionAfterRoundTripQueued": {
+            "selectedRowCount": 0,
+            "selectedRowTaskIds": [],
+            "selectedRowTitles": [],
+            "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarVisible": false,
+            "runPanelText": "Run evidencerun 97f9d6e4Run #1\n                                    \n    Needs approval\n                                2026-12-10 10:10:00 → — · — · $0.37\n\n                                Summary\n                                Reviewer is waiting on the migration permission approval.\n\n             "
+          },
+          "selectionAfterRoundTripProgress": {
+            "selectedRowCount": 1,
+            "selectedRowTaskIds": [
+              "b1000000-0000-4000-8000-000000000011"
+            ],
+            "selectedRowTitles": [
+              "Review the database schema"
+            ],
+            "sidebarRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarRunPanelRunId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "sidebarVisible": false,
+            "runPanelText": "Run evidencerun 97f9d6e4Run #1\n                                    \n    Needs approval\n                                2026-12-10 10:10:00 → — · — · $0.37\n\n                                Summary\n                                Reviewer is waiting on the migration permission approval.\n\n             "
+          },
+          "selectedAfterRow": {
+            "id": "b1000000-0000-4000-8000-000000000011",
+            "title": "Review the database schema",
+            "status": "Review",
+            "priority": 2,
+            "displayStatus": "Review",
+            "pillText": "Review",
+            "pillInnerText": "REVIEW",
+            "pillTransform": "uppercase",
+            "selected": true,
+            "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+            "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+            "stopText": null,
+            "stopDetail": null
+          }
+        },
+        "11_search_blocked_failed": {
+          "searchResult": {
+            "taskId": "b1000000-0000-4000-8000-000000000022",
+            "title": "Verify blocked · OCR worker lane offline",
+            "text": "Verify blocked · OCR worker lane offline\nTITLE\nFixture blocked task whose OCR worker lane is offline.\nQA\nP2\nLINA\nBLOCKED",
+            "status": "Blocked",
+            "statusText": "Blocked"
+          },
+          "searchLanded": {
+            "panelTab": "failed",
+            "rows": [
+              {
+                "id": "b1000000-0000-4000-8000-000000000021",
+                "title": "Verify blocked · receipt parser verify failure",
+                "status": "Blocked",
+                "priority": 1,
+                "displayStatus": "Blocked",
+                "pillText": "Blocked",
+                "pillInnerText": "BLOCKED",
+                "pillTransform": "uppercase",
+                "selected": false,
+                "runId": "b2000000-0000-4000-8000-000000000001",
+                "evidenceText": "run #1 · Failed · exit 1 · $0.15",
+                "stopText": "VERIFY FAILED\nThis task is blocked for the persisted reason.",
+                "stopDetail": "dotnet test AgentAtrium.slnx failed with exit code 1."
+              },
+              {
+                "id": "b1000000-0000-4000-8000-000000000022",
+                "title": "Verify blocked · OCR worker lane offline",
+                "status": "Blocked",
+                "priority": 2,
+                "displayStatus": "Blocked",
+                "pillText": "Blocked",
+                "pillInnerText": "BLOCKED",
+                "pillTransform": "uppercase",
+                "selected": true,
+                "runId": "b2000000-0000-4000-8000-000000000002",
+                "evidenceText": "run #1 · Failed · exit 1 · $0.21",
+                "stopText": "CONFIGURATION BLOCKED\nThis task is blocked for the persisted reason.",
+                "stopDetail": "The OCR worker lane is offline and needs a human decision."
+              }
+            ],
+            "selection": {
+              "selectedRowCount": 1,
+              "selectedRowTaskIds": [
+                "b1000000-0000-4000-8000-000000000022"
+              ],
+              "selectedRowTitles": [
+                "Verify blocked · OCR worker lane offline"
+              ],
+              "sidebarRunId": "b2000000-0000-4000-8000-000000000002",
+              "sidebarRunPanelRunId": "b2000000-0000-4000-8000-000000000002",
+              "sidebarVisible": false,
+              "runPanelText": "Run evidencerun b2000000Run #1\n                                    \n    Failed\n                                2026-12-10 10:35:00 → 2026-12-10 10:38:00 · 3m 00s · $0.21\n\n                                Summary\n                                OCR worker lane went offline during verify.\n\n            "
+            },
+            "tabs": {
+              "hint": "Blocked work · retry or resolve",
+              "tabs": [
+                {
+                  "id": "board-tab-queued",
+                  "key": "queued",
+                  "label": "Queued",
+                  "count": 5,
+                  "countText": "5",
+                  "selected": "false",
+                  "ariaControls": "board-panel",
+                  "text": "Queued\n5",
+                  "rect": {
+                    "left": 25,
+                    "right": 142.078125,
+                    "top": 548.5,
+                    "bottom": 583.5,
+                    "width": 117.078125,
+                    "height": 35
+                  },
+                  "visible": true
+                },
+                {
+                  "id": "board-tab-progress",
+                  "key": "progress",
+                  "label": "In progress",
+                  "count": 3,
+                  "countText": "3",
+                  "selected": "false",
+                  "ariaControls": "board-panel",
+                  "text": "In progress\n3",
+                  "rect": {
+                    "left": 146.078125,
+                    "right": 282.875,
+                    "top": 548.5,
+                    "bottom": 583.5,
+                    "width": 136.796875,
+                    "height": 35
+                  },
+                  "visible": true
+                },
+                {
+                  "id": "board-tab-failed",
+                  "key": "failed",
+                  "label": "Failed",
+                  "count": 2,
+                  "countText": "2",
+                  "selected": "true",
+                  "ariaControls": "board-panel",
+                  "text": "Failed\n2",
+                  "rect": {
+                    "left": 25,
+                    "right": 135.578125,
+                    "top": 587.5,
+                    "bottom": 622.5,
+                    "width": 110.578125,
+                    "height": 35
+                  },
+                  "visible": true
+                },
+                {
+                  "id": "board-tab-done",
+                  "key": "done",
+                  "label": "Done",
+                  "count": 4,
+                  "countText": "4",
+                  "selected": "false",
+                  "ariaControls": "board-panel",
+                  "text": "Done\n4",
+                  "rect": {
+                    "left": 139.578125,
+                    "right": 241.1875,
+                    "top": 587.5,
+                    "bottom": 622.5,
+                    "width": 101.609375,
+                    "height": 35
+                  },
+                  "visible": true
+                }
+              ],
+              "stripRect": {
+                "left": 20,
+                "right": 355,
+                "top": 543.5,
+                "bottom": 627.5,
+                "width": 335,
+                "height": 84
+              },
+              "panelTab": "failed"
+            }
+          }
+        },
+        "12_office_review": {
+          "url": "http://127.0.0.1:8091/?project=3cf1240f-1bfd-4f08-b3be-d18cc34f5fca",
+          "panelTab": "progress",
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000011",
+              "title": "Review the database schema",
+              "status": "Review",
+              "priority": 2,
+              "displayStatus": "Review",
+              "pillText": "Review",
+              "pillInnerText": "REVIEW",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000012",
+              "title": "Wire the OpenCode event stream",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd2",
+              "evidenceText": "run #1 · Running · exit — · $0.84",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000013",
+              "title": "Plan the supervisor loop",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd3",
+              "evidenceText": "run #1 · Running · exit — · $0.42",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "selection": {
+            "selectedRowCount": 0,
+            "selectedRowTaskIds": [],
+            "selectedRowTitles": [],
+            "sidebarRunId": null,
+            "sidebarRunPanelRunId": null,
+            "sidebarVisible": false,
+            "runPanelText": null
+          },
+          "tabs": {
+            "hint": "Review first · then running",
+            "tabs": [
+              {
+                "id": "board-tab-queued",
+                "key": "queued",
+                "label": "Queued",
+                "count": 5,
+                "countText": "5",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Queued\n5",
+                "rect": {
+                  "left": 25,
+                  "right": 142.078125,
+                  "top": 1301.5,
+                  "bottom": 1336.5,
+                  "width": 117.078125,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-progress",
+                "key": "progress",
+                "label": "In progress",
+                "count": 3,
+                "countText": "3",
+                "selected": "true",
+                "ariaControls": "board-panel",
+                "text": "In progress\n3",
+                "rect": {
+                  "left": 146.078125,
+                  "right": 292.984375,
+                  "top": 1301.5,
+                  "bottom": 1336.5,
+                  "width": 146.90625,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-failed",
+                "key": "failed",
+                "label": "Failed",
+                "count": 2,
+                "countText": "2",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Failed\n2",
+                "rect": {
+                  "left": 25,
+                  "right": 129.859375,
+                  "top": 1340.5,
+                  "bottom": 1375.5,
+                  "width": 104.859375,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-done",
+                "key": "done",
+                "label": "Done",
+                "count": 4,
+                "countText": "4",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Done\n4",
+                "rect": {
+                  "left": 133.859375,
+                  "right": 235.46875,
+                  "top": 1340.5,
+                  "bottom": 1375.5,
+                  "width": 101.609375,
+                  "height": 35
+                },
+                "visible": true
+              }
+            ],
+            "stripRect": {
+              "left": 20,
+              "right": 355,
+              "top": 1296.5,
+              "bottom": 1380.5,
+              "width": 335,
+              "height": 84
+            },
+            "panelTab": "progress"
+          }
+        },
+        "13_localization_en_cs": {
+          "en": {
+            "ui": {
+              "labels": {
+                "queued": "Queued",
+                "progress": "In progress",
+                "failed": "Failed",
+                "done": "Done"
+              },
+              "hints": {
+                "queued": "Backlog and ready work · priority first",
+                "progress": "Review first · then running",
+                "failed": "Blocked work · retry or resolve",
+                "done": "Newest first · shipped this cycle"
+              },
+              "tabs": {
+                "hint": "Backlog and ready work · priority first",
+                "tabs": [
+                  {
+                    "id": "board-tab-queued",
+                    "key": "queued",
+                    "label": "Queued",
+                    "count": 5,
+                    "countText": "5",
+                    "selected": "true",
+                    "ariaControls": "board-panel",
+                    "text": "Queued\n5",
+                    "rect": {
+                      "left": 25,
+                      "right": 147.1875,
+                      "top": 361.5,
+                      "bottom": 396.5,
+                      "width": 122.1875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-progress",
+                    "key": "progress",
+                    "label": "In progress",
+                    "count": 3,
+                    "countText": "3",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "In progress\n3",
+                    "rect": {
+                      "left": 151.1875,
+                      "right": 287.984375,
+                      "top": 361.5,
+                      "bottom": 396.5,
+                      "width": 136.796875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-failed",
+                    "key": "failed",
+                    "label": "Failed",
+                    "count": 2,
+                    "countText": "2",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Failed\n2",
+                    "rect": {
+                      "left": 25,
+                      "right": 129.859375,
+                      "top": 400.5,
+                      "bottom": 435.5,
+                      "width": 104.859375,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-done",
+                    "key": "done",
+                    "label": "Done",
+                    "count": 4,
+                    "countText": "4",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Done\n4",
+                    "rect": {
+                      "left": 133.859375,
+                      "right": 235.46875,
+                      "top": 400.5,
+                      "bottom": 435.5,
+                      "width": 101.609375,
+                      "height": 35
+                    },
+                    "visible": true
+                  }
+                ],
+                "stripRect": {
+                  "left": 20,
+                  "right": 355,
+                  "top": 356.5,
+                  "bottom": 440.5,
+                  "width": 335,
+                  "height": 84
+                },
+                "panelTab": "queued"
+              }
+            },
+            "search": {
+              "triggerTitle": "Search queued, in-progress and failed tasks · Ctrl/Cmd+K",
+              "heading": "Search queued, in-progress and failed tasks",
+              "description": "Title, description, acceptance criteria, role, agent or parent goal. Done and cancelled work stays out.",
+              "placeholder": "Search queued, in-progress and failed tasks…",
+              "ariaLabel": "Search queued, in-progress and failed tasks",
+              "hint": "Type to search queued, in-progress and failed tasks. Try a task title, an agent name or a word from the acceptance criteria.",
+              "noResults": "No queued, in-progress or failed task matches \"zzzz-no-match-xyz\". Done and cancelled tasks are never searched.",
+              "resultsAria": "Queued, in-progress and failed task suggestions"
+            },
+            "empty": {
+              "states": {
+                "queued": "Nothing queued yet.",
+                "progress": "Nothing in progress.",
+                "failed": "Nothing is stuck right now.",
+                "done": "Nothing has shipped yet."
+              },
+              "tabs": {
+                "hint": "Newest first · shipped this cycle",
+                "tabs": [
+                  {
+                    "id": "board-tab-queued",
+                    "key": "queued",
+                    "label": "Queued",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Queued\n0",
+                    "rect": {
+                      "left": 25,
+                      "right": 142.078125,
+                      "top": 451.5,
+                      "bottom": 486.5,
+                      "width": 117.078125,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-progress",
+                    "key": "progress",
+                    "label": "In progress",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "In progress\n0",
+                    "rect": {
+                      "left": 146.078125,
+                      "right": 282.875,
+                      "top": 451.5,
+                      "bottom": 486.5,
+                      "width": 136.796875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-failed",
+                    "key": "failed",
+                    "label": "Failed",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Failed\n0",
+                    "rect": {
+                      "left": 25,
+                      "right": 129.859375,
+                      "top": 490.5,
+                      "bottom": 525.5,
+                      "width": 104.859375,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-done",
+                    "key": "done",
+                    "label": "Done",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "true",
+                    "ariaControls": "board-panel",
+                    "text": "Done\n0",
+                    "rect": {
+                      "left": 133.859375,
+                      "right": 238.78125,
+                      "top": 490.5,
+                      "bottom": 525.5,
+                      "width": 104.921875,
+                      "height": 35
+                    },
+                    "visible": true
+                  }
+                ],
+                "stripRect": {
+                  "left": 20,
+                  "right": 355,
+                  "top": 446.5,
+                  "bottom": 530.5,
+                  "width": 335,
+                  "height": 84
+                },
+                "panelTab": "done"
+              }
+            },
+            "expected": {
+              "labels": {
+                "queued": "Queued",
+                "progress": "In progress",
+                "failed": "Failed",
+                "done": "Done"
+              },
+              "hints": {
+                "queued": "Backlog and ready work · priority first",
+                "progress": "Review first · then running",
+                "failed": "Blocked work · retry or resolve",
+                "done": "Newest first · shipped this cycle"
+              },
+              "empty": {
+                "queued": "Nothing queued yet.",
+                "progress": "Nothing in progress.",
+                "failed": "Nothing is stuck right now.",
+                "done": "Nothing has shipped yet."
+              },
+              "search": {
+                "title": "Search queued, in-progress and failed tasks · Ctrl/Cmd+K",
+                "heading": "Search queued, in-progress and failed tasks",
+                "placeholder": "Search queued, in-progress and failed tasks…",
+                "aria": "Search queued, in-progress and failed tasks",
+                "suggestions": "Queued, in-progress and failed task suggestions",
+                "hint": "Type to search queued, in-progress and failed tasks. Try a task title, an agent name or a word from the acceptance criteria.",
+                "noResults": "No queued, in-progress or failed task matches \"zzzz-no-match-xyz\". Done and cancelled tasks are never searched."
+              }
+            }
+          },
+          "cs": {
+            "ui": {
+              "labels": {
+                "queued": "Ve frontě",
+                "progress": "V průběhu",
+                "failed": "Selhané",
+                "done": "Hotové"
+              },
+              "hints": {
+                "queued": "Backlog a připravené · nejprve priorita",
+                "progress": "Nejprve revize · potom běžící",
+                "failed": "Zablokovaná práce · zkusit znovu nebo vyřešit",
+                "done": "Nejnovější první · dokončeno v tomto cyklu"
+              },
+              "tabs": {
+                "hint": "Nejnovější první · dokončeno v tomto cyklu",
+                "tabs": [
+                  {
+                    "id": "board-tab-queued",
+                    "key": "queued",
+                    "label": "Ve frontě",
+                    "count": 5,
+                    "countText": "5",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Ve frontě\n5",
+                    "rect": {
+                      "left": 25,
+                      "right": 149.4375,
+                      "top": 361.5,
+                      "bottom": 396.5,
+                      "width": 124.4375,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-progress",
+                    "key": "progress",
+                    "label": "V průběhu",
+                    "count": 3,
+                    "countText": "3",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "V průběhu\n3",
+                    "rect": {
+                      "left": 153.4375,
+                      "right": 285.859375,
+                      "top": 361.5,
+                      "bottom": 396.5,
+                      "width": 132.421875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-failed",
+                    "key": "failed",
+                    "label": "Selhané",
+                    "count": 2,
+                    "countText": "2",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Selhané\n2",
+                    "rect": {
+                      "left": 25,
+                      "right": 143.3125,
+                      "top": 400.5,
+                      "bottom": 435.5,
+                      "width": 118.3125,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-done",
+                    "key": "done",
+                    "label": "Hotové",
+                    "count": 4,
+                    "countText": "4",
+                    "selected": "true",
+                    "ariaControls": "board-panel",
+                    "text": "Hotové\n4",
+                    "rect": {
+                      "left": 147.3125,
+                      "right": 265.578125,
+                      "top": 400.5,
+                      "bottom": 435.5,
+                      "width": 118.265625,
+                      "height": 35
+                    },
+                    "visible": true
+                  }
+                ],
+                "stripRect": {
+                  "left": 20,
+                  "right": 355,
+                  "top": 356.5,
+                  "bottom": 440.5,
+                  "width": 335,
+                  "height": 84
+                },
+                "panelTab": "done"
+              }
+            },
+            "search": {
+              "triggerTitle": "Hledat úkoly ve frontě, v průběhu a selhané · Ctrl/Cmd+K",
+              "heading": "Hledat úkoly ve frontě, v průběhu a selhané",
+              "placeholder": "Hledat úkoly ve frontě, v průběhu a selhané…",
+              "ariaLabel": "Hledat úkoly ve frontě, v průběhu a selhané",
+              "hint": "Začněte psát a hledejte úkoly ve frontě, v průběhu a selhané. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.",
+              "noResults": "Žádný úkol ve frontě, v průběhu ani selhaný neodpovídá \"zzzz-no-match-xyz\". Hotové a zrušené úkoly se nikdy neprohledávají.",
+              "resultsAria": "Návrhy úkolů ve frontě, v průběhu a selhaných"
+            },
+            "empty": {
+              "states": {
+                "queued": "Zatím nic nečeká ve frontě.",
+                "progress": "Nic není v průběhu.",
+                "failed": "Nic se nezaseklo.",
+                "done": "Zatím nic nebylo dokončeno."
+              },
+              "tabs": {
+                "hint": "Nejnovější první · dokončeno v tomto cyklu",
+                "tabs": [
+                  {
+                    "id": "board-tab-queued",
+                    "key": "queued",
+                    "label": "Ve frontě",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Ve frontě\n0",
+                    "rect": {
+                      "left": 25,
+                      "right": 149.4375,
+                      "top": 451.5,
+                      "bottom": 486.5,
+                      "width": 124.4375,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-progress",
+                    "key": "progress",
+                    "label": "V průběhu",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "V průběhu\n0",
+                    "rect": {
+                      "left": 153.4375,
+                      "right": 285.859375,
+                      "top": 451.5,
+                      "bottom": 486.5,
+                      "width": 132.421875,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-failed",
+                    "key": "failed",
+                    "label": "Selhané",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "false",
+                    "ariaControls": "board-panel",
+                    "text": "Selhané\n0",
+                    "rect": {
+                      "left": 25,
+                      "right": 143.3125,
+                      "top": 490.5,
+                      "bottom": 525.5,
+                      "width": 118.3125,
+                      "height": 35
+                    },
+                    "visible": true
+                  },
+                  {
+                    "id": "board-tab-done",
+                    "key": "done",
+                    "label": "Hotové",
+                    "count": 0,
+                    "countText": "0",
+                    "selected": "true",
+                    "ariaControls": "board-panel",
+                    "text": "Hotové\n0",
+                    "rect": {
+                      "left": 147.3125,
+                      "right": 265.578125,
+                      "top": 490.5,
+                      "bottom": 525.5,
+                      "width": 118.265625,
+                      "height": 35
+                    },
+                    "visible": true
+                  }
+                ],
+                "stripRect": {
+                  "left": 20,
+                  "right": 355,
+                  "top": 446.5,
+                  "bottom": 530.5,
+                  "width": 335,
+                  "height": 84
+                },
+                "panelTab": "done"
+              }
+            },
+            "expected": {
+              "labels": {
+                "queued": "Ve frontě",
+                "progress": "V průběhu",
+                "failed": "Selhané",
+                "done": "Hotové"
+              },
+              "hints": {
+                "queued": "Backlog a připravené · nejprve priorita",
+                "progress": "Nejprve revize · potom běžící",
+                "failed": "Zablokovaná práce · zkusit znovu nebo vyřešit",
+                "done": "Nejnovější první · dokončeno v tomto cyklu"
+              },
+              "empty": {
+                "queued": "Zatím nic nečeká ve frontě.",
+                "progress": "Nic není v průběhu.",
+                "failed": "Nic se nezaseklo.",
+                "done": "Zatím nic nebylo dokončeno."
+              },
+              "search": {
+                "title": "Hledat úkoly ve frontě, v průběhu a selhané · Ctrl/Cmd+K",
+                "heading": "Hledat úkoly ve frontě, v průběhu a selhané",
+                "placeholder": "Hledat úkoly ve frontě, v průběhu a selhané…",
+                "aria": "Hledat úkoly ve frontě, v průběhu a selhané",
+                "suggestions": "Návrhy úkolů ve frontě, v průběhu a selhaných",
+                "hint": "Začněte psát a hledejte úkoly ve frontě, v průběhu a selhané. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.",
+                "noResults": "Žádný úkol ve frontě, v průběhu ani selhaný neodpovídá \"zzzz-no-match-xyz\". Hotové a zrušené úkoly se nikdy neprohledávají."
+              }
+            }
+          }
+        },
+        "14_four_tabs_no_overflow": {
+          "tabs": {
+            "hint": "Backlog and ready work · priority first",
+            "tabs": [
+              {
+                "id": "board-tab-queued",
+                "key": "queued",
+                "label": "Queued",
+                "count": 5,
+                "countText": "5",
+                "selected": "true",
+                "ariaControls": "board-panel",
+                "text": "Queued\n5",
+                "rect": {
+                  "left": 25,
+                  "right": 147.1875,
+                  "top": 341.5,
+                  "bottom": 376.5,
+                  "width": 122.1875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-progress",
+                "key": "progress",
+                "label": "In progress",
+                "count": 3,
+                "countText": "3",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "In progress\n3",
+                "rect": {
+                  "left": 151.1875,
+                  "right": 287.984375,
+                  "top": 341.5,
+                  "bottom": 376.5,
+                  "width": 136.796875,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-failed",
+                "key": "failed",
+                "label": "Failed",
+                "count": 2,
+                "countText": "2",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Failed\n2",
+                "rect": {
+                  "left": 25,
+                  "right": 129.859375,
+                  "top": 380.5,
+                  "bottom": 415.5,
+                  "width": 104.859375,
+                  "height": 35
+                },
+                "visible": true
+              },
+              {
+                "id": "board-tab-done",
+                "key": "done",
+                "label": "Done",
+                "count": 4,
+                "countText": "4",
+                "selected": "false",
+                "ariaControls": "board-panel",
+                "text": "Done\n4",
+                "rect": {
+                  "left": 133.859375,
+                  "right": 235.46875,
+                  "top": 380.5,
+                  "bottom": 415.5,
+                  "width": 101.609375,
+                  "height": 35
+                },
+                "visible": true
+              }
+            ],
+            "stripRect": {
+              "left": 20,
+              "right": 355,
+              "top": 336.5,
+              "bottom": 420.5,
+              "width": 335,
+              "height": 84
+            },
+            "panelTab": "queued"
+          },
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000001",
+              "title": "Verify goal · invoice intake end to end",
+              "status": "Backlog",
+              "priority": 1,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000002",
+              "title": "Design the office view",
+              "status": "Ready",
+              "priority": 1,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000003",
+              "title": "Add the review gate",
+              "status": "Ready",
+              "priority": 2,
+              "displayStatus": "Ready",
+              "pillText": "Ready",
+              "pillInnerText": "READY",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000004",
+              "title": "Write supervisor integration tests",
+              "status": "Backlog",
+              "priority": 2,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000005",
+              "title": "Add budget guards",
+              "status": "Backlog",
+              "priority": 3,
+              "displayStatus": "Backlog",
+              "pillText": "Backlog",
+              "pillInnerText": "BACKLOG",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": null,
+              "evidenceText": null,
+              "stopText": null,
+              "stopDetail": null
+            }
+          ],
+          "geometry": {
+            "viewport": {
+              "width": 375,
+              "height": 667
+            },
+            "document": {
+              "clientWidth": 375,
+              "scrollWidth": 375,
+              "clientHeight": 667,
+              "scrollHeight": 667,
+              "scrollLeft": 0
+            },
+            "body": {
+              "clientWidth": 375,
+              "scrollWidth": 375,
+              "scrollLeft": 0
+            },
+            "main": {
+              "clientWidth": 375,
+              "scrollWidth": 375,
+              "scrollLeft": 0,
+              "rectLeft": 0,
+              "rectRight": 375
+            },
+            "strip": {
+              "left": 20,
+              "right": 355,
+              "top": 336.5,
+              "bottom": 420.5,
+              "width": 335,
+              "height": 84
+            },
+            "tabs": [
+              {
+                "key": "queued",
+                "left": 25,
+                "right": 147.1875,
+                "top": 341.5,
+                "bottom": 376.5,
+                "width": 122.1875,
+                "height": 35
+              },
+              {
+                "key": "progress",
+                "left": 151.1875,
+                "right": 287.984375,
+                "top": 341.5,
+                "bottom": 376.5,
+                "width": 136.796875,
+                "height": 35
+              },
+              {
+                "key": "failed",
+                "left": 25,
+                "right": 129.859375,
+                "top": 380.5,
+                "bottom": 415.5,
+                "width": 104.859375,
+                "height": 35
+              },
+              {
+                "key": "done",
+                "left": 133.859375,
+                "right": 235.46875,
+                "top": 380.5,
+                "bottom": 415.5,
+                "width": 101.609375,
+                "height": 35
+              }
+            ],
+            "horizontalOverflow": false,
+            "allTabsInsideViewport": true
+          }
+        },
+        "9_failed_order_empty": {
+          "failedRows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000021",
+              "title": "Verify blocked · receipt parser verify failure",
+              "status": "Blocked",
+              "priority": 1,
+              "displayStatus": "Blocked",
+              "pillText": "Blocked",
+              "pillInnerText": "BLOCKED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000001",
+              "evidenceText": "run #1 · Failed · exit 1 · $0.15",
+              "stopText": "VERIFY FAILED\nThis task is blocked for the persisted reason.",
+              "stopDetail": "dotnet test AgentAtrium.slnx failed with exit code 1."
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000022",
+              "title": "Verify blocked · OCR worker lane offline",
+              "status": "Blocked",
+              "priority": 2,
+              "displayStatus": "Blocked",
+              "pillText": "Blocked",
+              "pillInnerText": "BLOCKED",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "b2000000-0000-4000-8000-000000000002",
+              "evidenceText": "run #1 · Failed · exit 1 · $0.21",
+              "stopText": "CONFIGURATION BLOCKED\nThis task is blocked for the persisted reason.",
+              "stopDetail": "The OCR worker lane is offline and needs a human decision."
+            }
+          ],
+          "failedHint": "Blocked work · retry or resolve",
+          "enEmptyFailed": "Nothing is stuck right now.",
+          "csEmptyFailed": "Nic se nezaseklo.",
+          "enEmptyAll": {
+            "queued": "Nothing queued yet.",
+            "progress": "Nothing in progress.",
+            "failed": "Nothing is stuck right now.",
+            "done": "Nothing has shipped yet."
+          },
+          "csEmptyAll": {
+            "queued": "Zatím nic nečeká ve frontě.",
+            "progress": "Nic není v průběhu.",
+            "failed": "Nic se nezaseklo.",
+            "done": "Zatím nic nebylo dokončeno."
+          },
+          "enEmptyCounts": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "csEmptyCounts": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "10_progress_review_before_running": {
+          "rows": [
+            {
+              "id": "b1000000-0000-4000-8000-000000000011",
+              "title": "Review the database schema",
+              "status": "Review",
+              "priority": 2,
+              "displayStatus": "Review",
+              "pillText": "Review",
+              "pillInnerText": "REVIEW",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd1",
+              "evidenceText": "run #1 · Needs approval · exit 0 · $0.37",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000012",
+              "title": "Wire the OpenCode event stream",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd2",
+              "evidenceText": "run #1 · Running · exit — · $0.84",
+              "stopText": null,
+              "stopDetail": null
+            },
+            {
+              "id": "b1000000-0000-4000-8000-000000000013",
+              "title": "Plan the supervisor loop",
+              "status": "Running",
+              "priority": 1,
+              "displayStatus": "Running",
+              "pillText": "Working",
+              "pillInnerText": "WORKING",
+              "pillTransform": "uppercase",
+              "selected": false,
+              "runId": "97f9d6e4-737e-49a3-83aa-daadb79ecdd3",
+              "evidenceText": "run #1 · Running · exit — · $0.42",
+              "stopText": null,
+              "stopDetail": null
+            }
+          ]
+        }
+      },
+      "errors": [],
+      "urlAfterLogin": "http://127.0.0.1:8091/",
+      "consoleErrors": [
+        "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+        "pageerror: Failed to execute 'json' on 'Response': Unexpected end of JSON input"
+      ]
+    }
+  }
+}
