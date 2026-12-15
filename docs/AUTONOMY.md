@@ -809,10 +809,13 @@ The session failure streak is narrower than the project gate:
 - Consider terminal runs of the project that started at or after `session.StartedAt` and before
   `session.EndsAt`.
 - Order by `EndedAt ?? StartedAt` descending, then id.
-- A `Succeeded` run resets the streak. `Failed`, `TimedOut` and `Cancelled` count.
-- At `Autonomy:MaxConsecutiveFailures` (default 3, minimum 1), the session ends with
-  `RepeatedFailure` and no further claims. The next occurrence starts with a fresh streak; the
-  streak does not leak across sessions.
+- A `Succeeded` run resets the streak. `Failed`, `TimedOut` and `Cancelled` count, except
+  infrastructure-shaped failures (`RunFailureClassifier`: worker/OpenCode offline, worktree repair,
+  locked worktree DLL verify copies `MSB3026`/`MSB3027`, timeouts, lease expiry/loss). Those retry
+  on the task infrastructure budget and an infrastructure-only streak keeps the session Running.
+- At `Autonomy:MaxConsecutiveFailures` (default 3, minimum 1) real task-attributable failures, the
+  session ends with `RepeatedFailure` and no further claims. The next occurrence starts with a
+  fresh streak; the streak does not leak across sessions.
 - The existing project `RepeatedFailure` gate still applies independently and maps to
   `RepeatedFailure` in the session.
 
