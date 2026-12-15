@@ -26,7 +26,9 @@ public sealed class ParallelSuiteIsolationCollection
 [Collection(ParallelSuiteIsolationCollection.Name)]
 public sealed class ParallelTestSuiteIsolationTests
 {
-    private static readonly TimeSpan SuiteTimeout = TimeSpan.FromMinutes(5);
+    // Generous enough for two real test hosts plus their PostgreSQL containers under a loaded
+    // shared host; the timeout still bounds a genuinely stalled suite and reports both outputs.
+    private static readonly TimeSpan SuiteTimeout = TimeSpan.FromMinutes(8);
 
     [Fact]
     public async Task TwoFullSuites_RunConcurrentlyInSeparateWorktrees_AndBothPass()

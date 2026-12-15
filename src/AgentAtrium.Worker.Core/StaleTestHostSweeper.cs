@@ -152,11 +152,33 @@ public static class StaleTestHostSweeper
         }
 
         var snapshots = new List<ProcessSnapshot>();
-        foreach (var process in Process.GetProcesses())
+        Process[] processes;
+        try
+        {
+            processes = Process.GetProcesses();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+        {
+            return 0;
+        }
+
+        foreach (var process in processes)
         {
             using (process)
             {
-                if (!IsTestHostProcessName(process.ProcessName))
+                // Processes come and go while the snapshot is taken. A host that exited between
+                // enumeration and inspection must be skipped, never fail the whole verify sweep.
+                string? processName;
+                try
+                {
+                    processName = process.ProcessName;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or ObjectDisposedException)
+                {
+                    continue;
+                }
+
+                if (!IsTestHostProcessName(processName))
                 {
                     continue;
                 }
@@ -166,7 +188,7 @@ public static class StaleTestHostSweeper
                 {
                     executable = process.MainModule?.FileName;
                 }
-                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or ObjectDisposedException)
                 {
                     // A protected or already exiting process has no readable main module.
                 }
@@ -175,7 +197,7 @@ public static class StaleTestHostSweeper
                 // itself lives in a shared install location (for example a dotnet-hosted test host).
                 // Reading it is best effort; the executable path remains the primary signal.
                 var commandLine = TryReadCommandLine(process);
-                snapshots.Add(new ProcessSnapshot(process.Id, process.ProcessName, executable, commandLine));
+                snapshots.Add(new ProcessSnapshot(process.Id, processName!, executable, commandLine));
             }
         }
 
@@ -252,7 +274,7 @@ public static class StaleTestHostSweeper
         }
         catch (Exception ex) when (
             ex is InvalidOperationException or Win32Exception or NotSupportedException or
-            DllNotFoundException or EntryPointNotFoundException or ArgumentException)
+            ObjectDisposedException or DllNotFoundException or EntryPointNotFoundException or ArgumentException)
         {
             return null;
         }

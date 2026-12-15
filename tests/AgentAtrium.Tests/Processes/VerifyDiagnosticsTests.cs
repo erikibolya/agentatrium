@@ -57,4 +57,23 @@ public sealed class VerifyDiagnosticsTests
         Assert.DoesNotContain("FINAL-TAIL-MARKER", feedback);
         Assert.True(Encoding.UTF8.GetByteCount(feedback) <= 2048);
     }
+
+    [Fact]
+    public void Build_KeepsTheErrorSummaryEvenWhenOtherWarningsFillTheCap()
+    {
+        var warnings = string.Join('\n', Enumerable.Range(0, 2000)
+            .Select(index => $"warning CS8602: possible null reference {index} {new string('x', 80)}"));
+        var stdout = warnings + "\nFailed! - Failed: 1, Passed: 120, Total: 121";
+
+        var feedback = VerifyDiagnostics.Build(
+            "The verify command exited with code 1.",
+            stdout,
+            stderr: string.Empty,
+            maxBytes: 2048);
+
+        Assert.StartsWith("The verify command exited with code 1.\n", feedback);
+        Assert.Contains("Failed! - Failed: 1, Passed: 120, Total: 121", feedback);
+        Assert.DoesNotContain("warning CS8602: possible null reference 0 ", feedback);
+        Assert.True(Encoding.UTF8.GetByteCount(feedback) <= 2048);
+    }
 }

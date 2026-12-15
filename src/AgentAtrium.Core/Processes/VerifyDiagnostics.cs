@@ -56,21 +56,32 @@ public static class VerifyDiagnostics
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
 
-        var builder = new StringBuilder();
-        if (!string.IsNullOrWhiteSpace(detail))
-        {
-            builder.AppendLine(detail.TrimEnd());
-        }
-
+        var summary = string.IsNullOrWhiteSpace(detail) ? null : detail.TrimEnd();
         var evidence = new List<string>();
         AppendFiltered(evidence, stdout);
         AppendFiltered(evidence, stderr);
-        if (evidence.Count > 0)
+        var evidenceText = string.Join('\n', evidence);
+
+        if (summary is null)
         {
-            builder.AppendJoin('\n', evidence);
+            return TakeTail(evidenceText, maxBytes);
         }
 
-        return TakeTail(builder.ToString(), maxBytes);
+        var summaryBytes = Encoding.UTF8.GetByteCount(summary) + 1;
+        if (evidenceText.Length == 0)
+        {
+            return TakeTail(summary, maxBytes);
+        }
+
+        if (summaryBytes >= maxBytes)
+        {
+            return TakeTail(summary, maxBytes);
+        }
+
+        // Keep the error summary even when the evidence is a non-NuGet warning flood, and give
+        // the remaining budget to the tail of the evidence so the final failing test survives.
+        var tail = TakeTail(evidenceText, maxBytes - summaryBytes);
+        return tail.Length == 0 ? summary : summary + "\n" + tail;
     }
 
     /// <summary>Keeps at most the last <paramref name="maxBytes"/> UTF-8 bytes without splitting a code point.</summary>

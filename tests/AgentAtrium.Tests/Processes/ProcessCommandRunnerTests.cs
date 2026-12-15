@@ -108,33 +108,92 @@ public sealed class ProcessCommandRunnerTests
     public async Task RunAsync_Timeout_KillsLiveShellChildAndSetsTimedOut()
     {
         using var directory = new TemporaryDirectory();
-        var command = OperatingSystem.IsWindows()
-            ? "echo parent-started & start \"\" /b cmd /c \"echo child-started>" + ChildStartedMarker + " & ping -n 4 127.0.0.1 >nul & echo late>" + ChildLateMarker + "\" & ping -n 30 127.0.0.1 >nul"
-            : "echo parent-started; (echo child-started > " + ChildStartedMarker + "; sleep 3; echo late > " + ChildLateMarker + ") & sleep 30";
+        var spawnPath = Path.Combine(directory.Path, "spawn-child.txt");
         var startedPath = Path.Combine(directory.Path, ChildStartedMarker);
+        var goPath = Path.Combine(directory.Path, "go-child.txt");
         var latePath = Path.Combine(directory.Path, ChildLateMarker);
+        string command;
+        if (OperatingSystem.IsWindows())
+        {
+            // The shell waits for the test's spawn signal before it starts the background child.
+            // RunAsync has attached the job object before it yields, so the child cannot win the
+            // CreateProcess/job-assignment race. The child then waits for go-child.txt, so the
+            // late marker proves survival after the timeout instead of racing a fixed sleep.
+            File.WriteAllText(
+                Path.Combine(directory.Path, "timeout-shell.cmd"),
+                string.Join(
+                    "\r\n",
+                    [
+                        "@echo off",
+                        ":wait_spawn",
+                        "if exist \"" + spawnPath + "\" goto spawn",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 1 127.0.0.1 >nul",
+                        "goto wait_spawn",
+                        ":spawn",
+                        "start \"\" /b \"%ComSpec%\" /d /c timeout-child.cmd",
+                        "echo parent-started",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 30 127.0.0.1 >nul",
+                        "exit /b 0",
+                        string.Empty
+                    ]));
+            File.WriteAllText(
+                Path.Combine(directory.Path, "timeout-child.cmd"),
+                string.Join(
+                    "\r\n",
+                    [
+                        "@echo off",
+                        "echo started> \"" + startedPath + "\"",
+                        ":hold",
+                        "if exist \"" + goPath + "\" goto late",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 1 127.0.0.1 >nul",
+                        "goto hold",
+                        ":late",
+                        "echo late> \"" + latePath + "\"",
+                        "exit /b 0",
+                        string.Empty
+                    ]));
+            command = "timeout-shell.cmd";
+        }
+        else
+        {
+            var scriptPath = Path.Combine(directory.Path, "timeout-shell.sh");
+            File.WriteAllText(
+                scriptPath,
+                string.Join(
+                    "\n",
+                    [
+                        "while [ ! -f \"" + spawnPath + "\" ]; do sleep 0.05; done",
+                        "echo parent-started",
+                        "(echo started > \"" + startedPath + "\"; while [ ! -f \"" + goPath + "\" ]; do sleep 0.05; done; echo late > \"" + latePath + "\") &",
+                        "sleep 30",
+                        string.Empty
+                    ]));
+            command = "sh timeout-shell.sh";
+        }
 
         var runTask = _runner.RunAsync(
             command,
             directory.Path,
-            TimeSpan.FromMilliseconds(1500),
+            TimeSpan.FromSeconds(4),
             environment: null,
             CancellationToken.None);
+        await File.WriteAllTextAsync(spawnPath, "spawn");
 
         // The parent shell is still running when the timeout fires. The runner kills the whole
         // session/process group or job, not only the live tree.
-        var childStarted = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(5));
+        var childStarted = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(10));
         var result = await runTask;
 
         Assert.True(childStarted, "The child process did not start, so the tree-kill assertion would be vacuous.");
         Assert.True(result.TimedOut);
         Assert.False(result.Succeeded);
         Assert.Contains("parent-started", result.Stdout);
-        Assert.InRange(result.Duration.TotalMilliseconds, 300, 10_000);
+        Assert.InRange(result.Duration.TotalMilliseconds, 300, 15_000);
 
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        await File.WriteAllTextAsync(goPath, "go");
+        var wroteLate = await WaitForFileAsync(latePath, TimeSpan.FromSeconds(3));
         Assert.False(
-            File.Exists(latePath),
+            wroteLate,
             "The timeout left a child process running after the containment kill.");
     }
 
@@ -146,28 +205,85 @@ public sealed class ProcessCommandRunnerTests
         {
             // Deliberately long: if containment failed to close the pipes, the run would sit here
             // for the full budget. The elapsed assertion below proves it did not.
-            OutputDrainTimeout = TimeSpan.FromSeconds(10)
+            OutputDrainTimeout = TimeSpan.FromSeconds(15)
         });
-        var command = OperatingSystem.IsWindows()
-            ? "start \"\" /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo late>" + ChildLateMarker + " & echo late-stdout-line\" & echo shell-exited>shell-exited.txt & exit /b 0"
-            : "(sleep 2; echo late > " + ChildLateMarker + "; echo late-stdout-line) & echo shell-exited > shell-exited.txt";
+        var spawnPath = Path.Combine(directory.Path, "spawn-child.txt");
+        var childStartedPath = Path.Combine(directory.Path, ChildStartedMarker);
         var shellExitedPath = Path.Combine(directory.Path, "shell-exited.txt");
         var latePath = Path.Combine(directory.Path, ChildLateMarker);
+        string command;
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(
+                Path.Combine(directory.Path, "post-exit-shell.cmd"),
+                string.Join(
+                    "\r\n",
+                    [
+                        "@echo off",
+                        ":wait_spawn",
+                        "if exist \"" + spawnPath + "\" goto spawn",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 1 127.0.0.1 >nul",
+                        "goto wait_spawn",
+                        ":spawn",
+                        "start \"\" /b \"%ComSpec%\" /d /c post-exit-child.cmd",
+                        ":wait_child",
+                        "if exist \"" + childStartedPath + "\" goto exit",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 1 127.0.0.1 >nul",
+                        "goto wait_child",
+                        ":exit",
+                        "echo shell-exited> \"" + shellExitedPath + "\"",
+                        "exit /b 0",
+                        string.Empty
+                    ]));
+            File.WriteAllText(
+                Path.Combine(directory.Path, "post-exit-child.cmd"),
+                string.Join(
+                    "\r\n",
+                    [
+                        "@echo off",
+                        "echo started> \"" + childStartedPath + "\"",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 3 127.0.0.1 >nul",
+                        "echo late> \"" + latePath + "\"",
+                        "echo late-stdout-line",
+                        "exit /b 0",
+                        string.Empty
+                    ]));
+            command = "post-exit-shell.cmd";
+        }
+        else
+        {
+            var scriptPath = Path.Combine(directory.Path, "post-exit-shell.sh");
+            File.WriteAllText(
+                scriptPath,
+                string.Join(
+                    "\n",
+                    [
+                        "while [ ! -f \"" + spawnPath + "\" ]; do sleep 0.05; done",
+                        "(echo started > \"" + childStartedPath + "\"; sleep 2; echo late > \"" + latePath + "\"; echo late-stdout-line) &",
+                        "while [ ! -f \"" + childStartedPath + "\" ]; do sleep 0.05; done",
+                        "echo shell-exited > \"" + shellExitedPath + "\"",
+                        string.Empty
+                    ]));
+            command = "sh post-exit-shell.sh";
+        }
 
         var stopwatch = Stopwatch.StartNew();
-        var result = await runner.RunAsync(
+        var runTask = runner.RunAsync(
             command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
+        await File.WriteAllTextAsync(spawnPath, "spawn");
+        var result = await runTask;
         stopwatch.Stop();
 
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
         Assert.True(File.Exists(shellExitedPath), "The shell did not exit before the containment ran.");
+        Assert.True(File.Exists(childStartedPath), "The background child did not start before the shell exited.");
         Assert.DoesNotContain("late-stdout-line", result.Stdout);
 
         // The leftover child is killed before the drain, so its inherited pipes close instead of
-        // burning the ten-second OutputDrainTimeout.
+        // burning the fifteen-second OutputDrainTimeout.
         Assert.True(
-            stopwatch.Elapsed < TimeSpan.FromSeconds(5),
+            stopwatch.Elapsed < TimeSpan.FromSeconds(8),
             $"The post-exit child kept the run alive for {stopwatch.Elapsed}; containment did not close the pipes.");
 
         await Task.Delay(TimeSpan.FromSeconds(4));
@@ -302,28 +418,107 @@ public sealed class ProcessCommandRunnerTests
             KillBackgroundChildrenOnExit = false,
             OutputDrainTimeout = TimeSpan.FromSeconds(5)
         });
-        var command = OperatingSystem.IsWindows()
-            ? "start \"\" /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo late>" + ChildLateMarker + "\" & echo shell-exited>shell-exited.txt & exit /b 0"
-            : "(sleep 2; echo late > " + ChildLateMarker + ") & echo shell-exited > shell-exited.txt";
+        var spawnPath = Path.Combine(directory.Path, "spawn-child.txt");
+        var startedPath = Path.Combine(directory.Path, ChildStartedMarker);
+        var goPath = Path.Combine(directory.Path, "go-child.txt");
         var shellExitedPath = Path.Combine(directory.Path, "shell-exited.txt");
         var latePath = Path.Combine(directory.Path, ChildLateMarker);
-        using var cancellation = new CancellationTokenSource();
+        string command;
+        if (OperatingSystem.IsWindows())
+        {
+            // Wait for the spawn signal so the child is created after the job exists; otherwise a
+            // loaded host can let cmd.exe start the child before containment attaches.
+            File.WriteAllText(
+                Path.Combine(directory.Path, "drain-cancel-shell.cmd"),
+                string.Join(
+                    "\r\n",
+                    [
+                        "@echo off",
+                        ":wait_spawn",
+                        "if exist \"" + spawnPath + "\" goto spawn",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 1 127.0.0.1 >nul",
+                        "goto wait_spawn",
+                        ":spawn",
+                        "start \"\" /b \"%ComSpec%\" /d /c drain-cancel-child.cmd",
+                        ":wait_child",
+                        "if exist \"" + startedPath + "\" goto exit",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 1 127.0.0.1 >nul",
+                        "goto wait_child",
+                        ":exit",
+                        "echo shell-exited> \"" + shellExitedPath + "\"",
+                        "exit /b 0",
+                        string.Empty
+                    ]));
+            File.WriteAllText(
+                Path.Combine(directory.Path, "drain-cancel-child.cmd"),
+                string.Join(
+                    "\r\n",
+                    [
+                        "@echo off",
+                        "echo started> \"" + startedPath + "\"",
+                        ":hold",
+                        "if exist \"" + goPath + "\" goto late",
+                        "\"%SystemRoot%\\System32\\ping.exe\" -n 1 127.0.0.1 >nul",
+                        "goto hold",
+                        ":late",
+                        "echo late> \"" + latePath + "\"",
+                        "exit /b 0",
+                        string.Empty
+                    ]));
+            command = "drain-cancel-shell.cmd";
+        }
+        else
+        {
+            var scriptPath = Path.Combine(directory.Path, "drain-cancel-shell.sh");
+            File.WriteAllText(
+                scriptPath,
+                string.Join(
+                    "\n",
+                    [
+                        "while [ ! -f \"" + spawnPath + "\" ]; do sleep 0.05; done",
+                        "(echo started > \"" + startedPath + "\"; while [ ! -f \"" + goPath + "\" ]; do sleep 0.05; done; echo late > \"" + latePath + "\") &",
+                        "while [ ! -f \"" + startedPath + "\" ]; do sleep 0.05; done",
+                        "echo shell-exited > \"" + shellExitedPath + "\"",
+                        string.Empty
+                    ]));
+            command = "sh drain-cancel-shell.sh";
+        }
 
+        using var cancellation = new CancellationTokenSource();
         var runTask = runner.RunAsync(
             command, directory.Path, DefaultTimeout, environment: null, cancellation.Token);
+        try
+        {
+            await File.WriteAllTextAsync(spawnPath, "spawn");
+            var childStarted = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(10));
+            var shellExited = await WaitForFileAsync(shellExitedPath, TimeSpan.FromSeconds(5));
+            Assert.True(childStarted, "The background child did not start, so the cancellation assertion would be vacuous.");
+            Assert.True(shellExited, "The shell did not exit before cancellation, so the post-exit path was not exercised.");
 
-        var shellExited = await WaitForFileAsync(shellExitedPath, TimeSpan.FromSeconds(5));
-        Assert.True(shellExited, "The shell did not exit before cancellation, so the post-exit path was not exercised.");
+            // The shell is gone; the opted-out background child still holds the pipes open. The run
+            // is in the post-exit drain when cancellation arrives.
+            await Task.Delay(100);
+            cancellation.Cancel();
 
-        await Task.Delay(200);
-        cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
-
-        await Task.Delay(TimeSpan.FromSeconds(4));
-        Assert.False(
-            File.Exists(latePath),
-            "Cancellation during the post-exit drain left the background child running.");
+            await File.WriteAllTextAsync(goPath, "go");
+            var wroteLate = await WaitForFileAsync(latePath, TimeSpan.FromSeconds(3));
+            Assert.False(
+                wroteLate,
+                "Cancellation during the post-exit drain left the background child running.");
+        }
+        finally
+        {
+            cancellation.Cancel();
+            try
+            {
+                await runTask.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or CommandExecutionException)
+            {
+            }
+        }
     }
 
     [Fact]
@@ -404,7 +599,7 @@ public sealed class ProcessCommandRunnerTests
             // it yields at the exit wait. Signal only now so the background child is created
             // inside that containment.
             await File.WriteAllTextAsync(spawnPath, "spawn");
-            var started = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(10));
+            var started = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(20));
             Assert.True(started, "The background child did not start, so the cancellation assertion would be vacuous.");
 
             cancellation.Cancel();

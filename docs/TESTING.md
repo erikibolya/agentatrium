@@ -1478,7 +1478,7 @@ test covers the history column.
 - A command that exceeds its runtime timeout is a result, not an exception: `TimedOut = true`. The timeout kills the contained session/process group or job, so a background child that outlived the shell dies with it. `ExitCode` may be `-1` when the shell had not exited after the kill. See **Process containment** below for the platform guarantee and the fallback.
 - Pipes are drained within one total `OutputDrainTimeout` budget (default five seconds), not a fresh timeout per await. When the budget expires the runner cancels and closes the readers and returns the already captured partial output. Caller cancellation during the drain kills the contained group/job (the Windows job is kept open for exactly this reason even in opt-out mode) and throws `OperationCanceledException`.
 - The child environment starts empty. Only `CommandRunnerOptions.InheritedEnvironmentVariables` is copied from the host, then caller-provided variables are merged. Windows: `SystemRoot`, `windir`, `PATH`, `PATHEXT`, `COMSPEC`, `TEMP`, `TMP`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, `ProgramFiles`, `CommonProgramFiles`, `SystemDrive`, `PSModulePath`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Everything else in the environment is dropped. This filters environment variables only, not filesystem or network access: the child still runs as the app user with the same filesystem and network reach.
-- Captured output is capped at 64 KB per stream by default. The capture is a **tail** window: when a stream exceeds the cap the oldest bytes are dropped, the newest are retained and the stream ends with `CommandResult.TruncationMarker`; `Truncated` is set. This is deliberate. A warning flood (`NU1902`/`NU1903` from a restore or build) can fill the first 64 KB and hide the failing test, so the tail is the actionable evidence. `VerifyDiagnostics.Build` then drops the `NU1902`/`NU1903` audit lines and keeps the final error/test summary inside the 4 KB builder feedback cap. `ProcessCommandRunnerTests.RunAsync_OutputPastTheCap_KeepsTheTailSoAWarningFloodCannotHideTheFailingTest` and `VerifyDiagnosticsTests.Build_DropsTheNuGetAuditWarningsAndKeepsTheFailingTestSummary` pin that behaviour. `OutputEncoding` defaults to UTF-8; legacy Windows tools that emit OEM output need an explicit code page (register `CodePagesEncodingProvider` first on .NET Core/.NET 5+).
+- Captured output is capped at 64 KB per stream by default. The capture is a **tail** window: when a stream exceeds the cap the oldest bytes are dropped, the newest are retained and the stream ends with `CommandResult.TruncationMarker`; `Truncated` is set. This is deliberate. A warning flood (`NU1902`/`NU1903` from a restore or build) can fill the first 64 KB and hide the failing test, so the tail is the actionable evidence. `VerifyDiagnostics.Build` then drops the `NU1902`/`NU1903` audit lines, keeps the error summary first and gives the remaining 4 KB builder feedback cap to the tail of the evidence so the final failing test survives even a non-NuGet warning flood. `ProcessCommandRunnerTests.RunAsync_OutputPastTheCap_KeepsTheTailSoAWarningFloodCannotHideTheFailingTest` and `VerifyDiagnosticsTests.Build_DropsTheNuGetAuditWarningsAndKeepsTheFailingTestSummary`, `Build_KeepsTheErrorSummaryEvenWhenOtherWarningsFillTheCap` and `Build_KeepsTheTailWhenBothStreamsTogetherExceedTheCap` pin that behaviour. `OutputEncoding` defaults to UTF-8; legacy Windows tools that emit OEM output need an explicit code page (register `CodePagesEncodingProvider` first on .NET Core/.NET 5+).
 
 ### Verify failure classification
 
@@ -1507,14 +1507,18 @@ shell, on timeout, caller cancellation and (by default) normal completion.
   returns. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` is set, so a runner crash also takes the tree down.
   Timeout, cancellation and normal completion call `TerminateJobObject`; `start /b` grandchildren
   inherit the job and die with it. The late-marker tests run on Windows too.
-  `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` synchronizes with the child
-  through files instead of a fixed sleep: it signals only after `RunAsync` has attached containment
-  and requested cancellation, then asks a surviving child to write the late marker. The test does
-  not depend on a 500 ms timer or the sub-millisecond job-assignment race, and it still fails if
-  cancellation leaves the child alive. The Windows script uses the inherited absolute `%ComSpec%`
-  and `%SystemRoot%\System32\ping.exe` paths so it is deterministic regardless of how the host
-  spells `PATH`, and a `finally` cancels the run so a failed assertion never leaks the 30-second
-  shell or its child.
+  `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell`,
+  `RunAsync_Timeout_KillsLiveShellChildAndSetsTimedOut`,
+  `RunAsync_PostExitBackgroundChild_DefaultKillsIt`,
+  `RunAsync_CancellationDuringPostExitDrain_KillsBackgroundChild` synchronize with the child
+  through files instead of a fixed sleep: the shell waits for the test's spawn file (written after
+  `RunAsync` has attached containment) before starting the background child, the child signals
+  readiness and waits for a go file, and the test requests the late marker only after the timeout,
+  shell exit or cancellation has completed. The tests do not depend on a timer or the job-assignment
+  race, and still fail if containment leaves the child alive. The Windows scripts use inherited
+  absolute `%ComSpec%` and `%SystemRoot%\System32\ping.exe` paths so they are deterministic
+  regardless of how the host spells `PATH`, and cleanup cancels the run so a failed assertion never
+  leaks the shell or its child.
 - **Normal completion and the opt-out:** `KillBackgroundChildrenOnExit` defaults to `true`, which
   kills leftovers before the output drain, so their inherited pipes close instead of burning the
   five-second drain budget. Setting it to `false` leaves the group/job alive after a normal shell
