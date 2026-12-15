@@ -328,7 +328,7 @@ public sealed class TaskDeleteService(
                 Worktrees: CountRecordedWorktrees(runs),
                 Branches: CountRecordedBranches(taskId, runs),
                 EvidenceDirectories: CountExistingEvidenceDirectories(project, runs),
-                IntakeDirectories: ExistingDirectory(Path.Combine(project.RepoPath.Trim(), ".atrium", "intake", taskId.ToString())) ? 1 : 0);
+                IntakeDirectories: CountExistingArtifactDirectories(IntakeRoot(project), taskId));
 
             await transaction.CommitAsync(cancellationToken);
             return new DeleteTransaction(
@@ -744,25 +744,31 @@ public sealed class TaskDeleteService(
             }
         }
 
+        // The producers write Guid "N" folders (.atrium/evidence/<runId:N> by
+        // ReviewEvidenceStore and .atrium/intake/<taskId:N> by TaskIntakeService). Older or
+        // hand-created artifacts may use the default "D" (hyphenated) folder name, so both safe
+        // variants of this id are cleaned; nothing outside the strict descendant is touched.
         var evidenceRoot = EvidenceRoot(project);
         foreach (var run in runs.OrderBy(run => run.Id))
         {
-            if (TryDeleteArtifactDirectory(evidenceRoot, run.Id.ToString(), out var error))
+            foreach (var name in ArtifactDirectoryNames(run.Id))
             {
-                continue;
-            }
-
-            if (error is not null)
-            {
-                errors.Add(error);
+                if (!TryDeleteArtifactDirectory(evidenceRoot, name, out var error) &&
+                    error is not null)
+                {
+                    errors.Add(error);
+                }
             }
         }
 
         var intakeRoot = IntakeRoot(project);
-        if (!TryDeleteArtifactDirectory(intakeRoot, taskId.ToString(), out var intakeError) &&
-            intakeError is not null)
+        foreach (var name in ArtifactDirectoryNames(taskId))
         {
-            errors.Add(intakeError);
+            if (!TryDeleteArtifactDirectory(intakeRoot, name, out var intakeError) &&
+                intakeError is not null)
+            {
+                errors.Add(intakeError);
+            }
         }
 
         return errors;
@@ -883,7 +889,16 @@ public sealed class TaskDeleteService(
     private static int CountExistingEvidenceDirectories(Project project, IReadOnlyList<RunArtifact> runs)
     {
         var root = EvidenceRoot(project);
-        return runs.Count(run => ExistingDirectory(Path.Combine(root, run.Id.ToString())));
+        return runs.Sum(run => CountExistingArtifactDirectories(root, run.Id));
+    }
+
+    private static int CountExistingArtifactDirectories(string root, Guid id) =>
+        ArtifactDirectoryNames(id).Count(name => ExistingDirectory(Path.Combine(root, name)));
+
+    private static IEnumerable<string> ArtifactDirectoryNames(Guid id)
+    {
+        yield return id.ToString("N");
+        yield return id.ToString("D");
     }
 
     private static bool ExistingDirectory(string path)

@@ -353,12 +353,14 @@ public sealed class TaskDeleteCleanupTests(PostgresFixture fixture) : DatabaseTe
         Assert.True(repo.RunGit("worktree", "add", "-b", targetBranch, targetWorktree, ToyRepoFixture.BaseBranch).Succeeded);
         Assert.True(repo.RunGit("worktree", "add", "-b", siblingBranch, siblingWorktree, ToyRepoFixture.BaseBranch).Succeeded);
 
-        targetEvidence = Path.Combine(repo.Path, ".atrium", "evidence", targetRunId.ToString());
-        targetIntake = Path.Combine(repo.Path, ".atrium", "intake", target.Task.Id.ToString());
-        siblingEvidence = Path.Combine(repo.Path, ".atrium", "evidence", siblingRunId.ToString());
-        siblingIntake = Path.Combine(repo.Path, ".atrium", "intake", siblingId.ToString());
-        otherEvidence = Path.Combine(otherRepo.Path, ".atrium", "evidence", Guid.NewGuid().ToString());
-        otherIntake = Path.Combine(otherRepo.Path, ".atrium", "intake", otherProjectTask.Task.Id.ToString());
+        // The real producers use Guid "N" folder names: ReviewEvidenceStore writes
+        // .atrium/evidence/{runId:N} and TaskIntakeService writes .atrium/intake/{goalId:N}.
+        targetEvidence = Path.Combine(repo.Path, ".atrium", "evidence", targetRunId.ToString("N"));
+        targetIntake = Path.Combine(repo.Path, ".atrium", "intake", target.Task.Id.ToString("N"));
+        siblingEvidence = Path.Combine(repo.Path, ".atrium", "evidence", siblingRunId.ToString("N"));
+        siblingIntake = Path.Combine(repo.Path, ".atrium", "intake", siblingId.ToString("N"));
+        otherEvidence = Path.Combine(otherRepo.Path, ".atrium", "evidence", Guid.NewGuid().ToString("N"));
+        otherIntake = Path.Combine(otherRepo.Path, ".atrium", "intake", otherProjectTask.Task.Id.ToString("N"));
         foreach (var directory in new[] { targetEvidence, targetIntake, siblingEvidence, siblingIntake, otherEvidence, otherIntake })
         {
             Directory.CreateDirectory(directory);

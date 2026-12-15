@@ -42,8 +42,8 @@ public sealed class TaskDeleteServiceTests(PostgresFixture fixture) : DatabaseTe
             await db.SaveChangesAsync();
         }
 
-        var evidence = Path.Combine(repo.Path, ".atrium", "evidence", run.Id.ToString());
-        var intake = Path.Combine(repo.Path, ".atrium", "intake", seeded.Task.Id.ToString());
+        var evidence = Path.Combine(repo.Path, ".atrium", "evidence", run.Id.ToString("N"));
+        var intake = Path.Combine(repo.Path, ".atrium", "intake", seeded.Task.Id.ToString("N"));
         Directory.CreateDirectory(evidence);
         Directory.CreateDirectory(intake);
         await File.WriteAllTextAsync(Path.Combine(evidence, "outcome.json"), "{}");
@@ -188,8 +188,8 @@ public sealed class TaskDeleteServiceTests(PostgresFixture fixture) : DatabaseTe
             await db.SaveChangesAsync();
         }
 
-        var evidence = Path.Combine(repo.Path, ".atrium", "evidence", run.Id.ToString());
-        var intake = Path.Combine(repo.Path, ".atrium", "intake", seeded.Task.Id.ToString());
+        var evidence = Path.Combine(repo.Path, ".atrium", "evidence", run.Id.ToString("N"));
+        var intake = Path.Combine(repo.Path, ".atrium", "intake", seeded.Task.Id.ToString("N"));
         Directory.CreateDirectory(evidence);
         Directory.CreateDirectory(intake);
         await File.WriteAllTextAsync(Path.Combine(evidence, "outcome.json"), "{}");
