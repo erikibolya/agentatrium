@@ -99,6 +99,14 @@ AgentAtrium's own loop mirrors this process:
   `Supervisor:ReviewFeedbackMaxDistinctAttempts` (default 4), the multiple-blocker trigger is
   `Supervisor:ReviewFeedbackMultipleBlockerLimit` (default 2), and the split depth is bounded by
   `Supervisor:ReviewFeedbackMaxSplitDepth` (default 1) so a stalled goal can never split forever.
+  The next builder prompt always carries the most recent rejected review's reviewer findings,
+  reviewer feedback and typed error, so a new signature becomes concrete retry guidance. When a
+  rejecting reviewer returns structured findings without separate feedback or summary text, the
+  task's persisted retry detail also names those findings instead of falling back to a generic
+  "without feedback" message. Rejections are never sent to a human while the task has agent budget
+  left and the signature is progressing. (The core signature/retry/split coordinator predates this
+  task; the regression test for the two-distinct-then-repeated sequence runs on the base commit too,
+  while its findings-only guidance case fails on the base code.)
   A reviewer **configuration or run-evidence** failure is different: the reviewer never ran, a
   builder retry cannot repair it, and the task is blocked immediately with
   `TaskStopReason.ReviewerConfigFailed` and the reviewer error code for a human. An unreadable
@@ -111,17 +119,22 @@ AgentAtrium's own loop mirrors this process:
     A merge conflict is first integrated automatically: the default branch is merged into the run
     branch, content conflicts are resolved, the project verify command runs and the merge is
     retried up to `Supervisor:IntegrationAttempts` times. These integration attempts are not agent
-    attempts. A remaining merge/verify failure is returned to the builder with bounded
-    `Supervisor auto-repair guidance:` while `Supervisor:AutoRepairSameFailureLimit` (same failure
-    signature) and `Supervisor:AutoRepairMaxAttempts` (per task) allow it; the same branch/worktree
-    is reused. Only an exhausted signature/backstop or a non-repairable failure blocks the task
+    attempts. An unresolved conflict first returns the task to `Ready` with the reviewer findings
+    and the integration output for one bounded remediation; a repeated failure blocks the task with
+    `ReviewMergeFailed`. A verify failure after a successful integration, or a repeated stale-base
+    merge failure, is returned to the builder with bounded `Supervisor auto-repair guidance:` while
+    `Supervisor:AutoRepairSameFailureLimit` (same failure signature) and
+    `Supervisor:AutoRepairMaxAttempts` (per task) allow it; the same branch/worktree is reused. Only
+    an exhausted signature/backstop, a spent remediation or a non-repairable failure blocks the task
     with `ReviewMergeFailed`; it never silently waits.
 - A human rejects only reviewer-approved work and must give feedback. Approve merges the run branch
   into the project default branch and prunes only after a successful merge. AgentAtrium never
   auto-merges `main`/`master`, and it refuses a dirty or wrong-branch checkout.
 - A merge conflict is automatically integrated and retried before it is reported. If every
   integration attempt fails, Human mode returns a typed, aborted, visible failure and the task
-  stays in `Review`; the worktree and branch are kept. A prune failure after a merge is visible and
+  stays in `Review`; Autonomous mode returns the task to `Ready` once with the reviewer findings and
+  integration output, then blocks a repeated failure. The worktree and branch are kept. A prune
+  failure after a merge is visible and
   retried by a repeated approve; it does not undo the merge.
 - A second approve/reject is idempotent; a pending reviewer, stale run or conflicting decision is
   a 409/no-op. A successful prune retry emits `review.pruned` and never re-merges.
@@ -135,6 +148,26 @@ AgentAtrium's own loop mirrors this process:
   role, the agent roster, per-agent model overrides and the role library (shared plus team-scoped,
   see `docs/TEAMS.md`). No agent name,
   model or reviewer choice should be hardcoded in the UI or deployment; edit it there.
+
+### Loop stop gate: infrastructure failures
+
+- The project loop's `RepeatedFailure` gate stops only on a consecutive streak of real
+  task-attributable failures that spent an agent attempt. Budget exhaustion and the loop deadline
+  remain independent stop gates and are never bypassed.
+- Infrastructure-shaped runs are excluded from the consecutive-failure streak and retry on the
+  task's separate `Supervisor:MaxInfrastructureFailures` budget: worker/OpenCode offline or
+  unavailable, lease expiry/loss, worktree repair failures, verify timeouts and a verify build
+  stopped by a locked worktree DLL (`MSB3026`/`MSB3027`, stored as `Infrastructure` by the executor
+  and recognized in legacy `VerifyFailed` feedback by the gate). `RunFailureClassifier` is the one
+  shared definition for the lifecycle, queue recovery, supervisor stop gate, platform maintenance
+  and autonomy session streak; the streak queries all use its single EF-translatable
+  `IsTaskAttributableRun` predicate, and the in-memory `IsInfrastructure(reason, feedback)` check
+  compiles and evaluates that same expression tree so the reason set and the case-insensitive
+  `MSB3026`/`MSB3027` marker match cannot drift.
+- An infrastructure-only streak therefore keeps the project loop Running (and an autonomy session
+  Running); only the task's own infrastructure budget can block that task. A real agent failure
+  streak such as `VerifyFailed` compile/test errors or `OpenCodeFailed` still stops the loop with
+  `RepeatedFailure`.
 
 ## 5. Task card
 

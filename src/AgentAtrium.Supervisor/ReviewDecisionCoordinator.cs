@@ -102,10 +102,23 @@ public sealed class ReviewDecisionCoordinator(
     ILogger<ReviewDecisionCoordinator> logger,
     IGoalStatusReconciler? goalStatus = null,
     ProjectCheckoutMutationGate? checkoutGate = null,
-    IKnowledgeAutoCurator? knowledgeAutoCurator = null) : IReviewDecisionCoordinator
+    IKnowledgeAutoCurator? knowledgeAutoCurator = null,
+    ITaskSupersessionReconciler? supersededTasks = null) : IReviewDecisionCoordinator
 {
     private readonly IGoalStatusReconciler _goalStatus =
         goalStatus ?? new GoalStatusReconciler(factory, time, NullLogger<GoalStatusReconciler>.Instance);
+
+    private readonly ITaskSupersessionReconciler _supersededTasks =
+        supersededTasks ?? new TaskSupersessionReconciler(
+            factory,
+            worktrees,
+            events,
+            time,
+            NullLogger<TaskSupersessionReconciler>.Instance,
+            goalStatus ?? new GoalStatusReconciler(
+                factory,
+                time,
+                NullLogger<GoalStatusReconciler>.Instance));
 
     private const int FeedbackCapBytes = 4 * 1024;
     private const int StopDetailCapBytes = 4 * 1024;
@@ -127,6 +140,12 @@ public sealed class ReviewDecisionCoordinator(
     public const string FeedbackStalledEventType = "review.feedback_stalled";
 
     private const string SplitGoalMarkerHeading = "## Automatic reviewer-feedback split";
+
+    /// <summary>The event emitted when an approved run is returned for bounded remediation.</summary>
+    public const string RemediationRequestedEventType = "review.remediation_requested";
+
+    /// <summary>The durable error code carried by a remediation decision.</summary>
+    public const string IntegrationRemediationCode = "IntegrationRemediation";
 
     public async Task<ReviewDecisionOutcome> DecideAsync(
         Guid runId,
@@ -1263,6 +1282,11 @@ public sealed class ReviewDecisionCoordinator(
             },
             CancellationToken.None);
 
+        // The reviewed work is on the default branch now. A blocked duplicate or superseded task
+        // whose branch/commit is already an ancestor of that branch must not wait for a human, so
+        // reconcile it immediately after the successful merge. Unmerged work is never closed.
+        await ReconcileSupersededTasksQuietlyAsync(project, run, merge);
+
         // The decision row is already committed, but the shared checkout is not done mutating
         // until the worktree and branch are pruned. Keep the durable decision claim through the
         // prune so the deploy drain counts this whole window as live work; a restart between the
@@ -1328,6 +1352,44 @@ public sealed class ReviewDecisionCoordinator(
         await CurateCompletedTaskQuietlyAsync(task, project, run);
 
         return ReviewDecisionOutcome.Success(message, applied: true);
+    }
+
+    /// <summary>
+    /// Closes blocked tasks whose branch or commit became an ancestor of the default branch by
+    /// this merge. The merge, decision and prune are already durable; a reconciliation failure is
+    /// logged and never rolls back the reviewed decision.
+    /// </summary>
+    private async Task ReconcileSupersededTasksQuietlyAsync(
+        Project project,
+        Run run,
+        WorktreeMergeResult merge)
+    {
+        try
+        {
+            var changes = await _supersededTasks.ReconcileAfterMergeAsync(
+                project.Id,
+                run.Id,
+                merge.CommitSha,
+                merge.DefaultBranch,
+                CancellationToken.None);
+
+            if (changes.Count > 0)
+            {
+                logger.LogInformation(
+                    "Superseded-task reconciliation closed {TaskCount} blocked task(s) after merging run {RunId} into {DefaultBranch}.",
+                    changes.Count,
+                    run.Id,
+                    merge.DefaultBranch);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "Superseded-task reconciliation after merging run {RunId} into {DefaultBranch} failed; the merge and decision are unchanged.",
+                run.Id,
+                merge.DefaultBranch);
+        }
     }
 
     /// <summary>
@@ -1530,11 +1592,13 @@ public sealed class ReviewDecisionCoordinator(
         var reviewedTip = run.CommitSha.Trim();
         var failures = new List<string>();
         var attempts = 0;
+        var verifyFailed = false;
 
         for (var attempt = 1; attempt <= budget; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             attempts = attempt;
+            verifyFailed = false;
 
             // The first attempt protects the reviewed work; later attempts give the default branch
             // precedence when the reviewed side does not verify cleanly.
@@ -1650,18 +1714,23 @@ public sealed class ReviewDecisionCoordinator(
 
             if (!verify.Succeeded)
             {
+                verifyFailed = true;
                 var verifyDetail = verify.TimedOut
                     ? $"the verify command timed out after {verifyTimeout.TotalSeconds:0} seconds"
                     : $"the verify command exited with code {verify.ExitCode}";
                 var stderr = Cap(verify.Stderr, 1024);
-                failures.Add($"attempt {attempt} ({strategy}): {verifyDetail}{(stderr.Length == 0 ? string.Empty : ": " + stderr)}");
+                var stdout = Cap(verify.Stdout, 1024);
+                var output = string.Join(
+                    "\n",
+                    new[] { stdout, stderr }.Where(part => !string.IsNullOrWhiteSpace(part)));
+                failures.Add($"attempt {attempt} ({strategy}): {verifyDetail}{(output.Length == 0 ? string.Empty : ": " + output)}");
                 await EmitIntegrationAttemptAsync(
                     context,
                     attempt,
                     strategy,
                     integration.Outcome.ToString(),
                     verify,
-                    detail: verifyDetail + (stderr.Length == 0 ? string.Empty : ": " + stderr),
+                    detail: verifyDetail + (output.Length == 0 ? string.Empty : ": " + output),
                     attemptKey,
                     cancellationToken: CancellationToken.None);
 
@@ -1758,7 +1827,7 @@ public sealed class ReviewDecisionCoordinator(
             },
             CancellationToken.None);
 
-        return IntegrationRecovery.Unresolved(attempts, detail);
+        return IntegrationRecovery.Unresolved(attempts, detail, verifyFailed);
     }
 
     private async Task EmitIntegrationAttemptAsync(
@@ -2054,6 +2123,181 @@ public sealed class ReviewDecisionCoordinator(
         }
     }
 
+    private async Task<int> CountRemediationsAsync(Guid taskId, CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await db.RunEvents
+            .AsNoTracking()
+            .CountAsync(
+                row => row.Type == RemediationRequestedEventType && row.Run.TaskId == taskId,
+                cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns an approved run that could not be integrated to the queue once more, carrying the
+    /// reviewer findings and the integration evidence. The next run rebases on the current default
+    /// branch and must pass the same verify command; a repeated failure blocks for a human.
+    /// </summary>
+    private async Task<ReviewDecisionOutcome> ReturnForRemediationAsync(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        Approval reviewerApproval,
+        string error,
+        IntegrationRecovery? recovery,
+        string errorCode,
+        string? attemptKey,
+        int remediationNumber,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var attempts = recovery?.Attempts ?? 0;
+        var evidence = Cap(
+            (string.IsNullOrWhiteSpace(error)
+                ? "The automatic integration did not produce a verifiable branch."
+                : error) +
+            (string.IsNullOrWhiteSpace(recovery?.Detail) ? string.Empty : "\n" + recovery!.Detail),
+            StopDetailCapBytes);
+        var remediation = Cap(
+            "The reviewer approved this run, but the automatic integration into the project default " +
+            "branch failed; the branch and worktree were kept. Rebase or merge the current default " +
+            "branch into the task branch, resolve the conflicts, and make the project verify command " +
+            "pass on the merged tree. Integration evidence:\n" + evidence,
+            FeedbackCapBytes);
+        var detail = Cap(
+            $"Reviewer approved run {context.Run.Id}, but automatic integration failed " +
+            (attempts > 0 ? $"after {attempts} integration attempt(s); " : string.Empty) +
+            $"the task returned to Ready for bounded remediation attempt {remediationNumber} of " +
+            $"{options.Value.MaxIntegrationRemediations}. The branch and worktree were kept. " +
+            errorCode + ": " + evidence,
+            StopDetailCapBytes);
+        var availableAt = now + TimeSpan.FromSeconds(Math.Max(0, options.Value.RetryBackoffSeconds));
+        var payload = BuildDecisionPayload(
+            context,
+            reviewerPayload,
+            reviewerApproval,
+            ReviewDecisionKind.Reject,
+            ReviewActors.Supervisor,
+            feedback: null,
+            merged: false,
+            mergeCommitSha: null,
+            defaultBranch: context.Project.DefaultBranch,
+            decidedAt: now) with
+        {
+            ErrorCode = IntegrationRemediationCode,
+            Error = evidence,
+            RemediationDetail = remediation,
+            IntegrationAttempts = attempts,
+            IntegrationRecovered = false,
+            IntegrationCommitSha = recovery?.IntegrationCommitSha,
+            IntegrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes)
+        };
+
+        var approvalId = Guid.CreateVersion7();
+        var applied = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {"Ready"},
+                        "AvailableAt" = {availableAt},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "StopReason" = NULL,
+                        "StopDetail" = {detail}
+                    WHERE "Id" = {context.Task.Id}
+                      AND "Status" = {"Review"}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<bool>(false, false);
+                }
+
+                db.Approvals.Add(new Approval
+                {
+                    Id = approvalId,
+                    RunId = context.Run.Id,
+                    Kind = ReviewSchema.DecisionKind,
+                    PayloadJson = ReviewJson.Serialize(payload),
+                    Status = ApprovalStatus.Rejected,
+                    CreatedAt = now,
+                    DecidedAt = now
+                });
+
+                await db.SaveChangesAsync(ct);
+                return new TransactionStep<bool>(true, true);
+            },
+            cancellationToken);
+
+        if (!applied)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The task changed while the integration remediation was being requested.");
+        }
+
+        await EmitSafeAsync(
+            context.Run.Id,
+            TransitionedEventType,
+            new
+            {
+                taskId = context.Task.Id,
+                from = "Review",
+                to = "Ready",
+                actor = ReviewActors.Supervisor,
+                reason = "review.integration_remediation",
+                automatic = true,
+                detail,
+                remediationNumber,
+                errorCode = IntegrationRemediationCode,
+                runId = context.Run.Id,
+                decisionApprovalId = approvalId,
+                integrationAttempts = attempts,
+                integrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes),
+                attemptKey
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            context.Run.Id,
+            RemediationRequestedEventType,
+            new
+            {
+                taskId = context.Task.Id,
+                errorCode = IntegrationRemediationCode,
+                reason = errorCode,
+                error = evidence,
+                remediationNumber,
+                branch = context.Run.BranchName,
+                commitSha = context.Run.CommitSha,
+                defaultBranch = context.Project.DefaultBranch,
+                decisionApprovalId = approvalId,
+                integrationAttempts = attempts,
+                integrationCommitSha = recovery?.IntegrationCommitSha,
+                integrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes),
+                attemptKey
+            },
+            CancellationToken.None);
+
+        signal.Signal();
+        supervisorEvents.NotifyChanged();
+
+        logger.LogWarning(
+            "Autonomous integration for run {RunId} task {TaskId} failed; returning the task to " +
+            "Ready for remediation {Remediation}/{Limit}: {Error}",
+            context.Run.Id,
+            context.Task.Id,
+            remediationNumber,
+            options.Value.MaxIntegrationRemediations,
+            error);
+
+        return ReviewDecisionOutcome.Success(detail, applied: true);
+    }
+
     private async Task<ReviewDecisionOutcome> BlockAfterAutoMergeFailureAsync(
         ReviewContext context,
         ReviewApprovalPayload reviewerPayload,
@@ -2068,11 +2312,40 @@ public sealed class ReviewDecisionCoordinator(
         string? attemptKey = null,
         string? defaultHead = null)
     {
+        var remediationLimit = options.Value.MaxIntegrationRemediations;
+        var priorRemediations = stopReason == TaskStopReason.ReviewMergeFailed
+            ? await CountRemediationsAsync(context.Task.Id, cancellationToken)
+            : 0;
+
+        // An integration conflict the resolver refuses returns the approved run to the programmer
+        // through the bounded remediation path. A verify failure after a successful integration is
+        // the newer auto-repair path's case, and once a remediation was requested a repeated
+        // failure blocks instead of requeueing through auto-repair.
+        if (stopReason == TaskStopReason.ReviewMergeFailed &&
+            reasonCode != "RepeatedMergeFailure" &&
+            remediationLimit > 0 &&
+            priorRemediations < remediationLimit &&
+            AutoRepairPolicy.IsRepairableErrorCode(errorCode) &&
+            recovery is not { VerifyFailed: true } &&
+            !TaskAttemptBudget.IsAgentBudgetExhausted(context.Task))
+        {
+            return await ReturnForRemediationAsync(
+                context,
+                reviewerPayload,
+                reviewerApproval,
+                error,
+                recovery,
+                errorCode,
+                attemptKey,
+                priorRemediations + 1,
+                cancellationToken);
+        }
+
         var now = time.GetUtcNow();
         var attempts = recovery?.Attempts ?? 0;
         string? repairNote = null;
 
-        if (AutoRepairPolicy.IsRepairableErrorCode(errorCode))
+        if (priorRemediations == 0 && AutoRepairPolicy.IsRepairableErrorCode(errorCode))
         {
             var repair = await TryAutoRepairAsync(
                 context,
@@ -2607,8 +2880,15 @@ public sealed class ReviewDecisionCoordinator(
         var reviewerSummary = reviewerPayload.Summary?.Trim();
         var reviewerVerdict = reviewerPayload.Verdict;
         var reviewerFallback = reviewerVerdict == ReviewVerdict.Error
-            ? FirstNonEmpty(reviewerPayload.Error, reviewerSummary, reviewerFeedback)
-            : FirstNonEmpty(reviewerFeedback, reviewerSummary);
+            ? FirstNonEmpty(
+                reviewerPayload.Error,
+                reviewerSummary,
+                reviewerFeedback,
+                DescribeReviewerFindings(reviewerPayload.Findings))
+            : FirstNonEmpty(
+                reviewerFeedback,
+                reviewerSummary,
+                DescribeReviewerFindings(reviewerPayload.Findings));
 
         if (automatic && string.IsNullOrWhiteSpace(reviewerFallback))
         {
@@ -3939,6 +4219,47 @@ public sealed class ReviewDecisionCoordinator(
     private static string? FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
 
+    /// <summary>
+    /// A compact fallback guidance line when a rejecting reviewer returned structured findings but
+    /// no free-text feedback or summary. The full findings still travel in the decision payload and
+    /// the next builder prompt; this keeps the task's persisted retry detail from collapsing to a
+    /// generic "without feedback" message and dropping the actionable evidence.
+    /// </summary>
+    private static string? DescribeReviewerFindings(IReadOnlyList<ReviewFinding>? findings)
+    {
+        if (findings is null || findings.Count == 0)
+        {
+            return null;
+        }
+
+        var lines = findings
+            .Where(finding => !string.IsNullOrWhiteSpace(finding.Message) ||
+                              !string.IsNullOrWhiteSpace(finding.Location))
+            .Take(5)
+            .Select(finding =>
+            {
+                var location = string.IsNullOrWhiteSpace(finding.Location)
+                    ? "(no location)"
+                    : finding.Location.Trim();
+                var message = finding.Message?.Trim() ?? string.Empty;
+                return message.Length == 0
+                    ? $"[{finding.Severity}] {location}"
+                    : $"[{finding.Severity}] {location} — {message}";
+            })
+            .ToList();
+        if (lines.Count == 0)
+        {
+            return null;
+        }
+
+        if (findings.Count > 5)
+        {
+            lines.Add($"…and {findings.Count - 5} more finding(s)");
+        }
+
+        return string.Join("; ", lines);
+    }
+
     private sealed record ReviewContext(Run Run)
     {
         public TaskItem Task => Run.Task;
@@ -3972,7 +4293,8 @@ public sealed class ReviewDecisionCoordinator(
         WorktreeMergeResult? Merge,
         int Attempts,
         string? IntegrationCommitSha,
-        string? Detail)
+        string? Detail,
+        bool VerifyFailed = false)
     {
         public static IntegrationRecovery Success(
             WorktreeMergeResult merge,
@@ -3981,8 +4303,11 @@ public sealed class ReviewDecisionCoordinator(
             string? detail) =>
             new(true, merge, attempts, integrationCommitSha, detail);
 
-        public static IntegrationRecovery Unresolved(int attempts, string detail) =>
-            new(false, null, attempts, null, detail);
+        public static IntegrationRecovery Unresolved(
+            int attempts,
+            string detail,
+            bool verifyFailed = false) =>
+            new(false, null, attempts, null, detail, verifyFailed);
     }
 
     private sealed record PruneOutcome(bool WorktreePruned, bool BranchDeleted, string? Error);

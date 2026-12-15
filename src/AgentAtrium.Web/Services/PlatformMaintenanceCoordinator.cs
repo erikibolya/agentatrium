@@ -316,7 +316,7 @@ public sealed class PlatformMaintenanceCoordinator(
             .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
             .ThenByDescending(run => run.Id)
             .Take(take)
-            .Select(run => new { run.Status, run.FailureReason })
+            .Select(run => new { run.Status, run.FailureReason, run.Feedback })
             .ToListAsync(cancellationToken);
 
         if (rows.Count == 0)
@@ -326,7 +326,7 @@ public sealed class PlatformMaintenanceCoordinator(
 
         return rows.All(row =>
             row.Status is RunStatus.Failed or RunStatus.TimedOut &&
-            RunFailureClassifier.IsInfrastructure(row.FailureReason));
+            RunFailureClassifier.IsInfrastructure(row.FailureReason, row.Feedback));
     }
 
     /// <summary>

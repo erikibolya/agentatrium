@@ -46,6 +46,8 @@ public sealed class CzechText : EnglishText
     public override RemediationChatText RemediationChat { get; } = new CzechRemediationChatText();
     public override RoleAssistantText RoleAssistant { get; } = new CzechRoleAssistantText();
     public override AdminText Admin { get; } = new CzechAdminText();
+    public override AccountText Account { get; } = new CzechAccountText();
+    public override InstanceAdminText InstanceAdmin { get; } = new CzechInstanceAdminText();
 }
 
 public sealed class CzechFailureText : FailureText
@@ -703,6 +705,11 @@ public sealed class CzechDesignText : DesignText
     public override string FullScreenTitle => "Náhled {0} na celou obrazovku";
     public override string ClosePreview => "Zavřít náhled";
     public override string PreviewUnavailable => "Tato varianta ještě nebyla vykreslena.";
+    public override string PreviewMissing => "Uložený soubor náhledu chybí. Obnovte ho ze zachovaného zdroje návrhu.";
+    public override string RebuildPreview => "Obnovit náhled";
+    public override string RebuildingPreview => "Obnovuji…";
+    public override string RebuildPreviewSucceeded => "Náhled byl obnoven ze zachovaného zdroje návrhu.";
+    public override string RebuildPreviewFailed => "Náhled se nepodařilo obnovit ze zachovaného zdroje návrhu.";
     public override string PreviewFrameTitle => "Náhled {0}, kolo {1}";
     public override string SelectForApproval => "Vybrat ke schválení";
     public override string SelectedForApproval => "Vybráno ke schválení";
@@ -1685,7 +1692,7 @@ public sealed class CzechProjectsText : ProjectsText
     public override string ArchivedHidden => "Archivované projekty jsou historie jen pro čtení.";
     public override string Subtitle => "Každý projekt vlastní repozitář, přiřazení workera, soupisku agentů a vlastní zásady revize. Otevřete projekt na nástěnce nebo vytvořte nový níže.";
     public override string EmptyArchived => "Žádné archivované projekty. Archivované projekty zachovávají úkoly, běhy a pracovní artefakty a lze je obnovit.";
-    public override string EmptyActive => "Žádné aktivní projekty. Vytvořte jeden níže nebo obnovte archivovaný projekt ve filtru Archivované.";
+    public override string EmptyActive => "Žádné aktivní projekty. Vytvořte jeden přes Nový projekt nebo obnovte archivovaný projekt v nastavení projektu.";
     public override string ActionsFor => "Akce projektu {0}";
     public override string ViewRunHistory => "Zobrazit historii běhů";
     public override string NewProjectHint => "Nový projekt dostane výchozí soupisku z globální knihovny rolí (Aria, Milo, Nova, Iris, Lina). Smyčka startuje zastavená; spusťte ji na nástěnce, až bude první úkol připraven.";
@@ -1693,6 +1700,13 @@ public sealed class CzechProjectsText : ProjectsText
     public override string ReviewerRoleMissingNoName => "Knihovna rolí nemá roli Recenzent.";
     public override string DefaultBranchNotSingle => "Výchozí větev je povinná a musí to být jediný název větve.";
     public override string WorkerRevoked => "Vybraný worker neexistuje nebo je odvolaný.";
+    public override string SwitcherAria => "Přepnout projekt";
+    public override string SwitcherCurrent => "Aktuální projekt";
+    public override string SwitcherSearch => "Hledat projekty";
+    public override string SwitcherEmpty => "Žádný odpovídající projekt.";
+    public override string SwitcherSwitchTo => "Přepnout na {0}";
+    public override string SwitcherNoProject => "Žádný projekt";
+    public override string SwitcherSettings => "Nastavení projektu";
 }
 
 public sealed class CzechLifecycleText : LifecycleText
@@ -1756,7 +1770,7 @@ public sealed class CzechLifecycleText : LifecycleText
     public override string ReplacementSelected => "Nástěnka po smazání otevře {0}.";
     public override string TypeConfirm => "Napište \"{0}\" pro potvrzení";
     public override string RestoreNote => "Smyčka zůstane zastavená, takže žádná práce nezačne, dokud nestisknete Start. Úkoly, běhy, agenti, důkazy, vstupní soubory, worktree a větve se nemění.";
-    public override string ArchivedNotice => "Projekt \"{0}\" byl archivován. Obnovte ho v Projekty › Archivované.";
+    public override string ArchivedNotice => "Projekt \"{0}\" byl archivován. Obnovte ho v nastavení projektu.";
     public override string DeletedNotice => "Projekt \"{0}\" byl smazán. Repozitář v {1} byl zachován.";
     public override string RestoredNotice => "Projekt \"{0}\" byl obnoven. Až budete chtít, aby smyčka běžela, stiskněte Start.";
     public override string RequestFailed => "Požadavek selhal dřív, než se dostal do databáze. Nic se nezměnilo.";
@@ -1952,6 +1966,7 @@ public sealed class CzechStatusText : StatusText
     public override string StopReviewerConfigFailed => "Konfigurace recenze zablokována";
     public override string StopReviewFeedbackSplit => "Zpětná vazba recenzenta uvízla - rozděleno";
     public override string StopReviewFeedbackStalled => "Zpětná vazba recenzenta uvízla";
+    public override string StopSuperseded => "Nahrazeno";
     public override string StopNone => "Zastaveno";
     public override string StopOther => "Blokováno";
     public override string Stopped => "Zastaveno";
@@ -2331,6 +2346,45 @@ public sealed class CzechMessagesText : MessagesText
 }
 
 /// <summary>The Czech administrator user and access surface.</summary>
+public sealed class CzechAccountText : AccountText
+{
+    public override string MenuAria => "Nabídka účtu";
+    public override string TriggerTitle => "Účet";
+    public override string IdentityLabel => "Přihlášen jako";
+    public override string Profile => "Profil";
+    public override string Administration => "Správa";
+    public override string AdministrationHint => "Nastavení Atria";
+    public override string SignOut => "Odhlásit se";
+    public override string RoleAdmin => "Administrátor";
+    public override string RoleUser => "Uživatel";
+}
+
+public sealed class CzechInstanceAdminText : InstanceAdminText
+{
+    public override string PageTitle => "AgentAtrium — Správa";
+    public override string Kicker => "Správa";
+    public override string Heading => "Nastavení Atria";
+    public override string Subtitle => "Nastavení celé instance Atria: workeři, mechanismus najímání a další možnosti celé instance.";
+    public override string BackToBoard => "Zpět na nástěnku";
+    public override string Forbidden => "Tato stránka je dostupná jen administrátorům.";
+    public override string JumpWorkers => "Workeři";
+    public override string JumpHiring => "Mechanismus najímání";
+    public override string JumpUsers => "Uživatelské účty";
+    public override string WorkersSection => "Správa workerů a nastavení workerů";
+    public override string WorkersHint => "Zaregistrujte počítače, spravujte tokeny workerů, limity kapacity a aktualizace.";
+    public override string HiringKicker => "Metriky a najímání";
+    public override string HiringHeading => "Mechanismus najímání";
+    public override string HiringSubtitle => "Stránka metrik doporučí najmout roli jen tehdy, když splní vzorek, udržené okno a práh vytížení nebo čekání při plné kapacitě. Backoff při opakování se nikdy nepočítá jako důkaz kapacity. Chybějící důkaz hlásí No hire needed nebo Not enough data; tyto hodnoty nikdy nevytvářejí práci.";
+    public override string OpenMetrics => "Otevřít metriky";
+    public override string UsersHeading => "Uživatelské účty";
+    public override string UsersHint => "Spravujte globální role, stav účtů a přístup k projektům.";
+    public override string UsersLink => "Otevřít uživatele a přístupy";
+    public override string CouldNotRead => "Nastavení instance se nepodařilo načíst z databáze.";
+    public override string HiringSaved => "Prahy najímání byly uloženy.";
+    public override string HiringSaveFailed => "Prahy najímání se nepodařilo uložit. Načtěte znovu a zkuste to.";
+    public override string HiringNotSaved => "Prahy nebyly uloženy.";
+}
+
 public sealed class CzechAdminText : AdminText
 {
     public override string PageTitle => "AgentAtrium — Uživatelé";

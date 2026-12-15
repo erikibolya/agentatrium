@@ -17,6 +17,8 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Services;
+using VerifyFailureClassifier = AgentAtrium.Core.Processes.VerifyFailureClassifier;
+using CommandResult = AgentAtrium.Core.Processes.CommandResult;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -1437,6 +1439,48 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, CancellationToken.None);
 
         // A real failure spends the agent attempt and keeps the verify feedback.
+        Assert.Equal(RunLifecycleAction.Retried, applied.Action);
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(1, task.AgentAttempts);
+        Assert.Equal(0, task.InfrastructureAttempts);
+    }
+
+    [Fact]
+    public async Task Execute_RealFailingTestMentioningMsb3026_StaysVerifyFailedAndReturnsTheFeedbackToTheBuilder()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+
+        // A real failing test whose output includes an MSBuild copy-lock diagnostic line. The
+        // failing test must win: the lock text is test evidence, not infrastructure.
+        var failingTestMentionsLock = OperatingSystem.IsWindows()
+            ? "echo Failed! - Failed: 1, Passed: 3 >&2 && echo Failed AgentAtrium.Tests.MentionsMsb3026 >&2 && echo error MSB3026: Could not copy \"bin\\\\AgentAtrium.Tests.dll\" >&2 && exit /b 1"
+            : "echo 'Failed! - Failed: 1, Passed: 3' >&2; echo 'Failed AgentAtrium.Tests.MentionsMsb3026' >&2; echo 'error MSB3026: Could not copy \"bin/AgentAtrium.Tests.dll\"' >&2; exit 1";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = failingTestMentionsLock);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+        Assert.Contains("Failed AgentAtrium.Tests.MentionsMsb3026", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("VerifyFailed", stored.Run.FailureReason);
+        Assert.Contains("MentionsMsb3026", stored.Run.Feedback, StringComparison.Ordinal);
+
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, CancellationToken.None);
+
         Assert.Equal(RunLifecycleAction.Retried, applied.Action);
         await using var verify = Database.CreateDbContext();
         var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
@@ -3222,7 +3266,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         IWorktreeService? worktrees = null,
         IRunEventSink? events = null,
         IDbContextFactory<AtriumDbContext>? factory = null,
-        ILanguageSettingSource? language = null)
+        ILanguageSettingSource? language = null,
+        AgentAtrium.Core.Processes.ICommandRunner? commands = null)
     {
         factory ??= Database.CreateFactory();
         var time = clock ?? TimeProvider.System;
@@ -3233,7 +3278,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             queue ?? new DapperTaskQueue(factory),
             worktreeService,
             openCode,
-            new ProcessCommandRunner(),
+            commands ?? new ProcessCommandRunner(),
             events ?? new RunEventStore(factory, time),
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
             new WorkerPathMapper(factory),
@@ -3384,15 +3429,17 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null) =>
-            Inner.EnsureAsync(project, task, cancellationToken, workerId);
+            Guid? workerId = null,
+            string? expectedCommitSha = null) =>
+            Inner.EnsureAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public virtual Task<WorktreeEnsureResult> EnsureWithResultAsync(
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null) =>
-            Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+            Guid? workerId = null,
+            string? expectedCommitSha = null) =>
+            Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId, expectedCommitSha);
 
         public virtual Task<bool> IsDirtyAsync(
             WorktreeHandle handle,
@@ -3438,6 +3485,13 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             Inner.ResolveBranchHeadAsync(project, branch, cancellationToken, workerId);
+
+        public virtual Task<bool> IsCommitAncestorOfDefaultBranchAsync(
+            Project project,
+            string commitSha,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.IsCommitAncestorOfDefaultBranchAsync(project, commitSha, cancellationToken, workerId);
 
         public virtual Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
             Project project,
@@ -3510,12 +3564,18 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Project project,
             TaskItem task,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null)
+            Guid? workerId = null,
+            string? expectedCommitSha = null)
         {
             await _gate.WaitAsync(cancellationToken);
             try
             {
-                return await Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+                return await Inner.EnsureWithResultAsync(
+                    project,
+                    task,
+                    cancellationToken,
+                    workerId,
+                    expectedCommitSha);
             }
             finally
             {
@@ -4425,6 +4485,16 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Path.GetFullPath(expected),
             Path.GetFullPath(actual),
             ignoreCase: OperatingSystem.IsWindows());
+
+    private sealed class FixedCommandRunner(CommandResult result) : AgentAtrium.Core.Processes.ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(
+            string commandLine,
+            string workingDirectory,
+            TimeSpan timeout,
+            IReadOnlyDictionary<string, string>? environment,
+            CancellationToken cancellationToken) => Task.FromResult(result);
+    }
 
     private sealed class OfflineOpenCodeClient : IOpenCodeClient
     {

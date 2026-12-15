@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The staged copy is started by AgentAtrium.Worker.Core as AgentAtrium.Worker.exe, so the
+         probe assembly uses that host name. It lives only in the test output. -->
+    <AssemblyName>AgentAtrium.Worker</AssemblyName>
+    <RootNamespace>AgentAtrium.UpdateProbe</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\AgentAtrium.Worker.Core\AgentAtrium.Worker.Core.csproj" />
+  </ItemGroup>
+
+</Project>

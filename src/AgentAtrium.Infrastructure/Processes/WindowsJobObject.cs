@@ -38,7 +38,15 @@ internal sealed class WindowsJobObject : ProcessContainment
     /// part of the command line yet when the assignment completes in practice, but this is a
     /// best-effort bound, not a proof.
     /// </remarks>
-    public static WindowsJobObject? TryCreate(Process process, bool killBackgroundChildrenOnExit)
+    public static WindowsJobObject? TryCreate(Process process, bool killBackgroundChildrenOnExit) =>
+        TryPrepare(killBackgroundChildrenOnExit)?.TryAssign(process);
+
+    /// <summary>
+    /// Creates and configures the job before the shell process exists, so only the single
+    /// assignment call remains between <see cref="Process.Start"/> and job membership. This
+    /// shrinks the documented pre-assignment race to the shortest window the Process API allows.
+    /// </summary>
+    public static Prepared? TryPrepare(bool killBackgroundChildrenOnExit)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -76,20 +84,52 @@ internal sealed class WindowsJobObject : ProcessContainment
                 }
             }
 
-            if (!AssignProcessToJobObject(job, process.Handle))
-            {
-                // The shell may already have exited, or the host process is in a job that does
-                // not allow nesting.
-                job.Dispose();
-                return null;
-            }
-
-            return new WindowsJobObject(process, job);
+            return new Prepared(job);
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or DllNotFoundException or EntryPointNotFoundException)
         {
             job?.Dispose();
             return null;
+        }
+    }
+
+    internal sealed class Prepared : IDisposable
+    {
+        private SafeJobHandle? _job;
+
+        internal Prepared(SafeJobHandle job)
+        {
+            _job = job;
+        }
+
+        public WindowsJobObject? TryAssign(Process process)
+        {
+            var job = Interlocked.Exchange(ref _job, null);
+            if (job is null)
+            {
+                return null;
+            }
+
+            try
+            {
+                if (AssignProcessToJobObject(job, process.Handle))
+                {
+                    return new WindowsJobObject(process, job);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or DllNotFoundException or EntryPointNotFoundException)
+            {
+                // Fall through to dispose and let the caller use the live-tree fallback.
+            }
+
+            job.Dispose();
+            return null;
+        }
+
+        public void Dispose()
+        {
+            var job = Interlocked.Exchange(ref _job, null);
+            job?.Dispose();
         }
     }
 
@@ -203,7 +243,7 @@ internal sealed class WindowsJobObject : ProcessContainment
         public UIntPtr PeakJobMemoryUsed;
     }
 
-    private sealed class SafeJobHandle : SafeHandleZeroOrMinusOneIsInvalid
+    internal sealed class SafeJobHandle : SafeHandleZeroOrMinusOneIsInvalid
     {
         public SafeJobHandle()
             : base(ownsHandle: true)

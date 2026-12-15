@@ -250,6 +250,13 @@ or scheduled script:
   binary. The applier waits for the old process, moves the install to `backup/`, swaps `staging/`
   into place and starts the new worker. On any failure it restores and starts the old build; a failed
   publish never starts the applier at all.
+- The old worker is stopped by its process id only (`Process.Kill(entireProcessTree: false)`) after
+  the graceful-exit wait expires. The applier is a child of the old worker, so a process-tree kill
+  would include the calling applier; Windows rejects that with `Cannot be used to terminate a
+  process tree containing the calling process` and leaves the old worker alive and the install
+  locked. Killing only the old worker pid lets the applier continue to swap the staged build,
+  start the new worker and wait for `applied.json`; the applier must never use a tree kill for the
+  old worker.
 - The new worker is started with `AGENTATRIUM_UPDATE_CONFIRMATION=<applied.json>` and writes that
   file only after the server accepts a heartbeat. The applier keeps `backup/` until the file reports
   the staged commit, so a build that starts and immediately crashes is rolled back instead of

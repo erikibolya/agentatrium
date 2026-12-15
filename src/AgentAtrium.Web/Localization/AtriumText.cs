@@ -46,6 +46,8 @@ public abstract class AtriumText
     public abstract RemediationChatText RemediationChat { get; }
     public abstract RoleAssistantText RoleAssistant { get; }
     public abstract AdminText Admin { get; }
+    public abstract AccountText Account { get; }
+    public abstract InstanceAdminText InstanceAdmin { get; }
 
     /// <summary>The catalog for a culture; anything unknown falls back to English.</summary>
     public static AtriumText For(CultureInfo? culture) =>
@@ -93,6 +95,8 @@ public static class UiText
     public static RemediationChatText RemediationChat => Current.RemediationChat;
     public static RoleAssistantText RoleAssistant => Current.RoleAssistant;
     public static AdminText Admin => Current.Admin;
+    public static AccountText Account => Current.Account;
+    public static InstanceAdminText InstanceAdmin => Current.InstanceAdmin;
 }
 
 public class CommonText
@@ -456,6 +460,11 @@ public class DesignText
     public virtual string FullScreenTitle => "Full-screen preview of {0}";
     public virtual string ClosePreview => "Close preview";
     public virtual string PreviewUnavailable => "This variant has not been rendered yet.";
+    public virtual string PreviewMissing => "The stored preview file is missing. Rebuild it from the retained design source.";
+    public virtual string RebuildPreview => "Rebuild preview";
+    public virtual string RebuildingPreview => "Rebuilding…";
+    public virtual string RebuildPreviewSucceeded => "Preview rebuilt from the retained design source.";
+    public virtual string RebuildPreviewFailed => "The preview could not be rebuilt from the retained design source.";
     public virtual string PreviewFrameTitle => "Preview of {0}, round {1}";
     public virtual string SelectForApproval => "Select for approval";
     public virtual string SelectedForApproval => "Selected for approval";
@@ -1605,7 +1614,7 @@ public class ProjectsText
     public virtual string ArchivedHidden => "Archived projects are read-only history.";
     public virtual string Subtitle => "Every project owns a repository, a worker assignment, an agent roster and its own review policy. Open a project on the board, or create a new one below.";
     public virtual string EmptyArchived => "No archived projects. Archived projects keep their tasks, runs and workspace artifacts and can be restored.";
-    public virtual string EmptyActive => "No active projects. Create one below, or restore an archived project from the Archived filter.";
+    public virtual string EmptyActive => "No active projects. Create one with New project, or restore an archived project from Project settings.";
     public virtual string ActionsFor => "Project actions for {0}";
     public virtual string ViewRunHistory => "View run history";
     public virtual string NewProjectHint => "A new project gets the default roster from the global role library (Aria, Milo, Nova, Iris, Lina). The loop starts stopped; start it on the board when the first task is ready.";
@@ -1613,6 +1622,13 @@ public class ProjectsText
     public virtual string ReviewerRoleMissingNoName => "The role library has no Reviewer role.";
     public virtual string DefaultBranchNotSingle => "Default branch is required and must be a single branch name.";
     public virtual string WorkerRevoked => "The selected worker does not exist or is revoked.";
+    public virtual string SwitcherAria => "Switch project";
+    public virtual string SwitcherCurrent => "Current project";
+    public virtual string SwitcherSearch => "Search projects";
+    public virtual string SwitcherEmpty => "No matching project.";
+    public virtual string SwitcherSwitchTo => "Switch to {0}";
+    public virtual string SwitcherNoProject => "No project";
+    public virtual string SwitcherSettings => "Project settings";
 }
 
 public class LifecycleText
@@ -1679,7 +1695,7 @@ public class LifecycleText
     public virtual string ArchiveProject => "Archive project";
     public virtual string DeleteProject => "Delete project permanently";
     public virtual string RestoreProject => "Restore project";
-    public virtual string ArchivedNotice => "Project \"{0}\" archived. Restore it from Projects › Archived.";
+    public virtual string ArchivedNotice => "Project \"{0}\" archived. Restore it from Project settings.";
     public virtual string DeletedNotice => "Project \"{0}\" deleted. The repository checkout at {1} was kept.";
     public virtual string RestoredNotice => "Project \"{0}\" restored. Press Start when you want the loop to run.";
     public virtual string RequestFailed => "The request failed before it reached the database. Nothing was changed.";
@@ -1875,6 +1891,7 @@ public class StatusText
     public virtual string StopAutonomySessionEnded => "Autonomy session ended";
     public virtual string StopReviewFeedbackSplit => "Reviewer feedback stalled - split";
     public virtual string StopReviewFeedbackStalled => "Reviewer feedback stalled";
+    public virtual string StopSuperseded => "Superseded";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";
@@ -2590,4 +2607,45 @@ public class AdminText
     public virtual string UserListReadFailed => "The user list could not be read from the database.";
     public virtual string RoleChangeFailed => "The role change failed. Reload and try again.";
     public virtual string AccountChangeFailed => "The account change failed. Reload and try again.";
+}
+
+/// <summary>The top-right account menu and profile identity copy.</summary>
+public class AccountText
+{
+    public virtual string MenuAria => "Account menu";
+    public virtual string TriggerTitle => "Account";
+    public virtual string IdentityLabel => "Signed in as";
+    public virtual string Profile => "Profile";
+    public virtual string Administration => "Administration";
+    public virtual string AdministrationHint => "Atrium settings";
+    public virtual string SignOut => "Sign out";
+    public virtual string RoleAdmin => "Administrator";
+    public virtual string RoleUser => "User";
+}
+
+/// <summary>The instance-wide administration and Atrium settings surface.</summary>
+public class InstanceAdminText
+{
+    public virtual string PageTitle => "AgentAtrium — Administration";
+    public virtual string Kicker => "Administration";
+    public virtual string Heading => "Atrium settings";
+    public virtual string Subtitle => "Instance-wide controls for workers, the hiring mechanism and the whole Atrium instance.";
+    public virtual string BackToBoard => "Back to board";
+    public virtual string Forbidden => "This page is available to administrators only.";
+    public virtual string JumpWorkers => "Workers";
+    public virtual string JumpHiring => "Hiring mechanism";
+    public virtual string JumpUsers => "User accounts";
+    public virtual string WorkersSection => "Worker management and worker settings";
+    public virtual string WorkersHint => "Register computers, manage worker tokens, capacity caps and self-updates.";
+    public virtual string HiringKicker => "Metrics & hiring";
+    public virtual string HiringHeading => "Hiring mechanism";
+    public virtual string HiringSubtitle => "The metrics page recommends a hire only when a role clears the sample, the sustained window and the utilization or at-capacity-wait threshold. Retry backoff is never counted as capacity evidence. A missing evidence case says No hire needed or Not enough data; these values never create work.";
+    public virtual string OpenMetrics => "Open metrics";
+    public virtual string UsersHeading => "User accounts";
+    public virtual string UsersHint => "Manage global roles, account status and project access.";
+    public virtual string UsersLink => "Open users and access";
+    public virtual string CouldNotRead => "Instance settings could not be read from the database.";
+    public virtual string HiringSaved => "Hiring thresholds saved.";
+    public virtual string HiringSaveFailed => "The hiring thresholds could not be saved. Reload and try again.";
+    public virtual string HiringNotSaved => "The thresholds were not saved.";
 }

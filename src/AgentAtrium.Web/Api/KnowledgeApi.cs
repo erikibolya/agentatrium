@@ -54,6 +54,21 @@ public sealed record KnowledgeSearchHitResponse(Guid Id, string Title, double Sc
 
 public sealed record KnowledgeSearchResponse(string Mode, KnowledgeSearchHitResponse[] Hits);
 
+public sealed record KnowledgeRetrievalHitResponse(
+    Guid Id,
+    string Title,
+    double Score,
+    double FullTextScore,
+    double VectorScore,
+    bool MatchedFullText,
+    bool MatchedVector);
+
+public sealed record KnowledgeRetrievalResponse(
+    string Mode,
+    KnowledgeRetrievalHitResponse[] Hits,
+    string? EmbeddingCondition,
+    string? EmbeddingMessage);
+
 public sealed record KnowledgeErrorResponse(string Error, string Message);
 
 /// <summary>
@@ -313,6 +328,52 @@ public static class KnowledgeApi
                 result.Hits
                     .Select(hit => new KnowledgeSearchHitResponse(hit.DocumentId, hit.Title, hit.Score))
                     .ToArray()));
+        });
+
+        group.MapGet("/entries/hybrid-search", async (
+            Guid projectId,
+            string? q,
+            string? tags,
+            int? limit,
+            HttpContext context,
+            IKnowledgeRetrievalService retrieval,
+            CancellationToken cancellationToken) =>
+        {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
+            var requestedTags = string.IsNullOrWhiteSpace(tags)
+                ? Array.Empty<string>()
+                : tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var result = await retrieval.SearchAsync(
+                new KnowledgeRetrievalRequest
+                {
+                    ProjectId = projectId,
+                    Query = q,
+                    Tags = requestedTags,
+                    Limit = limit ?? 10
+                },
+                cancellationToken);
+
+            return Results.Ok(new KnowledgeRetrievalResponse(
+                result.Mode,
+                result.Hits
+                    .Select(hit => new KnowledgeRetrievalHitResponse(
+                        hit.EntryId,
+                        hit.Title,
+                        hit.Score,
+                        hit.FullTextScore,
+                        hit.VectorScore,
+                        hit.MatchedFullText,
+                        hit.MatchedVector))
+                    .ToArray(),
+                result.EmbeddingCondition?.Kind.ToString(),
+                result.EmbeddingCondition?.Message));
         });
 
         return app;

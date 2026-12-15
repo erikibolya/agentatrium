@@ -29,6 +29,19 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Build the process probe before the tests and copy it beside the test assembly, so the
+         real parent/child self-update test can run it without depending on a repository path. -->
+    <ProjectReference Include="..\AgentAtrium.UpdateProbe\AgentAtrium.UpdateProbe.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <Target Name="CopyWorkerUpdateProbe" AfterTargets="Build">
+    <ItemGroup>
+      <WorkerUpdateProbeFiles Include="$(MSBuildThisFileDirectory)..\AgentAtrium.UpdateProbe\bin\$(Configuration)\$(TargetFramework)\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WorkerUpdateProbeFiles)" DestinationFolder="$(OutDir)probe" SkipUnchangedFiles="true" />
+  </Target>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\AgentAtrium.Core\AgentAtrium.Core.csproj" />
     <ProjectReference Include="..\..\src\AgentAtrium.Infrastructure\AgentAtrium.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\AgentAtrium.Supervisor\AgentAtrium.Supervisor.csproj" />

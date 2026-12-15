@@ -18,12 +18,16 @@
         </div>
     </a>
 
-    <div class="min-w-0 flex-1 overflow-x-auto md:flex-none md:px-2">
+    @* The navigation takes the remaining width and scrolls in place instead of widening the
+       header: the project switcher and account menu stay on-screen at every viewport. *@
+    <div data-testid="app-nav-slot" class="min-w-0 flex-1 overflow-x-auto scrollbar-hide px-2">
         <AppNavigation Current="@Current" ProjectId="ProjectId" OnBoard="OnBoard" OnOffice="OnOffice" />
     </div>
 
     <div class="flex shrink-0 items-center gap-2 sm:gap-3">
-        <div data-testid="app-header-actions">@Actions</div>
+        @* Page actions stay on desktop; below xl they would squeeze the project switcher and
+           account trigger off-screen on narrow headers. *@
+        <div data-testid="app-header-actions" class="hidden items-center gap-2 xl:flex">@Actions</div>
         @if (!string.IsNullOrWhiteSpace(Badge))
         {
             <span data-testid="app-header-badge"
@@ -32,16 +36,10 @@
         <ProjectSwitcher ProjectId="ProjectId" OnSelect="OnSelectProject" />
         <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
            data-testid="app-github"
-           class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">@UiText.Header.GitHub</a>
+           class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white xl:block">@UiText.Header.GitHub</a>
         @if (User is not null)
         {
-            <a href="/account"
-               data-testid="app-account"
-               title="Account"
-               class="flex shrink-0 items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-2 py-1.5 transition hover:border-[#38bdf8]/50">
-                <span class="grid h-7 w-7 place-items-center rounded-lg bg-[#38bdf8]/15 font-mono text-[10px] font-bold text-[#7dd3fc]">@Initials(User)</span>
-                <span data-testid="app-account-name" class="hidden max-w-28 truncate text-[11px] font-semibold text-[#e2e8f0] lg:block">@DisplayName(User)</span>
-            </a>
+            <AccountMenu />
         }
         else
         {
@@ -90,24 +88,5 @@
 
         var state = await AuthenticationState;
         User = state.User.Identity?.IsAuthenticated == true ? state.User : null;
-    }
-
-    private static string DisplayName(ClaimsPrincipal user) =>
-        user.FindFirst(AtriumClaimTypes.DisplayName)?.Value
-        ?? user.Identity?.Name
-        ?? "Account";
-
-    private static string Initials(ClaimsPrincipal user)
-    {
-        var name = DisplayName(user).Trim();
-        if (name.Length == 0)
-        {
-            return "?";
-        }
-
-        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length > 1
-            ? string.Concat(char.ToUpperInvariant(parts[0][0]), char.ToUpperInvariant(parts[^1][0]))
-            : name[..Math.Min(2, name.Length)].ToUpperInvariant();
     }
 }

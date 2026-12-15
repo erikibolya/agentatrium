@@ -130,6 +130,26 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.StartsWith("<header data-testid=\"app-header\" class=\"sticky top-0 z-40 flex h-16 shrink-0", board);
         Assert.DoesNotContain("flex-wrap", board);
 
+        // Responsive top bar: the primary navigation shrinks and scrolls in place without a
+        // visible scrollbar, and the page-action cluster is hidden below xl, so the project
+        // switcher and account menu stay on-screen on narrow viewports.
+        var navSlot = ExtractElement(board, "data-testid=\"app-nav-slot\"", "div");
+        var navSlotClasses = ClassTokens(navSlot);
+        Assert.Contains("min-w-0", navSlotClasses);
+        Assert.Contains("flex-1", navSlotClasses);
+        Assert.Contains("overflow-x-auto", navSlotClasses);
+        Assert.Contains("scrollbar-hide", navSlotClasses);
+        Assert.DoesNotContain("md:flex-none", navSlotClasses);
+
+        var actionsSlot = ExtractElement(board, "data-testid=\"app-header-actions\"", "div");
+        var actionsSlotClasses = ClassTokens(actionsSlot);
+        Assert.Contains("hidden", actionsSlotClasses);
+        Assert.Contains("xl:flex", actionsSlotClasses);
+
+        var responsiveCss = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+        Assert.Contains(".scrollbar-hide{", responsiveCss);
+        Assert.Contains(".xl\\:block{", responsiveCss);
+
         // Home owns the project action slot: the Autonomous development trigger sits between the
         // navigation and the project switcher on Board and Office, and the slot stays empty on
         // the pages that do not start a session.
@@ -379,9 +399,9 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains($"href=\"/office?project={projectId}\"", runsNav);
 
         // The switcher selection is the same project on all three, so the control does not jump.
-        Assert.Contains($"<option value=\"{projectId}\" selected", ExtractElement(board, "data-testid=\"project-switcher\"", "select"));
-        Assert.Contains($"<option value=\"{projectId}\" selected", ExtractElement(office, "data-testid=\"project-switcher\"", "select"));
-        Assert.Contains($"<option value=\"{projectId}\" selected", ExtractElement(runs, "data-testid=\"project-switcher\"", "select"));
+        Assert.Contains($"data-current-project-id=\"{projectId}\"", ExtractElement(board, "data-testid=\"project-switcher\"", "button"));
+        Assert.Contains($"data-current-project-id=\"{projectId}\"", ExtractElement(office, "data-testid=\"project-switcher\"", "button"));
+        Assert.Contains($"data-current-project-id=\"{projectId}\"", ExtractElement(runs, "data-testid=\"project-switcher\"", "button"));
     }
 
     [Fact]
@@ -453,10 +473,10 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         // The project chosen in the shared switcher stays selected on both run pages, and the row
         // link carries it into the detail, so the project control never appears to jump between
         // Runs and a run.
-        var runsSwitcher = ExtractElement(runs, "data-testid=\"project-switcher\"", "select");
-        var detailSwitcher = ExtractElement(detail, "data-testid=\"project-switcher\"", "select");
-        Assert.Contains($"<option value=\"{graph.Project.Id}\" selected", runsSwitcher);
-        Assert.Contains($"<option value=\"{graph.Project.Id}\" selected", detailSwitcher);
+        var runsSwitcher = ExtractElement(runs, "data-testid=\"project-switcher\"", "button");
+        var detailSwitcher = ExtractElement(detail, "data-testid=\"project-switcher\"", "button");
+        Assert.Contains($"data-current-project-id=\"{graph.Project.Id}\"", runsSwitcher);
+        Assert.Contains($"data-current-project-id=\"{graph.Project.Id}\"", detailSwitcher);
         Assert.Contains($"href=\"/runs/{runId}?project={graph.Project.Id}\"", runs);
         Assert.Contains($"href=\"/runs?project={graph.Project.Id}\"", detail);
     }

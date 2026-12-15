@@ -381,7 +381,8 @@ public static class TaskFailureAnalyzer
             return (FailureClassification.Code, "empty_diff", text.SummaryEmptyDiff);
         }
 
-        if (facts.StopReason == TaskStopReason.Cancelled || run?.Status == RunStatus.Cancelled)
+        if (facts.StopReason is TaskStopReason.Cancelled or TaskStopReason.Superseded ||
+            run?.Status == RunStatus.Cancelled)
         {
             return (FailureClassification.Cancelled, "cancelled", text.SummaryCancelled);
         }

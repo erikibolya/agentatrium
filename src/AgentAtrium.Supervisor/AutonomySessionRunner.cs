@@ -1275,6 +1275,10 @@ public sealed class AutonomySessionRunner(
             .Where(run => run.Task.AutonomySessionId == session.Id
                 && TerminalRunStatuses.Contains(run.Status)
                 && run.StartedAt >= from)
+            // Infrastructure-shaped failures (worker offline, worktree repair, locked DLL, timeout,
+            // lease loss) retry on the task infrastructure budget and must not end the session's
+            // loop as a repeated agent failure. Use the same shared EF predicate as the project loop.
+            .Where(RunFailureClassifier.IsTaskAttributableRun)
             .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
             .ThenByDescending(run => run.Id)
             .Take(maxFailures)
