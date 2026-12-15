@@ -52,7 +52,7 @@ public sealed class ProjectPanelOpenCodeRenderingTests
             OpenCodeWorkerName = "erik-pc"
         };
 
-        var html = await RenderAsync(snapshot);
+        var html = await RenderOpenCodeAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-worker\"", html);
@@ -85,7 +85,7 @@ public sealed class ProjectPanelOpenCodeRenderingTests
             OpenCodeWorkerName = "erik-pc"
         };
 
-        var html = await RenderAsync(snapshot);
+        var html = await RenderOpenCodeAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-worker\"", html);
@@ -118,7 +118,7 @@ public sealed class ProjectPanelOpenCodeRenderingTests
             OpenCodeWorkerName = "erik-pc"
         };
 
-        var html = await RenderAsync(snapshot);
+        var html = await RenderOpenCodeAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-worker\"", html);
@@ -150,7 +150,7 @@ public sealed class ProjectPanelOpenCodeRenderingTests
             OpenCodeProbeDelayed = true
         };
 
-        var html = await RenderAsync(snapshot);
+        var html = await RenderOpenCodeAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("Live view delayed", rendered);
@@ -195,7 +195,7 @@ public sealed class ProjectPanelOpenCodeRenderingTests
             OpenCodeWorkerStale = true
         };
 
-        var html = await RenderAsync(snapshot);
+        var html = await RenderOpenCodeAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"opencode-last-seen\"", html);
@@ -233,7 +233,7 @@ public sealed class ProjectPanelOpenCodeRenderingTests
             OpenCodeStreamConnected = false
         };
 
-        var html = await RenderAsync(snapshot);
+        var html = await RenderOpenCodeAsync(snapshot);
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("stream offline", rendered);
@@ -311,6 +311,26 @@ public sealed class ProjectPanelOpenCodeRenderingTests
         Assert.Contains("Publishing the auto-sync branch failed", rendered);
         Assert.Contains("not authenticated", rendered);
         Assert.DoesNotContain("data-testid=\"project-sync-pr\"", html);
+    }
+
+    private static async Task<string> RenderOpenCodeAsync(DashboardSnapshot snapshot)
+    {
+        var services = new ServiceCollection();
+        OfficeTestSupport.AddLoopServices(services);
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = await renderer.RenderComponentAsync<OpenCodePanel>(
+                ParameterView.FromDictionary(new Dictionary<string, object?>
+                {
+                    ["Snapshot"] = snapshot
+                }));
+            return output.ToHtmlString();
+        });
     }
 
     private static async Task<string> RenderAsync(DashboardSnapshot snapshot)

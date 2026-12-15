@@ -55,6 +55,12 @@ public sealed class AccountMenuTests
         Assert.Contains(">User</p>", html);
         Assert.Contains("data-testid=\"account-menu-profile\"", html);
         Assert.Contains("href=\"/account\"", html);
+        Assert.Contains("data-testid=\"account-menu-runs\"", html);
+        Assert.Contains("href=\"/runs\"", html);
+        Assert.Contains(">Runs</a>", html);
+        Assert.Contains("data-testid=\"account-menu-knowledge\"", html);
+        Assert.Contains("href=\"/knowledge\"", html);
+        Assert.Contains(">Knowledge</a>", html);
         Assert.Contains("data-testid=\"account-menu-signout\"", html);
         Assert.Contains("action=\"/auth/logout\"", html);
         Assert.DoesNotContain("data-testid=\"account-menu-admin\"", html);
@@ -88,6 +94,8 @@ public sealed class AccountMenuTests
         Assert.Contains("href=\"/admin/settings\"", html);
         Assert.Contains(">Administration", html);
         Assert.Contains(">Atrium settings", html);
+        Assert.Contains("data-testid=\"account-menu-runs\"", html);
+        Assert.Contains("data-testid=\"account-menu-knowledge\"", html);
         Assert.Contains("data-testid=\"account-menu-signout\"", html);
 
         // The narrow layout keeps the trigger compact and the popover viewport-bounded so the
@@ -144,6 +152,28 @@ public sealed class AccountMenuTests
         Assert.False(component.Component.IsOpen);
         await component.Component.HandleTriggerKeyDownAsync(new KeyboardEventArgs { Key = "ArrowDown" });
         Assert.True(component.Component.IsOpen);
+    }
+
+    [Fact]
+    public async Task AccountMenu_DestinationsKeepTheSelectedProject_AndUseTheAccountMenuTestIds()
+    {
+        var projectId = Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        var js = new FakeJSRuntime();
+        var services = CreateServices(js, isAdmin: false);
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await renderer.RenderAsync<AccountMenu>(ParameterView.FromDictionary(
+            new Dictionary<string, object?> { [nameof(AccountMenu.ProjectId)] = projectId }));
+
+        await component.Component.OpenAsync();
+        await component.Component.RefreshUiAsync();
+
+        var html = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"account-menu-runs\"", html);
+        Assert.Contains($"href=\"/runs?project={projectId}\"", html);
+        Assert.Contains("data-testid=\"account-menu-knowledge\"", html);
+        Assert.Contains($"href=\"/knowledge?project={projectId}\"", html);
+        Assert.Contains("data-testid=\"account-menu-profile\"", html);
     }
 
     private static ServiceCollection CreateServices(

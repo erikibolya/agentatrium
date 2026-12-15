@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using AgentAtrium.Core.Domain;
 
 namespace AgentAtrium.Web.Localization;
@@ -47,6 +47,7 @@ public sealed class CzechText : EnglishText
     public override RoleAssistantText RoleAssistant { get; } = new CzechRoleAssistantText();
     public override AdminText Admin { get; } = new CzechAdminText();
     public override AccountText Account { get; } = new CzechAccountText();
+    public override PreferencesText Preferences { get; } = new CzechPreferencesText();
     public override InstanceAdminText InstanceAdmin { get; } = new CzechInstanceAdminText();
 }
 
@@ -419,6 +420,7 @@ public sealed class CzechNavText : NavText
     public override string Audits => "Audity";
     public override string Runs => "Běhy";
     public override string Knowledge => "Znalosti";
+    public override string Metrics => "Metriky";
     public override string Projects => "Projekty";
     public override string Settings => "Nastavení";
     public override string Workers => "Workeři";
@@ -1148,6 +1150,10 @@ public sealed class CzechProjectPanelText : ProjectPanelText
     public override string TeamNoAgents => "V tomto týmu nejsou žádní agenti.";
     public override string TeamToggle => "Zobrazit nebo skrýt tým {0}";
     public override string TeamArchived => "Archivovaný tým";
+    public override string SupervisorOpen => "Supervizor / OpenCode";
+    public override string SupervisorOpenHint => "Živý stav smyčky supervizora a relací OpenCode pro tento projekt.";
+    public override string CloseProjectPanel => "Zavřít panel projektu";
+    public override string ProjectPanelToggle => "Projekt";
 }
 
 public sealed class CzechAutonomyText : AutonomyText
@@ -2357,6 +2363,18 @@ public sealed class CzechAccountText : AccountText
     public override string SignOut => "Odhlásit se";
     public override string RoleAdmin => "Administrátor";
     public override string RoleUser => "Uživatel";
+}
+
+public sealed class CzechPreferencesText : PreferencesText
+{
+    public override string Heading => "Předvolby";
+    public override string Subtitle => "Jazyk a vzhled se ukládají pro tento prohlížeč a zůstanou po obnovení stránky.";
+    public override string Language => "Jazyk";
+    public override string LanguageHint => "Okamžitě přepne texty rozhraní.";
+    public override string Theme => "Motiv";
+    public override string ThemeHint => "Vybere tmavou nebo světlou paletu.";
+    public override string Dark => "Tmavý";
+    public override string Light => "Světlý";
 }
 
 public sealed class CzechInstanceAdminText : InstanceAdminText
