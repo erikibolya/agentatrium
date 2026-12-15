@@ -572,6 +572,78 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
     }
 
     [Fact]
+    public async Task PauseThenResume_WhileALongRunIsInFlight_RefillsFreeCapacityWithoutWaitingForTheRun()
+    {
+        // The regression: a Pause while one builder pipeline is long-running makes a sibling
+        // pipeline return Idle and the old pass excluded the whole project. Resuming the loop left
+        // that exclusion stale, so the pool reported only the draining long run and never claimed
+        // the Ready task in the free second worker slot until the long run finished.
+        var project = await SeedProjectAsync(
+            "alpha",
+            readyCount: 2,
+            createdAt: Now.AddMinutes(-2),
+            agentCount: 2);
+        var workerNode = await AddOnlineWorkerAsync(capacity: 2);
+        await AssignDefaultWorkerAsync(project.Project.Id, workerNode.Id);
+
+        var time = new ManualTimeProvider(Now);
+        var loops = new ProjectLoopStore(Database.CreateFactory(), time);
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(
+            Database.CreateFactory(),
+            time);
+        var supervisorOptions = Options.Create(new SupervisorOptions { WorkerId = WorkerId });
+        var source = new PauseOnFirstClaimWorkSource(
+            new QueueWorkSource(queue, supervisorOptions),
+            async () =>
+            {
+                var change = await loops.PauseAsync(project.Project.Id, ProjectLoopActors.Human, Now);
+                Assert.True(change.Succeeded, change.Outcome.ToString());
+            });
+
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 2,
+            time: time,
+            capacitySource: new HardwareAwareSupervisorCapacity(Database.CreateFactory()),
+            workSource: source,
+            workerQueue: queue);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+
+        // The sibling pipeline observed the Paused loop and returned Idle while the long run stayed
+        // blocked in the executor. The second timer proves the pass re-entered the wait after
+        // recording that Idle outcome.
+        await time.WaitForTimersAsync(2).WaitAsync(WaitTimeout);
+        Assert.Equal(1, executor.StartedCount);
+        Assert.Single(executor.Claims);
+
+        var resumed = await loops.ResumeAsync(project.Project.Id, ProjectLoopActors.Human, Now);
+        Assert.True(resumed.Succeeded, resumed.Outcome.ToString());
+
+        // The refresh sees the loop Running again and must clear the stale exclusion, re-publish
+        // the project's usable share, and claim the Ready task before the long run is released.
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.StartedCount);
+        Assert.Equal(2, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Equal(2, executor.MaxConcurrent);
+        Assert.All(executor.Claims, claim => Assert.Equal(project.Project.Id, claim.ProjectId));
+        Assert.False(pool.IsCompleted);
+
+        var snapshot = state.Snapshot();
+        Assert.Equal(2, snapshot.Capacity);
+        var load = Assert.Single(snapshot.Loads);
+        Assert.True(load.Eligible);
+        Assert.Equal(2, load.Slots);
+        Assert.Equal(2, load.Active);
+        Assert.DoesNotContain(snapshot.Loads, row => !row.Eligible);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
     public async Task HardwareAwarePool_ResumingAProject_RecomputesTheSplitForTheNextFreedSlot()
     {
         var alpha = await SeedProjectAsync(
@@ -842,7 +914,9 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
             int capacity,
             TimeProvider? time = null,
             ISupervisorCapacity? capacitySource = null,
-            IReviewGate? reviewGate = null)
+            IReviewGate? reviewGate = null,
+            IWorkSource? workSource = null,
+            ITaskQueue? workerQueue = null)
     {
         var clock = time ?? new ManualTimeProvider(Now);
         var state = new SupervisorState(clock);
@@ -857,7 +931,7 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
             factory,
             new ProjectLoopStore(factory, clock),
             queue,
-            new QueueWorkSource(queue, supervisorOptions),
+            workSource ?? new QueueWorkSource(queue, supervisorOptions),
             executor,
             // Finish builder tasks and free their agent, like the real lifecycle does. The plain
             // recording double leaves the task Running and the agent reserved, so the real queue
@@ -891,7 +965,8 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
             supervisorOptions,
             clock,
             NullLogger<SupervisorWorker>.Instance,
-            capacitySource ?? new FixedSupervisorCapacity(capacity));
+            capacitySource ?? new FixedSupervisorCapacity(capacity),
+            queue: workerQueue);
 
         return (worker, state, executor, coordinator);
     }
@@ -1077,4 +1152,27 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
     }
 
     private sealed record SeededProject(Project Project, Role Role, AgentInstance? Agent);
+
+    /// <summary>
+    /// Pauses the loop while the first claim is still inside the claim gate. A sibling pipeline
+    /// waiting on that gate then observes the Paused loop and returns Idle while the first claim's
+    /// long run is in flight, reproducing the pause/Idle exclusion deterministically.
+    /// </summary>
+    private sealed class PauseOnFirstClaimWorkSource(IWorkSource inner, Func<Task> onFirstClaim) : IWorkSource
+    {
+        private int _calls;
+
+        public async Task<WorkItem?> TryGetNextAsync(
+            Guid projectId,
+            string workerId,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                await onFirstClaim();
+            }
+
+            return await inner.TryGetNextAsync(projectId, workerId, cancellationToken);
+        }
+    }
 }

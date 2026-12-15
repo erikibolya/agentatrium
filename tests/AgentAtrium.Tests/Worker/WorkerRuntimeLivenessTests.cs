@@ -58,38 +58,60 @@ public sealed class WorkerRuntimeLivenessTests
             PollInterval = TimeSpan.FromMilliseconds(10),
             PollFailureDelay = TimeSpan.FromMilliseconds(10)
         };
+        var withSourceConfig = new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = withSource.Path,
+            UpdateInstallDirectory = withSource.Path,
+            HeartbeatSeconds = 60
+        };
+
+        // Source resolution is platform-independent; only the detached applier is Windows-specific.
+        Assert.NotNull(WorkerUpdateSource.Resolve(
+            withSourceConfig.UpdateSourcePath,
+            withSourceConfig.ResolveInstallDirectory()));
 
         await using (var runtime = new WorkerRuntime(_ => api, _ => new NoOpExecutor(), options))
         {
-            await runtime.StartAsync(new WorkerConfig
-            {
-                ServerUrl = "https://atrium.test",
-                Token = "token",
-                RepoRoot = withSource.Path,
-                UpdateInstallDirectory = withSource.Path,
-                HeartbeatSeconds = 60
-            });
+            await runtime.StartAsync(withSourceConfig);
             await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            Assert.Contains(
-                WorkerCapabilities.WorkerUpdate,
-                api.LastHeartbeatRequest!.Capabilities!);
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Contains(
+                    WorkerCapabilities.WorkerUpdate,
+                    api.LastHeartbeatRequest!.Capabilities!);
+            }
+            else
+            {
+                // Linux/headless workers are deployed by the operator's publish script, not self-updated.
+                Assert.DoesNotContain(
+                    WorkerCapabilities.WorkerUpdate,
+                    api.LastHeartbeatRequest!.Capabilities!);
+            }
+
             await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
 
         using var withoutSource = new TemporaryDirectory();
         Directory.CreateDirectory(Path.Combine(withoutSource.Path, ".git"));
+        var withoutSourceConfig = new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = withoutSource.Path,
+            UpdateInstallDirectory = withoutSource.Path,
+            HeartbeatSeconds = 60
+        };
+        Assert.Null(WorkerUpdateSource.Resolve(
+            withoutSourceConfig.UpdateSourcePath,
+            withoutSourceConfig.ResolveInstallDirectory()));
+
         var secondApi = new QueueWorkerApiClient();
         await using (var runtime = new WorkerRuntime(_ => secondApi, _ => new NoOpExecutor(), options))
         {
-            await runtime.StartAsync(new WorkerConfig
-            {
-                ServerUrl = "https://atrium.test",
-                Token = "token",
-                RepoRoot = withoutSource.Path,
-                UpdateInstallDirectory = withoutSource.Path,
-                HeartbeatSeconds = 60
-            });
+            await runtime.StartAsync(withoutSourceConfig);
             await secondApi.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.DoesNotContain(

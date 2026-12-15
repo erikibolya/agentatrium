@@ -538,6 +538,9 @@ public sealed class SupervisorWorker(
                     // NoWork with no builder left, Idle (paused/stopped) and Stopped (QueueEmpty,
                     // budget, ...) all mean this project should not receive another builder slot
                     // in this pass. Its share is released to the other projects and the reviewer.
+                    // The wait loop re-admits an excluded project when its loop is paused then
+                    // resumed or when claimable work appears, so the exclusion cannot outlive the
+                    // cause and leave a resumed project stuck as a draining row.
                     excluded.Add(finished.ProjectId);
                     mayStart = true;
                     break;
@@ -667,11 +670,12 @@ public sealed class SupervisorWorker(
     private async Task<PoolWakeReason> WaitForCompletionOrCapacityChangeAsync(
         Task completion,
         IReadOnlyList<Pipeline> inFlight,
-        IReadOnlySet<Guid> excluded,
+        HashSet<Guid> excluded,
         CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var nextNewWorkProbeAt = DateTimeOffset.MinValue;
+        var excludedWhileNotRunning = new HashSet<Guid>();
 
         while (!completion.IsCompleted)
         {
@@ -692,13 +696,33 @@ public sealed class SupervisorWorker(
             var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
                 factory,
                 cancellationToken);
+            var running = projectIds.ToHashSet();
+
+            // An exclusion from an earlier NoWork/Idle outcome is stale once its loop was paused
+            // (or otherwise left the running set) and resumed while another pipeline stayed in
+            // flight. Clear it so the resumed project re-enters the allocation instead of staying
+            // stuck as an ineligible "draining" row until the unrelated run finishes.
+            var exclusionCleared = false;
+            foreach (var projectId in excluded.ToArray())
+            {
+                if (!running.Contains(projectId))
+                {
+                    excludedWhileNotRunning.Add(projectId);
+                }
+                else if (excludedWhileNotRunning.Remove(projectId))
+                {
+                    excluded.Remove(projectId);
+                    exclusionCleared = true;
+                }
+            }
+
             var eligible = projectIds
                 .Where(projectId => !excluded.Contains(projectId))
                 .ToArray();
             await RefreshRosterAsync(eligible, cancellationToken);
             var inFlightByProject = BuildBuilderCounts(inFlight);
             var usable = ResolveSchedulingCapacity(eligible, inFlightByProject);
-            if (usable != previous)
+            if (usable != previous || exclusionCleared)
             {
                 return PoolWakeReason.CapacityChanged;
             }
@@ -712,10 +736,25 @@ public sealed class SupervisorWorker(
             // Rate-limit the probe whether or not it finds work: the roster refresh above still
             // runs on its shorter interval.
             nextNewWorkProbeAt = now + NewWorkProbeInterval;
-            if (!await TryProbeNewClaimableWorkAsync(eligible, inFlight, inFlightByProject, usable, cancellationToken))
+            var excludedRunning = projectIds
+                .Where(projectId => excluded.Contains(projectId))
+                .ToArray();
+            var claimable = await FindNewlyClaimableProjectAsync(
+                eligible,
+                excludedRunning,
+                inFlight,
+                inFlightByProject,
+                usable,
+                cancellationToken);
+            if (claimable is not { } claimableProject)
             {
                 continue;
             }
+
+            // A stale exclusion from an earlier NoWork outcome must not hide newly claimable work
+            // either. Drop it so the allocation on the next iteration includes the project and
+            // enforces the same capacity and fair-share rules as every other project.
+            excluded.Remove(claimableProject);
 
             logger.LogInformation(
                 "Supervisor {WorkerId} found newly claimable work while the pool was busy; re-allocating without waiting for the in-flight pipelines.",
@@ -728,46 +767,59 @@ public sealed class SupervisorWorker(
 
     /// <summary>
     /// Probes the exact claim predicate of every eligible project while at least one builder slot is
-    /// free. Returns <see langword="true"/> as soon as one project can be claimed now. A project
-    /// excluded earlier in this pass is skipped exactly like the allocation skips it. A probe
-    /// failure is logged and treated as "no new work": a transient read must not end the pass or
-    /// hide the in-flight pipelines.
+    /// free, then probes projects excluded earlier in this pass for work that became claimable
+    /// after a stale NoWork or pause outcome. Returns the project id that can be claimed now, or
+    /// <see langword="null"/>. A probe failure is logged and treated as "no new work": a transient
+    /// read must not end the pass or hide the in-flight pipelines.
     /// </summary>
-    private async Task<bool> TryProbeNewClaimableWorkAsync(
+    private async Task<Guid?> FindNewlyClaimableProjectAsync(
         IReadOnlyList<Guid> eligibleProjects,
+        IReadOnlyList<Guid> excludedRunningProjects,
         IReadOnlyList<Pipeline> inFlight,
         IReadOnlyDictionary<Guid, int> inFlightByProject,
         int usable,
         CancellationToken cancellationToken)
     {
-        if (queue is null || eligibleProjects.Count == 0)
+        if (queue is null)
         {
-            return false;
-        }
-
-        var buildersInFlight = inFlight.Count(pipeline => pipeline.IsBuilder);
-        if (buildersInFlight >= usable)
-        {
-            return false;
-        }
-
-        // A global free slot that belongs to no eligible project cannot start anything: the
-        // fair-share allocator honours each project's own usable agents, and an in-flight run of a
-        // project outside the eligible set keeps only its own lane. Do not probe that case.
-        if (_hasProjectBreakdown &&
-            !eligibleProjects.Any(projectId =>
-                ProjectCapacity(projectId) > inFlightByProject.GetValueOrDefault(projectId)))
-        {
-            return false;
+            return null;
         }
 
         try
         {
-            foreach (var projectId in eligibleProjects)
+            if (eligibleProjects.Count > 0)
+            {
+                var buildersInFlight = inFlight.Count(pipeline => pipeline.IsBuilder);
+                var hasFreeGlobalSlot = buildersInFlight < usable;
+
+                // A global free slot that belongs to no eligible project cannot start anything: the
+                // fair-share allocator honours each project's own usable agents, and an in-flight
+                // run of a project outside the eligible set keeps only its own lane.
+                var hasFreeEligibleSlot = !_hasProjectBreakdown ||
+                    eligibleProjects.Any(projectId =>
+                        ProjectCapacity(projectId) > inFlightByProject.GetValueOrDefault(projectId));
+
+                if (hasFreeGlobalSlot && hasFreeEligibleSlot)
+                {
+                    foreach (var projectId in eligibleProjects)
+                    {
+                        if (await queue.HasClaimableWorkAsync(projectId, cancellationToken))
+                        {
+                            return projectId;
+                        }
+                    }
+                }
+            }
+
+            // The queue predicate is the exact claim predicate and already includes role, agent
+            // and worker-lane capacity. The allocator still enforces the pool width, project caps
+            // and fairness after the exclusion is cleared, so one probe cannot start an
+            // over-capacity or duplicate claim.
+            foreach (var projectId in excludedRunningProjects)
             {
                 if (await queue.HasClaimableWorkAsync(projectId, cancellationToken))
                 {
-                    return true;
+                    return projectId;
                 }
             }
         }
@@ -782,7 +834,7 @@ public sealed class SupervisorWorker(
                 "The supervisor pool could not probe the queue for newly claimable work; the in-flight pipelines continue and the probe retries on the next interval.");
         }
 
-        return false;
+        return null;
     }
 
     /// <summary>
