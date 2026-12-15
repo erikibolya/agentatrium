@@ -103,9 +103,17 @@ public sealed class ProjectSwitcherTests
 
         Assert.DoesNotContain("data-testid=\"nav-projects\"", html);
         Assert.DoesNotContain("href=\"/projects\"", html);
-        Assert.Contains("data-testid=\"nav-runs\"", html);
-        // Settings, Workers and user administration live in the account menu, never in the
-        // primary navigation.
+        Assert.Contains("data-testid=\"nav-board\"", html);
+        Assert.Contains("data-testid=\"nav-office\"", html);
+        Assert.Contains("data-testid=\"nav-designs\"", html);
+        Assert.Contains("data-testid=\"nav-audits\"", html);
+        Assert.Contains("data-testid=\"nav-metrics\"", html);
+        // Runs, Knowledge, Settings, Workers and user administration are not primary navigation
+        // entries; Runs and Knowledge live in the account menu.
+        Assert.DoesNotContain("data-testid=\"nav-runs\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-knowledge\"", html);
+        Assert.DoesNotContain("data-testid=\"theme-toggle\"", html);
+        Assert.DoesNotContain("data-testid=\"language-switcher\"", html);
         Assert.DoesNotContain("data-testid=\"nav-settings\"", html);
         Assert.DoesNotContain("data-testid=\"nav-workers\"", html);
         Assert.DoesNotContain("data-testid=\"nav-admin\"", html);

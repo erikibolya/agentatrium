@@ -17,7 +17,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// use all spare slots, and a capacity change or a pause/stop reallocates the freed share without
 /// interrupting runs already in flight. The reviewer lane is independent of the builder slots.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionD.Name)]
 public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string WorkerId = "fair-share-worker";

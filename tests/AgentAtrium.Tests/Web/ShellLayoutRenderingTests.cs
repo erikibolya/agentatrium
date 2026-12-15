@@ -1,4 +1,4 @@
-﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
@@ -33,10 +33,10 @@ namespace AgentAtrium.Tests.Web;
 public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string HeaderActiveClass =
-        "inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5";
+        "inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-2 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5";
 
     private const string HeaderInactiveClass =
-        "inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5";
+        "inline-flex items-center justify-center rounded-lg px-2 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5";
 
     [Fact]
     public async Task BoardAndOffice_RenderTheSameLeftPanel_AndTheOfficeHasNoRightProjectPanel()
@@ -63,9 +63,21 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("w-[320px]", boardPanel);
         Assert.Contains("data-testid=\"project-panel-project\"", boardPanel);
         Assert.Contains("data-testid=\"project-panel-team\"", boardPanel);
-        Assert.Contains("data-testid=\"project-panel-supervisor\"", boardPanel);
-        Assert.Contains("data-testid=\"project-panel-opencode\"", boardPanel);
+        Assert.Contains("data-testid=\"boost-button-sidebar\"", boardPanel);
+        Assert.Contains("data-testid=\"autonomy-open\"", boardPanel);
+        Assert.DoesNotContain("data-testid=\"project-panel-supervisor\"", boardPanel);
+        Assert.DoesNotContain("data-testid=\"project-panel-opencode\"", boardPanel);
+        Assert.DoesNotContain("data-testid=\"opencode-card\"", boardPanel);
         AssertPanelOrder(boardPanel);
+
+        // Supervisor and OpenCode are one fixed bottom-left modal on both views.
+        foreach (var html in new[] { board, office })
+        {
+            Assert.Contains("data-testid=\"supervisor-modal-trigger\"", html);
+            Assert.Contains("data-testid=\"supervisor-modal-root\"", html);
+            Assert.DoesNotContain("data-testid=\"supervisor-modal\"", html);
+            Assert.DoesNotContain("data-testid=\"loop-panel\"", html);
+        }
 
         // The shared panel is on the left of the office main column.
         var officePanelStart = office.IndexOf("data-testid=\"project-panel\"", StringComparison.Ordinal);
@@ -126,49 +138,28 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Equal(expected, NormalizeHeader(RemoveHeaderActions(runs)));
         Assert.Equal(expected, NormalizeHeader(RemoveHeaderActions(detail)));
 
-        // Fixed height and one sticky row, so the header cannot grow or jump between categories.
-        Assert.StartsWith("<header data-testid=\"app-header\" class=\"sticky top-0 z-40 flex h-16 shrink-0", board);
-        Assert.DoesNotContain("flex-wrap", board);
+        // The header is sticky with a 64 px minimum height, so it stays the same desktop height
+        // on every category. Below md the flex-wrap lets the navigation take its own full row;
+        // from md up the navigation returns to the single desktop row.
+        Assert.StartsWith("<header data-testid=\"app-header\" class=\"sticky top-0 z-40 flex min-h-16 shrink-0 flex-wrap", board);
+        Assert.Contains("flex-wrap", ClassTokens(board));
 
-        // Responsive top bar: the primary navigation shrinks and scrolls in place without a
-        // visible scrollbar, and the page-action cluster is hidden below xl, so the project
-        // switcher and account menu stay on-screen on narrow viewports.
         var navSlot = ExtractElement(board, "data-testid=\"app-nav-slot\"", "div");
         var navSlotClasses = ClassTokens(navSlot);
         Assert.Contains("min-w-0", navSlotClasses);
-        Assert.Contains("flex-1", navSlotClasses);
+        Assert.Contains("order-3", navSlotClasses);
+        Assert.Contains("w-full", navSlotClasses);
+        Assert.Contains("md:order-none", navSlotClasses);
+        Assert.Contains("md:w-auto", navSlotClasses);
+        Assert.Contains("md:flex-1", navSlotClasses);
         Assert.Contains("overflow-x-auto", navSlotClasses);
         Assert.Contains("scrollbar-hide", navSlotClasses);
         Assert.DoesNotContain("md:flex-none", navSlotClasses);
 
-        var actionsSlot = ExtractElement(board, "data-testid=\"app-header-actions\"", "div");
-        var actionsSlotClasses = ClassTokens(actionsSlot);
-        Assert.Contains("hidden", actionsSlotClasses);
-        Assert.Contains("xl:flex", actionsSlotClasses);
-
         var responsiveCss = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
         Assert.Contains(".scrollbar-hide{", responsiveCss);
         Assert.Contains(".xl\\:block{", responsiveCss);
-
-        // Home owns the project action slot: the Autonomous development trigger sits between the
-        // navigation and the project switcher on Board and Office, and the slot stays empty on
-        // the pages that do not start a session.
-        foreach (var header in new[] { board, office })
-        {
-            var actions = header.IndexOf("data-testid=\"app-header-actions\"", StringComparison.Ordinal);
-            var nav = header.IndexOf("data-testid=\"app-nav\"", StringComparison.Ordinal);
-            var switcher = header.IndexOf("data-testid=\"project-switcher\"", StringComparison.Ordinal);
-            Assert.True(actions > nav && switcher > actions,
-                "The action slot must sit between the navigation and the project switcher.");
-            var slot = header[actions..header.LastIndexOf('<', switcher)];
-            Assert.Contains("data-testid=\"autonomy-open\"", slot);
-        }
-
-        foreach (var header in new[] { runs, detail })
-        {
-            Assert.Contains("data-testid=\"app-header-actions\"", header);
-            Assert.DoesNotContain("data-testid=\"autonomy-open\"", header);
-        }
+        Assert.Contains(".md\\:flex-1{", responsiveCss);
 
         // Brand, navigation and project switcher keep the same order inside the header.
         foreach (var header in new[] { board, office, runs, detail })
@@ -176,21 +167,49 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             var brand = header.IndexOf("data-testid=\"app-brand\"", StringComparison.Ordinal);
             var nav = header.IndexOf("data-testid=\"app-nav\"", StringComparison.Ordinal);
             var switcher = header.IndexOf("data-testid=\"project-switcher\"", StringComparison.Ordinal);
-            var github = header.IndexOf("data-testid=\"app-github\"", StringComparison.Ordinal);
-            Assert.True(brand >= 0 && nav > brand && switcher > nav && github > switcher,
-                "Header order must be brand, navigation, project switcher, GitHub, avatar.");
+            var account = header.IndexOf("data-testid=\"app-account\"", StringComparison.Ordinal);
+            if (account < 0)
+            {
+                account = header.IndexOf("data-testid=\"app-signin\"", StringComparison.Ordinal);
+            }
+
+            Assert.True(brand >= 0 && nav > brand && switcher > nav && account > switcher,
+                "Header order must be brand, navigation, project switcher, account.");
 
             var navMarkup = header[nav..header.IndexOf("</nav>", nav, StringComparison.Ordinal)];
-            Assert.Single(Regex.Matches(navMarkup, "aria-current=\"page\""));
+            if (header == board || header == office)
+            {
+                Assert.Single(Regex.Matches(navMarkup, "aria-current=\"page\""));
+            }
+            else
+            {
+                // Runs and the run detail have no primary-navigation item; Runs is in the account menu.
+                Assert.Empty(Regex.Matches(navMarkup, "aria-current=\"page\""));
+            }
             // Every category link carries the same selected project, so switching category keeps
             // the project control on the same selection.
             Assert.Contains($"href=\"/?project={graph.Project.Id}\"", navMarkup);
             Assert.Contains($"href=\"/office?project={graph.Project.Id}\"", navMarkup);
-            Assert.Contains($"href=\"/runs?project={graph.Project.Id}\"", navMarkup);
+            Assert.Contains($"href=\"/designs?project={graph.Project.Id}\"", navMarkup);
+            Assert.Contains($"href=\"/audits?project={graph.Project.Id}\"", navMarkup);
             Assert.Contains("data-testid=\"nav-board\"", navMarkup);
             Assert.Contains("data-testid=\"nav-office\"", navMarkup);
-            Assert.Contains("data-testid=\"nav-runs\"", navMarkup);
+            Assert.Contains("data-testid=\"nav-designs\"", navMarkup);
+            Assert.Contains("data-testid=\"nav-audits\"", navMarkup);
+            Assert.Contains("data-testid=\"nav-metrics\"", navMarkup);
+
+            // Only the five primary destinations; Runs and Knowledge live in the account menu.
+            Assert.DoesNotContain("data-testid=\"nav-runs\"", navMarkup);
+            Assert.DoesNotContain("data-testid=\"nav-knowledge\"", navMarkup);
+            Assert.DoesNotContain("data-testid=\"theme-toggle\"", header);
+            Assert.DoesNotContain("data-testid=\"language-switcher\"", header);
+            Assert.DoesNotContain("data-testid=\"app-github\"", header);
+            Assert.DoesNotContain("data-testid=\"boost-button-header\"", header);
+            Assert.DoesNotContain("data-testid=\"run-audit-button\"", header);
+            Assert.DoesNotContain("data-testid=\"autonomy-open\"", header);
+            Assert.DoesNotContain("data-testid=\"app-header-actions\"", header);
         }
+
     }
 
     [Fact]
@@ -249,7 +268,7 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("data-testid=\"app-brand\"", header);
         Assert.Contains("data-testid=\"app-nav\"", header);
         Assert.Contains("data-testid=\"project-switcher\"", header);
-        Assert.Contains("h-16", ClassTokens(header));
+        Assert.Contains("min-h-16", ClassTokens(header));
         Assert.Contains("sticky", ClassTokens(header));
 
         // Same left project panel as Board and Office; no right-hand project panel.
@@ -283,10 +302,11 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             new Dictionary<string, object?> { ["Id"] = runId, ["Project"] = graph.Project.Id });
 
         // The numbers come from the generated stylesheet that ships with the app, not from an
-        // assumption about a class name: h-16 resolves through the Tailwind spacing scale
-        // (--spacing .25rem at a 16 px root font) to exactly 64 px, and w-[320px] to 320 px.
+        // assumption about a class name: min-h-16 resolves through the Tailwind spacing scale
+        // (--spacing .25rem at a 16 px root font) to exactly 64 px, and the desktop row content
+        // (40 px controls) is shorter, so the header resolves to 64 px at 1440 px. w-[320px] is 320.
         var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
-        var headerHeight = ResolveSpacingUtilityPx(css, "h-16", "height");
+        var headerHeight = ResolveSpacingUtilityPx(css, "min-h-16", "min-height");
         var headerTop = ResolveZeroUtilityPx(css, "top-0", "top");
         var panelWidth = ResolvePixelWidth(css, "w-[320px]");
         var sidebarWidth = ResolvePixelWidth(css, "w-[400px]");
@@ -314,9 +334,9 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             var classes = ClassTokens(header);
             Assert.Contains("sticky", classes);
             Assert.Contains("top-0", classes);
-            Assert.Contains("h-16", classes);
+            Assert.Contains("min-h-16", classes);
             Assert.Contains("shrink-0", classes);
-            Assert.DoesNotContain("flex-wrap", classes);
+            Assert.Contains("flex-wrap", classes);
 
             // The header is the first row of the fixed-height column on every view: the column
             // opens before the header and every page body starts after it.
@@ -388,10 +408,14 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             directory,
             new Dictionary<string, object?> { ["Project"] = projectId });
 
-        // Board -> Runs and Office -> Runs keep the project in the link, so the run list opens
-        // filtered instead of falling back to the default project.
-        Assert.Contains($"href=\"/runs?project={projectId}\"", ExtractElement(board, "data-testid=\"app-nav\"", "nav"));
-        Assert.Contains($"href=\"/runs?project={projectId}\"", ExtractElement(office, "data-testid=\"app-nav\"", "nav"));
+        // Board/Office/Runs -> Designs and Audits keep the project in the link, so switching
+        // category never falls back to the default project.
+        foreach (var html in new[] { board, office, runs })
+        {
+            var nav = ExtractElement(html, "data-testid=\"app-nav\"", "nav");
+            Assert.Contains($"href=\"/designs?project={projectId}\"", nav);
+            Assert.Contains($"href=\"/audits?project={projectId}\"", nav);
+        }
 
         // Runs -> Board and Runs -> Office carry it back.
         var runsNav = ExtractElement(runs, "data-testid=\"app-nav\"", "nav");
@@ -488,11 +512,12 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
     {
         var project = panel.IndexOf("data-testid=\"project-panel-project\"", StringComparison.Ordinal);
         var team = panel.IndexOf("data-testid=\"project-panel-team\"", StringComparison.Ordinal);
-        var supervisor = panel.IndexOf("data-testid=\"project-panel-supervisor\"", StringComparison.Ordinal);
-        var openCode = panel.IndexOf("data-testid=\"project-panel-opencode\"", StringComparison.Ordinal);
+        var actions = panel.IndexOf("data-testid=\"project-panel-actions\"", StringComparison.Ordinal);
+        var boost = panel.IndexOf("data-testid=\"boost-button-sidebar\"", StringComparison.Ordinal);
+        var autonomy = panel.IndexOf("data-testid=\"autonomy-open\"", StringComparison.Ordinal);
 
-        Assert.True(project >= 0 && team > project && supervisor > team && openCode > supervisor,
-            "Panel order must be project, team, supervisor, OpenCode in both views.");
+        Assert.True(project >= 0 && team > project && actions > team && boost > actions && autonomy > actions,
+            "Panel order must be project, team, then the adjacent boost and autonomy triggers in both views.");
     }
 
     /// <summary>

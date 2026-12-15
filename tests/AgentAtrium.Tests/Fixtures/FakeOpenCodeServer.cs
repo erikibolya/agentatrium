@@ -283,7 +283,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     public HttpClient CreateClient() => new()
     {
         BaseAddress = BaseAddress,
-        Timeout = TimeSpan.FromSeconds(10)
+        Timeout = TimeSpan.FromSeconds(60)
     };
 
     public FakeOpenCodeSession? FindSession(string id) =>

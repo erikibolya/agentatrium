@@ -52,7 +52,9 @@ public sealed class KnowledgePageRenderingTests(PostgresFixture fixture) : Datab
         var html = WebUtility.HtmlDecode(renderer.GetHtml(page.ComponentId));
 
         Assert.Contains("data-testid=\"knowledge-page\"", html);
-        Assert.Contains("data-testid=\"nav-knowledge\" aria-current=\"page\"", html);
+        Assert.Contains("data-testid=\"app-header\"", html);
+        Assert.Contains("data-testid=\"nav-audits\"", html);
+        Assert.DoesNotContain("data-testid=\"nav-knowledge\"", html);
         Assert.Contains("Knowledge guidelines", html);
         Assert.Contains("Knowledge page project", html);
         Assert.Contains("data-testid=\"knowledge-tab-project\"", html);

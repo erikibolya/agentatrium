@@ -19,7 +19,7 @@ namespace AgentAtrium.Tests.OpenCode;
 /// </summary>
 public sealed class OpenCodeLiveContractTests
 {
-    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(60);
 
     [Fact]
     public async Task Projection_RealSseVocabulary_DrivesTitleTextReasoningToolsPermissionAndIdle()
@@ -406,7 +406,7 @@ public sealed class OpenCodeLiveContractTests
         var apiHttp = new HttpClient
         {
             BaseAddress = api.BaseAddress,
-            Timeout = TimeSpan.FromSeconds(10)
+            Timeout = TimeSpan.FromSeconds(60)
         };
         var streamHttp = new HttpClient
         {

@@ -25,7 +25,7 @@ namespace AgentAtrium.Tests.Web;
 /// reason is visible before a merge, and a stale remote auto-sync branch is a typed blocker that
 /// still repairs local dev instead of leaving it behind.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionB.Name)]
 public sealed class ProjectSyncApiTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]

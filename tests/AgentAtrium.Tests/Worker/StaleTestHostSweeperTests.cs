@@ -165,13 +165,7 @@ public sealed class StaleTestHostSweeperTests
             {
             }
 
-            try
-            {
-                Directory.Delete(root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
+            DeleteDirectoryBestEffort(root);
         }
     }
 
@@ -217,13 +211,7 @@ public sealed class StaleTestHostSweeperTests
             KillBestEffort(targetHost);
             KillBestEffort(siblingHost);
 
-            try
-            {
-                Directory.Delete(baseRoot, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
+            DeleteDirectoryBestEffort(baseRoot);
         }
     }
 
@@ -289,12 +277,26 @@ public sealed class StaleTestHostSweeperTests
             {
             }
 
+            DeleteDirectoryBestEffort(baseRoot);
+        }
+    }
+
+    private static void DeleteDirectoryBestEffort(string path)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
             try
             {
-                Directory.Delete(baseRoot, recursive: true);
+                if (Directory.Exists(path))
+                {
+                    Directory.Delete(path, recursive: true);
+                }
+
+                return;
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                Thread.Sleep(100);
             }
         }
     }

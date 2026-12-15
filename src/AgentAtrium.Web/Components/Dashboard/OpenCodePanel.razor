@@ -1,0 +1,138 @@
+@using AgentAtrium.Core.OpenCode
+
+@* The live OpenCode roster, extracted from the left project panel. The Supervisor/OpenCode
+   modal renders this same card so the live worker, session, tool and stream state are never
+   duplicated or invented by a second projection. *@
+        <section data-testid="supervisor-modal-opencode" class="p-3" aria-labelledby="project-panel-opencode-heading">
+            <p id="project-panel-opencode-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.OpenCode</p>
+            <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4" data-testid="opencode-card">
+                <div class="flex items-center gap-2">
+                    <span class="h-2 w-2 rounded-full @OpenCodeDot"></span>
+                    <span class="text-[13px] font-medium text-white">@(Snapshot.OpenCodeProbeDelayed ? UiText.ProjectPanel.LiveDelayed : Snapshot.OpenCode.IsOnline ? UiText.ProjectPanel.Connected : UiText.Status.Offline)</span>
+                    <span data-testid="opencode-stream-state"
+                          data-connected="@(Snapshot.OpenCodeStreamConnected ? "true" : "false")"
+                          class="ml-auto font-mono text-[10px] uppercase tracking-[0.1em] @OpenCodeStreamTone">@OpenCodeStreamLabel</span>
+                </div>
+                <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@Snapshot.OpenCode.Message</p>
+                @if (Snapshot.OpenCodeWorkerName is { } workerName)
+                {
+                    <p data-testid="opencode-worker"
+                       data-worker="@workerName"
+                       class="mt-1 truncate font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]"
+                       title="@UiText.ProjectPanel.ActiveWorker">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerPrefix, workerName)</p>
+                }
+                @if (Snapshot.OpenCodeWorkerStale && Snapshot.OpenCodeWorkerFetchedAt is { } lastSeen)
+                {
+                    <p data-testid="opencode-last-seen"
+                       data-last-seen="@lastSeen.ToString("O")"
+                       class="mt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbbf24]"
+                       title="@UiText.ProjectPanel.WorkerNoAnswer">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.LastSeen, FormatTime(lastSeen))</p>
+                }
+                <p class="mt-1 text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.ActiveSessions, Snapshot.SessionCount)</p>
+
+                @if (LiveSessions.Count == 0)
+                {
+                    <p data-testid="opencode-offline"
+                       class="mt-3 rounded-xl border border-dashed border-[#334155] px-3 py-2 text-[12px] leading-5 text-[#94a3b8]">
+                        @OpenCodeEmptyText
+                    </p>
+                }
+                else
+                {
+                    <ul data-testid="opencode-sessions" class="mt-3 space-y-2">
+                        @foreach (var session in LiveSessions)
+                        {
+                            <li data-testid="opencode-session"
+                                data-session-id="@session.SessionId"
+                                data-connected="@(session.Connected ? "true" : "false")"
+                                class="rounded-xl border border-[#334155] bg-[#0b1120]/70 p-2.5">
+                                <div class="flex items-start justify-between gap-2">
+                                    <p data-testid="opencode-session-title" class="min-w-0 truncate text-[12px] font-medium text-white" title="@session.Title">@session.Title</p>
+                                    <span data-testid="opencode-session-status"
+                                          class="shrink-0 rounded-full border border-[#334155] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#94a3b8]">@session.Status</span>
+                                </div>
+                                <p data-testid="opencode-session-directory" class="mt-1 truncate font-mono text-[10px] text-[#64748b]" title="@(session.Directory ?? UiText.ProjectPanel.DirectoryUnknown)">@(session.Directory ?? UiText.ProjectPanel.DirectoryUnknown)</p>
+                                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                    @if (session.WaitingForApproval)
+                                    {
+                                        <span data-testid="opencode-waiting" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#fbbf24]">@UiText.ProjectPanel.NeedsApproval</span>
+                                    }
+                                    @if (session.IsReasoning)
+                                    {
+                                        <span data-testid="opencode-reasoning" class="rounded-full border border-[#a78bfa]/30 bg-[#a78bfa]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#c4b5fd]">@UiText.ProjectPanel.Reasoning</span>
+                                    }
+                                </div>
+                                <p data-testid="opencode-current-tool"
+                                   data-tool-status="@(session.CurrentToolStatus ?? "none")"
+                                   class="mt-1.5 truncate font-mono text-[11px] text-[#cbd5e1]">
+                                    @(session.CurrentTool is null ? UiText.ProjectPanel.NoTool : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.RunningTool, session.CurrentTool, session.CurrentToolStatus ?? UiText.ProjectPanel.Running))
+                                </p>
+                                @if (session.Tools.Count > 0)
+                                {
+                                    <ol data-testid="opencode-tool-timeline" class="mt-1.5 space-y-0.5">
+                                        @foreach (var tool in session.Tools.TakeLast(4))
+                                        {
+                                            <li data-tool-name="@tool.Name" data-tool-status="@tool.Status" class="flex items-center justify-between gap-2 font-mono text-[10px] text-[#94a3b8]">
+                                                <span class="min-w-0 truncate">@tool.Name</span>
+                                                <span class="shrink-0 uppercase tracking-[0.06em] text-[#64748b]">@tool.Status</span>
+                                            </li>
+                                        }
+                                    </ol>
+                                }
+                                <p class="mt-1.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.LastEvent, FormatTime(session.LastEventAt))</p>
+                            </li>
+                        }
+                    </ul>
+                }
+            </div>
+        </section>
+
+@code {
+    [Parameter, EditorRequired] public DashboardSnapshot Snapshot { get; set; } = default!;
+
+    private IReadOnlyList<OpenCodeLiveSession> LiveSessions => Snapshot.LiveSessions ?? [];
+
+    private string OpenCodeDot => Snapshot.OpenCodeProbeDelayed
+        ? "bg-[#fbbf24]"
+        : Snapshot.OpenCode.IsOnline
+            ? "bg-[#a3e635]"
+            : "bg-[#fbbf24]";
+
+    private string OpenCodeStreamLabel => Snapshot.OpenCodeProbeDelayed
+        ? UiText.ProjectPanel.StreamDelayed
+        : Snapshot.OpenCodeStreamConnected
+            ? UiText.ProjectPanel.StreamLive
+            : Snapshot.OpenCode.IsOnline
+                ? UiText.ProjectPanel.StreamOffline
+                : UiText.Status.Offline;
+
+    private string OpenCodeStreamTone => Snapshot.OpenCodeProbeDelayed
+        ? "text-[#fbbf24]"
+        : Snapshot.OpenCodeStreamConnected
+            ? Snapshot.OpenCodeWorkerStale
+                ? "text-[#fbbf24]"
+                : "text-[#a3e635]"
+            : Snapshot.OpenCode.IsOnline
+                ? "text-[#fbbf24]"
+                : "text-[#94a3b8]";
+
+    private string OpenCodeEmptyText => Snapshot.OpenCodeWorkerName is { } worker
+        ? Snapshot.OpenCodeProbeDelayed
+            ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerLiveDelayed, worker)
+            : Snapshot.OpenCode.IsOnline
+                ? Snapshot.OpenCodeStreamConnected
+                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerConnected, worker)
+                    : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerStreamOffline, worker)
+                : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerOffline, worker)
+        : Snapshot.OpenCodeProbeDelayed
+            ? UiText.ProjectPanel.LiveDelayed
+            : Snapshot.OpenCode.IsOnline
+                ? Snapshot.OpenCodeStreamConnected
+                    ? UiText.ProjectPanel.StreamConnected
+                    : UiText.ProjectPanel.StreamOfflineHint
+                : UiText.ProjectPanel.OpenCodeOffline;
+
+
+    private static string FormatTime(DateTimeOffset value) =>
+        value.ToLocalTime().ToString("HH:mm:ss");
+}

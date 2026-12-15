@@ -15,7 +15,7 @@ namespace AgentAtrium.Tests.Supervisor;
 /// The deployment drain contract: it pauses every running loop, blocks claims, waits for active
 /// runs and reviewer sessions, reports a timeout honestly, and is resumed by a new app process.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
+[Collection(DatabaseCollectionA.Name)]
 public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private const string WorkerId = "maintenance-worker";
