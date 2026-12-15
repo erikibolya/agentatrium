@@ -1663,6 +1663,56 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_VerifyFailure_CouldNotStartRedactsAndNormalizesFeedbackAndEvents()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "agent-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            configureProject: project => project.VerifyCommand = "verify password=super-secret-value");
+        var runner = new ThrowingCommandRunner(new AgentAtrium.Core.Processes.CommandExecutionException(
+            AgentAtrium.Core.Processes.CommandFailureKind.StartFailed,
+            "verify password=super-secret-value",
+            "/work",
+            "Could not start verify\r\npassword=another-secret-value"));
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            commands: runner);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+        Assert.Contains("Could not start verify", outcome.Feedback, StringComparison.Ordinal);
+        Assert.DoesNotContain("another-secret-value", outcome.Feedback, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r", outcome.Feedback, StringComparison.Ordinal);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(outcome.Feedback!) <= RunExecutor.FeedbackCapBytes);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.DoesNotContain("super-secret-value", stored.Run.VerifyCommand!, StringComparison.Ordinal);
+        Assert.DoesNotContain("another-secret-value", stored.Run.Feedback!, StringComparison.Ordinal);
+        Assert.Contains("[redacted", stored.Run.Feedback!, StringComparison.Ordinal);
+
+        using var failedEvent = await LoadEventPayloadAsync(outcome.RunId!.Value, "verify.failed");
+        Assert.DoesNotContain(
+            "another-secret-value",
+            failedEvent.RootElement.GetProperty("message").GetString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "super-secret-value",
+            failedEvent.RootElement.GetProperty("command").GetString(),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Could not start verify",
+            failedEvent.RootElement.GetProperty("feedback").GetString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Execute_VerifyTimeout_RecordsTimeoutFlagDurationFeedbackAndEvents()
     {
         using var repo = new ToyRepoFixture();
@@ -4894,6 +4944,16 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             TimeSpan timeout,
             IReadOnlyDictionary<string, string>? environment,
             CancellationToken cancellationToken) => Task.FromResult(result);
+    }
+
+    private sealed class ThrowingCommandRunner(Exception error) : AgentAtrium.Core.Processes.ICommandRunner
+    {
+        public Task<CommandResult> RunAsync(
+            string commandLine,
+            string workingDirectory,
+            TimeSpan timeout,
+            IReadOnlyDictionary<string, string>? environment,
+            CancellationToken cancellationToken) => Task.FromException<CommandResult>(error);
     }
 
     private sealed class OfflineOpenCodeClient : IOpenCodeClient

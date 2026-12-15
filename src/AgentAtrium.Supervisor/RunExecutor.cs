@@ -3630,20 +3630,24 @@ public sealed class RunExecutor(
         }
         catch (CommandExecutionException ex)
         {
+            var failedCommand = VerifyDiagnostics.Bound(commandLine, 2048);
             await UpdateRunAsync(
                 runId,
-                row => row.VerifyCommand = CapText(commandLine, 2048),
+                row => row.VerifyCommand = failedCommand,
                 CancellationToken.None);
 
-            var failureFeedback = $"The verify command could not run: {ex.Message}";
+            var failureMessage = VerifyDiagnostics.Bound(ex.Message, FeedbackCapBytes);
+            var failureFeedback = VerifyDiagnostics.Bound(
+                $"The verify command could not run: {ex.Message}",
+                FeedbackCapBytes);
             await EmitSafeAsync(
                 runId,
                 "verify.failed",
                 new
                 {
-                    command = VerifyDiagnostics.Bound(commandLine, 2048),
+                    command = failedCommand,
                     failure = ex.Kind.ToString(),
-                    message = ex.Message,
+                    message = failureMessage,
                     exitCode = (int?)null,
                     durationMs = 0,
                     timedOut = false,
@@ -3722,7 +3726,7 @@ public sealed class RunExecutor(
             "verify.completed",
             new
             {
-                command = commandLine,
+                command = storedCommand,
                 exitCode = result.ExitCode,
                 durationMs,
                 timedOut = result.TimedOut,
