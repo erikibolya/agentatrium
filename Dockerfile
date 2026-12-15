@@ -26,6 +26,7 @@ COPY src/AgentAtrium.Web/AgentAtrium.Web.csproj src/AgentAtrium.Web/
 COPY src/AgentAtrium.Worker.Core/AgentAtrium.Worker.Core.csproj src/AgentAtrium.Worker.Core/
 COPY src/AgentAtrium.Worker/AgentAtrium.Worker.csproj src/AgentAtrium.Worker/
 COPY tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj tests/AgentAtrium.Tests/
+COPY tests/AgentAtrium.UpdateProbe/AgentAtrium.UpdateProbe.csproj tests/AgentAtrium.UpdateProbe/
 RUN dotnet restore AgentAtrium.slnx
 
 COPY . .

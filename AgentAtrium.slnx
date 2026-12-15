@@ -10,5 +10,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj" />
+    <Project Path="tests/AgentAtrium.UpdateProbe/AgentAtrium.UpdateProbe.csproj" />
   </Folder>
 </Solution>
