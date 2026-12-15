@@ -431,6 +431,51 @@ public sealed class PlatformMaintenanceCoordinatorTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task RepeatedFailureStopWithOnlyLegacyLockedDllVerifyRuns_RestartsInsteadOfNeedingAttention()
+    {
+        // Older workers recorded a stale test host holding a worktree DLL as VerifyFailed with the
+        // MSBuild lock marker in the feedback. Platform maintenance shares the classifier with the
+        // loop gate, so an infrastructure-only legacy history recovers the loop instead of showing
+        // a human-attention banner.
+        var graph = await SeedProjectAsync(
+            withWorker: true,
+            LoopStatus.Stopped,
+            LoopStopReason.RepeatedFailure,
+            WorkItemStatus.Ready);
+        await using (var db = Database.CreateDbContext())
+        {
+            var start = Now.AddMinutes(-30);
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                db.Runs.Add(new Run
+                {
+                    TaskId = graph.TaskId,
+                    AgentInstanceId = graph.AgentId,
+                    Status = RunStatus.Failed,
+                    FailureReason = RunFailureReason.VerifyFailed.ToString(),
+                    Feedback = "error msb3026: Could not copy a worktree DLL; the file is being used by another process.",
+                    Attempt = attempt,
+                    StartedAt = start,
+                    EndedAt = start.AddMinutes(1)
+                });
+                start = start.AddMinutes(2);
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var coordinator = CreateCoordinator();
+        var result = await coordinator.RunTickAsync();
+
+        Assert.Equal(1, result.LoopsRecovered);
+        Assert.Equal(0, result.LoopsNeedingAttention);
+        Assert.Equal(LoopStatus.Running, await LoopStatusAsync(graph.ProjectId));
+        var action = Assert.Single(await AuditRowsAsync());
+        Assert.Equal(PlatformMaintenanceActionKinds.LoopRecovered, action.Kind);
+        Assert.Equal(LoopStopReason.RepeatedFailure.ToString(), action.Reason);
+    }
+
+    [Fact]
     public async Task NoProgressGate_StaysStoppedWithTypedReason()
     {
         var graph = await SeedProjectAsync(
